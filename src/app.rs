@@ -1,3 +1,4 @@
+use crate::attendance::{AsistenciaPage, TurnosPage};
 use crate::auth::{LoginPage, WithAuth};
 use crate::employees::{LegajosPage, MiLegajoPage};
 use crate::leaves::{AprobacionesPage, VacacionesPage};
@@ -50,6 +51,14 @@ pub fn App() -> impl IntoView {
                     <Route
                         path=(StaticSegment("panel"), StaticSegment("legajo"))
                         view=MiLegajoPage
+                    />
+                    <Route
+                        path=(StaticSegment("panel"), StaticSegment("asistencia"))
+                        view=AsistenciaPage
+                    />
+                    <Route
+                        path=(StaticSegment("panel"), StaticSegment("turnos"))
+                        view=TurnosPage
                     />
                     <Route
                         path=(StaticSegment("panel"), StaticSegment("organigrama"))

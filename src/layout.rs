@@ -9,6 +9,8 @@ fn nav_items(role: Role) -> Vec<(&'static str, &'static str)> {
     let mut items = vec![
         ("Escritorio", "/panel"),
         ("Mi legajo", "/panel/legajo"),
+        ("Asistencia", "/panel/asistencia"),
+        ("Turnos", "/panel/turnos"),
         ("Vacaciones", "/panel/vacaciones"),
         ("Organigrama", "/panel/organigrama"),
     ];
