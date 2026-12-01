@@ -2,12 +2,13 @@
 
 MVP de una plataforma de recursos humanos **100% Rust**: Axum + Leptos (SSR + hidratación WASM) + SQLx sobre PostgreSQL + Tailwind CSS. Funcionalmente inspirada en el catálogo de módulos de Humand y visualmente en ithreexglobal.com/es.
 
-## Módulos del MVP (núcleo operativo)
+## Módulos
 
 - Acceso con roles: admin (RR.HH.), líder y colaborador
 - Legajo digital + organigrama
 - Vacaciones y permisos con aprobaciones
 - Control de asistencia (fichaje web) + turnos
+- Comunicación interna: muro (posts, reacciones, comentarios) y noticias institucionales
 - Landing pública
 
 ## Requisitos
@@ -52,6 +53,7 @@ Los tests de integración (`#[sqlx::test]`) crean bases aisladas por test.
 - `src/auth.rs` — autenticación, sesiones y guard (`WithAuth`)
 - `src/layout.rs` — chrome del panel (sidebar + topbar, móvil primero)
 - `src/landing.rs` — landing pública (marketing, mobile-first)
+- `src/comms.rs` — comunicación interna (muro + noticias + reacciones + comentarios)
 - `src/employees.rs` — legajo digital (CRUD admin + vista propia)
 - `src/orgchart.rs` — organigrama (árbol con scoping por área)
 - `src/leaves.rs` — vacaciones y permisos (saldos + aprobaciones)
