@@ -1,6 +1,7 @@
 use crate::attendance::{AsistenciaPage, TurnosPage};
 use crate::auth::{LoginPage, WithAuth};
 use crate::employees::{LegajosPage, MiLegajoPage};
+use crate::landing::LandingPage;
 use crate::leaves::{AprobacionesPage, VacacionesPage};
 use crate::orgchart::OrgChartPage;
 use leptos::prelude::*;
@@ -41,7 +42,7 @@ pub fn App() -> impl IntoView {
         <Router>
             <main>
                 <Routes fallback=|| "Página no encontrada.".into_view()>
-                    <Route path=StaticSegment("") view=HomePage/>
+                    <Route path=StaticSegment("") view=LandingPage/>
                     <Route path=StaticSegment("acceso") view=LoginPage/>
                     <Route path=StaticSegment("panel") view=PanelPage/>
                     <Route
@@ -75,27 +76,6 @@ pub fn App() -> impl IntoView {
                 </Routes>
             </main>
         </Router>
-    }
-}
-
-/// Public home page (placeholder until the landing lands in task T7).
-#[component]
-fn HomePage() -> impl IntoView {
-    view! {
-        <section class="min-h-screen bg-gradient-to-b from-slate-900 to-blue-900 text-white flex items-center justify-center px-6">
-            <div class="text-center max-w-2xl">
-                <h1 class="text-4xl md:text-6xl font-bold tracking-tight">"Nexo"</h1>
-                <p class="mt-4 text-lg text-blue-100">
-                    "La plataforma de recursos humanos de tu equipo. MVP núcleo operativo en construcción."
-                </p>
-                <a
-                    href="/acceso"
-                    class="mt-8 inline-block rounded-lg bg-blue-600 hover:bg-blue-700 px-6 py-3 font-semibold transition-colors"
-                >
-                    "Iniciar sesión"
-                </a>
-            </div>
-        </section>
     }
 }
 
