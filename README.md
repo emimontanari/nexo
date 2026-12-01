@@ -51,7 +51,12 @@ Los tests de integración (`#[sqlx::test]`) crean bases aisladas por test.
 - `src/app.rs` — rutas y shell (Leptos)
 - `src/auth.rs` — autenticación, sesiones y guard (`WithAuth`)
 - `src/layout.rs` — chrome del panel (sidebar + topbar, móvil primero)
+- `src/landing.rs` — landing pública (marketing, mobile-first)
 - `src/employees.rs` — legajo digital (CRUD admin + vista propia)
+- `src/orgchart.rs` — organigrama (árbol con scoping por área)
+- `src/leaves.rs` — vacaciones y permisos (saldos + aprobaciones)
+- `src/attendance.rs` — asistencia (fichaje web) + turnos semanales
+- `src/router.rs` — ensamblado del router de Axum (compartido con los tests HTTP)
 - `src/seed.rs` — seed idempotente de usuarios y organización demo
-- `migrations/` — SQL de PostgreSQL (SQLx)
-- `odd/tasks/hr-nucleo-mvp.md` — documento de feature (ODD)
+- `migrations/` — SQL de PostgreSQL (SQLx), 0001–0006
+- `odd/tasks/hr-nucleo-mvp.md` — documento de feature (ODD): specs S1–S8 y logbook completo
