@@ -1,0 +1,106 @@
+[package]
+name = "nexo"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+leptos = { version = "0.8" }
+leptos_router = { version = "0.8" }
+leptos_meta = { version = "0.8" }
+serde = { version = "1", features = ["derive"] }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde", "js"] }
+console_error_panic_hook = { version = "0.1", optional = true }
+wasm-bindgen = { version = "0.2.106", optional = true }
+axum = { version = "0.8", optional = true }
+axum-extra = { version = "0.10", features = ["cookie"], optional = true }
+leptos_axum = { version = "0.8", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"], optional = true }
+sqlx = { version = "0.8", default-features = false, features = [
+    "runtime-tokio",
+    "postgres",
+    "chrono",
+    "uuid",
+    "migrate",
+    "derive",
+    "macros",
+], optional = true }
+argon2 = { version = "0.5", optional = true }
+time = { version = "0.3", optional = true }
+
+[features]
+hydrate = [
+    "leptos/hydrate",
+    "dep:console_error_panic_hook",
+    "dep:wasm-bindgen",
+]
+ssr = [
+    "dep:axum",
+    "dep:axum-extra",
+    "dep:leptos_axum",
+    "dep:tokio",
+    "dep:sqlx",
+    "dep:argon2",
+    "dep:time",
+    "leptos/ssr",
+    "leptos_meta/ssr",
+    "leptos_router/ssr",
+]
+
+# Defines a size-optimized profile for the WASM bundle in release mode
+[profile.wasm-release]
+inherits = "release"
+opt-level = 'z'
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[package.metadata.leptos]
+# The name used by wasm-bindgen/cargo-leptos for the JS/WASM bundle.
+output-name = "nexo"
+
+# The site root folder is where cargo-leptos generates all output. WARNING: all content of this folder will be erased on a rebuild.
+site-root = "target/site"
+
+# The site-root relative folder where all compiled output (JS, WASM and CSS) is written
+site-pkg-dir = "pkg"
+
+# The source CSS file (Tailwind v4 CSS-first configuration).
+style-file = "style/tailwind.css"
+
+# Activates the Tailwind build step in cargo-leptos.
+tailwind-input-file = "style/tailwind.css"
+
+# Assets source dir. All files found here will be copied and synchronized to site-root.
+assets-dir = "public"
+
+# The IP and port where the server serves the content.
+site-addr = "127.0.0.1:3050"
+
+# The port to use for automatic reload monitoring
+reload-port = 3001
+
+# Stable server-fn API names (no hash suffix): easier to smoke-test and to
+# call from external integrations while developing.
+disable-server-fn-hash = true
+
+# Command to use when running end2end tests.
+end2end-cmd = "npx playwright test"
+end2end-dir = "end2end"
+
+# The browserlist query used for optimizing the CSS.
+browserquery = "defaults"
+
+# The features to use when compiling the bin target
+bin-features = ["ssr"]
+bin-default-features = false
+
+# The features to use when compiling the lib target
+lib-features = ["hydrate"]
+lib-default-features = false
+
+# The profile to use for the lib target when compiling for release
+lib-profile-release = "wasm-release"
