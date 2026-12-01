@@ -1,5 +1,6 @@
 use crate::auth::{LoginPage, WithAuth};
 use crate::employees::{LegajosPage, MiLegajoPage};
+use crate::leaves::{AprobacionesPage, VacacionesPage};
 use crate::orgchart::OrgChartPage;
 use leptos::prelude::*;
 use leptos_meta::{provide_meta_context, MetaTags, Stylesheet, Title};
@@ -53,6 +54,14 @@ pub fn App() -> impl IntoView {
                     <Route
                         path=(StaticSegment("panel"), StaticSegment("organigrama"))
                         view=OrgChartPage
+                    />
+                    <Route
+                        path=(StaticSegment("panel"), StaticSegment("vacaciones"))
+                        view=VacacionesPage
+                    />
+                    <Route
+                        path=(StaticSegment("panel"), StaticSegment("aprobaciones"))
+                        view=AprobacionesPage
                     />
                 </Routes>
             </main>

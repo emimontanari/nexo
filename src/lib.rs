@@ -2,6 +2,7 @@ pub mod app;
 pub mod auth;
 pub mod employees;
 pub mod layout;
+pub mod leaves;
 pub mod orgchart;
 
 #[cfg(feature = "ssr")]
