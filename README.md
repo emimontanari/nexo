@@ -20,10 +20,21 @@ MVP de una plataforma de recursos humanos **100% Rust**: Axum + Leptos (SSR + hi
 
 ```bash
 docker compose up -d db   # PostgreSQL en localhost:5433
-cargo leptos serve        # http://127.0.0.1:3000
+cargo leptos serve        # http://127.0.0.1:3050
 ```
 
+Alternativa manual del binario (sin watcher): `LEPTOS_SITE_ADDR=127.0.0.1:3050 ./target/debug/nexo`.
+
 Las migraciones se aplican automáticamente al iniciar el servidor.
+
+## Tests
+
+```bash
+docker compose up -d db
+DATABASE_URL=postgres://nexo:nexo@localhost:5433/nexo cargo test --features ssr
+```
+
+Los tests de integración (`#[sqlx::test]`) crean bases aisladas por test.
 
 ## Usuarios demo (seed automático la primera vez)
 
@@ -38,7 +49,9 @@ Las migraciones se aplican automáticamente al iniciar el servidor.
 ## Estructura
 
 - `src/app.rs` — rutas y shell (Leptos)
-- `src/pages/` — vistas por módulo
-- `src/server/` — server functions, autenticación y seed
+- `src/auth.rs` — autenticación, sesiones y guard (`WithAuth`)
+- `src/layout.rs` — chrome del panel (sidebar + topbar, móvil primero)
+- `src/employees.rs` — legajo digital (CRUD admin + vista propia)
+- `src/seed.rs` — seed idempotente de usuarios y organización demo
 - `migrations/` — SQL de PostgreSQL (SQLx)
 - `odd/tasks/hr-nucleo-mvp.md` — documento de feature (ODD)

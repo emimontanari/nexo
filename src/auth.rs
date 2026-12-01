@@ -111,6 +111,23 @@ pub mod ssr {
             .ok_or_else(|| ServerFnError::new("internal: no PgPool in context"))
     }
 
+    /// Requires any authenticated user.
+    pub async fn require_user() -> Result<AuthUser, ServerFnError> {
+        current_user_from_session()
+            .await?
+            .ok_or_else(|| ServerFnError::new("Necesitás iniciar sesión."))
+    }
+
+    /// Requires one of the given roles; admins always pass.
+    pub async fn require_any_role(roles: &[Role]) -> Result<AuthUser, ServerFnError> {
+        let user = require_user().await?;
+        if user.role == Role::Admin || roles.contains(&user.role) {
+            Ok(user)
+        } else {
+            Err(ServerFnError::new("No tenés permisos para esta acción."))
+        }
+    }
+
     /// Reads the session token from the request cookies, if any.
     async fn session_token() -> Result<Option<String>, ServerFnError> {
         let jar: CookieJar = extract().await?;

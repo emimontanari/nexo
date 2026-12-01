@@ -6,8 +6,14 @@ use leptos::prelude::*;
 /// Navigation entries for a role. Grows one entry per finished module;
 /// it only ever lists modules that are actually built.
 fn nav_items(role: Role) -> Vec<(&'static str, &'static str)> {
-    let _ = role;
-    vec![("Escritorio", "/panel")]
+    let mut items = vec![
+        ("Escritorio", "/panel"),
+        ("Mi legajo", "/panel/legajo"),
+    ];
+    if role == Role::Admin {
+        items.push(("Legajos", "/panel/colaboradores"));
+    }
+    items
 }
 
 /// Sidebar + topbar shell for the authenticated panel.

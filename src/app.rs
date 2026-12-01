@@ -1,4 +1,5 @@
 use crate::auth::{LoginPage, WithAuth};
+use crate::employees::{LegajosPage, MiLegajoPage};
 use leptos::prelude::*;
 use leptos_meta::{provide_meta_context, MetaTags, Stylesheet, Title};
 use leptos_router::{
@@ -40,6 +41,14 @@ pub fn App() -> impl IntoView {
                     <Route path=StaticSegment("") view=HomePage/>
                     <Route path=StaticSegment("acceso") view=LoginPage/>
                     <Route path=StaticSegment("panel") view=PanelPage/>
+                    <Route
+                        path=(StaticSegment("panel"), StaticSegment("colaboradores"))
+                        view=LegajosPage
+                    />
+                    <Route
+                        path=(StaticSegment("panel"), StaticSegment("legajo"))
+                        view=MiLegajoPage
+                    />
                 </Routes>
             </main>
         </Router>
