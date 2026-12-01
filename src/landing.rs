@@ -47,8 +47,8 @@ const CATEGORIES: [Category; 8] = [
     Category {
         emoji: "🗣️",
         name: "Comunicación Interna",
-        description: "Red social interna, chat y noticias.",
-        available: false,
+        description: "Muro interno con reacciones, comentarios y noticias.",
+        available: true,
     },
     Category {
         emoji: "📈",
@@ -89,7 +89,7 @@ const WHY_NEXO: [(&str, &str); 3] = [
 /// (big number, small caption) pairs for the stats band.
 const STATS: [(&str, &str); 4] = [
     ("8", "categorías de módulos"),
-    ("5", "módulos en producción"),
+    ("6", "módulos en producción"),
     ("100%", "Rust (server y cliente)"),
     ("0", "papeles para tu equipo"),
 ];
