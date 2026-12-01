@@ -4,6 +4,9 @@ pub mod employees;
 pub mod layout;
 
 #[cfg(feature = "ssr")]
+pub mod router;
+
+#[cfg(feature = "ssr")]
 pub mod seed;
 
 #[cfg(feature = "hydrate")]
