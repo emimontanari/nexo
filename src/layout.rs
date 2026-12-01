@@ -9,6 +9,7 @@ fn nav_items(role: Role) -> Vec<(&'static str, &'static str)> {
     let mut items = vec![
         ("Escritorio", "/panel"),
         ("Mi legajo", "/panel/legajo"),
+        ("Organigrama", "/panel/organigrama"),
     ];
     if role == Role::Admin {
         items.push(("Legajos", "/panel/colaboradores"));
