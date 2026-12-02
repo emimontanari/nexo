@@ -75,9 +75,9 @@ pub async fn company_values() -> Result<Vec<CompanyValueView>, ServerFnError> {
     use crate::auth::ssr::{pool, require_user};
     use crate::culture::ssr as db;
 
-    require_user().await?;
+    let user = require_user().await?;
     let pool = pool().await?;
-    db::list_values(&pool).await
+    db::list_values(&pool, user.tenant_id).await
 }
 
 /// The recognition feed: newest first, visible to every authenticated
@@ -87,9 +87,9 @@ pub async fn recognitions_feed() -> Result<Vec<RecognitionView>, ServerFnError> 
     use crate::auth::ssr::{pool, require_user};
     use crate::culture::ssr as db;
 
-    require_user().await?;
+    let user = require_user().await?;
     let pool = pool().await?;
-    db::feed(&pool).await
+    db::feed(&pool, user.tenant_id).await
 }
 
 /// Active employees other than the caller, for the composer's select.
@@ -101,7 +101,7 @@ pub async fn recognizable_employees() -> Result<Vec<EmployeeOption>, ServerFnErr
     let user = require_user().await?;
     let pool = pool().await?;
     let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
-    db::recognizable_for(&pool, employee_id).await
+    db::recognizable_for(&pool, user.tenant_id, employee_id).await
 }
 
 /// Creates a peer recognition and announces it on the community wall.
@@ -139,7 +139,7 @@ pub async fn my_points() -> Result<PointsSummary, ServerFnError> {
     let user = require_user().await?;
     let pool = pool().await?;
     let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
-    db::redemptions_balance(&pool, employee_id).await
+    db::redemptions_balance(&pool, user.tenant_id, employee_id).await
 }
 
 /// Creates a PENDING redemption request for the signed-in employee.
@@ -169,7 +169,7 @@ pub async fn my_redemptions() -> Result<Vec<RedemptionView>, ServerFnError> {
     let user = require_user().await?;
     let pool = pool().await?;
     let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
-    db::list_own_redemptions(&pool, employee_id).await
+    db::list_own_redemptions(&pool, user.tenant_id, employee_id).await
 }
 
 /// The admin's pending redemption queue. Redemptions are an HR/prize
@@ -181,9 +181,9 @@ pub async fn pending_redemptions() -> Result<Vec<RedemptionView>, ServerFnError>
 
     // Admins always pass the role guard; an empty list means no other
     // role does.
-    require_any_role(&[]).await?;
+    let user = require_any_role(&[]).await?;
     let pool = pool().await?;
-    db::pending_queue(&pool).await
+    db::pending_queue(&pool, user.tenant_id).await
 }
 
 /// Approves or rejects a redemption request; admin-only.
@@ -211,13 +211,13 @@ pub async fn upcoming_celebrations() -> Result<Vec<CelebrationView>, ServerFnErr
     use crate::auth::ssr::{pool, require_user};
     use crate::culture::ssr as db;
 
-    require_user().await?;
+    let user = require_user().await?;
     let pool = pool().await?;
     // The database clock is the single source of "today" (the wasm build
     // has none); `upcoming_for` takes it as a parameter so tests stay
     // deterministic.
     let today = crate::attendance::ssr::db_today(&pool).await?;
-    db::upcoming_for(&pool, today, 30).await
+    db::upcoming_for(&pool, user.tenant_id, today, 30).await
 }
 
 // ---------------------------------------------------------------------------
@@ -289,7 +289,8 @@ pub mod ssr {
     use uuid::Uuid;
 
     /// The shared recognition SELECT: a recognition joined with both
-    /// employees and its value. Timestamps render server-side.
+    /// employees and its value, all of the recognition's own tenant.
+    /// Timestamps render server-side.
     const RECOGNITION_SELECT: &str = "\
         SELECT r.id, \
                (f.first_name || ' ' || f.last_name) AS from_name, \
@@ -298,51 +299,62 @@ pub mod ssr {
                r.message, r.points::bigint AS points, \
                to_char(r.created_at, 'DD/MM HH24:MI') AS created_label \
         FROM recognitions r \
-        JOIN employees f ON f.id = r.from_employee_id \
-        JOIN employees t ON t.id = r.to_employee_id \
-        JOIN company_values v ON v.id = r.value_id";
+        JOIN employees f ON f.id = r.from_employee_id AND f.tenant_id = r.tenant_id \
+        JOIN employees t ON t.id = r.to_employee_id AND t.tenant_id = r.tenant_id \
+        JOIN company_values v ON v.id = r.value_id AND v.tenant_id = r.tenant_id";
 
-    /// The shared redemption SELECT, joined with the requesting employee.
+    /// The shared redemption SELECT, joined with the requesting employee
+    /// of the redemption's own tenant.
     const REDEMPTION_SELECT: &str = "\
         SELECT r.id, (e.first_name || ' ' || e.last_name) AS employee_name, \
                r.points::bigint AS points, r.description, r.status, \
                to_char(r.created_at, 'DD/MM HH24:MI') AS created_label, \
                to_char(r.decided_at, 'DD/MM HH24:MI') AS decided_label \
         FROM redemptions r \
-        JOIN employees e ON e.id = r.employee_id";
+        JOIN employees e ON e.id = r.employee_id AND e.tenant_id = r.tenant_id";
 
-    /// Lists the company value catalog ordered by name.
-    pub async fn list_values(pool: &PgPool) -> Result<Vec<CompanyValueView>, ServerFnError> {
+    /// The tenant's company value catalog ordered by name.
+    pub async fn list_values(
+        pool: &PgPool,
+        tenant_id: Uuid,
+    ) -> Result<Vec<CompanyValueView>, ServerFnError> {
         let rows = sqlx::query_as::<_, CompanyValueView>(
-            "SELECT id, emoji, name FROM company_values ORDER BY name",
+            "SELECT id, emoji, name FROM company_values WHERE tenant_id = $1 ORDER BY name",
         )
+        .bind(tenant_id)
         .fetch_all(pool)
         .await?;
         Ok(rows)
     }
 
-    /// The recognition feed, newest first.
-    pub async fn feed(pool: &PgPool) -> Result<Vec<RecognitionView>, ServerFnError> {
+    /// The tenant's recognition feed, newest first.
+    pub async fn feed(
+        pool: &PgPool,
+        tenant_id: Uuid,
+    ) -> Result<Vec<RecognitionView>, ServerFnError> {
         let rows = sqlx::query_as::<_, RecognitionView>(&format!(
-            "{RECOGNITION_SELECT} ORDER BY r.created_at DESC"
+            "{RECOGNITION_SELECT} WHERE r.tenant_id = $1 ORDER BY r.created_at DESC"
         ))
+        .bind(tenant_id)
         .fetch_all(pool)
         .await?;
         Ok(rows)
     }
 
-    /// Active employees other than the caller, ordered by name: the peer
-    /// set anyone may recognize.
+    /// The tenant's active employees other than the caller, ordered by
+    /// name: the peer set anyone may recognize.
     pub async fn recognizable_for(
         pool: &PgPool,
+        tenant_id: Uuid,
         employee_id: Uuid,
     ) -> Result<Vec<EmployeeOption>, ServerFnError> {
         let rows = sqlx::query_as::<_, EmployeeOption>(
             "SELECT e.id, (e.first_name || ' ' || e.last_name) AS name \
              FROM employees e \
-             WHERE e.status = 'active' AND e.id <> $1 \
+             WHERE e.tenant_id = $1 AND e.status = 'active' AND e.id <> $2 \
              ORDER BY e.last_name, e.first_name",
         )
+        .bind(tenant_id)
         .bind(employee_id)
         .fetch_all(pool)
         .await?;
@@ -384,23 +396,28 @@ pub mod ssr {
         else {
             return Err(ServerFnError::new("Ese valor no existe."));
         };
-        // The target must be another active collaborator (friendlier
-        // than the FK error).
+        // The target must be another active collaborator of the actor's
+        // organization (friendlier than the FK error); another tenant's
+        // legajo is reported exactly like a nonexistent one.
         let Some((to_name,)): Option<(String,)> = sqlx::query_as(
             "SELECT first_name || ' ' || last_name FROM employees \
-             WHERE id = $1 AND status = 'active'",
+             WHERE id = $1 AND tenant_id = $2 AND status = 'active'",
         )
         .bind(to_employee_id)
+        .bind(actor.tenant_id)
         .fetch_optional(pool)
         .await?
         else {
             return Err(ServerFnError::new("Ese legajo no existe o no está activo."));
         };
-        let (from_name,): (String,) =
-            sqlx::query_as("SELECT first_name || ' ' || last_name FROM employees WHERE id = $1")
-                .bind(from_id)
-                .fetch_one(pool)
-                .await?;
+        let (from_name,): (String,) = sqlx::query_as(
+            "SELECT first_name || ' ' || last_name FROM employees \
+             WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(from_id)
+        .bind(actor.tenant_id)
+        .fetch_one(pool)
+        .await?;
         let (id,): (Uuid,) = sqlx::query_as(
             "INSERT INTO recognitions \
                  (tenant_id, from_employee_id, to_employee_id, value_id, message, points) \
@@ -423,25 +440,30 @@ pub mod ssr {
 
     /// The employee's point balance: earned (recognitions received),
     /// available (earned minus approved redemptions) and the points
-    /// currently locked in pending redemptions.
+    /// currently locked in pending redemptions. Only rows of `tenant_id`
+    /// count, so another tenant's employee has a zero balance.
     pub async fn redemptions_balance(
         pool: &PgPool,
+        tenant_id: Uuid,
         employee_id: Uuid,
     ) -> Result<PointsSummary, ServerFnError> {
         let summary = sqlx::query_as::<_, PointsSummary>(
             "SELECT \
                 COALESCE((SELECT SUM(points) FROM recognitions \
-                          WHERE to_employee_id = $1), 0)::bigint AS earned, \
+                          WHERE to_employee_id = $1 AND tenant_id = $2), 0)::bigint AS earned, \
                 (COALESCE((SELECT SUM(points) FROM recognitions \
-                           WHERE to_employee_id = $1), 0) \
+                           WHERE to_employee_id = $1 AND tenant_id = $2), 0) \
                  - COALESCE((SELECT SUM(points) FROM redemptions \
-                             WHERE employee_id = $1 AND status = 'approved'), 0))\
+                             WHERE employee_id = $1 AND tenant_id = $2 \
+                               AND status = 'approved'), 0))\
                     ::bigint AS available, \
                 COALESCE((SELECT SUM(points) FROM redemptions \
-                          WHERE employee_id = $1 AND status = 'pending'), 0)\
+                          WHERE employee_id = $1 AND tenant_id = $2 \
+                            AND status = 'pending'), 0)\
                     ::bigint AS pending_redemptions",
         )
         .bind(employee_id)
+        .bind(tenant_id)
         .fetch_one(pool)
         .await?;
         Ok(summary)
@@ -468,7 +490,7 @@ pub mod ssr {
         )?;
         // The request must fit the available balance; on error nothing
         // is written.
-        let balance = redemptions_balance(pool, employee_id).await?;
+        let balance = redemptions_balance(pool, actor.tenant_id, employee_id).await?;
         if points as i64 > balance.available {
             return Err(ServerFnError::new("Puntos insuficientes."));
         }
@@ -485,27 +507,33 @@ pub mod ssr {
         Ok(id)
     }
 
-    /// The employee's own redemptions, newest first.
+    /// The employee's own redemptions of `tenant_id`, newest first.
     pub async fn list_own_redemptions(
         pool: &PgPool,
+        tenant_id: Uuid,
         employee_id: Uuid,
     ) -> Result<Vec<RedemptionView>, ServerFnError> {
         let rows = sqlx::query_as::<_, RedemptionView>(&format!(
-            "{REDEMPTION_SELECT} WHERE r.employee_id = $1 \
+            "{REDEMPTION_SELECT} WHERE r.employee_id = $1 AND r.tenant_id = $2 \
              ORDER BY r.created_at DESC"
         ))
         .bind(employee_id)
+        .bind(tenant_id)
         .fetch_all(pool)
         .await?;
         Ok(rows)
     }
 
-    /// The admin's pending redemption queue, newest first.
-    pub async fn pending_queue(pool: &PgPool) -> Result<Vec<RedemptionView>, ServerFnError> {
+    /// The tenant's pending redemption queue (admin), newest first.
+    pub async fn pending_queue(
+        pool: &PgPool,
+        tenant_id: Uuid,
+    ) -> Result<Vec<RedemptionView>, ServerFnError> {
         let rows = sqlx::query_as::<_, RedemptionView>(&format!(
-            "{REDEMPTION_SELECT} WHERE r.status = 'pending' \
+            "{REDEMPTION_SELECT} WHERE r.status = 'pending' AND r.tenant_id = $1 \
              ORDER BY r.created_at DESC"
         ))
+        .bind(tenant_id)
         .fetch_all(pool)
         .await?;
         Ok(rows)
@@ -524,9 +552,12 @@ pub mod ssr {
         if actor.role != Role::Admin {
             return Err(ServerFnError::new("No tenés permisos para esta acción."));
         }
+        // Another tenant's request is reported exactly like a
+        // nonexistent one and never touched.
         let Some((status,)): Option<(String,)> =
-            sqlx::query_as("SELECT status FROM redemptions WHERE id = $1")
+            sqlx::query_as("SELECT status FROM redemptions WHERE id = $1 AND tenant_id = $2")
                 .bind(id)
+                .bind(actor.tenant_id)
                 .fetch_optional(pool)
                 .await?
         else {
@@ -535,27 +566,35 @@ pub mod ssr {
         if status != "pending" {
             return Err(ServerFnError::new("La solicitud de canje ya fue resuelta."));
         }
-        sqlx::query("UPDATE redemptions SET status = $1, decided_at = now() WHERE id = $2")
-            .bind(if approve { "approved" } else { "rejected" })
-            .bind(id)
-            .execute(pool)
-            .await?;
+        sqlx::query(
+            "UPDATE redemptions SET status = $1, decided_at = now() \
+             WHERE id = $2 AND tenant_id = $3",
+        )
+        .bind(if approve { "approved" } else { "rejected" })
+        .bind(id)
+        .bind(actor.tenant_id)
+        .execute(pool)
+        .await?;
         Ok(())
     }
 
-    /// Celebrations within `days` of `today`: birthdays (birth_date)
-    /// and work anniversaries (hire_date, completed years), sorted by
-    /// date. `today` is a parameter so tests stay deterministic.
+    /// The tenant's celebrations within `days` of `today`: birthdays
+    /// (birth_date) and work anniversaries (hire_date, completed years),
+    /// sorted by date. `today` is a parameter so tests stay
+    /// deterministic. The wall greeting only offers these rows, so it
+    /// never targets another tenant's people.
     pub async fn upcoming_for(
         pool: &PgPool,
+        tenant_id: Uuid,
         today: NaiveDate,
         days: i64,
     ) -> Result<Vec<CelebrationView>, ServerFnError> {
         let rows: Vec<(Uuid, String, Option<NaiveDate>, NaiveDate)> = sqlx::query_as(
             "SELECT id, (first_name || ' ' || last_name), birth_date, hire_date \
-             FROM employees WHERE status = 'active' \
+             FROM employees WHERE tenant_id = $1 AND status = 'active' \
              ORDER BY last_name, first_name",
         )
+        .bind(tenant_id)
         .fetch_all(pool)
         .await?;
         let until = today
@@ -614,8 +653,9 @@ pub mod ssr {
             ));
         };
         let status: Option<String> =
-            sqlx::query_scalar("SELECT status FROM employees WHERE id = $1")
+            sqlx::query_scalar("SELECT status FROM employees WHERE id = $1 AND tenant_id = $2")
                 .bind(employee_id)
+                .bind(user.tenant_id)
                 .fetch_optional(pool)
                 .await?;
         match status.as_deref() {
@@ -1340,12 +1380,23 @@ mod tests {
         employee_id: Uuid,
         role: Role,
     ) -> AuthUser {
+        linked_user_in(pool, DEMO_ORG_ID, email, employee_id, role).await
+    }
+
+    /// Like [`linked_user`], in the given tenant.
+    async fn linked_user_in(
+        pool: &sqlx::PgPool,
+        tenant_id: Uuid,
+        email: &str,
+        employee_id: Uuid,
+        role: Role,
+    ) -> AuthUser {
         let hash = crate::auth::ssr::hash_password("secreta-123").unwrap();
         let (id,): (Uuid,) = sqlx::query_as(
             "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
              VALUES ($1, $2, $3, $4, $5) RETURNING id",
         )
-        .bind(DEMO_ORG_ID)
+        .bind(tenant_id)
         .bind(email)
         .bind(&hash)
         .bind(role.as_str())
@@ -1355,7 +1406,7 @@ mod tests {
         .unwrap();
         AuthUser {
             id,
-            tenant_id: DEMO_ORG_ID,
+            tenant_id,
             email: email.to_string(),
             role,
             employee_id: Some(employee_id),
@@ -1458,7 +1509,7 @@ mod tests {
         .unwrap();
 
         // The feed shows the recognition with all its joins.
-        let feed = ssr::feed(&pool).await.unwrap();
+        let feed = ssr::feed(&pool, DEMO_ORG_ID).await.unwrap();
         assert_eq!(feed.len(), 1);
         assert_eq!(feed[0].from_name, "Ana Ríos");
         assert_eq!(feed[0].to_name, "Beto Soto");
@@ -1479,7 +1530,9 @@ mod tests {
         );
 
         // The recognized peer's balance reflects the received points.
-        let balance = ssr::redemptions_balance(&pool, beto).await.unwrap();
+        let balance = ssr::redemptions_balance(&pool, DEMO_ORG_ID, beto)
+            .await
+            .unwrap();
         assert_eq!(balance.earned, 25);
         assert_eq!(balance.available, 25);
     }
@@ -1497,7 +1550,9 @@ mod tests {
         let ana_user = linked_user(&pool, "ana@nexo.dev", ana, Role::Employee).await;
 
         // No recognitions received: nothing is available to redeem.
-        let balance = ssr::redemptions_balance(&pool, ana).await.unwrap();
+        let balance = ssr::redemptions_balance(&pool, DEMO_ORG_ID, ana)
+            .await
+            .unwrap();
         assert_eq!(balance.available, 0);
 
         let denied = ssr::request_redemption_for(&pool, &ana_user, 50, "Gift card").await;
@@ -1592,7 +1647,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(status, "pending");
-        let balance = ssr::redemptions_balance(&pool, ana).await.unwrap();
+        let balance = ssr::redemptions_balance(&pool, DEMO_ORG_ID, ana)
+            .await
+            .unwrap();
         assert_eq!(
             balance.available, 50,
             "a pending redemption must not reduce the available points"
@@ -1610,7 +1667,9 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(row, ("approved".to_string(), true));
-        let balance = ssr::redemptions_balance(&pool, ana).await.unwrap();
+        let balance = ssr::redemptions_balance(&pool, DEMO_ORG_ID, ana)
+            .await
+            .unwrap();
         assert_eq!(balance.earned, 50);
         assert_eq!(balance.available, 20);
         assert_eq!(balance.pending_redemptions, 0);
@@ -1663,7 +1722,9 @@ mod tests {
             .await
             .unwrap();
 
-        let celebrations = ssr::upcoming_for(&pool, today, 30).await.unwrap();
+        let celebrations = ssr::upcoming_for(&pool, DEMO_ORG_ID, today, 30)
+            .await
+            .unwrap();
         assert_eq!(
             celebrations.len(),
             2,
@@ -1699,11 +1760,458 @@ mod tests {
             .await
             .unwrap();
 
-        let employee = legajo::get(&pool, id).await.unwrap().unwrap();
+        let employee = legajo::get_in_tenant(&pool, DEMO_ORG_ID, id)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
             employee.birth_date,
             Some(NaiveDate::from_ymd_opt(1990, 5, 20).unwrap()),
             "save must persist the parsed birth date and get must return it"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Tenant isolation (org A = the demo organization, org B = a second one)
+    // -----------------------------------------------------------------------
+
+    /// The day the isolation tests treat as "today" for celebrations.
+    fn isolation_today() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, 2).unwrap()
+    }
+
+    /// A second tenant. `company_values` is seeded only for the demo
+    /// organization, so B gets its own catalog here (one name shared with
+    /// A on purpose). Berta (admin) recognizes Bruno for 50 points (which
+    /// also posts on B's wall); Bruno has one approved redemption (20) and
+    /// one pending (10), a birthday on 03/12 and his first anniversary on
+    /// 02/12 — both inside A's 30-day test window.
+    struct OrgB {
+        tenant_id: Uuid,
+        admin_employee_id: Uuid,
+        employee_id: Uuid,
+        value_ids: Vec<Uuid>,
+        pending_redemption: Uuid,
+    }
+
+    async fn create_org_b(pool: &sqlx::PgPool) -> OrgB {
+        let (tenant_id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO organizations (name, slug) VALUES ('Org B', 'org-b') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let mut value_ids = Vec::new();
+        for (emoji, name) in [("🏆", "Excelencia"), ("🚀", "Velocidad B")] {
+            let (id,): (Uuid,) = sqlx::query_as(
+                "INSERT INTO company_values (tenant_id, emoji, name) \
+                 VALUES ($1, $2, $3) RETURNING id",
+            )
+            .bind(tenant_id)
+            .bind(emoji)
+            .bind(name)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            value_ids.push(id);
+        }
+        let admin_employee_id = legajo::save(
+            pool,
+            tenant_id,
+            None,
+            &employee_input("Berta", "Bianchi", "berta@orgb.dev"),
+        )
+        .await
+        .unwrap();
+        let admin = linked_user_in(
+            pool,
+            tenant_id,
+            "admin@orgb.dev",
+            admin_employee_id,
+            Role::Admin,
+        )
+        .await;
+        let bruno_input = EmployeeInput {
+            hire_date: "2025-12-02".into(),
+            birth_date: Some("1990-12-03".into()),
+            ..employee_input("Bruno", "Bravo", "bruno@orgb.dev")
+        };
+        let employee_id = legajo::save(pool, tenant_id, None, &bruno_input)
+            .await
+            .unwrap();
+        let employee = linked_user_in(
+            pool,
+            tenant_id,
+            "usuario@orgb.dev",
+            employee_id,
+            Role::Employee,
+        )
+        .await;
+        ssr::recognize(pool, &admin, employee_id, value_ids[0], "Gran cierre B", 50)
+            .await
+            .unwrap();
+        let approved = ssr::request_redemption_for(pool, &employee, 20, "Canje B aprobado")
+            .await
+            .unwrap();
+        ssr::decide_redemption_for(pool, &admin, approved, true)
+            .await
+            .unwrap();
+        let pending_redemption =
+            ssr::request_redemption_for(pool, &employee, 10, "Canje B pendiente")
+                .await
+                .unwrap();
+        OrgB {
+            tenant_id,
+            admin_employee_id,
+            employee_id,
+            value_ids,
+            pending_redemption,
+        }
+    }
+
+    /// Org A (the demo organization): Ana (birthday 05/12), Beto and the
+    /// admin Paula. Ana recognizes Beto for 25 points and Beto has one
+    /// pending redemption (10).
+    struct OrgA {
+        admin: AuthUser,
+        ana: AuthUser,
+        ana_id: Uuid,
+        beto_id: Uuid,
+    }
+
+    async fn create_org_a(pool: &sqlx::PgPool) -> OrgA {
+        let ana_input = EmployeeInput {
+            birth_date: Some("1991-12-05".into()),
+            ..employee_input("Ana", "Ríos", "ana@nexo.dev")
+        };
+        let ana_id = legajo::save(pool, DEMO_ORG_ID, None, &ana_input)
+            .await
+            .unwrap();
+        let ana = linked_user(pool, "ana@nexo.dev", ana_id, Role::Employee).await;
+        let beto_id = legajo::save(
+            pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Beto", "Soto", "beto@nexo.dev"),
+        )
+        .await
+        .unwrap();
+        let beto = linked_user(pool, "beto@nexo.dev", beto_id, Role::Employee).await;
+        let admin_legajo = legajo::save(
+            pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Paula", "Gómez", "paula@nexo.dev"),
+        )
+        .await
+        .unwrap();
+        let admin = linked_user(pool, "paula@nexo.dev", admin_legajo, Role::Admin).await;
+        let value = value_id(pool, "Excelencia").await;
+        ssr::recognize(pool, &ana, beto_id, value, "Gran deploy de A", 25)
+            .await
+            .unwrap();
+        ssr::request_redemption_for(pool, &beto, 10, "Canje A")
+            .await
+            .unwrap();
+        OrgA {
+            admin,
+            ana,
+            ana_id,
+            beto_id,
+        }
+    }
+
+    async fn count(pool: &sqlx::PgPool, sql: &str) -> i64 {
+        sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+    }
+
+    /// (earned, available, pending) of a balance.
+    fn points(summary: &super::PointsSummary) -> (i64, i64, i64) {
+        (
+            summary.earned,
+            summary.available,
+            summary.pending_redemptions,
+        )
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn feed_celebrations_and_picker_never_include_another_tenant(pool: sqlx::PgPool) {
+        let b = create_org_b(&pool).await;
+        let a = create_org_a(&pool).await;
+
+        // A's recognition feed holds only A's recognition…
+        let feed = ssr::feed(&pool, DEMO_ORG_ID).await.unwrap();
+        let rows: Vec<(String, String, String)> = feed
+            .iter()
+            .map(|r| (r.from_name.clone(), r.to_name.clone(), r.message.clone()))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![(
+                "Ana Ríos".to_string(),
+                "Beto Soto".to_string(),
+                "Gran deploy de A".to_string()
+            )],
+            "A's feed must not include B's recognitions"
+        );
+        // …while B's own feed still shows B's (the data exists).
+        let b_feed = ssr::feed(&pool, b.tenant_id).await.unwrap();
+        assert_eq!(b_feed.len(), 1);
+        assert_eq!(b_feed[0].to_name, "Bruno Bravo");
+
+        // A's celebrations list only A's people: Bruno's birthday and
+        // anniversary fall in the same window but belong to B.
+        let celebrations = ssr::upcoming_for(&pool, DEMO_ORG_ID, isolation_today(), 30)
+            .await
+            .unwrap();
+        let names: Vec<(Uuid, String, String)> = celebrations
+            .iter()
+            .map(|c| (c.employee_id, c.name.clone(), c.kind.clone()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![(a.ana_id, "Ana Ríos".to_string(), "birthday".to_string())],
+            "A's celebrations (and so the wall greetings) must not include B's people"
+        );
+        let b_celebrations = ssr::upcoming_for(&pool, b.tenant_id, isolation_today(), 30)
+            .await
+            .unwrap();
+        assert_eq!(b_celebrations.len(), 2, "B keeps its own celebrations");
+        assert!(b_celebrations
+            .iter()
+            .all(|c| c.employee_id == b.employee_id));
+
+        // The recipient picker offers only A's peers.
+        let picker = ssr::recognizable_for(&pool, DEMO_ORG_ID, a.ana_id)
+            .await
+            .unwrap();
+        let picker: Vec<String> = picker.into_iter().map(|e| e.name).collect();
+        assert_eq!(
+            picker,
+            vec!["Paula Gómez".to_string(), "Beto Soto".to_string()],
+            "the recipient picker must not offer B's employees"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn recognizing_another_tenants_employee_is_like_nonexistent(pool: sqlx::PgPool) {
+        let b = create_org_b(&pool).await;
+        let a = create_org_a(&pool).await;
+        let value = value_id(&pool, "Excelencia").await;
+        let recognitions_before = count(&pool, "SELECT COUNT(*) FROM recognitions").await;
+        let posts_before = count(&pool, "SELECT COUNT(*) FROM posts").await;
+
+        let missing = ssr::recognize(&pool, &a.ana, Uuid::new_v4(), value, "Hola", 10)
+            .await
+            .expect_err("a nonexistent recipient must be rejected")
+            .to_string();
+        let foreign = ssr::recognize(&pool, &a.ana, b.employee_id, value, "Hola", 10)
+            .await
+            .expect_err("another tenant's recipient must be rejected")
+            .to_string();
+        assert_eq!(
+            foreign, missing,
+            "a foreign recipient must look exactly like a nonexistent one"
+        );
+        assert!(
+            foreign.contains("Ese legajo no existe o no está activo."),
+            "unexpected error: {foreign}"
+        );
+
+        // A value from B's catalog is a nonexistent value (T2a scope).
+        let missing_value = ssr::recognize(&pool, &a.ana, a.beto_id, Uuid::new_v4(), "Hola", 10)
+            .await
+            .expect_err("a nonexistent value must be rejected")
+            .to_string();
+        let foreign_value = ssr::recognize(&pool, &a.ana, a.beto_id, b.value_ids[1], "Hola", 10)
+            .await
+            .expect_err("another tenant's value must be rejected")
+            .to_string();
+        assert_eq!(foreign_value, missing_value);
+        assert!(
+            foreign_value.contains("Ese valor no existe."),
+            "unexpected error: {foreign_value}"
+        );
+
+        // Nothing was written: no recognition row, no wall post, and
+        // Bruno's balance in B is untouched.
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM recognitions").await,
+            recognitions_before,
+            "a rejected recognition must not create a row"
+        );
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM posts").await,
+            posts_before,
+            "a rejected recognition must not post on any wall"
+        );
+        let bruno = ssr::redemptions_balance(&pool, b.tenant_id, b.employee_id)
+            .await
+            .unwrap();
+        assert_eq!(points(&bruno), (50, 30, 10));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn deciding_another_tenants_redemption_is_like_nonexistent(pool: sqlx::PgPool) {
+        let b = create_org_b(&pool).await;
+        let a = create_org_a(&pool).await;
+        let row_sql = "SELECT status, decided_at IS NULL, points::bigint, description \
+                       FROM redemptions WHERE id = $1";
+        let before: (String, bool, i64, String) = sqlx::query_as(row_sql)
+            .bind(b.pending_redemption)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+        let missing = ssr::decide_redemption_for(&pool, &a.admin, Uuid::new_v4(), true)
+            .await
+            .expect_err("a nonexistent redemption must be rejected")
+            .to_string();
+        for approve in [true, false] {
+            let foreign =
+                ssr::decide_redemption_for(&pool, &a.admin, b.pending_redemption, approve)
+                    .await
+                    .expect_err("another tenant's redemption must be rejected")
+                    .to_string();
+            assert_eq!(
+                foreign, missing,
+                "a foreign redemption must look exactly like a nonexistent one"
+            );
+        }
+        assert!(
+            missing.contains("La solicitud de canje no existe."),
+            "unexpected error: {missing}"
+        );
+
+        // B's row is unchanged: still pending, undecided.
+        let after: (String, bool, i64, String) = sqlx::query_as(row_sql)
+            .bind(b.pending_redemption)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(after, before);
+        assert_eq!(
+            after,
+            (
+                "pending".to_string(),
+                true,
+                10,
+                "Canje B pendiente".to_string()
+            )
+        );
+
+        // A's admin queue and history lists only hold A's rows.
+        let queue: Vec<String> = ssr::pending_queue(&pool, DEMO_ORG_ID)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.description)
+            .collect();
+        assert_eq!(queue, vec!["Canje A".to_string()]);
+        let b_queue = ssr::pending_queue(&pool, b.tenant_id).await.unwrap();
+        assert_eq!(b_queue.len(), 1);
+        assert_eq!(b_queue[0].id, b.pending_redemption);
+        let foreign_history = ssr::list_own_redemptions(&pool, DEMO_ORG_ID, b.employee_id)
+            .await
+            .unwrap();
+        assert!(
+            foreign_history.is_empty(),
+            "A must not read B's redemption history"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn balance_ignores_another_tenants_recognitions_and_redemptions(pool: sqlx::PgPool) {
+        let b = create_org_b(&pool).await;
+        let a = create_org_a(&pool).await;
+
+        // Beto (A): 25 received, 10 pending.
+        let beto = ssr::redemptions_balance(&pool, DEMO_ORG_ID, a.beto_id)
+            .await
+            .unwrap();
+        assert_eq!(points(&beto), (25, 25, 10));
+
+        // B's employee has no balance as seen from A…
+        let foreign = ssr::redemptions_balance(&pool, DEMO_ORG_ID, b.employee_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            points(&foreign),
+            (0, 0, 0),
+            "A must not read B's point balances"
+        );
+        // …while B sees its own.
+        let bruno = ssr::redemptions_balance(&pool, b.tenant_id, b.employee_id)
+            .await
+            .unwrap();
+        assert_eq!(points(&bruno), (50, 30, 10));
+
+        // Rows tagged with B's tenant that point at A's legajo (the schema
+        // has no composite FKs) never count toward A's balance or history.
+        sqlx::query(
+            "INSERT INTO recognitions \
+                 (tenant_id, from_employee_id, to_employee_id, value_id, message, points) \
+             VALUES ($1, $2, $3, $4, 'Fila cruzada', 50)",
+        )
+        .bind(b.tenant_id)
+        .bind(b.admin_employee_id)
+        .bind(a.beto_id)
+        .bind(b.value_ids[0])
+        .execute(&pool)
+        .await
+        .unwrap();
+        for status in ["approved", "pending"] {
+            sqlx::query(
+                "INSERT INTO redemptions (tenant_id, employee_id, points, description, status) \
+                 VALUES ($1, $2, 5, 'Canje cruzado', $3)",
+            )
+            .bind(b.tenant_id)
+            .bind(a.beto_id)
+            .bind(status)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let beto = ssr::redemptions_balance(&pool, DEMO_ORG_ID, a.beto_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            points(&beto),
+            (25, 25, 10),
+            "B's rows must not change A's balance"
+        );
+        let history: Vec<String> = ssr::list_own_redemptions(&pool, DEMO_ORG_ID, a.beto_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.description)
+            .collect();
+        assert_eq!(history, vec!["Canje A".to_string()]);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn values_catalog_excludes_another_tenants(pool: sqlx::PgPool) {
+        let b = create_org_b(&pool).await;
+
+        let a_values = ssr::list_values(&pool, DEMO_ORG_ID).await.unwrap();
+        let names: Vec<String> = a_values.iter().map(|v| v.name.clone()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "Cercanía".to_string(),
+                "Excelencia".to_string(),
+                "Innovación".to_string(),
+                "Trabajo en equipo".to_string(),
+            ],
+            "A's catalog must hold only A's values"
+        );
+        assert!(
+            a_values.iter().all(|v| !b.value_ids.contains(&v.id)),
+            "A's catalog must not include B's rows"
+        );
+
+        let b_values = ssr::list_values(&pool, b.tenant_id).await.unwrap();
+        let b_ids: Vec<Uuid> = b_values.iter().map(|v| v.id).collect();
+        assert_eq!(b_ids, b.value_ids, "B keeps its own catalog");
     }
 }
