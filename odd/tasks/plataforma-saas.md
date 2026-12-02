@@ -24,8 +24,8 @@ Out of scope: refactor api/repo/ui por módulo, dashboard real de `/panel`, depl
 - T1 | S1 | delegado | hecho (ver L5) — CI con GitHub Actions (jobs test + wasm; gates de lint diferidos, ver L4). Risk: item 5.
 - T1b | S1 | delegado | hecho (ver L7) — Limpieza mecánica fmt (74 hunks) + clippy (33 errores) y activar ambos gates en CI. Risk: none previsto (mecánico, cubierto por la suite).
 - T2a | S2 | delegado | hecho (ver L9) — Base multi-tenant: migración 0010 (organizations + tenant_id NOT NULL con backfill a la org demo), AuthUser.tenant_id desde la sesión, seed por org, todas las escrituras llevan tenant_id; suite verde. Risk: items 1, 2.
-- T2b1 | S2 | delegado | en curso — Aislamiento employees + orgchart. Risk: item 2.
-- T2b2 | S2 | delegado | pendiente — Aislamiento leaves. Risk: item 2.
+- T2b1 | S2 | delegado | hecho (ver L12) — Aislamiento employees + orgchart. Risk: item 2.
+- T2b2 | S2 | delegado | en curso — Aislamiento leaves. Risk: item 2.
 - T2b3 | S2 | delegado | pendiente — Aislamiento attendance. Risk: item 2.
 - T2b4 | S2 | delegado | pendiente — Aislamiento comms. Risk: item 2.
 - T2b5 | S2 | delegado | pendiente — Aislamiento culture. Risk: item 2.
@@ -47,3 +47,4 @@ L8 — Diseño T2 (padre): commits 589bcf9 (T1), f6ee6e6 (T1b, revisión nativa 
 L9 — T2a worker: migración 0010 (organizations, demo org 6e65786f-0000-4000-8000-000000000001, tenant_id NOT NULL+FK en 15 tablas con backfill, unicidad por tenant en departments/leave_types/shifts/company_values), AuthUser.tenant_id, seed atómico en la org demo, todas las escrituras con tenant. RED 5 fallas → GREEN; suite 46/46 (spot check del padre 46/46). Pendiente para T2b: lecturas sin filtrar, UUIDs de escritura sin validar contra tenant, sin FKs compuestas, catálogos de org B en tests, comments/reactions toman el tenant del actor, employees.email global (filtra existencia entre tenants).
 L10 — T2a commit 0951c07. Revisión nativa (risk+reliability+resilience, escalada item 1) aprobada, lineage review-f62a1b3f922a48c2; advisory R1-001..005, R3-001..003 (UUIDs sin validar → T2b; seed reaparece si se vacía la org demo / carrera de boots → T5). Verificador independiente: migración segura con datos (md5 idéntico), 15 tablas NOT NULL sin default, escrituras con tenant, tenant no influenciable por cliente, 46/46. S2 parcial (T2b).
 L11 — Contrato T2b (padre): cada lectura filtra por tenant del actor; todo UUID recibido del cliente se valida contra el tenant, y uno ajeno se trata igual que inexistente (mismo error, sin escritura, sin filtrar existencia); los upserts no mueven filas entre tenants; tests A/B por server fn. Secuencial por módulo (un crate = una unidad de compilación; worktrees ~19G c/u descartados).
+L12 — T2b1 worker: employees+orgchart filtrados por tenant; dept/manager/id ajenos = inexistentes; email cross-tenant → mismo error genérico. RED 5 fallas → GREEN 52/52 (spot check padre). Restan públicas sin scope: employees::ssr::list_departments (usada por comms.rs:79 → T2b4) y get (solo test culture).
