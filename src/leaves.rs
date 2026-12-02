@@ -61,7 +61,7 @@ pub async fn leave_types() -> Result<Vec<LeaveType>, ServerFnError> {
 
     require_user().await?;
     let pool = pool().await?;
-    Ok(db::list_types(&pool).await?)
+    db::list_types(&pool).await
 }
 
 /// The signed-in employee's balance for the current year.
@@ -73,7 +73,7 @@ pub async fn my_leave_summary() -> Result<LeaveSummary, ServerFnError> {
     let user = require_user().await?;
     let pool = pool().await?;
     let employee_id = db::linked_employee_id(&user)?;
-    Ok(db::summary(&pool, employee_id, db::current_year()).await?)
+    db::summary(&pool, employee_id, db::current_year()).await
 }
 
 /// The signed-in employee's own requests, newest first.
@@ -85,21 +85,19 @@ pub async fn my_leave_requests() -> Result<Vec<LeaveRequestView>, ServerFnError>
     let user = require_user().await?;
     let pool = pool().await?;
     let employee_id = db::linked_employee_id(&user)?;
-    Ok(db::list_own(&pool, employee_id).await?)
+    db::list_own(&pool, employee_id).await
 }
 
 /// Creates a PENDING request for the signed-in employee.
 #[server]
-pub async fn create_leave_request(
-    input: LeaveRequestInput,
-) -> Result<Uuid, ServerFnError> {
+pub async fn create_leave_request(input: LeaveRequestInput) -> Result<Uuid, ServerFnError> {
     use crate::auth::ssr::{pool, require_user};
     use crate::leaves::ssr as db;
 
     let user = require_user().await?;
     let pool = pool().await?;
     let employee_id = db::linked_employee_id(&user)?;
-    Ok(db::create(&pool, employee_id, &input).await?)
+    db::create(&pool, employee_id, &input).await
 }
 
 /// The pending queue: every pending request for admins, only the caller's
@@ -112,7 +110,7 @@ pub async fn pending_approvals() -> Result<Vec<LeaveRequestView>, ServerFnError>
 
     let user = require_any_role(&[Role::Leader]).await?;
     let pool = pool().await?;
-    Ok(db::pending_queue(&pool, &user).await?)
+    db::pending_queue(&pool, &user).await
 }
 
 /// Approves or rejects a request. Only an admin or the requester's manager
@@ -147,7 +145,7 @@ pub async fn team_absences(
 
     let user = require_user().await?;
     let pool = pool().await?;
-    Ok(db::team_absences_for(&pool, &user, &month).await?)
+    db::team_absences_for(&pool, &user, &month).await
 }
 
 // ---------------------------------------------------------------------------
@@ -416,9 +414,7 @@ pub mod ssr {
         // Self-decisions are blocked before any role check: even an admin
         // cannot resolve their own request.
         if approver.employee_id == Some(requester_id) {
-            return Err(ServerFnError::new(
-                "No podés resolver tu propia solicitud.",
-            ));
+            return Err(ServerFnError::new("No podés resolver tu propia solicitud."));
         }
 
         // Admins decide anything; everyone else must be the requester's
@@ -1015,8 +1011,8 @@ mod tests {
     use crate::auth::{AuthUser, Role};
     use crate::employees::ssr as legajo;
     use crate::employees::EmployeeInput;
-    use chrono::{Days, Local, NaiveDate};
     use chrono::Datelike;
+    use chrono::{Days, Local, NaiveDate};
     use uuid::Uuid;
 
     /// A minimal employee form input with an optional manager line.

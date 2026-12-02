@@ -44,7 +44,7 @@ Los tests de integración (`#[sqlx::test]`) crean bases aisladas por test.
 
 ### CI
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) corre en cada push y pull request: `cargo test --features ssr` contra un PostgreSQL 17 como service container, y un chequeo de compilación del cliente WASM (`cargo check --lib --no-default-features --features hydrate --target wasm32-unknown-unknown`). El toolchain sale de `rust-toolchain.toml`. Los gates de `cargo fmt --check` y `cargo clippy -D warnings` quedan diferidos hasta que el código actual pase ambos.
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) corre en cada push y pull request: `cargo test --features ssr` contra un PostgreSQL 17 como service container, y un chequeo de compilación del cliente WASM (`cargo check --lib --no-default-features --features hydrate --target wasm32-unknown-unknown`). Un job de lint aplica `cargo fmt --all -- --check`, `cargo clippy --features ssr --all-targets -- -D warnings` y `cargo clippy --lib --no-default-features --features hydrate --target wasm32-unknown-unknown -- -D warnings`. El toolchain sale de `rust-toolchain.toml`.
 
 ## Usuarios demo (seed automático la primera vez)
 

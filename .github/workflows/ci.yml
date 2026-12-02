@@ -14,11 +14,31 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
-# Lint gates (`cargo fmt --all -- --check` and
-# `cargo clippy --features ssr --all-targets -- -D warnings`) are deferred:
-# both fail on the current code. Add them once the source is cleaned up.
-
 jobs:
+  lint:
+    name: Lint (fmt + clippy ssr/hydrate)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustup component add rustfmt clippy
+          rustup target add wasm32-unknown-unknown
+          rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+
+      - name: cargo clippy (ssr, all targets)
+        run: cargo clippy --features ssr --all-targets -- -D warnings
+
+      - name: cargo clippy (hydrate, wasm32-unknown-unknown)
+        run: cargo clippy --lib --no-default-features --features hydrate --target wasm32-unknown-unknown -- -D warnings
+
   test:
     name: Server tests (ssr)
     runs-on: ubuntu-latest

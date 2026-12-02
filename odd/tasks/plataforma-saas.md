@@ -22,7 +22,7 @@ Out of scope: refactor api/repo/ui por módulo, dashboard real de `/panel`, depl
 ## Tasks
 
 - T1 | S1 | delegado | hecho (ver L5) — CI con GitHub Actions (jobs test + wasm; gates de lint diferidos, ver L4). Risk: item 5.
-- T1b | S1 | delegado | pendiente — Limpieza mecánica fmt (74 hunks) + clippy (33 errores) y activar ambos gates en CI. Risk: none previsto (mecánico, cubierto por la suite).
+- T1b | S1 | delegado | hecho (ver L7) — Limpieza mecánica fmt (74 hunks) + clippy (33 errores) y activar ambos gates en CI. Risk: none previsto (mecánico, cubierto por la suite).
 - T2 | S2 | delegado | pendiente — Multi-tenant. Risk: items 1, 2.
 - T3 | S3 | delegado | pendiente — Hardening de sesiones. Risk: item 2.
 - T4 | S4 | delegado | pendiente — Guards pendientes. Risk: item 2.
@@ -36,3 +36,5 @@ L2 — Decisiones del usuario (2026-12-02): próximo frente "Plataforma: CI + ha
 L3 — Plan T1–T6 propuesto (tenant resuelto por usuario de sesión) y aprobado por el usuario: "vamos nomas".
 L4 — T1 worker: ci.yml (postgres:17 service + `cargo test --features ssr`; wasm32 hydrate check). Local: wasm check pasa; actionlint limpio; `cargo fmt --check` falla (74 hunks/10 archivos); `cargo clippy -D warnings` falla (33 errores: 29 needless_question_mark, 2 bool::then, 1 type_complexity, 1 map().flatten()). Gates diferidos → T1b. Sin `query!` macros: la DB solo se necesita al ejecutar tests.
 L5 — Spot check del padre: `cargo test --features ssr` contra postgres:17 temporal (5435; el 5433 local lo ocupa otro proyecto) → 39 passed, 0 failed. Nota de entorno: rustup de Homebrew no expone proxies; usar el bin del toolchain 1.100.1.
+L6 — Commit T1 589bcf9; revisión nativa (risk+reliability) aprobada, lineage review-b47d56065d8eecb0. Advisory: R1-001 rust-cache por tag v2 no SHA; R3 sin verificación de conteo de tests; toolchain install sin args depende de rust-toolchain.toml (existe, 1.100.1); target add wasm redundante.
+L7 — T1b worker: cargo fmt (74 hunks) + 33 clippy ssr + 2 clippy hydrate corregidos sin #[allow]; job `lint` en CI. Tests 39/39 antes y después.

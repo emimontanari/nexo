@@ -25,8 +25,8 @@ pub struct OrgNode {
 /// The chart for the signed-in user: the reporting forest plus the
 /// departments list (for the area filter).
 #[server]
-pub async fn org_chart()
--> Result<(Vec<OrgNode>, Vec<crate::employees::Department>), ServerFnError> {
+pub async fn org_chart() -> Result<(Vec<OrgNode>, Vec<crate::employees::Department>), ServerFnError>
+{
     use crate::auth::ssr::{pool, require_user};
 
     let user = require_user().await?;
@@ -48,7 +48,10 @@ fn node_visible(node: &OrgNode, filter: Option<Uuid>) -> bool {
         None => true,
         Some(department) => {
             node.department_id == Some(department)
-                || node.children.iter().any(|child| node_visible(child, filter))
+                || node
+                    .children
+                    .iter()
+                    .any(|child| node_visible(child, filter))
         }
     }
 }
@@ -164,14 +167,12 @@ pub mod ssr {
         }
 
         let mut visited = HashSet::new();
-        let mut forest: Vec<OrgNode> = roots
-            .into_iter()
-            .filter_map(|employee| {
-                visited
-                    .insert(employee.id)
-                    .then(|| build_node(employee, &children_of, &mut visited))
-            })
-            .collect();
+        let mut forest: Vec<OrgNode> = Vec::new();
+        for employee in roots {
+            if visited.insert(employee.id) {
+                forest.push(build_node(employee, &children_of, &mut visited));
+            }
+        }
 
         for employee in rows.iter().copied() {
             if visited.insert(employee.id) {
@@ -187,20 +188,14 @@ pub mod ssr {
         children_of: &HashMap<Uuid, Vec<&Employee>>,
         visited: &mut HashSet<Uuid>,
     ) -> OrgNode {
-        let children = children_of
-            .get(&employee.id)
-            .map(|reports| {
-                reports
-                    .iter()
-                    .copied()
-                    .filter_map(|report| {
-                        visited
-                            .insert(report.id)
-                            .then(|| build_node(report, children_of, &mut *visited))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut children = Vec::new();
+        if let Some(reports) = children_of.get(&employee.id) {
+            for report in reports.iter().copied() {
+                if visited.insert(report.id) {
+                    children.push(build_node(report, children_of, visited));
+                }
+            }
+        }
         OrgNode {
             id: employee.id,
             first_name: employee.first_name.clone(),
@@ -509,20 +504,12 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn cycle_members_appear_once_and_build_terminates(pool: sqlx::PgPool) {
-        let x = legajo::save(
-            &pool,
-            None,
-            &input("X", "Xavier", "x@nexo.dev", None, None),
-        )
-        .await
-        .unwrap();
-        let y = legajo::save(
-            &pool,
-            None,
-            &input("Y", "Yanina", "y@nexo.dev", None, None),
-        )
-        .await
-        .unwrap();
+        let x = legajo::save(&pool, None, &input("X", "Xavier", "x@nexo.dev", None, None))
+            .await
+            .unwrap();
+        let y = legajo::save(&pool, None, &input("Y", "Yanina", "y@nexo.dev", None, None))
+            .await
+            .unwrap();
 
         // Corrupt the reporting lines directly, bypassing the app-level
         // cycle guard: x reports to y and y reports to x.
@@ -547,18 +534,16 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn department_scope_for_non_admin(pool: sqlx::PgPool) {
-        let (ventas,): (Uuid,) = sqlx::query_as(
-            "INSERT INTO departments (name) VALUES ('Ventas') RETURNING id",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        let (sistemas,): (Uuid,) = sqlx::query_as(
-            "INSERT INTO departments (name) VALUES ('Sistemas') RETURNING id",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let (ventas,): (Uuid,) =
+            sqlx::query_as("INSERT INTO departments (name) VALUES ('Ventas') RETURNING id")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let (sistemas,): (Uuid,) =
+            sqlx::query_as("INSERT INTO departments (name) VALUES ('Sistemas') RETURNING id")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
 
         // A CEO outside Ventas, a Ventas head reporting to the CEO, two
         // Ventas sellers under the head, and an unrelated Sistemas dev.

@@ -77,7 +77,7 @@ pub async fn company_values() -> Result<Vec<CompanyValueView>, ServerFnError> {
 
     require_user().await?;
     let pool = pool().await?;
-    Ok(db::list_values(&pool).await?)
+    db::list_values(&pool).await
 }
 
 /// The recognition feed: newest first, visible to every authenticated
@@ -89,7 +89,7 @@ pub async fn recognitions_feed() -> Result<Vec<RecognitionView>, ServerFnError> 
 
     require_user().await?;
     let pool = pool().await?;
-    Ok(db::feed(&pool).await?)
+    db::feed(&pool).await
 }
 
 /// Active employees other than the caller, for the composer's select.
@@ -101,7 +101,7 @@ pub async fn recognizable_employees() -> Result<Vec<EmployeeOption>, ServerFnErr
     let user = require_user().await?;
     let pool = pool().await?;
     let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
-    Ok(db::recognizable_for(&pool, employee_id).await?)
+    db::recognizable_for(&pool, employee_id).await
 }
 
 /// Creates a peer recognition and announces it on the community wall.
@@ -127,7 +127,7 @@ pub async fn create_recognition(
         .trim()
         .parse()
         .map_err(|_| ServerFnError::new("Los puntos deben ser 10, 25 o 50."))?;
-    Ok(db::recognize(&pool, &user, to_employee_id, value_id, &message, points).await?)
+    db::recognize(&pool, &user, to_employee_id, value_id, &message, points).await
 }
 
 /// The signed-in employee's point balance.
@@ -139,7 +139,7 @@ pub async fn my_points() -> Result<PointsSummary, ServerFnError> {
     let user = require_user().await?;
     let pool = pool().await?;
     let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
-    Ok(db::redemptions_balance(&pool, employee_id).await?)
+    db::redemptions_balance(&pool, employee_id).await
 }
 
 /// Creates a PENDING redemption request for the signed-in employee.
@@ -153,10 +153,11 @@ pub async fn request_redemption(
 
     let user = require_user().await?;
     let pool = pool().await?;
-    let points: i32 = points.trim().parse().map_err(|_| {
-        ServerFnError::new("Los puntos a canjear deben ser un número entero.")
-    })?;
-    Ok(db::request_redemption_for(&pool, &user, points, &description).await?)
+    let points: i32 = points
+        .trim()
+        .parse()
+        .map_err(|_| ServerFnError::new("Los puntos a canjear deben ser un número entero."))?;
+    db::request_redemption_for(&pool, &user, points, &description).await
 }
 
 /// The signed-in employee's redemption history, newest first.
@@ -168,7 +169,7 @@ pub async fn my_redemptions() -> Result<Vec<RedemptionView>, ServerFnError> {
     let user = require_user().await?;
     let pool = pool().await?;
     let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
-    Ok(db::list_own_redemptions(&pool, employee_id).await?)
+    db::list_own_redemptions(&pool, employee_id).await
 }
 
 /// The admin's pending redemption queue. Redemptions are an HR/prize
@@ -182,7 +183,7 @@ pub async fn pending_redemptions() -> Result<Vec<RedemptionView>, ServerFnError>
     // role does.
     require_any_role(&[]).await?;
     let pool = pool().await?;
-    Ok(db::pending_queue(&pool).await?)
+    db::pending_queue(&pool).await
 }
 
 /// Approves or rejects a redemption request; admin-only.
@@ -216,7 +217,7 @@ pub async fn upcoming_celebrations() -> Result<Vec<CelebrationView>, ServerFnErr
     // has none); `upcoming_for` takes it as a parameter so tests stay
     // deterministic.
     let today = crate::attendance::ssr::db_today(&pool).await?;
-    Ok(db::upcoming_for(&pool, today, 30).await?)
+    db::upcoming_for(&pool, today, 30).await
 }
 
 // ---------------------------------------------------------------------------
@@ -311,9 +312,7 @@ pub mod ssr {
         JOIN employees e ON e.id = r.employee_id";
 
     /// Lists the company value catalog ordered by name.
-    pub async fn list_values(
-        pool: &PgPool,
-    ) -> Result<Vec<CompanyValueView>, ServerFnError> {
+    pub async fn list_values(pool: &PgPool) -> Result<Vec<CompanyValueView>, ServerFnError> {
         let rows = sqlx::query_as::<_, CompanyValueView>(
             "SELECT id, emoji, name FROM company_values ORDER BY name",
         )
@@ -394,16 +393,13 @@ pub mod ssr {
         .fetch_optional(pool)
         .await?
         else {
-            return Err(ServerFnError::new(
-                "Ese legajo no existe o no está activo.",
-            ));
+            return Err(ServerFnError::new("Ese legajo no existe o no está activo."));
         };
-        let (from_name,): (String,) = sqlx::query_as(
-            "SELECT first_name || ' ' || last_name FROM employees WHERE id = $1",
-        )
-        .bind(from_id)
-        .fetch_one(pool)
-        .await?;
+        let (from_name,): (String,) =
+            sqlx::query_as("SELECT first_name || ' ' || last_name FROM employees WHERE id = $1")
+                .bind(from_id)
+                .fetch_one(pool)
+                .await?;
         let (id,): (Uuid,) = sqlx::query_as(
             "INSERT INTO recognitions \
                  (from_employee_id, to_employee_id, value_id, message, points) \
@@ -418,10 +414,8 @@ pub mod ssr {
         .await?;
         // The recognition is public: announce it on the community wall
         // right after the insert.
-        let body =
-            format!("🏆 {from_name} reconoció a {to_name} por {value_name}: {message}");
-        crate::comms::ssr::create_post_for(pool, actor, "post", &body, None, None, false)
-            .await?;
+        let body = format!("🏆 {from_name} reconoció a {to_name} por {value_name}: {message}");
+        crate::comms::ssr::create_post_for(pool, actor, "post", &body, None, None, false).await?;
         Ok(id)
     }
 
@@ -610,10 +604,7 @@ pub mod ssr {
     /// The caller's linked employee id, requiring an ACTIVE legajo
     /// (comms::ssr keeps the same helper privately; reuse would mean
     /// editing that module).
-    async fn active_employee_id(
-        pool: &PgPool,
-        user: &AuthUser,
-    ) -> Result<Uuid, ServerFnError> {
+    async fn active_employee_id(pool: &PgPool, user: &AuthUser) -> Result<Uuid, ServerFnError> {
         let Some(employee_id) = user.employee_id else {
             return Err(ServerFnError::new(
                 "Tu usuario no tiene un legajo asociado.",
@@ -644,11 +635,7 @@ pub mod ssr {
 
     /// Trims a text field and enforces the module-wide rule: non-empty
     /// and at most 500 characters (the DB CHECK backs both).
-    fn validated_text(
-        text: &str,
-        empty: &str,
-        too_long: &str,
-    ) -> Result<String, ServerFnError> {
+    fn validated_text(text: &str, empty: &str, too_long: &str) -> Result<String, ServerFnError> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return Err(ServerFnError::new(empty));
@@ -1372,25 +1359,19 @@ mod tests {
 
     /// The id of a seeded company value by name (migration 0009).
     async fn value_id(pool: &sqlx::PgPool, name: &str) -> Uuid {
-        let (id,): (Uuid,) = sqlx::query_as(
-            "SELECT id FROM company_values WHERE name = $1",
-        )
-        .bind(name)
-        .fetch_one(pool)
-        .await
-        .unwrap();
+        let (id,): (Uuid,) = sqlx::query_as("SELECT id FROM company_values WHERE name = $1")
+            .bind(name)
+            .fetch_one(pool)
+            .await
+            .unwrap();
         id
     }
 
     #[sqlx::test(migrations = "./migrations")]
     async fn self_recognition_blocked(pool: sqlx::PgPool) {
-        let ana = legajo::save(
-            &pool,
-            None,
-            &employee_input("Ana", "Ríos", "ana@nexo.dev"),
-        )
-        .await
-        .unwrap();
+        let ana = legajo::save(&pool, None, &employee_input("Ana", "Ríos", "ana@nexo.dev"))
+            .await
+            .unwrap();
         let ana_user = linked_user(&pool, "ana@nexo.dev", ana, Role::Employee).await;
         let value = value_id(&pool, "Excelencia").await;
 
@@ -1409,7 +1390,10 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(count, 0, "a rejected self-recognition must not create a row");
+        assert_eq!(
+            count, 0,
+            "a rejected self-recognition must not create a row"
+        );
 
         // The DB CHECK backs the rule even for raw writes.
         let raw = sqlx::query(
@@ -1429,13 +1413,9 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn recognition_creates_wall_post(pool: sqlx::PgPool) {
-        let ana = legajo::save(
-            &pool,
-            None,
-            &employee_input("Ana", "Ríos", "ana@nexo.dev"),
-        )
-        .await
-        .unwrap();
+        let ana = legajo::save(&pool, None, &employee_input("Ana", "Ríos", "ana@nexo.dev"))
+            .await
+            .unwrap();
         let ana_user = linked_user(&pool, "ana@nexo.dev", ana, Role::Employee).await;
         let beto = legajo::save(
             &pool,
@@ -1446,9 +1426,16 @@ mod tests {
         .unwrap();
         let value = value_id(&pool, "Trabajo en equipo").await;
 
-        ssr::recognize(&pool, &ana_user, beto, value, "Gran trabajo en el deploy", 25)
-            .await
-            .unwrap();
+        ssr::recognize(
+            &pool,
+            &ana_user,
+            beto,
+            value,
+            "Gran trabajo en el deploy",
+            25,
+        )
+        .await
+        .unwrap();
 
         // The feed shows the recognition with all its joins.
         let feed = ssr::feed(&pool).await.unwrap();
@@ -1461,11 +1448,10 @@ mod tests {
         assert_eq!(feed[0].points, 25);
 
         // The wall post announces it with the exact expected body.
-        let (kind, body): (String, String) =
-            sqlx::query_as("SELECT kind, body FROM posts")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let (kind, body): (String, String) = sqlx::query_as("SELECT kind, body FROM posts")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(kind, "post");
         assert_eq!(
             body,
@@ -1480,13 +1466,9 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn redemption_above_balance_rejected_without_row(pool: sqlx::PgPool) {
-        let ana = legajo::save(
-            &pool,
-            None,
-            &employee_input("Ana", "Ríos", "ana@nexo.dev"),
-        )
-        .await
-        .unwrap();
+        let ana = legajo::save(&pool, None, &employee_input("Ana", "Ríos", "ana@nexo.dev"))
+            .await
+            .unwrap();
         let ana_user = linked_user(&pool, "ana@nexo.dev", ana, Role::Employee).await;
 
         // No recognitions received: nothing is available to redeem.
@@ -1512,13 +1494,9 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn deciding_redemption_requires_admin(pool: sqlx::PgPool) {
-        let ana = legajo::save(
-            &pool,
-            None,
-            &employee_input("Ana", "Ríos", "ana@nexo.dev"),
-        )
-        .await
-        .unwrap();
+        let ana = legajo::save(&pool, None, &employee_input("Ana", "Ríos", "ana@nexo.dev"))
+            .await
+            .unwrap();
         let ana_user = linked_user(&pool, "ana@nexo.dev", ana, Role::Employee).await;
         let beto = legajo::save(
             &pool,
@@ -1574,12 +1552,11 @@ mod tests {
 
         // …the row stays pending, and a pending request does not consume
         // the available balance.
-        let (status,): (String,) =
-            sqlx::query_as("SELECT status FROM redemptions WHERE id = $1")
-                .bind(id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let (status,): (String,) = sqlx::query_as("SELECT status FROM redemptions WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(status, "pending");
         let balance = ssr::redemptions_balance(&pool, ana).await.unwrap();
         assert_eq!(
@@ -1610,13 +1587,9 @@ mod tests {
         let today = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
 
         // A birthday tomorrow…
-        let ana = legajo::save(
-            &pool,
-            None,
-            &employee_input("Ana", "Ríos", "ana@nexo.dev"),
-        )
-        .await
-        .unwrap();
+        let ana = legajo::save(&pool, None, &employee_input("Ana", "Ríos", "ana@nexo.dev"))
+            .await
+            .unwrap();
         sqlx::query("UPDATE employees SET birth_date = DATE '1990-12-03' WHERE id = $1")
             .bind(ana)
             .execute(&pool)
@@ -1650,7 +1623,11 @@ mod tests {
             .unwrap();
 
         let celebrations = ssr::upcoming_for(&pool, today, 30).await.unwrap();
-        assert_eq!(celebrations.len(), 2, "only the in-window celebrations appear");
+        assert_eq!(
+            celebrations.len(),
+            2,
+            "only the in-window celebrations appear"
+        );
 
         // Sorted by date: today's anniversary leads, then tomorrow's
         // birthday.

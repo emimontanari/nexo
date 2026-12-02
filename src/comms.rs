@@ -53,7 +53,7 @@ pub async fn wall_feed() -> Result<Vec<PostView>, ServerFnError> {
 
     let user = require_user().await?;
     let pool = pool().await?;
-    Ok(db::feed_for(&pool, &user, "post").await?)
+    db::feed_for(&pool, &user, "post").await
 }
 
 /// The news feed: kind='news', pinned first then newest, for every
@@ -65,7 +65,7 @@ pub async fn news_feed() -> Result<Vec<PostView>, ServerFnError> {
 
     let user = require_user().await?;
     let pool = pool().await?;
-    Ok(db::feed_for(&pool, &user, "news").await?)
+    db::feed_for(&pool, &user, "news").await
 }
 
 /// Departments for the composers' audience `<select>`.
@@ -76,7 +76,7 @@ pub async fn community_departments() -> Result<Vec<Department>, ServerFnError> {
 
     require_user().await?;
     let pool = pool().await?;
-    Ok(legajos::list_departments(&pool).await?)
+    legajos::list_departments(&pool).await
 }
 
 /// Creates a wall post or a news item. News is admin-only; posts come
@@ -108,13 +108,11 @@ pub async fn create_post(
         .filter(|value| !value.is_empty())
     {
         None => None,
-        Some(text) => {
-            Some(Uuid::parse_str(text).map_err(|_| ServerFnError::new("Id inválido."))?)
-        }
+        Some(text) => Some(Uuid::parse_str(text).map_err(|_| ServerFnError::new("Id inválido."))?),
     };
     // An unchecked checkbox sends nothing; a checked one sends its value.
     let pinned = matches!(pinned.as_deref(), Some("true") | Some("on"));
-    Ok(db::create_post_for(&pool, &user, kind, &body, title, department_id, pinned).await?)
+    db::create_post_for(&pool, &user, kind, &body, title, department_id, pinned).await
 }
 
 /// Toggles the signed-in employee's reaction on a post: insert when
@@ -207,16 +205,13 @@ pub mod ssr {
         // The caller's department: without a legajo or department, only
         // community-wide posts remain visible.
         let my_department: Option<Uuid> = match user.employee_id {
-            Some(employee_id) => {
-                sqlx::query_as::<_, (Option<Uuid>,)>(
-                    "SELECT department_id FROM employees WHERE id = $1",
-                )
-                .bind(employee_id)
-                .fetch_optional(pool)
-                .await?
-                .map(|(department_id,)| department_id)
-                .flatten()
-            }
+            Some(employee_id) => sqlx::query_as::<_, (Option<Uuid>,)>(
+                "SELECT department_id FROM employees WHERE id = $1",
+            )
+            .bind(employee_id)
+            .fetch_optional(pool)
+            .await?
+            .and_then(|(department_id,)| department_id),
             None => None,
         };
 
@@ -244,10 +239,7 @@ pub mod ssr {
     }
 
     /// Attaches each post's comments, oldest first, in one extra query.
-    async fn attach_comments(
-        pool: &PgPool,
-        posts: &mut [PostView],
-    ) -> Result<(), ServerFnError> {
+    async fn attach_comments(pool: &PgPool, posts: &mut [PostView]) -> Result<(), ServerFnError> {
         if posts.is_empty() {
             return Ok(());
         }
@@ -398,10 +390,7 @@ pub mod ssr {
 
     /// The caller's linked employee id, requiring an ACTIVE legajo
     /// (authors and commenters must be current collaborators).
-    async fn active_employee_id(
-        pool: &PgPool,
-        user: &AuthUser,
-    ) -> Result<Uuid, ServerFnError> {
+    async fn active_employee_id(pool: &PgPool, user: &AuthUser) -> Result<Uuid, ServerFnError> {
         let Some(employee_id) = user.employee_id else {
             return Err(ServerFnError::new(
                 "Tu usuario no tiene un legajo asociado.",
@@ -437,11 +426,7 @@ pub mod ssr {
     /// Trims a body and enforces the module-wide rule: non-empty and at
     /// most 2000 characters (the DB CHECK backs both; character count
     /// matches the database's `length` semantics).
-    fn validated_body(
-        body: &str,
-        empty: &str,
-        too_long: &str,
-    ) -> Result<String, ServerFnError> {
+    fn validated_body(body: &str, empty: &str, too_long: &str) -> Result<String, ServerFnError> {
         let trimmed = body.trim();
         if trimmed.is_empty() {
             return Err(ServerFnError::new(empty));

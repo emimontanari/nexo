@@ -63,39 +63,39 @@ pub struct EmployeeOption {
 /// The signed-in employee's clock state of today.
 #[server]
 pub async fn my_clock_state() -> Result<ClockState, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
     use crate::attendance::ssr as db;
+    use crate::auth::ssr::{pool, require_user};
 
     let user = require_user().await?;
     let pool = pool().await?;
     let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
-    Ok(db::current_state(&pool, employee_id).await?)
+    db::current_state(&pool, employee_id).await
 }
 
 /// Registers a clock-in for the signed-in employee; rejected when the day
 /// is already open (a double `in` never lands).
 #[server]
 pub async fn clock_in() -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
     use crate::attendance::ssr as db;
+    use crate::auth::ssr::{pool, require_user};
 
     let user = require_user().await?;
     let pool = pool().await?;
     let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
-    Ok(db::clock_in_for(&pool, employee_id).await?)
+    db::clock_in_for(&pool, employee_id).await
 }
 
 /// Registers a clock-out for the signed-in employee; rejected when no open
 /// day exists.
 #[server]
 pub async fn clock_out() -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
     use crate::attendance::ssr as db;
+    use crate::auth::ssr::{pool, require_user};
 
     let user = require_user().await?;
     let pool = pool().await?;
     let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
-    Ok(db::clock_out_for(&pool, employee_id).await?)
+    db::clock_out_for(&pool, employee_id).await
 }
 
 /// The signed-in employee's events of a month ("YYYY-MM"; empty = the
@@ -105,8 +105,8 @@ pub async fn clock_out() -> Result<(), ServerFnError> {
 pub async fn my_attendance(
     month: String,
 ) -> Result<(Vec<String>, Vec<AttendanceEventView>), ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
     use crate::attendance::ssr as db;
+    use crate::auth::ssr::{pool, require_user};
 
     let user = require_user().await?;
     let pool = pool().await?;
@@ -124,9 +124,9 @@ pub async fn employee_attendance(
     employee_id: String,
     month: String,
 ) -> Result<(Vec<String>, Vec<AttendanceEventView>), ServerFnError> {
+    use crate::attendance::ssr as db;
     use crate::auth::ssr::{pool, require_any_role};
     use crate::auth::Role;
-    use crate::attendance::ssr as db;
 
     require_any_role(&[Role::Admin]).await?;
     let pool = pool().await?;
@@ -142,25 +142,25 @@ pub async fn employee_attendance(
 /// The shift template catalog, for the week legend and the assign form.
 #[server]
 pub async fn shift_templates() -> Result<Vec<ShiftTemplateView>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
     use crate::attendance::ssr as db;
+    use crate::auth::ssr::{pool, require_user};
 
     require_user().await?;
     let pool = pool().await?;
-    Ok(db::list_templates(&pool).await?)
+    db::list_templates(&pool).await
 }
 
 /// Employees the caller may assign shifts to: everyone for admins, the
 /// caller's reports for leaders. Employees are rejected by the role guard.
 #[server]
 pub async fn assignable_employees() -> Result<Vec<EmployeeOption>, ServerFnError> {
+    use crate::attendance::ssr as db;
     use crate::auth::ssr::{pool, require_any_role};
     use crate::auth::Role;
-    use crate::attendance::ssr as db;
 
     let user = require_any_role(&[Role::Leader]).await?;
     let pool = pool().await?;
-    Ok(db::assignable_for(&pool, &user).await?)
+    db::assignable_for(&pool, &user).await
 }
 
 /// Assigns a shift template to an employee on a date. Admins assign anyone;
@@ -172,9 +172,9 @@ pub async fn assign_shift(
     date: String,
     shift_id: String,
 ) -> Result<(), ServerFnError> {
+    use crate::attendance::ssr as db;
     use crate::auth::ssr::{pool, require_any_role};
     use crate::auth::Role;
-    use crate::attendance::ssr as db;
 
     let user = require_any_role(&[Role::Leader]).await?;
     let pool = pool().await?;
@@ -196,13 +196,13 @@ pub async fn assign_shift(
 pub async fn team_week(
     start_date: String,
 ) -> Result<(NaiveDate, NaiveDate, Vec<ShiftAssignmentView>), ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
     use crate::attendance::ssr as db;
+    use crate::auth::ssr::{pool, require_user};
 
     let user = require_user().await?;
     let pool = pool().await?;
     let start = NaiveDate::parse_from_str(start_date.trim(), "%Y-%m-%d").ok();
-    Ok(db::week_for(&pool, &user, start).await?)
+    db::week_for(&pool, &user, start).await
 }
 
 // ---------------------------------------------------------------------------
@@ -211,9 +211,7 @@ pub async fn team_week(
 
 /// Groups clock events per calendar day, oldest day first. The SQL already
 /// orders events within a day.
-fn group_by_day(
-    events: &[AttendanceEventView],
-) -> Vec<(NaiveDate, Vec<AttendanceEventView>)> {
+fn group_by_day(events: &[AttendanceEventView]) -> Vec<(NaiveDate, Vec<AttendanceEventView>)> {
     let mut grouped: BTreeMap<NaiveDate, Vec<AttendanceEventView>> = BTreeMap::new();
     for event in events {
         grouped
@@ -266,7 +264,9 @@ const FIELD_CLASS: &str =
 
 #[cfg(feature = "ssr")]
 pub mod ssr {
-    use super::{AttendanceEventView, ClockState, EmployeeOption, ShiftAssignmentView, ShiftTemplateView};
+    use super::{
+        AttendanceEventView, ClockState, EmployeeOption, ShiftAssignmentView, ShiftTemplateView,
+    };
     use crate::auth::{AuthUser, Role};
     use chrono::{Datelike, Days, NaiveDate};
     use leptos::prelude::*;
@@ -299,15 +299,16 @@ pub mod ssr {
         .fetch_all(pool)
         .await?;
         let is_in = events.last().is_some_and(|event| event.kind == "in");
-        Ok(ClockState { today, events, is_in })
+        Ok(ClockState {
+            today,
+            events,
+            is_in,
+        })
     }
 
     /// Registers a clock-in with the database clock; rejected when the day
     /// is already open.
-    pub async fn clock_in_for(
-        pool: &PgPool,
-        employee_id: Uuid,
-    ) -> Result<(), ServerFnError> {
+    pub async fn clock_in_for(pool: &PgPool, employee_id: Uuid) -> Result<(), ServerFnError> {
         let state = current_state(pool, employee_id).await?;
         if state.is_in {
             return Err(ServerFnError::new("Ya fichaste la entrada de hoy."));
@@ -324,10 +325,7 @@ pub mod ssr {
 
     /// Registers a clock-out with the database clock; rejected when the day
     /// is not currently open.
-    pub async fn clock_out_for(
-        pool: &PgPool,
-        employee_id: Uuid,
-    ) -> Result<(), ServerFnError> {
+    pub async fn clock_out_for(pool: &PgPool, employee_id: Uuid) -> Result<(), ServerFnError> {
         let state = current_state(pool, employee_id).await?;
         if !state.is_in {
             return Err(ServerFnError::new("Todavía no fichaste entrada hoy."));
@@ -389,9 +387,7 @@ pub mod ssr {
     }
 
     /// The shift template catalog ordered by start time.
-    pub async fn list_templates(
-        pool: &PgPool,
-    ) -> Result<Vec<ShiftTemplateView>, ServerFnError> {
+    pub async fn list_templates(pool: &PgPool) -> Result<Vec<ShiftTemplateView>, ServerFnError> {
         let rows = sqlx::query_as::<_, ShiftTemplateView>(
             "SELECT id, name, start_time, end_time FROM shifts \
              ORDER BY start_time, name",
@@ -1177,13 +1173,12 @@ mod tests {
         assert!(second.is_err(), "a double clock-in must be rejected");
 
         // …and leave exactly one event behind.
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM attendance_events WHERE employee_id = $1",
-        )
-        .bind(employee)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM attendance_events WHERE employee_id = $1")
+                .bind(employee)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(count, 1, "a rejected clock-in must not create a row");
     }
 
@@ -1205,13 +1200,12 @@ mod tests {
         );
 
         // …and leave no event behind.
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM attendance_events WHERE employee_id = $1",
-        )
-        .bind(employee)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM attendance_events WHERE employee_id = $1")
+                .bind(employee)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(count, 0, "a rejected clock-out must not create a row");
     }
 
@@ -1288,7 +1282,10 @@ mod tests {
         let message = denied
             .expect_err("a leader assigning a non-report must be denied")
             .to_string();
-        assert!(message.contains("No tenés permisos"), "unexpected error: {message}");
+        assert!(
+            message.contains("No tenés permisos"),
+            "unexpected error: {message}"
+        );
 
         // …and the denial leaves no row behind.
         let count: i64 =

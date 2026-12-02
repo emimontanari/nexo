@@ -55,7 +55,7 @@ pub struct AuthUser {
 #[server]
 pub async fn current_user() -> Result<Option<AuthUser>, ServerFnError> {
     use crate::auth::ssr::current_user_from_session;
-    Ok(current_user_from_session().await?)
+    current_user_from_session().await
 }
 
 /// Signs a user in with corporate email + password.
@@ -94,11 +94,11 @@ pub mod ssr {
     };
     use axum::http::{header::SET_COOKIE, HeaderValue};
     use axum_extra::extract::cookie::{Cookie, SameSite};
-    use time::Duration;
     use axum_extra::extract::CookieJar;
     use leptos::prelude::*;
     use leptos_axum::{extract, ResponseOptions};
     use sqlx::PgPool;
+    use time::Duration;
     use uuid::Uuid;
 
     pub const SESSION_COOKIE: &str = "nexo_session";
@@ -107,8 +107,7 @@ pub mod ssr {
 
     /// Fetches the shared PgPool from the per-request Leptos context.
     pub async fn pool() -> Result<PgPool, ServerFnError> {
-        use_context::<PgPool>()
-            .ok_or_else(|| ServerFnError::new("internal: no PgPool in context"))
+        use_context::<PgPool>().ok_or_else(|| ServerFnError::new("internal: no PgPool in context"))
     }
 
     /// Requires any authenticated user.
@@ -229,15 +228,13 @@ pub mod ssr {
         };
 
         let employee_full_name = match employee_id {
-            Some(employee_id) => {
-                sqlx::query_as::<_, (String, String)>(
-                    "SELECT first_name, last_name FROM employees WHERE id = $1",
-                )
-                .bind(employee_id)
-                .fetch_optional(pool)
-                .await?
-                .map(|(first, last)| format!("{first} {last}"))
-            }
+            Some(employee_id) => sqlx::query_as::<_, (String, String)>(
+                "SELECT first_name, last_name FROM employees WHERE id = $1",
+            )
+            .bind(employee_id)
+            .fetch_optional(pool)
+            .await?
+            .map(|(first, last)| format!("{first} {last}")),
             None => None,
         };
 
@@ -251,10 +248,7 @@ pub mod ssr {
     }
 
     /// Deletes the session row for a token (logout).
-    pub async fn delete_session_row(
-        pool: &PgPool,
-        token: &str,
-    ) -> Result<(), ServerFnError> {
+    pub async fn delete_session_row(pool: &PgPool, token: &str) -> Result<(), ServerFnError> {
         sqlx::query("DELETE FROM sessions WHERE token = $1")
             .bind(token)
             .execute(pool)
@@ -421,27 +415,20 @@ mod tests {
     #[test]
     fn hash_password_roundtrip() {
         let hash = hash_password("secreta-123").unwrap();
-        let parsed =
-            argon2::password_hash::PasswordHash::new(&hash).unwrap();
-        assert!(
-            argon2::Argon2::default()
-                .verify_password(b"secreta-123", &parsed)
-                .is_ok()
-        );
-        assert!(
-            argon2::Argon2::default()
-                .verify_password(b"otra-cosa", &parsed)
-                .is_err()
-        );
+        let parsed = argon2::password_hash::PasswordHash::new(&hash).unwrap();
+        assert!(argon2::Argon2::default()
+            .verify_password(b"secreta-123", &parsed)
+            .is_ok());
+        assert!(argon2::Argon2::default()
+            .verify_password(b"otra-cosa", &parsed)
+            .is_err());
     }
 
     #[sqlx::test(migrations = "./migrations")]
     async fn valid_session_resolves_user(pool: sqlx::PgPool) {
         let user_id = seed_user(&pool).await;
         let token = Uuid::new_v4().to_string();
-        create_session_row(&pool, user_id, &token)
-            .await
-            .unwrap();
+        create_session_row(&pool, user_id, &token).await.unwrap();
 
         let user = session_user_by_token(&pool, &token)
             .await
@@ -474,9 +461,7 @@ mod tests {
     async fn deleting_session_logs_out(pool: sqlx::PgPool) {
         let user_id = seed_user(&pool).await;
         let token = Uuid::new_v4().to_string();
-        create_session_row(&pool, user_id, &token)
-            .await
-            .unwrap();
+        create_session_row(&pool, user_id, &token).await.unwrap();
         delete_session_row(&pool, &token).await.unwrap();
 
         let user = session_user_by_token(&pool, &token).await.unwrap();

@@ -66,10 +66,9 @@ mod tests {
         value
             .bytes()
             .map(|b| match b {
-                b'*' | b'-' | b'.' | b'_'
-                | b'0'..=b'9'
-                | b'a'..=b'z'
-                | b'A'..=b'Z' => char::from(b).to_string(),
+                b'*' | b'-' | b'.' | b'_' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => {
+                    char::from(b).to_string()
+                }
                 b' ' => "+".to_string(),
                 _ => format!("%{b:02X}"),
             })
@@ -258,7 +257,10 @@ mod tests {
         let (id, first_name, last_name, email, position, hire_date, status) = row;
         assert_eq!(first_name, "Test");
         assert_eq!(last_name, "Prueba");
-        assert_eq!(email, "test@nexo.dev", "the email must be stored normalized");
+        assert_eq!(
+            email, "test@nexo.dev",
+            "the email must be stored normalized"
+        );
         assert_eq!(position, "Cargo");
         assert_eq!(
             hire_date,
@@ -301,12 +303,11 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK, "updating must succeed");
-        let (position,): (String,) =
-            sqlx::query_as("SELECT position FROM employees WHERE id = $1")
-                .bind(id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let (position,): (String,) = sqlx::query_as("SELECT position FROM employees WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(position, "Cargo Senior", "the edit must persist");
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM employees")
             .fetch_one(&pool)
@@ -327,12 +328,11 @@ mod tests {
             StatusCode::OK,
             "deactivating must succeed"
         );
-        let (status,): (String,) =
-            sqlx::query_as("SELECT status FROM employees WHERE id = $1")
-                .bind(id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let (status,): (String,) = sqlx::query_as("SELECT status FROM employees WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(status, "inactive");
     }
 }
