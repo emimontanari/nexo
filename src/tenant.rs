@@ -153,7 +153,7 @@ mod tests {
             .await
             .expect("pre-0010 rows");
 
-        for migration in migrator.iter().filter(|m| m.version >= 10) {
+        for migration in migrator.iter().filter(|m| m.version == 10) {
             sqlx::raw_sql(&migration.sql)
                 .execute(&pool)
                 .await
@@ -193,6 +193,42 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(sessions, 1);
+
+        // Later migrations: 0011 invalidates the legacy plaintext-token
+        // sessions and must leave every backfilled data row untouched.
+        let fingerprint = |table: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_as::<_, (i64, Option<String>)>(&format!(
+                    "SELECT COUNT(*), md5(string_agg(t::text, ',' ORDER BY t::text)) FROM {table} t"
+                ))
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let mut before = Vec::new();
+        for table in DATA_TABLES {
+            before.push(fingerprint(table).await);
+        }
+        for migration in migrator.iter().filter(|m| m.version >= 11) {
+            sqlx::raw_sql(&migration.sql)
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("migration {} failed: {e}", migration.version));
+        }
+        let sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(sessions, 0, "0011 must invalidate the legacy sessions");
+        for (table, before) in DATA_TABLES.iter().zip(before) {
+            assert_eq!(
+                fingerprint(table).await,
+                before,
+                "{table} rows must survive the later migrations unchanged"
+            );
+        }
     }
 
     #[sqlx::test(migrations = "./migrations")]
