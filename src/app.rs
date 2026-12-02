@@ -1,6 +1,7 @@
 use crate::attendance::{AsistenciaPage, TurnosPage};
 use crate::auth::{LoginPage, WithAuth};
 use crate::comms::{MuroPage, NoticiasPage};
+use crate::culture::{CanjesPage, CelebracionesPage, ReconocimientosPage};
 use crate::employees::{LegajosPage, MiLegajoPage};
 use crate::landing::LandingPage;
 use crate::leaves::{AprobacionesPage, VacacionesPage};
@@ -81,6 +82,18 @@ pub fn App() -> impl IntoView {
                     <Route
                         path=(StaticSegment("panel"), StaticSegment("noticias"))
                         view=NoticiasPage
+                    />
+                    <Route
+                        path=(StaticSegment("panel"), StaticSegment("reconocimientos"))
+                        view=ReconocimientosPage
+                    />
+                    <Route
+                        path=(StaticSegment("panel"), StaticSegment("canjes"))
+                        view=CanjesPage
+                    />
+                    <Route
+                        path=(StaticSegment("panel"), StaticSegment("celebraciones"))
+                        view=CelebracionesPage
                     />
                 </Routes>
             </main>

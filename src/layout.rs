@@ -15,6 +15,9 @@ fn nav_items(role: Role) -> Vec<(&'static str, &'static str)> {
         ("Organigrama", "/panel/organigrama"),
         ("Muro", "/panel/muro"),
         ("Noticias", "/panel/noticias"),
+        ("Reconocimientos", "/panel/reconocimientos"),
+        ("Canjes", "/panel/canjes"),
+        ("Celebraciones", "/panel/celebraciones"),
     ];
     if role == Role::Admin {
         items.push(("Legajos", "/panel/colaboradores"));

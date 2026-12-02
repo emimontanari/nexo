@@ -1086,6 +1086,7 @@ mod tests {
             location: None,
             phone: None,
             hire_date: "2024-03-01".into(),
+            birth_date: None,
         }
     }
 

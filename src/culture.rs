@@ -1,0 +1,1689 @@
+//! Cultura empresarial: peer recognitions with company values and
+//! redeemable points, prize redemption requests approved by admin, and
+//! the upcoming birthday/anniversary celebrations with a one-click wall
+//! greeting.
+//!
+//! Every date shown is computed server-side: the wasm build has no
+//! reliable clock, so "today" comes from the database and labels ride
+//! the views as strings.
+
+use crate::attendance::EmployeeOption;
+use leptos::prelude::*;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// A company value from the catalog (seeded by migration 0009).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
+pub struct CompanyValueView {
+    pub id: Uuid,
+    pub emoji: String,
+    pub name: String,
+}
+
+/// One peer recognition as shown in the feed.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
+pub struct RecognitionView {
+    pub id: Uuid,
+    pub from_name: String,
+    pub to_name: String,
+    pub value_emoji: String,
+    pub value_name: String,
+    pub message: String,
+    pub points: i64,
+    pub created_label: String,
+}
+
+/// One redemption request as shown in lists (own history, admin queue).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
+pub struct RedemptionView {
+    pub id: Uuid,
+    pub employee_name: String,
+    pub points: i64,
+    pub description: String,
+    pub status: String,
+    pub created_label: String,
+    pub decided_label: Option<String>,
+}
+
+/// One upcoming celebration within the 30-day window.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CelebrationView {
+    pub employee_id: Uuid,
+    pub name: String,
+    /// "birthday" or "anniversary".
+    pub kind: String,
+    pub date_label: String,
+    /// Completed years, anniversaries only.
+    pub years: Option<i64>,
+}
+
+/// The signed-in employee's point balance.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
+pub struct PointsSummary {
+    pub earned: i64,
+    pub available: i64,
+    pub pending_redemptions: i64,
+}
+
+/// The company value catalog, for the recognition composer.
+#[server]
+pub async fn company_values() -> Result<Vec<CompanyValueView>, ServerFnError> {
+    use crate::auth::ssr::{pool, require_user};
+    use crate::culture::ssr as db;
+
+    require_user().await?;
+    let pool = pool().await?;
+    Ok(db::list_values(&pool).await?)
+}
+
+/// The recognition feed: newest first, visible to every authenticated
+/// user (a public celebration culture).
+#[server]
+pub async fn recognitions_feed() -> Result<Vec<RecognitionView>, ServerFnError> {
+    use crate::auth::ssr::{pool, require_user};
+    use crate::culture::ssr as db;
+
+    require_user().await?;
+    let pool = pool().await?;
+    Ok(db::feed(&pool).await?)
+}
+
+/// Active employees other than the caller, for the composer's select.
+#[server]
+pub async fn recognizable_employees() -> Result<Vec<EmployeeOption>, ServerFnError> {
+    use crate::auth::ssr::{pool, require_user};
+    use crate::culture::ssr as db;
+
+    let user = require_user().await?;
+    let pool = pool().await?;
+    let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
+    Ok(db::recognizable_for(&pool, employee_id).await?)
+}
+
+/// Creates a peer recognition and announces it on the community wall.
+#[server]
+pub async fn create_recognition(
+    to_employee_id: String,
+    value_id: String,
+    message: String,
+    points: String,
+) -> Result<Uuid, ServerFnError> {
+    use crate::auth::ssr::{pool, require_user};
+    use crate::culture::ssr as db;
+
+    let user = require_user().await?;
+    let pool = pool().await?;
+    let Some(to_employee_id) = Uuid::parse_str(to_employee_id.trim()).ok() else {
+        return Err(ServerFnError::new("Id inválido."));
+    };
+    let Some(value_id) = Uuid::parse_str(value_id.trim()).ok() else {
+        return Err(ServerFnError::new("Id inválido."));
+    };
+    let points: i32 = points
+        .trim()
+        .parse()
+        .map_err(|_| ServerFnError::new("Los puntos deben ser 10, 25 o 50."))?;
+    Ok(db::recognize(&pool, &user, to_employee_id, value_id, &message, points).await?)
+}
+
+/// The signed-in employee's point balance.
+#[server]
+pub async fn my_points() -> Result<PointsSummary, ServerFnError> {
+    use crate::auth::ssr::{pool, require_user};
+    use crate::culture::ssr as db;
+
+    let user = require_user().await?;
+    let pool = pool().await?;
+    let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
+    Ok(db::redemptions_balance(&pool, employee_id).await?)
+}
+
+/// Creates a PENDING redemption request for the signed-in employee.
+#[server]
+pub async fn request_redemption(
+    points: String,
+    description: String,
+) -> Result<Uuid, ServerFnError> {
+    use crate::auth::ssr::{pool, require_user};
+    use crate::culture::ssr as db;
+
+    let user = require_user().await?;
+    let pool = pool().await?;
+    let points: i32 = points.trim().parse().map_err(|_| {
+        ServerFnError::new("Los puntos a canjear deben ser un número entero.")
+    })?;
+    Ok(db::request_redemption_for(&pool, &user, points, &description).await?)
+}
+
+/// The signed-in employee's redemption history, newest first.
+#[server]
+pub async fn my_redemptions() -> Result<Vec<RedemptionView>, ServerFnError> {
+    use crate::auth::ssr::{pool, require_user};
+    use crate::culture::ssr as db;
+
+    let user = require_user().await?;
+    let pool = pool().await?;
+    let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
+    Ok(db::list_own_redemptions(&pool, employee_id).await?)
+}
+
+/// The admin's pending redemption queue. Redemptions are an HR/prize
+/// matter: leaders never intervene (unlike leave requests).
+#[server]
+pub async fn pending_redemptions() -> Result<Vec<RedemptionView>, ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::culture::ssr as db;
+
+    // Admins always pass the role guard; an empty list means no other
+    // role does.
+    require_any_role(&[]).await?;
+    let pool = pool().await?;
+    Ok(db::pending_queue(&pool).await?)
+}
+
+/// Approves or rejects a redemption request; admin-only.
+#[server]
+pub async fn decide_redemption(id: String, approve: String) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::culture::ssr as db;
+
+    let user = require_any_role(&[]).await?;
+    let pool = pool().await?;
+    let Some(id) = Uuid::parse_str(id.trim()).ok() else {
+        return Err(ServerFnError::new("Id inválido."));
+    };
+    let approve = match approve.trim() {
+        "true" => true,
+        "false" => false,
+        _ => return Err(ServerFnError::new("Decisión inválida.")),
+    };
+    db::decide_redemption_for(&pool, &user, id, approve).await
+}
+
+/// Upcoming birthdays and work anniversaries within 30 days.
+#[server]
+pub async fn upcoming_celebrations() -> Result<Vec<CelebrationView>, ServerFnError> {
+    use crate::auth::ssr::{pool, require_user};
+    use crate::culture::ssr as db;
+
+    require_user().await?;
+    let pool = pool().await?;
+    // The database clock is the single source of "today" (the wasm build
+    // has none); `upcoming_for` takes it as a parameter so tests stay
+    // deterministic.
+    let today = crate::attendance::ssr::db_today(&pool).await?;
+    Ok(db::upcoming_for(&pool, today, 30).await?)
+}
+
+// ---------------------------------------------------------------------------
+// Shared view helpers (pure string logic; safe on the client too)
+// ---------------------------------------------------------------------------
+
+/// Emoji + Spanish description for a celebration kind.
+fn celebration_badge(kind: &str, years: Option<i64>) -> (&'static str, String) {
+    match kind {
+        "anniversary" => (
+            "🎉",
+            years
+                .map(|years| format!("{years} años en Nexo"))
+                .unwrap_or_else(|| "aniversario".to_string()),
+        ),
+        _ => ("🎂", "cumpleaños".to_string()),
+    }
+}
+
+/// The preloaded wall greeting for one celebration (a normal post by the
+/// person greeting, not an automated bot).
+fn greeting_body(celebration: &CelebrationView) -> String {
+    match celebration.kind.as_str() {
+        "anniversary" => format!(
+            "🎉 ¡Felicidades por tus {} años en Nexo, {}!",
+            celebration.years.unwrap_or_default(),
+            celebration.name
+        ),
+        _ => format!("🎂 ¡Feliz cumpleaños, {}!", celebration.name),
+    }
+}
+
+/// Spanish label + badge classes for a redemption status.
+fn redemption_status_badge(status: &str) -> (&'static str, &'static str) {
+    match status {
+        "approved" => (
+            "Aprobado",
+            "rounded-full px-2 py-0.5 text-xs font-medium bg-green-100 text-green-700",
+        ),
+        "rejected" => (
+            "Rechazado",
+            "rounded-full px-2 py-0.5 text-xs font-medium bg-red-100 text-red-700",
+        ),
+        _ => (
+            "Pendiente",
+            "rounded-full px-2 py-0.5 text-xs font-medium bg-amber-100 text-amber-700",
+        ),
+    }
+}
+
+/// Shared Tailwind class for form fields.
+const FIELD_CLASS: &str =
+    "w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500";
+
+// ---------------------------------------------------------------------------
+// Server-only implementation
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "ssr")]
+pub mod ssr {
+    use super::{
+        CelebrationView, CompanyValueView, PointsSummary, RecognitionView, RedemptionView,
+    };
+    use crate::attendance::EmployeeOption;
+    use crate::auth::{AuthUser, Role};
+    use chrono::{Datelike, Days, NaiveDate};
+    use leptos::prelude::*;
+    use sqlx::PgPool;
+    use uuid::Uuid;
+
+    /// The shared recognition SELECT: a recognition joined with both
+    /// employees and its value. Timestamps render server-side.
+    const RECOGNITION_SELECT: &str = "\
+        SELECT r.id, \
+               (f.first_name || ' ' || f.last_name) AS from_name, \
+               (t.first_name || ' ' || t.last_name) AS to_name, \
+               v.emoji AS value_emoji, v.name AS value_name, \
+               r.message, r.points::bigint AS points, \
+               to_char(r.created_at, 'DD/MM HH24:MI') AS created_label \
+        FROM recognitions r \
+        JOIN employees f ON f.id = r.from_employee_id \
+        JOIN employees t ON t.id = r.to_employee_id \
+        JOIN company_values v ON v.id = r.value_id";
+
+    /// The shared redemption SELECT, joined with the requesting employee.
+    const REDEMPTION_SELECT: &str = "\
+        SELECT r.id, (e.first_name || ' ' || e.last_name) AS employee_name, \
+               r.points::bigint AS points, r.description, r.status, \
+               to_char(r.created_at, 'DD/MM HH24:MI') AS created_label, \
+               to_char(r.decided_at, 'DD/MM HH24:MI') AS decided_label \
+        FROM redemptions r \
+        JOIN employees e ON e.id = r.employee_id";
+
+    /// Lists the company value catalog ordered by name.
+    pub async fn list_values(
+        pool: &PgPool,
+    ) -> Result<Vec<CompanyValueView>, ServerFnError> {
+        let rows = sqlx::query_as::<_, CompanyValueView>(
+            "SELECT id, emoji, name FROM company_values ORDER BY name",
+        )
+        .fetch_all(pool)
+        .await?;
+        Ok(rows)
+    }
+
+    /// The recognition feed, newest first.
+    pub async fn feed(pool: &PgPool) -> Result<Vec<RecognitionView>, ServerFnError> {
+        let rows = sqlx::query_as::<_, RecognitionView>(&format!(
+            "{RECOGNITION_SELECT} ORDER BY r.created_at DESC"
+        ))
+        .fetch_all(pool)
+        .await?;
+        Ok(rows)
+    }
+
+    /// Active employees other than the caller, ordered by name: the peer
+    /// set anyone may recognize.
+    pub async fn recognizable_for(
+        pool: &PgPool,
+        employee_id: Uuid,
+    ) -> Result<Vec<EmployeeOption>, ServerFnError> {
+        let rows = sqlx::query_as::<_, EmployeeOption>(
+            "SELECT e.id, (e.first_name || ' ' || e.last_name) AS name \
+             FROM employees e \
+             WHERE e.status = 'active' AND e.id <> $1 \
+             ORDER BY e.last_name, e.first_name",
+        )
+        .bind(employee_id)
+        .fetch_all(pool)
+        .await?;
+        Ok(rows)
+    }
+
+    /// Recognizes a peer under the module rules: the actor needs an
+    /// ACTIVE legajo, the target must be a different active employee,
+    /// the value must exist, the message non-empty (≤500) and the points
+    /// one of 10/25/50. After the insert, a community wall post
+    /// announces the recognition.
+    pub async fn recognize(
+        pool: &PgPool,
+        actor: &AuthUser,
+        to_employee_id: Uuid,
+        value_id: Uuid,
+        message: &str,
+        points: i32,
+    ) -> Result<Uuid, ServerFnError> {
+        let from_id = active_employee_id(pool, actor).await?;
+        // Self-recognition is blocked here and backed by the DB CHECK.
+        if to_employee_id == from_id {
+            return Err(ServerFnError::new("No podés reconocerte a vos mismo."));
+        }
+        let message = validated_text(
+            message,
+            "El mensaje no puede estar vacío.",
+            "El mensaje no puede superar 500 caracteres.",
+        )?;
+        if !matches!(points, 10 | 25 | 50) {
+            return Err(ServerFnError::new("Los puntos deben ser 10, 25 o 50."));
+        }
+        let Some((value_name,)): Option<(String,)> =
+            sqlx::query_as("SELECT name FROM company_values WHERE id = $1")
+                .bind(value_id)
+                .fetch_optional(pool)
+                .await?
+        else {
+            return Err(ServerFnError::new("Ese valor no existe."));
+        };
+        // The target must be another active collaborator (friendlier
+        // than the FK error).
+        let Some((to_name,)): Option<(String,)> = sqlx::query_as(
+            "SELECT first_name || ' ' || last_name FROM employees \
+             WHERE id = $1 AND status = 'active'",
+        )
+        .bind(to_employee_id)
+        .fetch_optional(pool)
+        .await?
+        else {
+            return Err(ServerFnError::new(
+                "Ese legajo no existe o no está activo.",
+            ));
+        };
+        let (from_name,): (String,) = sqlx::query_as(
+            "SELECT first_name || ' ' || last_name FROM employees WHERE id = $1",
+        )
+        .bind(from_id)
+        .fetch_one(pool)
+        .await?;
+        let (id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO recognitions \
+                 (from_employee_id, to_employee_id, value_id, message, points) \
+             VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        )
+        .bind(from_id)
+        .bind(to_employee_id)
+        .bind(value_id)
+        .bind(&message)
+        .bind(points)
+        .fetch_one(pool)
+        .await?;
+        // The recognition is public: announce it on the community wall
+        // right after the insert.
+        let body =
+            format!("🏆 {from_name} reconoció a {to_name} por {value_name}: {message}");
+        crate::comms::ssr::create_post_for(pool, actor, "post", &body, None, None, false)
+            .await?;
+        Ok(id)
+    }
+
+    /// The employee's point balance: earned (recognitions received),
+    /// available (earned minus approved redemptions) and the points
+    /// currently locked in pending redemptions.
+    pub async fn redemptions_balance(
+        pool: &PgPool,
+        employee_id: Uuid,
+    ) -> Result<PointsSummary, ServerFnError> {
+        let summary = sqlx::query_as::<_, PointsSummary>(
+            "SELECT \
+                COALESCE((SELECT SUM(points) FROM recognitions \
+                          WHERE to_employee_id = $1), 0)::bigint AS earned, \
+                (COALESCE((SELECT SUM(points) FROM recognitions \
+                           WHERE to_employee_id = $1), 0) \
+                 - COALESCE((SELECT SUM(points) FROM redemptions \
+                             WHERE employee_id = $1 AND status = 'approved'), 0))\
+                    ::bigint AS available, \
+                COALESCE((SELECT SUM(points) FROM redemptions \
+                          WHERE employee_id = $1 AND status = 'pending'), 0)\
+                    ::bigint AS pending_redemptions",
+        )
+        .bind(employee_id)
+        .fetch_one(pool)
+        .await?;
+        Ok(summary)
+    }
+
+    /// Creates a PENDING redemption request; the points must fit the
+    /// available balance or nothing is written.
+    pub async fn request_redemption_for(
+        pool: &PgPool,
+        actor: &AuthUser,
+        points: i32,
+        description: &str,
+    ) -> Result<Uuid, ServerFnError> {
+        let employee_id = active_employee_id(pool, actor).await?;
+        if points <= 0 {
+            return Err(ServerFnError::new(
+                "Los puntos a canjear deben ser mayores a cero.",
+            ));
+        }
+        let description = validated_text(
+            description,
+            "La descripción no puede estar vacía.",
+            "La descripción no puede superar 500 caracteres.",
+        )?;
+        // The request must fit the available balance; on error nothing
+        // is written.
+        let balance = redemptions_balance(pool, employee_id).await?;
+        if points as i64 > balance.available {
+            return Err(ServerFnError::new("Puntos insuficientes."));
+        }
+        let (id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO redemptions (employee_id, points, description) \
+             VALUES ($1, $2, $3) RETURNING id",
+        )
+        .bind(employee_id)
+        .bind(points)
+        .bind(&description)
+        .fetch_one(pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// The employee's own redemptions, newest first.
+    pub async fn list_own_redemptions(
+        pool: &PgPool,
+        employee_id: Uuid,
+    ) -> Result<Vec<RedemptionView>, ServerFnError> {
+        let rows = sqlx::query_as::<_, RedemptionView>(&format!(
+            "{REDEMPTION_SELECT} WHERE r.employee_id = $1 \
+             ORDER BY r.created_at DESC"
+        ))
+        .bind(employee_id)
+        .fetch_all(pool)
+        .await?;
+        Ok(rows)
+    }
+
+    /// The admin's pending redemption queue, newest first.
+    pub async fn pending_queue(pool: &PgPool) -> Result<Vec<RedemptionView>, ServerFnError> {
+        let rows = sqlx::query_as::<_, RedemptionView>(&format!(
+            "{REDEMPTION_SELECT} WHERE r.status = 'pending' \
+             ORDER BY r.created_at DESC"
+        ))
+        .fetch_all(pool)
+        .await?;
+        Ok(rows)
+    }
+
+    /// Decides a pending redemption; admin-only (leaders never
+    /// intervene — redemptions are an HR/prize matter).
+    pub async fn decide_redemption_for(
+        pool: &PgPool,
+        actor: &AuthUser,
+        id: Uuid,
+        approve: bool,
+    ) -> Result<(), ServerFnError> {
+        // Redemptions are an HR/prize matter: only admins decide (a
+        // leader never intervenes, unlike leave requests).
+        if actor.role != Role::Admin {
+            return Err(ServerFnError::new("No tenés permisos para esta acción."));
+        }
+        let Some((status,)): Option<(String,)> =
+            sqlx::query_as("SELECT status FROM redemptions WHERE id = $1")
+                .bind(id)
+                .fetch_optional(pool)
+                .await?
+        else {
+            return Err(ServerFnError::new("La solicitud de canje no existe."));
+        };
+        if status != "pending" {
+            return Err(ServerFnError::new("La solicitud de canje ya fue resuelta."));
+        }
+        sqlx::query("UPDATE redemptions SET status = $1, decided_at = now() WHERE id = $2")
+            .bind(if approve { "approved" } else { "rejected" })
+            .bind(id)
+            .execute(pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Celebrations within `days` of `today`: birthdays (birth_date)
+    /// and work anniversaries (hire_date, completed years), sorted by
+    /// date. `today` is a parameter so tests stay deterministic.
+    pub async fn upcoming_for(
+        pool: &PgPool,
+        today: NaiveDate,
+        days: i64,
+    ) -> Result<Vec<CelebrationView>, ServerFnError> {
+        let rows: Vec<(Uuid, String, Option<NaiveDate>, NaiveDate)> = sqlx::query_as(
+            "SELECT id, (first_name || ' ' || last_name), birth_date, hire_date \
+             FROM employees WHERE status = 'active' \
+             ORDER BY last_name, first_name",
+        )
+        .fetch_all(pool)
+        .await?;
+        let until = today
+            .checked_add_days(Days::new(days.max(0) as u64))
+            .unwrap_or(today);
+        let mut celebrations: Vec<(NaiveDate, CelebrationView)> = Vec::new();
+        for (employee_id, name, birth_date, hire_date) in rows {
+            // Birthday: the next occurrence of the birth (month, day).
+            if let Some(birth) = birth_date {
+                if let Some(date) = next_occurrence(birth, today) {
+                    if date <= until {
+                        celebrations.push((
+                            date,
+                            CelebrationView {
+                                employee_id,
+                                name: name.clone(),
+                                kind: "birthday".to_string(),
+                                date_label: date.format("%d/%m").to_string(),
+                                years: None,
+                            },
+                        ));
+                    }
+                }
+            }
+            // Anniversary: completed years since hire (the first year
+            // already counts).
+            let years = (today.year() - hire_date.year()) as i64;
+            if years >= 1 {
+                if let Some(date) = next_occurrence(hire_date, today) {
+                    if date <= until {
+                        celebrations.push((
+                            date,
+                            CelebrationView {
+                                employee_id,
+                                name,
+                                kind: "anniversary".to_string(),
+                                date_label: date.format("%d/%m").to_string(),
+                                years: Some(years),
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+        celebrations.sort_by_key(|(date, _)| *date);
+        Ok(celebrations.into_iter().map(|(_, view)| view).collect())
+    }
+
+    /// The caller's linked employee id, requiring an ACTIVE legajo
+    /// (comms::ssr keeps the same helper privately; reuse would mean
+    /// editing that module).
+    async fn active_employee_id(
+        pool: &PgPool,
+        user: &AuthUser,
+    ) -> Result<Uuid, ServerFnError> {
+        let Some(employee_id) = user.employee_id else {
+            return Err(ServerFnError::new(
+                "Tu usuario no tiene un legajo asociado.",
+            ));
+        };
+        let status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM employees WHERE id = $1")
+                .bind(employee_id)
+                .fetch_optional(pool)
+                .await?;
+        match status.as_deref() {
+            Some("active") => Ok(employee_id),
+            Some(_) => Err(ServerFnError::new("Tu legajo no está activo.")),
+            None => Err(ServerFnError::new(
+                "Tu usuario no tiene un legajo asociado.",
+            )),
+        }
+    }
+
+    /// The next occurrence of `date`'s (month, day) on or after `today`.
+    /// A Feb 29 date celebrates Mar 1 in non-leap years.
+    fn next_occurrence(date: NaiveDate, today: NaiveDate) -> Option<NaiveDate> {
+        let after_today = (today.month(), today.day()) > (date.month(), date.day());
+        let year = today.year() + i32::from(after_today);
+        NaiveDate::from_ymd_opt(year, date.month(), date.day())
+            .or_else(|| NaiveDate::from_ymd_opt(year, 3, 1))
+    }
+
+    /// Trims a text field and enforces the module-wide rule: non-empty
+    /// and at most 500 characters (the DB CHECK backs both).
+    fn validated_text(
+        text: &str,
+        empty: &str,
+        too_long: &str,
+    ) -> Result<String, ServerFnError> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err(ServerFnError::new(empty));
+        }
+        if trimmed.chars().count() > 500 {
+            return Err(ServerFnError::new(too_long));
+        }
+        Ok(trimmed.to_string())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pages
+// ---------------------------------------------------------------------------
+
+/// Recognitions page for every role: the point balance, the peer
+/// composer and the public feed.
+#[component]
+pub fn ReconocimientosPage() -> impl IntoView {
+    // Bumped by the composer: the branch below re-fetches.
+    let refresh = RwSignal::new(0i64);
+
+    view! {
+        <crate::auth::WithAuth>
+            <div class="max-w-3xl mx-auto">
+                <h1 class="text-2xl font-bold">"Reconocimientos"</h1>
+                <p class="mt-1 mb-4 text-sm text-slate-500">
+                    "Reconocé a tus compañeros por los valores de Nexo y sumales puntos canjeables."
+                </p>
+                <Suspense fallback=move || {
+                    view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
+                }>
+                    {move || {
+                        let _version = refresh.get();
+                        Suspend::new(async move {
+                            let points = my_points().await;
+                            let values = company_values().await;
+                            let people = recognizable_employees().await;
+                            let feed = recognitions_feed().await;
+                            match (points, values, people, feed) {
+                                (Ok(points), Ok(values), Ok(people), Ok(feed)) => view! {
+                                    <div class="space-y-6">
+                                        <PointsCard points/>
+                                        <RecognitionComposer values people refresh/>
+                                        <RecognitionFeed feed/>
+                                    </div>
+                                }
+                                .into_any(),
+                                (Err(err), _, _, _)
+                                | (_, Err(err), _, _)
+                                | (_, _, Err(err), _)
+                                | (_, _, _, Err(err)) => view! {
+                                    <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
+                                        {err.to_string()}
+                                    </p>
+                                }
+                                .into_any(),
+                            }
+                        })
+                        .into_any()
+                    }}
+                </Suspense>
+            </div>
+        </crate::auth::WithAuth>
+    }
+}
+
+/// Canjes page for every role: the point balance, the request form and
+/// the own history; admins additionally decide the pending queue.
+#[component]
+pub fn CanjesPage() -> impl IntoView {
+    // Bumped by the request form and every queue decision.
+    let refresh = RwSignal::new(0i64);
+
+    view! {
+        <crate::auth::WithAuth>
+            <div class="max-w-3xl mx-auto">
+                <h1 class="text-2xl font-bold">"Canjes"</h1>
+                <p class="mt-1 mb-4 text-sm text-slate-500">
+                    "Canjeá tus puntos por premios: Recursos Humanos aprueba cada solicitud."
+                </p>
+                <Suspense fallback=move || {
+                    view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
+                }>
+                    {move || {
+                        let _version = refresh.get();
+                        Suspend::new(async move {
+                            let points = my_points().await;
+                            let history = my_redemptions().await;
+                            // The pending queue section exists only for admins.
+                            let me = crate::auth::current_user().await.ok().flatten();
+                            let is_admin =
+                                me.is_some_and(|user| user.role == crate::auth::Role::Admin);
+                            let queue = if is_admin {
+                                pending_redemptions().await.ok().unwrap_or_default()
+                            } else {
+                                Vec::new()
+                            };
+                            match (points, history) {
+                                (Ok(points), Ok(history)) => view! {
+                                    <div class="space-y-6">
+                                        <PointsCard points/>
+                                        {if is_admin {
+                                            view! { <RedemptionQueue queue refresh/> }.into_any()
+                                        } else {
+                                            ().into_any()
+                                        }}
+                                        <RedemptionForm refresh/>
+                                        <MyRedemptions history/>
+                                    </div>
+                                }
+                                .into_any(),
+                                (Err(err), _) | (_, Err(err)) => view! {
+                                    <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
+                                        {err.to_string()}
+                                    </p>
+                                }
+                                .into_any(),
+                            }
+                        })
+                        .into_any()
+                    }}
+                </Suspense>
+            </div>
+        </crate::auth::WithAuth>
+    }
+}
+
+/// Celebraciones page for every role: the 30-day window grouped by date,
+/// each row with its one-click wall greeting.
+#[component]
+pub fn CelebracionesPage() -> impl IntoView {
+    view! {
+        <crate::auth::WithAuth>
+            <div class="max-w-2xl mx-auto">
+                <h1 class="text-2xl font-bold">"Celebraciones"</h1>
+                <p class="mt-1 mb-4 text-sm text-slate-500">
+                    "Cumpleaños y aniversarios de los próximos 30 días."
+                </p>
+                <Suspense fallback=move || {
+                    view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
+                }>
+                    {move || {
+                        Suspend::new(async move {
+                            match upcoming_celebrations().await {
+                                Ok(celebrations) => {
+                                    view! { <CelebrationList celebrations/> }.into_any()
+                                }
+                                Err(err) => view! {
+                                    <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
+                                        {err.to_string()}
+                                    </p>
+                                }
+                                .into_any(),
+                            }
+                        })
+                        .into_any()
+                    }}
+                </Suspense>
+            </div>
+        </crate::auth::WithAuth>
+    }
+}
+
+/// The point balance card: Ganados / Disponibles / Pendientes.
+#[component]
+fn PointsCard(points: PointsSummary) -> impl IntoView {
+    let PointsSummary {
+        earned,
+        available,
+        pending_redemptions,
+    } = points;
+    view! {
+        <div class="rounded-xl border border-slate-200 bg-white p-5">
+            <div class="grid grid-cols-3 gap-4 text-center">
+                <div>
+                    <div class="text-3xl font-bold text-blue-600">{earned}</div>
+                    <div class="mt-1 text-sm text-slate-500">"Ganados"</div>
+                </div>
+                <div>
+                    <div class="text-3xl font-semibold text-green-600">{available}</div>
+                    <div class="mt-1 text-sm text-slate-500">"Disponibles"</div>
+                </div>
+                <div>
+                    <div class="text-3xl font-semibold text-amber-600">{pending_redemptions}</div>
+                    <div class="mt-1 text-sm text-slate-500">"Pendientes"</div>
+                </div>
+            </div>
+            <p class="mt-4 text-xs text-slate-400">
+                "Puntos recibidos por reconocimientos; los canjes aprobados descuentan del disponible."
+            </p>
+        </div>
+    }
+}
+
+/// The recognition composer: destinatario, valor, mensaje y puntos.
+#[component]
+fn RecognitionComposer(
+    values: Vec<CompanyValueView>,
+    people: Vec<EmployeeOption>,
+    refresh: RwSignal<i64>,
+) -> impl IntoView {
+    let create_action = ServerAction::<CreateRecognition>::new();
+    let create_value = create_action.value();
+
+    // On success, bump `refresh` (the parent branch re-fetches) and
+    // clear the value so the same result does not re-trigger.
+    Effect::new(move |_| {
+        if let Some(Ok(_)) = create_value.get() {
+            create_value.set(None);
+            refresh.set(refresh.get_untracked() + 1);
+        }
+    });
+
+    let empty = people.is_empty() || values.is_empty();
+
+    view! {
+        <div class="rounded-xl border border-slate-200 bg-white p-5">
+            <h2 class="text-lg font-semibold mb-4">"Reconocer a alguien"</h2>
+            {if empty {
+                view! {
+                    <p class="text-sm text-slate-500">
+                        "No hay compañeros para reconocer todavía."
+                    </p>
+                }
+                .into_any()
+            } else {
+                view! {
+                    <ActionForm action=create_action>
+                        <div class="space-y-4">
+                            <label class="block">
+                                <span class="block text-sm font-medium text-slate-700 mb-1">
+                                    "A quién"
+                                </span>
+                                <select name="to_employee_id" required=true class=FIELD_CLASS>
+                                    {people.iter().map(|person| view! {
+                                        <option value=person.id.to_string()>
+                                            {person.name.clone()}
+                                        </option>
+                                    }).collect_view()}
+                                </select>
+                            </label>
+                            <label class="block">
+                                <span class="block text-sm font-medium text-slate-700 mb-1">
+                                    "Valor"
+                                </span>
+                                <select name="value_id" required=true class=FIELD_CLASS>
+                                    {values.iter().map(|value| view! {
+                                        <option value=value.id.to_string()>
+                                            {format!("{} {}", value.emoji, value.name)}
+                                        </option>
+                                    }).collect_view()}
+                                </select>
+                            </label>
+                            <label class="block">
+                                <span class="block text-sm font-medium text-slate-700 mb-1">
+                                    "Mensaje"
+                                </span>
+                                <textarea
+                                    name="message"
+                                    rows="3"
+                                    required=true
+                                    class=FIELD_CLASS
+                                    placeholder="Contá por qué merece el reconocimiento…"
+                                ></textarea>
+                            </label>
+                            <label class="block">
+                                <span class="block text-sm font-medium text-slate-700 mb-1">
+                                    "Puntos"
+                                </span>
+                                <select name="points" class=FIELD_CLASS>
+                                    <option value="10">"10 puntos"</option>
+                                    <option value="25">"25 puntos"</option>
+                                    <option value="50">"50 puntos"</option>
+                                </select>
+                            </label>
+                            <div class="flex flex-wrap items-center gap-3">
+                                <button
+                                    type="submit"
+                                    class="rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 transition-colors"
+                                >
+                                    "Reconocer"
+                                </button>
+                                {move || match create_value.get() {
+                                    Some(Err(ref err)) => view! {
+                                        <span class="text-sm text-red-600">{err.to_string()}</span>
+                                    }
+                                    .into_any(),
+                                    _ => ().into_any(),
+                                }}
+                            </div>
+                        </div>
+                    </ActionForm>
+                }
+                .into_any()
+            }}
+        </div>
+    }
+}
+
+/// The public recognition feed: one card per recognition.
+#[component]
+fn RecognitionFeed(feed: Vec<RecognitionView>) -> impl IntoView {
+    let empty = feed.is_empty();
+    view! {
+        <div class="rounded-xl border border-slate-200 bg-white">
+            <div class="px-5 py-4 border-b border-slate-100">
+                <h2 class="text-lg font-semibold">"Últimos reconocimientos"</h2>
+            </div>
+            {if empty {
+                view! {
+                    <p class="px-5 py-4 text-sm text-slate-500">
+                        "Todavía no hay reconocimientos."
+                    </p>
+                }
+                .into_any()
+            } else {
+                view! {
+                    <ul class="divide-y divide-slate-100">
+                        <For each=move || feed.clone() key=|recognition| recognition.id let:recognition>
+                            <li class="px-5 py-4">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <span class="text-base">"🏆"</span>
+                                    <span class="font-medium text-slate-900">
+                                        {recognition.from_name.clone()}
+                                    </span>
+                                    <span class="text-slate-400">"→"</span>
+                                    <span class="font-medium text-slate-900">
+                                        {recognition.to_name.clone()}
+                                    </span>
+                                    <span class="rounded-full px-2 py-0.5 text-xs font-medium bg-blue-100 text-blue-700">
+                                        {format!("{} {}", recognition.value_emoji, recognition.value_name)}
+                                    </span>
+                                    <span class="rounded-full px-2 py-0.5 text-xs font-medium bg-amber-100 text-amber-700">
+                                        {"+"}{recognition.points}" pts"
+                                    </span>
+                                    <span class="text-xs text-slate-400">
+                                        {recognition.created_label.clone()}
+                                    </span>
+                                </div>
+                                <p class="mt-1 text-sm text-slate-700">
+                                    {recognition.message.clone()}
+                                </p>
+                            </li>
+                        </For>
+                    </ul>
+                }
+                .into_any()
+            }}
+        </div>
+    }
+}
+
+/// The redemption request form: points plus the prize description.
+#[component]
+fn RedemptionForm(refresh: RwSignal<i64>) -> impl IntoView {
+    let request_action = ServerAction::<RequestRedemption>::new();
+    let request_value = request_action.value();
+
+    // Same refresh contract as the recognition composer.
+    Effect::new(move |_| {
+        if let Some(Ok(_)) = request_value.get() {
+            request_value.set(None);
+            refresh.set(refresh.get_untracked() + 1);
+        }
+    });
+
+    view! {
+        <div class="rounded-xl border border-slate-200 bg-white p-5">
+            <h2 class="text-lg font-semibold mb-4">"Solicitar canje"</h2>
+            <ActionForm action=request_action>
+                <div class="space-y-4">
+                    <label class="block">
+                        <span class="block text-sm font-medium text-slate-700 mb-1">
+                            "Puntos a canjear"
+                        </span>
+                        <input name="points" type="number" min="1" required=true class=FIELD_CLASS/>
+                    </label>
+                    <label class="block">
+                        <span class="block text-sm font-medium text-slate-700 mb-1">
+                            "¿Qué premio querés?"
+                        </span>
+                        <textarea
+                            name="description"
+                            rows="2"
+                            required=true
+                            class=FIELD_CLASS
+                            placeholder="Por ejemplo: gift card, un día libre…"
+                        ></textarea>
+                    </label>
+                    <div class="flex flex-wrap items-center gap-3">
+                        <button
+                            type="submit"
+                            class="rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 transition-colors"
+                        >
+                            "Solicitar canje"
+                        </button>
+                        {move || match request_value.get() {
+                            Some(Err(ref err)) => view! {
+                                <span class="text-sm text-red-600">{err.to_string()}</span>
+                            }
+                            .into_any(),
+                            _ => ().into_any(),
+                        }}
+                    </div>
+                </div>
+            </ActionForm>
+        </div>
+    }
+}
+
+/// The admin's pending queue: one decision form per row.
+#[component]
+fn RedemptionQueue(queue: Vec<RedemptionView>, refresh: RwSignal<i64>) -> impl IntoView {
+    let empty = queue.is_empty();
+    view! {
+        <section class="rounded-xl border border-slate-200 bg-white">
+            <div class="px-5 py-4 border-b border-slate-100">
+                <h2 class="text-lg font-semibold">"Solicitudes pendientes"</h2>
+            </div>
+            {if empty {
+                view! {
+                    <p class="px-5 py-4 text-sm text-slate-500">
+                        "No hay canjes pendientes."
+                    </p>
+                }
+                .into_any()
+            } else {
+                view! {
+                    <ul class="divide-y divide-slate-100">
+                        <For each=move || queue.clone() key=|redemption| redemption.id let:redemption>
+                            <RedemptionDecisionRow redemption refresh/>
+                        </For>
+                    </ul>
+                }
+                .into_any()
+            }}
+        </section>
+    }
+}
+
+/// One pending redemption with its Aprobar / Rechazar form. The action
+/// lives here so each row shows its own decision error.
+#[component]
+fn RedemptionDecisionRow(redemption: RedemptionView, refresh: RwSignal<i64>) -> impl IntoView {
+    let decide_action = ServerAction::<DecideRedemption>::new();
+    let decide_value = decide_action.value();
+
+    // A resolved decision bumps `refresh`: the queue and the balance
+    // re-fetch, and this row (no longer pending) disappears.
+    Effect::new(move |_| {
+        if let Some(Ok(_)) = decide_value.get() {
+            decide_value.set(None);
+            refresh.set(refresh.get_untracked() + 1);
+        }
+    });
+
+    // Each form owns its id string (the view macro moves attribute
+    // values into per-branch closures).
+    let id = redemption.id.to_string();
+    let employee = redemption.employee_name.clone();
+    let points = redemption.points;
+    let description = redemption.description.clone();
+
+    view! {
+        <li class="flex flex-col sm:flex-row sm:items-center gap-3 px-5 py-4">
+            <div class="flex-1 min-w-0">
+                <div class="font-medium">{employee}</div>
+                <div class="text-sm text-slate-500">
+                    {points} " pts · " {description}
+                </div>
+            </div>
+            <ActionForm action=decide_action>
+                <div class="flex gap-2">
+                    <input type="hidden" name="id" value=id/>
+                    <button
+                        type="submit"
+                        name="approve"
+                        value="true"
+                        class="rounded-lg bg-green-600 hover:bg-green-700 text-white text-sm font-semibold px-3 py-1.5 transition-colors"
+                    >
+                        "Aprobar"
+                    </button>
+                    <button
+                        type="submit"
+                        name="approve"
+                        value="false"
+                        class="rounded-lg border border-red-300 text-red-600 hover:bg-red-50 text-sm font-semibold px-3 py-1.5 transition-colors"
+                    >
+                        "Rechazar"
+                    </button>
+                </div>
+            </ActionForm>
+            {move || match decide_value.get() {
+                Some(Err(ref err)) => view! {
+                    <p class="text-sm text-red-600">{err.to_string()}</p>
+                }
+                .into_any(),
+                _ => ().into_any(),
+            }}
+        </li>
+    }
+}
+
+/// Own redemption history, newest first (server-ordered).
+#[component]
+fn MyRedemptions(history: Vec<RedemptionView>) -> impl IntoView {
+    let empty = history.is_empty();
+    view! {
+        <div class="rounded-xl border border-slate-200 bg-white">
+            <div class="px-5 py-4 border-b border-slate-100">
+                <h2 class="text-lg font-semibold">"Mis canjes"</h2>
+            </div>
+            {if empty {
+                view! {
+                    <p class="px-5 py-4 text-sm text-slate-500">
+                        "Todavía no pediste ningún canje."
+                    </p>
+                }
+                .into_any()
+            } else {
+                view! {
+                    <ul class="divide-y divide-slate-100">
+                        <For each=move || history.clone() key=|redemption| redemption.id let:redemption>
+                            {let (label, badge) = redemption_status_badge(&redemption.status);
+                             let decided = redemption.decided_label.clone();
+                             view! {
+                                <li class="px-5 py-4">
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        <span class="font-medium">
+                                            {redemption.description.clone()}
+                                        </span>
+                                        <span class="rounded-full px-2 py-0.5 text-xs font-medium bg-amber-100 text-amber-700">
+                                            {"+"}{redemption.points}" pts"
+                                        </span>
+                                        <span class=badge>{label}</span>
+                                        <span class="text-xs text-slate-400">
+                                            {redemption.created_label.clone()}
+                                        </span>
+                                    </div>
+                                    {decided.map(|label| view! {
+                                        <div class="mt-1 text-xs text-slate-400">
+                                            "Resuelto el " {label}
+                                        </div>
+                                    })}
+                                </li>
+                             }}
+                        </For>
+                    </ul>
+                }
+                .into_any()
+            }}
+        </div>
+    }
+}
+
+/// The 30-day window grouped by day, each row with its greeting.
+#[component]
+fn CelebrationList(celebrations: Vec<CelebrationView>) -> impl IntoView {
+    // The server sorts by date; adjacent rows sharing a label form a day
+    // group (labels are unique per day inside the window).
+    let mut groups: Vec<(String, Vec<CelebrationView>)> = Vec::new();
+    for celebration in celebrations {
+        match groups.last_mut() {
+            Some((label, rows)) if *label == celebration.date_label => {
+                rows.push(celebration);
+            }
+            _ => groups.push((celebration.date_label.clone(), vec![celebration])),
+        }
+    }
+    let empty = groups.is_empty();
+
+    view! {
+        <div class="rounded-xl border border-slate-200 bg-white">
+            <div class="px-5 py-4 border-b border-slate-100">
+                <h2 class="text-lg font-semibold">"Próximos 30 días"</h2>
+            </div>
+            {if empty {
+                view! {
+                    <p class="px-5 py-4 text-sm text-slate-500">
+                        "No hay celebraciones en los próximos 30 días."
+                    </p>
+                }
+                .into_any()
+            } else {
+                view! {
+                    <ul class="divide-y divide-slate-100">
+                        <For each=move || groups.clone() key=|(label, _)| label.clone() let:group>
+                            {let (label, rows) = group;
+                             view! {
+                                <li class="px-5 py-4">
+                                    <div class="text-sm font-semibold text-slate-500">
+                                        {label}
+                                    </div>
+                                    <ul class="mt-2 space-y-2">
+                                        <For
+                                            each=move || rows.clone()
+                                            key=|celebration| (celebration.employee_id, celebration.kind.clone())
+                                            let:celebration
+                                        >
+                                            <CelebrationRow celebration/>
+                                        </For>
+                                    </ul>
+                                </li>
+                             }}
+                        </For>
+                    </ul>
+                }
+                .into_any()
+            }}
+        </div>
+    }
+}
+
+/// One upcoming celebration with its one-click wall greeting. The form
+/// reuses the wall's own post action; each row owns its hidden-input
+/// strings (the view macro moves attribute values).
+#[component]
+fn CelebrationRow(celebration: CelebrationView) -> impl IntoView {
+    let (emoji, label) = celebration_badge(&celebration.kind, celebration.years);
+    let name = celebration.name.clone();
+    let date_label = celebration.date_label.clone();
+    let kind_input = "post".to_string();
+    let body_input = greeting_body(&celebration);
+
+    let greet_action = ServerAction::<crate::comms::CreatePost>::new();
+    let greet_value = greet_action.value();
+
+    view! {
+        <li class="flex flex-col sm:flex-row sm:items-center gap-3">
+            <div class="flex-1 min-w-0 text-sm text-slate-700">
+                <span class="text-base">{emoji}</span> " "
+                <span class="font-medium">{name}</span> " — " {label}
+                " (" {date_label} ")"
+            </div>
+            <div class="flex items-center gap-3">
+                <ActionForm action=greet_action>
+                    <input type="hidden" name="kind" value=kind_input/>
+                    <input type="hidden" name="body" value=body_input/>
+                    <button
+                        type="submit"
+                        class="rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-100 text-sm font-semibold px-3 py-1.5 transition-colors"
+                    >
+                        "Saludar en el muro"
+                    </button>
+                </ActionForm>
+                {move || match greet_value.get() {
+                    Some(Ok(_)) => view! {
+                        <span class="text-sm text-green-600">"✓ Saludo publicado"</span>
+                    }
+                    .into_any(),
+                    Some(Err(ref err)) => view! {
+                        <span class="text-sm text-red-600">{err.to_string()}</span>
+                    }
+                    .into_any(),
+                    _ => ().into_any(),
+                }}
+            </div>
+        </li>
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use super::ssr;
+    use crate::auth::{AuthUser, Role};
+    use crate::employees::ssr as legajo;
+    use crate::employees::EmployeeInput;
+    use chrono::NaiveDate;
+    use uuid::Uuid;
+
+    /// A minimal employee form input (mirrors the other modules'
+    /// helpers).
+    fn employee_input(first: &str, last: &str, email: &str) -> EmployeeInput {
+        EmployeeInput {
+            first_name: first.into(),
+            last_name: last.into(),
+            email: email.into(),
+            position: "Analista".into(),
+            department_id: None,
+            manager_id: None,
+            location: None,
+            phone: None,
+            hire_date: "2024-03-01".into(),
+            birth_date: None,
+        }
+    }
+
+    /// Seeds a user linked to `employee_id` and returns the `AuthUser` the
+    /// session resolver would produce, without going through HTTP.
+    async fn linked_user(
+        pool: &sqlx::PgPool,
+        email: &str,
+        employee_id: Uuid,
+        role: Role,
+    ) -> AuthUser {
+        let hash = crate::auth::ssr::hash_password("secreta-123").unwrap();
+        let (id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO users (email, password_hash, role, employee_id) \
+             VALUES ($1, $2, $3, $4) RETURNING id",
+        )
+        .bind(email)
+        .bind(&hash)
+        .bind(role.as_str())
+        .bind(employee_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        AuthUser {
+            id,
+            email: email.to_string(),
+            role,
+            employee_id: Some(employee_id),
+            employee_full_name: None,
+        }
+    }
+
+    /// The id of a seeded company value by name (migration 0009).
+    async fn value_id(pool: &sqlx::PgPool, name: &str) -> Uuid {
+        let (id,): (Uuid,) = sqlx::query_as(
+            "SELECT id FROM company_values WHERE name = $1",
+        )
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        id
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn self_recognition_blocked(pool: sqlx::PgPool) {
+        let ana = legajo::save(
+            &pool,
+            None,
+            &employee_input("Ana", "Ríos", "ana@nexo.dev"),
+        )
+        .await
+        .unwrap();
+        let ana_user = linked_user(&pool, "ana@nexo.dev", ana, Role::Employee).await;
+        let value = value_id(&pool, "Excelencia").await;
+
+        // Recognizing yourself is blocked by the module rule…
+        let denied = ssr::recognize(&pool, &ana_user, ana, value, "Autofloración", 10).await;
+        let message = denied
+            .expect_err("self-recognition must be blocked")
+            .to_string();
+        assert!(
+            message.contains("No podés reconocerte"),
+            "unexpected error: {message}"
+        );
+
+        // …and leaves no row behind.
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM recognitions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0, "a rejected self-recognition must not create a row");
+
+        // The DB CHECK backs the rule even for raw writes.
+        let raw = sqlx::query(
+            "INSERT INTO recognitions \
+                 (from_employee_id, to_employee_id, value_id, message, points) \
+             VALUES ($1, $1, $2, 'x', 10)",
+        )
+        .bind(ana)
+        .bind(value)
+        .execute(&pool)
+        .await;
+        assert!(
+            raw.is_err(),
+            "the DB CHECK must back the self-recognition rule"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn recognition_creates_wall_post(pool: sqlx::PgPool) {
+        let ana = legajo::save(
+            &pool,
+            None,
+            &employee_input("Ana", "Ríos", "ana@nexo.dev"),
+        )
+        .await
+        .unwrap();
+        let ana_user = linked_user(&pool, "ana@nexo.dev", ana, Role::Employee).await;
+        let beto = legajo::save(
+            &pool,
+            None,
+            &employee_input("Beto", "Soto", "beto@nexo.dev"),
+        )
+        .await
+        .unwrap();
+        let value = value_id(&pool, "Trabajo en equipo").await;
+
+        ssr::recognize(&pool, &ana_user, beto, value, "Gran trabajo en el deploy", 25)
+            .await
+            .unwrap();
+
+        // The feed shows the recognition with all its joins.
+        let feed = ssr::feed(&pool).await.unwrap();
+        assert_eq!(feed.len(), 1);
+        assert_eq!(feed[0].from_name, "Ana Ríos");
+        assert_eq!(feed[0].to_name, "Beto Soto");
+        assert_eq!(feed[0].value_emoji, "🤝");
+        assert_eq!(feed[0].value_name, "Trabajo en equipo");
+        assert_eq!(feed[0].message, "Gran trabajo en el deploy");
+        assert_eq!(feed[0].points, 25);
+
+        // The wall post announces it with the exact expected body.
+        let (kind, body): (String, String) =
+            sqlx::query_as("SELECT kind, body FROM posts")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(kind, "post");
+        assert_eq!(
+            body,
+            "🏆 Ana Ríos reconoció a Beto Soto por Trabajo en equipo: Gran trabajo en el deploy"
+        );
+
+        // The recognized peer's balance reflects the received points.
+        let balance = ssr::redemptions_balance(&pool, beto).await.unwrap();
+        assert_eq!(balance.earned, 25);
+        assert_eq!(balance.available, 25);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn redemption_above_balance_rejected_without_row(pool: sqlx::PgPool) {
+        let ana = legajo::save(
+            &pool,
+            None,
+            &employee_input("Ana", "Ríos", "ana@nexo.dev"),
+        )
+        .await
+        .unwrap();
+        let ana_user = linked_user(&pool, "ana@nexo.dev", ana, Role::Employee).await;
+
+        // No recognitions received: nothing is available to redeem.
+        let balance = ssr::redemptions_balance(&pool, ana).await.unwrap();
+        assert_eq!(balance.available, 0);
+
+        let denied = ssr::request_redemption_for(&pool, &ana_user, 50, "Gift card").await;
+        let message = denied
+            .expect_err("a redemption above the balance must be rejected")
+            .to_string();
+        assert!(
+            message.contains("Puntos insuficientes"),
+            "unexpected error: {message}"
+        );
+
+        // The rejection leaves no row behind.
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM redemptions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0, "a rejected redemption must not create a row");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn deciding_redemption_requires_admin(pool: sqlx::PgPool) {
+        let ana = legajo::save(
+            &pool,
+            None,
+            &employee_input("Ana", "Ríos", "ana@nexo.dev"),
+        )
+        .await
+        .unwrap();
+        let ana_user = linked_user(&pool, "ana@nexo.dev", ana, Role::Employee).await;
+        let beto = legajo::save(
+            &pool,
+            None,
+            &employee_input("Beto", "Soto", "beto@nexo.dev"),
+        )
+        .await
+        .unwrap();
+        let leader = legajo::save(
+            &pool,
+            None,
+            &employee_input("Diego", "Fuentes", "diego@nexo.dev"),
+        )
+        .await
+        .unwrap();
+        let leader_user = linked_user(&pool, "diego@nexo.dev", leader, Role::Leader).await;
+        let admin_legajo = legajo::save(
+            &pool,
+            None,
+            &employee_input("Paula", "Gómez", "paula@nexo.dev"),
+        )
+        .await
+        .unwrap();
+        let admin_user = linked_user(&pool, "paula@nexo.dev", admin_legajo, Role::Admin).await;
+        let value = value_id(&pool, "Excelencia").await;
+
+        // Ana earned 50 points (a peer recognition).
+        sqlx::query(
+            "INSERT INTO recognitions \
+                 (from_employee_id, to_employee_id, value_id, message, points) \
+             VALUES ($1, $2, $3, 'Gran soporte', 50)",
+        )
+        .bind(beto)
+        .bind(ana)
+        .bind(value)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let id = ssr::request_redemption_for(&pool, &ana_user, 30, "Gift card de café")
+            .await
+            .unwrap();
+
+        // A leader cannot decide (redemptions are an HR matter)…
+        let denied = ssr::decide_redemption_for(&pool, &leader_user, id, true).await;
+        let message = denied
+            .expect_err("a leader must not decide redemptions")
+            .to_string();
+        assert!(
+            message.contains("No tenés permisos"),
+            "unexpected error: {message}"
+        );
+
+        // …the row stays pending, and a pending request does not consume
+        // the available balance.
+        let (status,): (String,) =
+            sqlx::query_as("SELECT status FROM redemptions WHERE id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status, "pending");
+        let balance = ssr::redemptions_balance(&pool, ana).await.unwrap();
+        assert_eq!(
+            balance.available, 50,
+            "a pending redemption must not reduce the available points"
+        );
+
+        // The admin approves: status and decided_at land, and the
+        // balance follows.
+        ssr::decide_redemption_for(&pool, &admin_user, id, true)
+            .await
+            .unwrap();
+        let row: (String, bool) =
+            sqlx::query_as("SELECT status, decided_at IS NOT NULL FROM redemptions WHERE id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(row, ("approved".to_string(), true));
+        let balance = ssr::redemptions_balance(&pool, ana).await.unwrap();
+        assert_eq!(balance.earned, 50);
+        assert_eq!(balance.available, 20);
+        assert_eq!(balance.pending_redemptions, 0);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn upcoming_celebrations_use_the_given_today(pool: sqlx::PgPool) {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+
+        // A birthday tomorrow…
+        let ana = legajo::save(
+            &pool,
+            None,
+            &employee_input("Ana", "Ríos", "ana@nexo.dev"),
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE employees SET birth_date = DATE '1990-12-03' WHERE id = $1")
+            .bind(ana)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // …an anniversary today (exactly one completed year)…
+        let diego = legajo::save(
+            &pool,
+            None,
+            &employee_input("Diego", "Fuentes", "diego@nexo.dev"),
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE employees SET hire_date = DATE '2025-12-02' WHERE id = $1")
+            .bind(diego)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // …and a birthday 39 days away, outside the window.
+        let camila = legajo::save(
+            &pool,
+            None,
+            &employee_input("Camila", "Ortega", "camila@nexo.dev"),
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE employees SET birth_date = DATE '1990-01-10' WHERE id = $1")
+            .bind(camila)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let celebrations = ssr::upcoming_for(&pool, today, 30).await.unwrap();
+        assert_eq!(celebrations.len(), 2, "only the in-window celebrations appear");
+
+        // Sorted by date: today's anniversary leads, then tomorrow's
+        // birthday.
+        let anniversary = &celebrations[0];
+        assert_eq!(anniversary.name, "Diego Fuentes");
+        assert_eq!(anniversary.kind, "anniversary");
+        assert_eq!(anniversary.years, Some(1));
+        assert_eq!(anniversary.date_label, "02/12");
+        let birthday = &celebrations[1];
+        assert_eq!(birthday.name, "Ana Ríos");
+        assert_eq!(birthday.kind, "birthday");
+        assert_eq!(birthday.years, None);
+        assert_eq!(birthday.date_label, "03/12");
+        assert!(
+            !celebrations.iter().any(|c| c.name == "Camila Ortega"),
+            "a birthday 39 days away stays outside the 30-day window"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn employee_birth_date_roundtrip(pool: sqlx::PgPool) {
+        // The legajo form posts the birth date as an optional string.
+        let input = EmployeeInput {
+            birth_date: Some("1990-05-20".into()),
+            ..employee_input("Ana", "Ríos", "ana@nexo.dev")
+        };
+        let id = legajo::save(&pool, None, &input).await.unwrap();
+
+        let employee = legajo::get(&pool, id).await.unwrap().unwrap();
+        assert_eq!(
+            employee.birth_date,
+            Some(NaiveDate::from_ymd_opt(1990, 5, 20).unwrap()),
+            "save must persist the parsed birth date and get must return it"
+        );
+    }
+}

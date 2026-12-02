@@ -32,6 +32,7 @@ pub struct Employee {
     pub location: Option<String>,
     pub phone: Option<String>,
     pub hire_date: NaiveDate,
+    pub birth_date: Option<NaiveDate>,
     pub status: String,
 }
 
@@ -47,6 +48,7 @@ pub struct EmployeeInput {
     pub location: Option<String>,
     pub phone: Option<String>,
     pub hire_date: String,
+    pub birth_date: Option<String>,
 }
 
 /// Lists all employees (admin only).
@@ -152,7 +154,7 @@ pub mod ssr {
         SELECT e.id, e.first_name, e.last_name, e.email, e.position, \
                e.department_id, d.name AS department, \
                e.manager_id, (m.first_name || ' ' || m.last_name) AS manager_name, \
-               e.location, e.phone, e.hire_date, e.status \
+               e.location, e.phone, e.hire_date, e.birth_date, e.status \
         FROM employees e \
         LEFT JOIN departments d ON d.id = e.department_id \
         LEFT JOIN employees m ON m.id = e.manager_id";
@@ -210,6 +212,15 @@ pub mod ssr {
         let email = input.email.trim().to_lowercase();
         let hire_date = NaiveDate::parse_from_str(&input.hire_date, "%Y-%m-%d")
             .map_err(|_| ServerFnError::new("La fecha de ingreso debe ser AAAA-MM-DD."))?;
+        // Optional birth date: empty means "sin fecha" (NULL).
+        let birth_date = match normalize_optional(&input.birth_date) {
+            None => None,
+            Some(text) => Some(
+                NaiveDate::parse_from_str(&text, "%Y-%m-%d").map_err(|_| {
+                    ServerFnError::new("La fecha de nacimiento debe ser AAAA-MM-DD.")
+                })?,
+            ),
+        };
         let department_id = parse_opt_uuid(input.department_id.as_deref())?;
         let manager_id = parse_opt_uuid(input.manager_id.as_deref())?;
         let location = normalize_optional(&input.location);
@@ -236,8 +247,8 @@ pub mod ssr {
                     "UPDATE employees \
                      SET first_name = $1, last_name = $2, email = $3, position = $4, \
                          department_id = $5, manager_id = $6, location = $7, phone = $8, \
-                         hire_date = $9 \
-                     WHERE id = $10",
+                         hire_date = $9, birth_date = $10 \
+                     WHERE id = $11",
                 )
                 .bind(input.first_name.trim())
                 .bind(input.last_name.trim())
@@ -248,6 +259,7 @@ pub mod ssr {
                 .bind(&location)
                 .bind(&phone)
                 .bind(hire_date)
+                .bind(birth_date)
                 .bind(id)
                 .execute(pool)
                 .await?;
@@ -257,8 +269,8 @@ pub mod ssr {
                 let (new_id,): (Uuid,) = sqlx::query_as(
                     "INSERT INTO employees \
                      (first_name, last_name, email, position, department_id, manager_id, \
-                      location, phone, hire_date) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+                      location, phone, hire_date, birth_date) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
                      RETURNING id",
                 )
                 .bind(input.first_name.trim())
@@ -270,6 +282,7 @@ pub mod ssr {
                 .bind(&location)
                 .bind(&phone)
                 .bind(hire_date)
+                .bind(birth_date)
                 .fetch_one(pool)
                 .await?;
                 Ok(new_id)
@@ -612,6 +625,14 @@ fn EmployeeForm(creating: RwSignal<bool>, editing_id: RwSignal<Option<Uuid>>) ->
                                         class=FIELD_CLASS
                                     />
                                 </label>
+                                <label class="block">
+                                    <span class="block text-sm font-medium text-slate-700 mb-1">"Fecha de nacimiento"</span>
+                                    <input
+                                        name="input[birth_date]"
+                                        type="date"
+                                        class=FIELD_CLASS
+                                    />
+                                </label>
                             </div>
                             <div class="mt-4 flex items-center gap-3">
                                 <button
@@ -732,6 +753,7 @@ mod tests {
             location: Some("Quito".into()),
             phone: None,
             hire_date: "2024-03-01".into(),
+            birth_date: None,
         }
     }
 

@@ -9,6 +9,7 @@ MVP de una plataforma de recursos humanos **100% Rust**: Axum + Leptos (SSR + hi
 - Vacaciones y permisos con aprobaciones
 - Control de asistencia (fichaje web) + turnos
 - Comunicación interna: muro (posts, reacciones, comentarios) y noticias institucionales
+- Cultura: reconocimientos entre pares con puntos canjeables y celebraciones
 - Landing pública
 
 ## Requisitos
@@ -54,6 +55,7 @@ Los tests de integración (`#[sqlx::test]`) crean bases aisladas por test.
 - `src/layout.rs` — chrome del panel (sidebar + topbar, móvil primero)
 - `src/landing.rs` — landing pública (marketing, mobile-first)
 - `src/comms.rs` — comunicación interna (muro + noticias + reacciones + comentarios)
+- `src/culture.rs` — cultura (reconocimientos + canjes + celebraciones)
 - `src/employees.rs` — legajo digital (CRUD admin + vista propia)
 - `src/orgchart.rs` — organigrama (árbol con scoping por área)
 - `src/leaves.rs` — vacaciones y permisos (saldos + aprobaciones)

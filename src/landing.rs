@@ -59,8 +59,8 @@ const CATEGORIES: [Category; 8] = [
     Category {
         emoji: "🎉",
         name: "Cultura y People Experience",
-        description: "Reconocimientos, eventos y encuestas de clima.",
-        available: false,
+        description: "Reconocimientos con puntos, canjes y celebraciones.",
+        available: true,
     },
     Category {
         emoji: "🤖",
@@ -89,7 +89,7 @@ const WHY_NEXO: [(&str, &str); 3] = [
 /// (big number, small caption) pairs for the stats band.
 const STATS: [(&str, &str); 4] = [
     ("8", "categorías de módulos"),
-    ("6", "módulos en producción"),
+    ("7", "módulos en producción"),
     ("100%", "Rust (server y cliente)"),
     ("0", "papeles para tu equipo"),
 ];
