@@ -27,8 +27,8 @@ Out of scope: refactor api/repo/ui por módulo, dashboard real de `/panel`, depl
 - T2b1 | S2 | delegado | hecho (ver L12) — Aislamiento employees + orgchart. Risk: item 2.
 - T2b2 | S2 | delegado | hecho (ver L14) — Aislamiento leaves. Risk: item 2.
 - T2b3 | S2 | delegado | hecho (ver L15) — Aislamiento attendance. Risk: item 2.
-- T2b4 | S2 | delegado | en curso — Aislamiento comms. Risk: item 2.
-- T2b5 | S2 | delegado | pendiente — Aislamiento culture. Risk: item 2.
+- T2b4 | S2 | delegado | hecho (ver L16) — Aislamiento comms. Risk: item 2.
+- T2b5 | S2 | delegado | en curso — Aislamiento culture. Risk: item 2.
 - T3 | S3 | delegado | pendiente — Hardening de sesiones. Risk: item 2.
 - T4 | S4 | delegado | pendiente — Guards pendientes (seed atómico ya hecho en T2a). Risk: item 2.
 - T5 | S5 | delegado | pendiente — Config por entorno. Risk: item 5.
@@ -51,3 +51,4 @@ L12 — T2b1 worker: employees+orgchart filtrados por tenant; dept/manager/id aj
 L13 — T2b1 commit d15be6d; revisión nativa (risk+reliability, escalada item 2) aprobada, lineage review-d05d5e276e1c46b8. Advisory: R1-001 oráculo global de email (decisión L8, solo admins); R1-002 list_departments sin scope usada por comms → T2b4.
 L14 — T2b2 worker: leaves filtrado por tenant (catálogo, saldos, cola, vista de equipo, historial); decide/create con ids ajenos = inexistentes; joins exigen tipo y empleado del mismo tenant. RED 5 → GREEN; suite 57/57 (spot check padre).
 L15 — T2b2 commit 0d4be1c; revisión nativa aprobada sin hallazgos (lineage review-3df9eab7ec52719c). T2b3 worker: attendance filtrado por tenant (catálogo, estado, historial, roster, asignables); assign con empleado/turno ajeno = inexistente; upsert no pisa filas de otro tenant (R1-003). RED 4 → GREEN; suite 62/62 (spot check padre).
+L16 — T2b3 commit 0313720; revisión nativa aprobada sin hallazgos (lineage review-404416525a7e9fc4). T2b4 worker: comms filtrado por tenant (feeds, comentarios, reacciones, catálogo de audiencia → list_departments_in_tenant, cierra R1-002); post ajeno = inexistente en reacciones/comentarios. RED 4 → GREEN; suite 67/67 (spot check padre). employees::ssr::list_departments queda sin callers.
