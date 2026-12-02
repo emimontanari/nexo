@@ -109,10 +109,10 @@ pub async fn save_employee(
     use crate::auth::ssr::{pool, require_any_role};
     use crate::employees::ssr as db;
 
-    require_any_role(&[Role::Admin]).await?;
+    let user = require_any_role(&[Role::Admin]).await?;
     let pool = pool().await?;
     let id = parse_id(id)?;
-    db::save(&pool, id, &input).await
+    db::save(&pool, user.tenant_id, id, &input).await
 }
 
 /// Soft-deactivates an employee (admin only; records are never deleted).
@@ -203,9 +203,10 @@ pub mod ssr {
     }
 
     /// Validates input, guards against manager cycles and duplicate emails,
-    /// then inserts or updates. Returns the employee id.
+    /// then inserts (into `tenant_id`) or updates. Returns the employee id.
     pub async fn save(
         pool: &PgPool,
+        tenant_id: Uuid,
         id: Option<Uuid>,
         input: &EmployeeInput,
     ) -> Result<Uuid, ServerFnError> {
@@ -268,11 +269,12 @@ pub mod ssr {
             None => {
                 let (new_id,): (Uuid,) = sqlx::query_as(
                     "INSERT INTO employees \
-                     (first_name, last_name, email, position, department_id, manager_id, \
-                      location, phone, hire_date, birth_date) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+                     (tenant_id, first_name, last_name, email, position, department_id, \
+                      manager_id, location, phone, hire_date, birth_date) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
                      RETURNING id",
                 )
+                .bind(tenant_id)
                 .bind(input.first_name.trim())
                 .bind(input.last_name.trim())
                 .bind(&email)
@@ -753,6 +755,7 @@ const FIELD_CLASS: &str =
 mod tests {
     use super::ssr;
     use super::EmployeeInput;
+    use crate::tenant::DEMO_ORG_ID;
 
     fn sample_input(email: &str, manager_id: Option<String>) -> EmployeeInput {
         EmployeeInput {
@@ -771,9 +774,14 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn create_and_fetch_employee(pool: sqlx::PgPool) {
-        let id = ssr::save(&pool, None, &sample_input("ana@nexo.dev", None))
-            .await
-            .unwrap();
+        let id = ssr::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &sample_input("ana@nexo.dev", None),
+        )
+        .await
+        .unwrap();
         let employee = ssr::get(&pool, id).await.unwrap().unwrap();
         assert_eq!(employee.first_name, "Ana");
         assert_eq!(employee.email, "ana@nexo.dev");
@@ -786,33 +794,46 @@ mod tests {
             first_name: "  ".into(),
             ..sample_input("x@nexo.dev", None)
         };
-        assert!(ssr::save(&pool, None, &bad).await.is_err());
+        assert!(ssr::save(&pool, DEMO_ORG_ID, None, &bad).await.is_err());
 
         let bad_date = EmployeeInput {
             hire_date: "01-02-2024".into(),
             ..sample_input("y@nexo.dev", None)
         };
-        assert!(ssr::save(&pool, None, &bad_date).await.is_err());
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn rejects_duplicate_email(pool: sqlx::PgPool) {
-        ssr::save(&pool, None, &sample_input("dup@nexo.dev", None))
-            .await
-            .unwrap();
-        assert!(ssr::save(&pool, None, &sample_input("dup@nexo.dev", None))
+        assert!(ssr::save(&pool, DEMO_ORG_ID, None, &bad_date)
             .await
             .is_err());
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn rejects_duplicate_email(pool: sqlx::PgPool) {
+        ssr::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &sample_input("dup@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+        assert!(ssr::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &sample_input("dup@nexo.dev", None)
+        )
+        .await
+        .is_err());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn update_requires_no_manager_cycle(pool: sqlx::PgPool) {
         // a -> b  (a manages b)
-        let a = ssr::save(&pool, None, &sample_input("a@nexo.dev", None))
+        let a = ssr::save(&pool, DEMO_ORG_ID, None, &sample_input("a@nexo.dev", None))
             .await
             .unwrap();
         let b = ssr::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &sample_input("b@nexo.dev", Some(a.to_string())),
         )
@@ -822,6 +843,7 @@ mod tests {
         // Setting a's manager to b closes a cycle: must be rejected.
         let result = ssr::save(
             &pool,
+            DEMO_ORG_ID,
             Some(a),
             &sample_input("a@nexo.dev", Some(b.to_string())),
         )
@@ -831,6 +853,7 @@ mod tests {
         // A valid manager chain still works.
         ssr::save(
             &pool,
+            DEMO_ORG_ID,
             Some(b),
             &sample_input("b@nexo.dev", Some(a.to_string())),
         )
@@ -840,9 +863,14 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn deactivate_is_soft(pool: sqlx::PgPool) {
-        let id = ssr::save(&pool, None, &sample_input("soft@nexo.dev", None))
-            .await
-            .unwrap();
+        let id = ssr::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &sample_input("soft@nexo.dev", None),
+        )
+        .await
+        .unwrap();
         ssr::set_status(&pool, id, "inactive").await.unwrap();
         let employee = ssr::get(&pool, id).await.unwrap().unwrap();
         assert_eq!(employee.status, "inactive");

@@ -82,7 +82,7 @@ pub async fn clock_in() -> Result<(), ServerFnError> {
     let user = require_user().await?;
     let pool = pool().await?;
     let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
-    db::clock_in_for(&pool, employee_id).await
+    db::clock_in_for(&pool, user.tenant_id, employee_id).await
 }
 
 /// Registers a clock-out for the signed-in employee; rejected when no open
@@ -95,7 +95,7 @@ pub async fn clock_out() -> Result<(), ServerFnError> {
     let user = require_user().await?;
     let pool = pool().await?;
     let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
-    db::clock_out_for(&pool, employee_id).await
+    db::clock_out_for(&pool, user.tenant_id, employee_id).await
 }
 
 /// The signed-in employee's events of a month ("YYYY-MM"; empty = the
@@ -306,34 +306,44 @@ pub mod ssr {
         })
     }
 
-    /// Registers a clock-in with the database clock; rejected when the day
-    /// is already open.
-    pub async fn clock_in_for(pool: &PgPool, employee_id: Uuid) -> Result<(), ServerFnError> {
+    /// Registers a clock-in (in `tenant_id`) with the database clock;
+    /// rejected when the day is already open.
+    pub async fn clock_in_for(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        employee_id: Uuid,
+    ) -> Result<(), ServerFnError> {
         let state = current_state(pool, employee_id).await?;
         if state.is_in {
             return Err(ServerFnError::new("Ya fichaste la entrada de hoy."));
         }
         sqlx::query(
-            "INSERT INTO attendance_events (employee_id, event_time, kind) \
-             VALUES ($1, now(), 'in')",
+            "INSERT INTO attendance_events (tenant_id, employee_id, event_time, kind) \
+             VALUES ($1, $2, now(), 'in')",
         )
+        .bind(tenant_id)
         .bind(employee_id)
         .execute(pool)
         .await?;
         Ok(())
     }
 
-    /// Registers a clock-out with the database clock; rejected when the day
-    /// is not currently open.
-    pub async fn clock_out_for(pool: &PgPool, employee_id: Uuid) -> Result<(), ServerFnError> {
+    /// Registers a clock-out (in `tenant_id`) with the database clock;
+    /// rejected when the day is not currently open.
+    pub async fn clock_out_for(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        employee_id: Uuid,
+    ) -> Result<(), ServerFnError> {
         let state = current_state(pool, employee_id).await?;
         if !state.is_in {
             return Err(ServerFnError::new("Todavía no fichaste entrada hoy."));
         }
         sqlx::query(
-            "INSERT INTO attendance_events (employee_id, event_time, kind) \
-             VALUES ($1, now(), 'out')",
+            "INSERT INTO attendance_events (tenant_id, employee_id, event_time, kind) \
+             VALUES ($1, $2, now(), 'out')",
         )
+        .bind(tenant_id)
         .bind(employee_id)
         .execute(pool)
         .await?;
@@ -453,20 +463,24 @@ pub mod ssr {
             return Err(ServerFnError::new("No tenés permisos para esta acción."));
         }
 
-        // The shift must exist (friendlier than the FK error).
-        let shift: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM shifts WHERE id = $1")
-            .bind(shift_id)
-            .fetch_optional(pool)
-            .await?;
+        // The shift must exist in the actor's catalog (friendlier than the
+        // FK error).
+        let shift: Option<(Uuid,)> =
+            sqlx::query_as("SELECT id FROM shifts WHERE id = $1 AND tenant_id = $2")
+                .bind(shift_id)
+                .bind(actor.tenant_id)
+                .fetch_optional(pool)
+                .await?;
         if shift.is_none() {
             return Err(ServerFnError::new("Ese turno no existe."));
         }
 
         sqlx::query(
-            "INSERT INTO shift_assignments (employee_id, date, shift_id) \
-             VALUES ($1, $2, $3) \
+            "INSERT INTO shift_assignments (tenant_id, employee_id, date, shift_id) \
+             VALUES ($1, $2, $3, $4) \
              ON CONFLICT (employee_id, date) DO UPDATE SET shift_id = EXCLUDED.shift_id",
         )
+        .bind(actor.tenant_id)
         .bind(employee_id)
         .bind(date)
         .bind(shift_id)
@@ -1062,6 +1076,7 @@ mod tests {
     use crate::auth::{AuthUser, Role};
     use crate::employees::ssr as legajo;
     use crate::employees::EmployeeInput;
+    use crate::tenant::DEMO_ORG_ID;
     use chrono::NaiveDate;
     use uuid::Uuid;
 
@@ -1096,9 +1111,10 @@ mod tests {
     ) -> AuthUser {
         let hash = crate::auth::ssr::hash_password("secreta-123").unwrap();
         let (id,): (Uuid,) = sqlx::query_as(
-            "INSERT INTO users (email, password_hash, role, employee_id) \
-             VALUES ($1, $2, $3, $4) RETURNING id",
+            "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
+             VALUES ($1, $2, $3, $4, $5) RETURNING id",
         )
+        .bind(DEMO_ORG_ID)
         .bind(email)
         .bind(&hash)
         .bind(role.as_str())
@@ -1108,6 +1124,7 @@ mod tests {
         .unwrap();
         AuthUser {
             id,
+            tenant_id: DEMO_ORG_ID,
             email: email.to_string(),
             role,
             employee_id,
@@ -1117,11 +1134,13 @@ mod tests {
 
     /// The id of a seeded shift template by name (migration 0006).
     async fn shift_id(pool: &sqlx::PgPool, name: &str) -> Uuid {
-        let (id,): (Uuid,) = sqlx::query_as("SELECT id FROM shifts WHERE name = $1")
-            .bind(name)
-            .fetch_one(pool)
-            .await
-            .unwrap();
+        let (id,): (Uuid,) =
+            sqlx::query_as("SELECT id FROM shifts WHERE tenant_id = $1 AND name = $2")
+                .bind(DEMO_ORG_ID)
+                .bind(name)
+                .fetch_one(pool)
+                .await
+                .unwrap();
         id
     }
 
@@ -1129,14 +1148,19 @@ mod tests {
     async fn clock_in_then_out_is_valid(pool: sqlx::PgPool) {
         let employee = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Ana", "Ríos", "rios@nexo.dev", None),
         )
         .await
         .unwrap();
 
-        ssr::clock_in_for(&pool, employee).await.unwrap();
-        ssr::clock_out_for(&pool, employee).await.unwrap();
+        ssr::clock_in_for(&pool, DEMO_ORG_ID, employee)
+            .await
+            .unwrap();
+        ssr::clock_out_for(&pool, DEMO_ORG_ID, employee)
+            .await
+            .unwrap();
 
         // Two events, in that order, with the right kinds.
         let rows: Vec<(String,)> = sqlx::query_as(
@@ -1160,16 +1184,19 @@ mod tests {
     async fn double_clock_in_rejected(pool: sqlx::PgPool) {
         let employee = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Ana", "Ríos", "rios@nexo.dev", None),
         )
         .await
         .unwrap();
 
-        ssr::clock_in_for(&pool, employee).await.unwrap();
+        ssr::clock_in_for(&pool, DEMO_ORG_ID, employee)
+            .await
+            .unwrap();
 
         // A second `in` while the day is open must be rejected…
-        let second = ssr::clock_in_for(&pool, employee).await;
+        let second = ssr::clock_in_for(&pool, DEMO_ORG_ID, employee).await;
         assert!(second.is_err(), "a double clock-in must be rejected");
 
         // …and leave exactly one event behind.
@@ -1186,6 +1213,7 @@ mod tests {
     async fn clock_out_without_open_day_rejected(pool: sqlx::PgPool) {
         let employee = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Ana", "Ríos", "rios@nexo.dev", None),
         )
@@ -1193,7 +1221,7 @@ mod tests {
         .unwrap();
 
         // Clocking out with no prior `in` must be rejected…
-        let result = ssr::clock_out_for(&pool, employee).await;
+        let result = ssr::clock_out_for(&pool, DEMO_ORG_ID, employee).await;
         assert!(
             result.is_err(),
             "clocking out without an open day must be rejected"
@@ -1213,6 +1241,7 @@ mod tests {
     async fn one_shift_per_employee_per_day(pool: sqlx::PgPool) {
         let employee = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Ana", "Ríos", "rios@nexo.dev", None),
         )
@@ -1251,6 +1280,7 @@ mod tests {
     async fn leader_assigns_only_own_reports(pool: sqlx::PgPool) {
         let manager = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Diego", "Fuentes", "fuentes@nexo.dev", None),
         )
@@ -1258,6 +1288,7 @@ mod tests {
         .unwrap();
         let report = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Ana", "Ríos", "rios@nexo.dev", Some(manager)),
         )
@@ -1265,6 +1296,7 @@ mod tests {
         .unwrap();
         let outsider = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Beto", "Soto", "soto@nexo.dev", None),
         )

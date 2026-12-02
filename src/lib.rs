@@ -8,6 +8,7 @@ pub mod landing;
 pub mod layout;
 pub mod leaves;
 pub mod orgchart;
+pub mod tenant;
 
 #[cfg(feature = "ssr")]
 pub mod router;

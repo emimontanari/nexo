@@ -23,9 +23,10 @@ Out of scope: refactor api/repo/ui por módulo, dashboard real de `/panel`, depl
 
 - T1 | S1 | delegado | hecho (ver L5) — CI con GitHub Actions (jobs test + wasm; gates de lint diferidos, ver L4). Risk: item 5.
 - T1b | S1 | delegado | hecho (ver L7) — Limpieza mecánica fmt (74 hunks) + clippy (33 errores) y activar ambos gates en CI. Risk: none previsto (mecánico, cubierto por la suite).
-- T2 | S2 | delegado | pendiente — Multi-tenant. Risk: items 1, 2.
+- T2a | S2 | delegado | hecho (ver L9) — Base multi-tenant: migración 0010 (organizations + tenant_id NOT NULL con backfill a la org demo), AuthUser.tenant_id desde la sesión, seed por org, todas las escrituras llevan tenant_id; suite verde. Risk: items 1, 2.
+- T2b | S2 | delegado | pendiente — Scoping por módulo (lecturas filtradas + escrituras por UUID validadas contra el tenant) + tests de aislamiento A/B; un writer por módulo en paralelo (employees+orgchart, leaves, attendance, comms, culture). Risk: item 2.
 - T3 | S3 | delegado | pendiente — Hardening de sesiones. Risk: item 2.
-- T4 | S4 | delegado | pendiente — Guards pendientes. Risk: item 2.
+- T4 | S4 | delegado | pendiente — Guards pendientes (seed atómico ya hecho en T2a). Risk: item 2.
 - T5 | S5 | delegado | pendiente — Config por entorno. Risk: item 5.
 - T6 | S6 | delegado | pendiente — Dockerfile + compose prod. Risk: item 5.
 
@@ -38,3 +39,5 @@ L4 — T1 worker: ci.yml (postgres:17 service + `cargo test --features ssr`; was
 L5 — Spot check del padre: `cargo test --features ssr` contra postgres:17 temporal (5435; el 5433 local lo ocupa otro proyecto) → 39 passed, 0 failed. Nota de entorno: rustup de Homebrew no expone proxies; usar el bin del toolchain 1.100.1.
 L6 — Commit T1 589bcf9; revisión nativa (risk+reliability) aprobada, lineage review-b47d56065d8eecb0. Advisory: R1-001 rust-cache por tag v2 no SHA; R3 sin verificación de conteo de tests; toolchain install sin args depende de rust-toolchain.toml (existe, 1.100.1); target add wasm redundante.
 L7 — T1b worker: cargo fmt (74 hunks) + 33 clippy ssr + 2 clippy hydrate corregidos sin #[allow]; job `lint` en CI. Tests 39/39 antes y después.
+L8 — Diseño T2 (padre): commits 589bcf9 (T1), f6ee6e6 (T1b, revisión nativa aprobada, lineage review-9a363e03d161c375; advisory R2-001..003: comentar cfg de parse_id, default_hire y guard visited en orgchart). Slice boundary: T1+T1b = 898 líneas (mayoría fmt mecánico). T2 se divide en T2a/T2b. Decisiones: users.email sigue único global (un usuario = una empresa, login por email); catálogos (departments, leave_types, shifts, company_values) pasan a ser por tenant; datos existentes se migran a una organización demo; aislamiento por filtro en la app + tests (RLS de Postgres queda como follow-up).
+L9 — T2a worker: migración 0010 (organizations, demo org 6e65786f-0000-4000-8000-000000000001, tenant_id NOT NULL+FK en 15 tablas con backfill, unicidad por tenant en departments/leave_types/shifts/company_values), AuthUser.tenant_id, seed atómico en la org demo, todas las escrituras con tenant. RED 5 fallas → GREEN; suite 46/46 (spot check del padre 46/46). Pendiente para T2b: lecturas sin filtrar, UUIDs de escritura sin validar contra tenant, sin FKs compuestas, catálogos de org B en tests, comments/reactions toman el tenant del actor, employees.email global (filtra existencia entre tenants).

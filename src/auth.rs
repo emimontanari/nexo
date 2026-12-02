@@ -45,6 +45,9 @@ impl Role {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AuthUser {
     pub id: Uuid,
+    /// The user's organization: the tenant every read and write of the
+    /// request is scoped to (a user belongs to exactly one organization).
+    pub tenant_id: Uuid,
     pub email: String,
     pub role: Role,
     pub employee_id: Option<Uuid>,
@@ -210,8 +213,8 @@ pub mod ssr {
         pool: &PgPool,
         token: &str,
     ) -> Result<Option<AuthUser>, ServerFnError> {
-        let row = sqlx::query_as::<_, (Uuid, String, String, Option<Uuid>)>(
-            "SELECT u.id, u.email, u.role, u.employee_id \
+        let row = sqlx::query_as::<_, (Uuid, Uuid, String, String, Option<Uuid>)>(
+            "SELECT u.id, u.tenant_id, u.email, u.role, u.employee_id \
              FROM sessions s \
              JOIN users u ON u.id = s.user_id \
              WHERE s.token = $1 AND s.expires_at > now()",
@@ -220,7 +223,7 @@ pub mod ssr {
         .fetch_optional(pool)
         .await?;
 
-        let Some((id, email, role_str, employee_id)) = row else {
+        let Some((id, tenant_id, email, role_str, employee_id)) = row else {
             return Ok(None);
         };
         let Some(role) = Role::from_db(&role_str) else {
@@ -240,6 +243,7 @@ pub mod ssr {
 
         Ok(Some(AuthUser {
             id,
+            tenant_id,
             email,
             role,
             employee_id,
@@ -395,15 +399,17 @@ mod tests {
         verify_credentials,
     };
     use super::Role;
+    use crate::tenant::DEMO_ORG_ID;
     use argon2::PasswordVerifier;
     use uuid::Uuid;
 
     async fn seed_user(pool: &sqlx::PgPool) -> Uuid {
         let hash = hash_password("secreta-123").unwrap();
         let (id,): (Uuid,) = sqlx::query_as(
-            "INSERT INTO users (email, password_hash, role) \
-             VALUES ($1, $2, 'admin') RETURNING id",
+            "INSERT INTO users (tenant_id, email, password_hash, role) \
+             VALUES ($1, $2, $3, 'admin') RETURNING id",
         )
+        .bind(DEMO_ORG_ID)
         .bind("test@nexo.dev")
         .bind(&hash)
         .fetch_one(pool)
@@ -435,6 +441,7 @@ mod tests {
             .unwrap()
             .expect("a valid session must resolve its user");
         assert_eq!(user.id, user_id);
+        assert_eq!(user.tenant_id, DEMO_ORG_ID);
         assert_eq!(user.email, "test@nexo.dev");
         assert_eq!(user.role, Role::Admin);
     }

@@ -69,6 +69,7 @@ Los tests de integración (`#[sqlx::test]`) crean bases aisladas por test.
 - `src/leaves.rs` — vacaciones y permisos (saldos + aprobaciones)
 - `src/attendance.rs` — asistencia (fichaje web) + turnos semanales
 - `src/router.rs` — ensamblado del router de Axum (compartido con los tests HTTP)
-- `src/seed.rs` — seed idempotente de usuarios y organización demo
-- `migrations/` — SQL de PostgreSQL (SQLx), 0001–0006
+- `src/tenant.rs` — base multi-tenant (`organizations`; id fijo de la organización demo)
+- `src/seed.rs` — seed idempotente (transaccional) de usuarios y datos dentro de la organización demo
+- `migrations/` — SQL de PostgreSQL (SQLx), 0001–0010 (0010: `organizations` + `tenant_id` en cada tabla de datos)
 - `odd/tasks/hr-nucleo-mvp.md` — documento de feature (ODD): specs S1–S8 y logbook completo
