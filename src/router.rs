@@ -9,7 +9,7 @@ use leptos::prelude::*;
 use leptos_axum::{generate_route_list, LeptosRoutes};
 
 use crate::app::{shell, App};
-use crate::auth::ssr::LoginRateLimiter;
+use crate::auth::ssr::{prepare_dummy_password_hash, LoginRateLimiter};
 
 /// Builds the application router: the Leptos routes and server-function
 /// endpoints (each request providing the shared `PgPool` and the login rate
@@ -17,10 +17,21 @@ use crate::auth::ssr::LoginRateLimiter;
 /// `into_make_service_with_connect_info::<SocketAddr>()` so the limiter sees
 /// the peer IP.
 pub fn build_router(pool: sqlx::PgPool, leptos_options: LeptosOptions) -> axum::Router {
+    // One login rate limiter per router (i.e. per process in production).
+    build_router_with_limiter(pool, leptos_options, LoginRateLimiter::default())
+}
+
+/// `build_router` with an explicit login rate limiter (tests use one with a
+/// fast backoff, and keep a clone to inspect it).
+pub fn build_router_with_limiter(
+    pool: sqlx::PgPool,
+    leptos_options: LeptosOptions,
+    login_limiter: LoginRateLimiter,
+) -> axum::Router {
+    // Pay for the login timing equalizer up front, not on the first login.
+    prepare_dummy_password_hash();
     // Generate the list of routes in the Leptos App.
     let routes = generate_route_list(App);
-    // One login rate limiter per router (i.e. per process in production).
-    let login_limiter = LoginRateLimiter::default();
 
     axum::Router::new()
         .leptos_routes_with_context(
@@ -49,8 +60,8 @@ pub fn build_router(pool: sqlx::PgPool, leptos_options: LeptosOptions) -> axum::
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
-    use super::build_router;
-    use crate::auth::ssr::hash_password;
+    use super::{build_router, build_router_with_limiter};
+    use crate::auth::ssr::{hash_password, LoginRateLimiter, MAX_LOGIN_EMAIL_LEN};
     use crate::auth::{CurrentUser, Login, Logout};
     use crate::employees::{DeactivateEmployee, SaveEmployee};
     use crate::tenant::DEMO_ORG_ID;
@@ -65,6 +76,7 @@ mod tests {
     use leptos::server_fn::ServerFn;
     use sha2::{Digest, Sha256};
     use std::net::SocketAddr;
+    use std::time::{Duration, Instant};
     use tower::ServiceExt;
     use uuid::Uuid;
 
@@ -99,6 +111,21 @@ mod tests {
     /// The router under test, built exactly like `main` builds it.
     fn test_router(pool: sqlx::PgPool) -> axum::Router {
         build_router(pool, get_configuration(None).unwrap().leptos_options)
+    }
+
+    /// The router under test with an explicit login rate limiter.
+    fn test_router_with(pool: sqlx::PgPool, limiter: LoginRateLimiter) -> axum::Router {
+        build_router_with_limiter(
+            pool,
+            get_configuration(None).unwrap().leptos_options,
+            limiter,
+        )
+    }
+
+    /// The production limiter shape with a test-sized backoff: 5 free
+    /// failures per email, then 50 ms doubling up to 200 ms.
+    fn fast_backoff_limiter() -> LoginRateLimiter {
+        LoginRateLimiter::with_backoff(5, Duration::from_millis(50), Duration::from_millis(200))
     }
 
     /// POSTs a form-encoded body to a server-function endpoint, optionally
@@ -188,7 +215,17 @@ mod tests {
     /// Asserts a rejected login: HTTP 500 carrying exactly `message`, no
     /// cookie, and returns the body.
     async fn assert_login_rejected(response: axum::http::Response<Body>, message: &str) -> String {
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_login_rejected_with(response, StatusCode::INTERNAL_SERVER_ERROR, message).await
+    }
+
+    /// Asserts a rejected login with HTTP `status` carrying exactly
+    /// `message`, no cookie, and returns the body.
+    async fn assert_login_rejected_with(
+        response: axum::http::Response<Body>,
+        status: StatusCode,
+        message: &str,
+    ) -> String {
+        assert_eq!(response.status(), status);
         assert_eq!(
             set_cookie(&response),
             None,
@@ -609,44 +646,133 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
-    async fn login_rate_limit_per_email(pool: sqlx::PgPool) {
+    async fn login_backoff_per_email_never_refuses_the_right_password(pool: sqlx::PgPool) {
         seed_user(&pool, "victima@nexo.test", "employee").await;
         seed_user(&pool, "otra@nexo.test", "employee").await;
-        let app = test_router(pool.clone());
+        let app = test_router_with(pool.clone(), fast_backoff_limiter());
 
-        // A successful login clears the email's failures.
-        for _ in 0..4 {
-            let response = login_attempt(app.clone(), "victima@nexo.test", "incorrecta").await;
-            assert_login_rejected(response, INVALID_CREDENTIALS).await;
-        }
-        login(app.clone(), "victima@nexo.test").await;
-        sqlx::query("DELETE FROM sessions")
-            .execute(&pool)
-            .await
-            .unwrap();
-
-        // 5 failures (any casing/spacing of the email) exhaust the budget...
-        for email in [
+        // 8 failures (any casing/spacing of the email share one key): never
+        // refused; past the 5 free ones each attempt waits longer.
+        let expected = [0, 0, 0, 0, 0, 50, 100, 200].map(Duration::from_millis);
+        let emails = [
             "victima@nexo.test",
             " VICTIMA@nexo.test ",
             "Victima@Nexo.Test",
-        ]
-        .iter()
-        .cycle()
-        .take(5)
-        {
+        ];
+        for (email, delay) in emails.iter().cycle().zip(expected) {
+            let started = Instant::now();
             let response = login_attempt(app.clone(), email, "incorrecta").await;
             assert_login_rejected(response, INVALID_CREDENTIALS).await;
+            assert!(started.elapsed() >= delay, "expected a delay of {delay:?}");
         }
 
-        // ...so even the right password is refused without verifying it.
-        let response = login_attempt(app.clone(), "victima@nexo.test", PASSWORD).await;
-        assert_login_rejected(response, TOO_MANY_ATTEMPTS).await;
-        assert_eq!(session_count(&pool).await, 0, "the limit opens no session");
-
-        // Another email is not affected by the exhausted key.
-        login(app.clone(), "otra@nexo.test").await;
+        // The right password still signs in, after the capped delay.
+        let started = Instant::now();
+        login(app.clone(), "victima@nexo.test").await;
+        assert!(started.elapsed() >= Duration::from_millis(200));
         assert_eq!(session_count(&pool).await, 1);
+
+        // The success does not wipe the failures: the next wrong attempt is
+        // still delayed by the cap (no fresh budget for an attacker).
+        let started = Instant::now();
+        let response = login_attempt(app.clone(), "victima@nexo.test", "incorrecta").await;
+        assert_login_rejected(response, INVALID_CREDENTIALS).await;
+        assert!(started.elapsed() >= Duration::from_millis(200));
+
+        // Another email is not affected.
+        login(app.clone(), "otra@nexo.test").await;
+        assert_eq!(session_count(&pool).await, 2);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn login_delay_does_not_block_other_requests(pool: sqlx::PgPool) {
+        seed_user(&pool, "lenta@nexo.test", "employee").await;
+        // Every attempt waits 500 ms (no free failures).
+        let limiter = LoginRateLimiter::with_backoff(
+            0,
+            Duration::from_millis(500),
+            Duration::from_millis(500),
+        );
+        let app = test_router_with(pool.clone(), limiter);
+
+        let started = Instant::now();
+        let delayed = async {
+            let response = login_attempt(app.clone(), "lenta@nexo.test", PASSWORD).await;
+            (response, started.elapsed())
+        };
+        let other = async {
+            let response = form_post(app.clone(), CurrentUser::PATH, "", None).await;
+            (response, started.elapsed())
+        };
+        let ((delayed, delayed_at), (other, other_at)) = tokio::join!(delayed, other);
+
+        assert_eq!(
+            delayed.status(),
+            StatusCode::OK,
+            "the delayed login succeeds"
+        );
+        assert!(set_cookie(&delayed).is_some());
+        assert!(delayed_at >= Duration::from_millis(500), "{delayed_at:?}");
+        assert_eq!(other.status(), StatusCode::OK);
+        assert!(
+            other_at < Duration::from_millis(250),
+            "a concurrent request waited {other_at:?} behind the login delay"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn purge_failure_does_not_fail_login(pool: sqlx::PgPool) {
+        seed_user(&pool, "purga@nexo.test", "employee").await;
+        // Any DELETE on sessions (the purge) now fails.
+        sqlx::query(
+            "CREATE FUNCTION fail_session_delete() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'purge unavailable'; END $$",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER fail_session_delete BEFORE DELETE ON sessions \
+             FOR EACH STATEMENT EXECUTE FUNCTION fail_session_delete()",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let app = test_router(pool.clone());
+
+        let token = login(app.clone(), "purga@nexo.test").await;
+        assert_eq!(session_count(&pool).await, 1);
+        let response = form_post(app.clone(), CurrentUser::PATH, "", Some(&token)).await;
+        let text = body_text(response).await;
+        assert!(
+            text.contains("\"email\":\"purga@nexo.test\""),
+            "the new session must work, got: {text}"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn overlong_email_is_rejected_generically(pool: sqlx::PgPool) {
+        let domain = "@nexo.test";
+        let at_limit = format!("{}{domain}", "a".repeat(MAX_LOGIN_EMAIL_LEN - domain.len()));
+        let overlong = format!("b{at_limit}");
+        assert_eq!(at_limit.len(), MAX_LOGIN_EMAIL_LEN);
+        let limiter = LoginRateLimiter::default();
+        let app = test_router_with(pool.clone(), limiter.clone());
+
+        // Over the limit: the generic error, without touching the limiter.
+        let response = login_attempt(app.clone(), &overlong, PASSWORD).await;
+        let rejected = assert_login_rejected(response, INVALID_CREDENTIALS).await;
+        assert_eq!(limiter.tracked_keys(), 0, "overlong emails are not tracked");
+        assert_eq!(session_count(&pool).await, 0);
+
+        // At the limit: an ordinary (tracked) failed login, same body.
+        let response = login_attempt(app.clone(), &at_limit, PASSWORD).await;
+        let ordinary = assert_login_rejected(response, INVALID_CREDENTIALS).await;
+        assert_eq!(limiter.tracked_keys(), 1);
+        assert_eq!(
+            rejected, ordinary,
+            "indistinguishable from a wrong password"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -679,7 +805,8 @@ mod tests {
             Some("198.51.100.9"),
         )
         .await;
-        assert_login_rejected(response, TOO_MANY_ATTEMPTS).await;
+        assert_login_rejected_with(response, StatusCode::TOO_MANY_REQUESTS, TOO_MANY_ATTEMPTS)
+            .await;
         assert_eq!(session_count(&pool).await, 0, "the limit opens no session");
 
         // The same account from another peer signs in normally.
