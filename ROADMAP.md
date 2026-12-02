@@ -1,9 +1,9 @@
 # Roadmap e ideas
 
 Ideas y follow-ups acumulados del desarrollo, abiertos a discusión. Cada sección
-marca de dónde salió la idea. Este documento es el backlog vivo del proyecto.
+marca de dónde salió la idea. Este documento es el backlog vivo del proyecto; cada sección tiene su issue espejo en GitHub.
 
-## Inspirado en Laravel Rust (análisis 2026-12-02)
+## Inspirado en Laravel Rust (análisis 2026-12-02) → [Issue #1](https://github.com/emimontanari/nexo/issues/1)
 
 > Laravel Rust (laravel.com/rust) es un framework full-stack sobre el mismo Tokio+Axum
 > nuestro. No lo adoptamos (nos forzaría a abandonar Leptos y el "100% Rust" en el
@@ -19,7 +19,7 @@ marca de dónde salió la idea. Este documento es el backlog vivo del proyecto.
       declaradas en el tipo y errores estructurados automáticos, como reemplazo
       ergonómico de los guards manuales de cada server fn.
 
-## Hardening de seguridad (de las revisiones nativas)
+## Hardening de seguridad (de las revisiones nativas) → [Issue #2](https://github.com/emimontanari/nexo/issues/2)
 
 - [ ] Cookie de sesión con flag `Secure` (tras servir tras HTTPS en el deploy real).
 - [ ] Equalizar timing del login: verificar contra un hash dummy cuando el email
@@ -37,14 +37,14 @@ marca de dónde salió la idea. Este documento es el backlog vivo del proyecto.
       posts no visibles (hoy gobierna la UI).
 - [ ] Test HTTP completo del flujo login/logout (cookies) en el router de tests.
 
-## Comunicación interna (following-ups del módulo)
+## Comunicación interna (following-ups del módulo) → [Issue #3](https://github.com/emimontanari/nexo/issues/3)
 
 - [ ] Adjuntos: imágenes y videos en posts del muro y noticias.
 - [ ] Publicaciones programadas y notificaciones por email/push (requiere scheduler).
 - [ ] Encuestas embebidas en posts y métricas de interacción ("interacción medible").
 - [ ] Chat 1-a-1 y grupal; live streaming (capa posterior, requiere broadcasting).
 
-## Cultura y People Experience (following-ups del módulo)
+## Cultura y People Experience (following-ups del módulo) → [Issue #4](https://github.com/emimontanari/nexo/issues/4)
 
 - [ ] Catálogo de premios gestionable (hoy el canje describe el premio en texto;
       admin debería curar un catálogo con costos en puntos).
@@ -52,7 +52,7 @@ marca de dónde salió la idea. Este documento es el backlog vivo del proyecto.
 - [ ] Programa de referidos, eventos con agenda e inscripción, marketplace interno
       (categorías del catálogo de Humand aún no construidas).
 
-## Próximas capas del catálogo
+## Próximas capas del catálogo → [Issue #5](https://github.com/emimontanari/nexo/issues/5)
 
 - [ ] **Encuestas y eNPS** — clima y satisfacción, respuestas anónimas, resultados
       segmentados por equipo/área (cierra "de decisiones a ciegas a datos accionables").
@@ -63,7 +63,7 @@ marca de dónde salió la idea. Este documento es el backlog vivo del proyecto.
 - [ ] **Desarrollo de Talento** — aprendizaje, evaluación de desempeño, objetivos,
       plan de carrera.
 
-## Infraestructura
+## Infraestructura → [Issue #6](https://github.com/emimontanari/nexo/issues/6)
 
 - [ ] **Deploy real** — Dockerfile + compose (app + PostgreSQL) en el dokploy de la
       máquina: Nexo deja de ser localhost y pasa a ser una URL mobile-first real.
