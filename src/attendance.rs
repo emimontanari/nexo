@@ -69,7 +69,7 @@ pub async fn my_clock_state() -> Result<ClockState, ServerFnError> {
     let user = require_user().await?;
     let pool = pool().await?;
     let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
-    db::current_state(&pool, employee_id).await
+    db::current_state(&pool, user.tenant_id, employee_id).await
 }
 
 /// Registers a clock-in for the signed-in employee; rejected when the day
@@ -113,7 +113,7 @@ pub async fn my_attendance(
     let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
     let months = db::month_options(&pool).await?;
     let (first, last) = db::resolved_month(&pool, &month).await?;
-    let events = db::month_events(&pool, employee_id, first, last).await?;
+    let events = db::month_events(&pool, user.tenant_id, employee_id, first, last).await?;
     Ok((months, events))
 }
 
@@ -128,14 +128,14 @@ pub async fn employee_attendance(
     use crate::auth::ssr::{pool, require_any_role};
     use crate::auth::Role;
 
-    require_any_role(&[Role::Admin]).await?;
+    let user = require_any_role(&[Role::Admin]).await?;
     let pool = pool().await?;
     let Some(employee_id) = Uuid::parse_str(employee_id.trim()).ok() else {
         return Err(ServerFnError::new("Id inválido."));
     };
     let months = db::month_options(&pool).await?;
     let (first, last) = db::resolved_month(&pool, &month).await?;
-    let events = db::month_events(&pool, employee_id, first, last).await?;
+    let events = db::month_events(&pool, user.tenant_id, employee_id, first, last).await?;
     Ok((months, events))
 }
 
@@ -145,9 +145,9 @@ pub async fn shift_templates() -> Result<Vec<ShiftTemplateView>, ServerFnError> 
     use crate::attendance::ssr as db;
     use crate::auth::ssr::{pool, require_user};
 
-    require_user().await?;
+    let user = require_user().await?;
     let pool = pool().await?;
-    db::list_templates(&pool).await
+    db::list_templates(&pool, user.tenant_id).await
 }
 
 /// Employees the caller may assign shifts to: everyone for admins, the
@@ -282,19 +282,23 @@ pub mod ssr {
         Ok(today)
     }
 
-    /// The employee's clock state of today: the day's events plus whether
-    /// the day is currently open (the last event of today is an `in`).
+    /// The employee's clock state of today in `tenant_id`: the day's events
+    /// plus whether the day is currently open (the last event of today is
+    /// an `in`). Another tenant's events never count.
     pub async fn current_state(
         pool: &PgPool,
+        tenant_id: Uuid,
         employee_id: Uuid,
     ) -> Result<ClockState, ServerFnError> {
         let today = db_today(pool).await?;
         let events = sqlx::query_as::<_, AttendanceEventView>(
             "SELECT event_time::timestamp AS event_time, kind \
              FROM attendance_events \
-             WHERE employee_id = $1 AND event_time::date = CURRENT_DATE \
+             WHERE tenant_id = $1 AND employee_id = $2 \
+               AND event_time::date = CURRENT_DATE \
              ORDER BY event_time",
         )
+        .bind(tenant_id)
         .bind(employee_id)
         .fetch_all(pool)
         .await?;
@@ -313,7 +317,7 @@ pub mod ssr {
         tenant_id: Uuid,
         employee_id: Uuid,
     ) -> Result<(), ServerFnError> {
-        let state = current_state(pool, employee_id).await?;
+        let state = current_state(pool, tenant_id, employee_id).await?;
         if state.is_in {
             return Err(ServerFnError::new("Ya fichaste la entrada de hoy."));
         }
@@ -335,7 +339,7 @@ pub mod ssr {
         tenant_id: Uuid,
         employee_id: Uuid,
     ) -> Result<(), ServerFnError> {
-        let state = current_state(pool, employee_id).await?;
+        let state = current_state(pool, tenant_id, employee_id).await?;
         if !state.is_in {
             return Err(ServerFnError::new("Todavía no fichaste entrada hoy."));
         }
@@ -375,19 +379,25 @@ pub mod ssr {
         Ok((first, last))
     }
 
-    /// One employee's events of a month, oldest first.
+    /// One employee's events of a month in `tenant_id`, oldest first. The
+    /// employee must belong to the same tenant: another tenant's employee
+    /// yields no rows, exactly like a nonexistent one.
     pub async fn month_events(
         pool: &PgPool,
+        tenant_id: Uuid,
         employee_id: Uuid,
         first: NaiveDate,
         last: NaiveDate,
     ) -> Result<Vec<AttendanceEventView>, ServerFnError> {
         let rows = sqlx::query_as::<_, AttendanceEventView>(
-            "SELECT event_time::timestamp AS event_time, kind \
-             FROM attendance_events \
-             WHERE employee_id = $1 AND event_time::date BETWEEN $2 AND $3 \
-             ORDER BY event_time",
+            "SELECT ae.event_time::timestamp AS event_time, ae.kind \
+             FROM attendance_events ae \
+             JOIN employees e ON e.id = ae.employee_id AND e.tenant_id = ae.tenant_id \
+             WHERE ae.tenant_id = $1 AND ae.employee_id = $2 \
+               AND ae.event_time::date BETWEEN $3 AND $4 \
+             ORDER BY ae.event_time",
         )
+        .bind(tenant_id)
         .bind(employee_id)
         .bind(first)
         .bind(last)
@@ -396,19 +406,25 @@ pub mod ssr {
         Ok(rows)
     }
 
-    /// The shift template catalog ordered by start time.
-    pub async fn list_templates(pool: &PgPool) -> Result<Vec<ShiftTemplateView>, ServerFnError> {
+    /// The tenant's shift template catalog ordered by start time.
+    pub async fn list_templates(
+        pool: &PgPool,
+        tenant_id: Uuid,
+    ) -> Result<Vec<ShiftTemplateView>, ServerFnError> {
         let rows = sqlx::query_as::<_, ShiftTemplateView>(
             "SELECT id, name, start_time, end_time FROM shifts \
+             WHERE tenant_id = $1 \
              ORDER BY start_time, name",
         )
+        .bind(tenant_id)
         .fetch_all(pool)
         .await?;
         Ok(rows)
     }
 
-    /// Employees the caller may assign: everyone for admins, the caller's
-    /// reports for anyone else (the server fn role-guards callers).
+    /// Employees of the caller's tenant the caller may assign: everyone for
+    /// admins, the caller's reports for anyone else (the server fn
+    /// role-guards callers).
     pub async fn assignable_for(
         pool: &PgPool,
         user: &AuthUser,
@@ -416,8 +432,10 @@ pub mod ssr {
         if user.role == Role::Admin {
             let rows = sqlx::query_as::<_, EmployeeOption>(
                 "SELECT e.id, (e.first_name || ' ' || e.last_name) AS name \
-                 FROM employees e ORDER BY e.last_name, e.first_name",
+                 FROM employees e WHERE e.tenant_id = $1 \
+                 ORDER BY e.last_name, e.first_name",
             )
+            .bind(user.tenant_id)
             .fetch_all(pool)
             .await?;
             return Ok(rows);
@@ -429,9 +447,10 @@ pub mod ssr {
         };
         let rows = sqlx::query_as::<_, EmployeeOption>(
             "SELECT e.id, (e.first_name || ' ' || e.last_name) AS name \
-             FROM employees e WHERE e.manager_id = $1 \
+             FROM employees e WHERE e.tenant_id = $1 AND e.manager_id = $2 \
              ORDER BY e.last_name, e.first_name",
         )
+        .bind(user.tenant_id)
         .bind(manager_id)
         .fetch_all(pool)
         .await?;
@@ -441,6 +460,9 @@ pub mod ssr {
     /// Assigns a shift: admins assign anyone, everyone else must be the
     /// target's manager. Reassigning the same day replaces the shift (the
     /// UNIQUE (employee_id, date) constraint enforces one shift per day).
+    /// Employee and shift must belong to the actor's tenant (another
+    /// tenant's id fails exactly like a nonexistent one), and an existing
+    /// row of another tenant on the same key is never rewritten.
     pub async fn assign(
         pool: &PgPool,
         actor: &AuthUser,
@@ -449,8 +471,9 @@ pub mod ssr {
         shift_id: Uuid,
     ) -> Result<(), ServerFnError> {
         let row: Option<(Option<Uuid>,)> =
-            sqlx::query_as("SELECT manager_id FROM employees WHERE id = $1")
+            sqlx::query_as("SELECT manager_id FROM employees WHERE id = $1 AND tenant_id = $2")
                 .bind(employee_id)
+                .bind(actor.tenant_id)
                 .fetch_optional(pool)
                 .await?;
         let Some((manager_id,)) = row else {
@@ -475,17 +498,25 @@ pub mod ssr {
             return Err(ServerFnError::new("Ese turno no existe."));
         }
 
-        sqlx::query(
+        // The conflict update only touches a row of the actor's tenant and
+        // never rewrites tenant_id: a key held by another tenant's row
+        // affects nothing and is reported instead of silently succeeding.
+        let written = sqlx::query(
             "INSERT INTO shift_assignments (tenant_id, employee_id, date, shift_id) \
              VALUES ($1, $2, $3, $4) \
-             ON CONFLICT (employee_id, date) DO UPDATE SET shift_id = EXCLUDED.shift_id",
+             ON CONFLICT (employee_id, date) DO UPDATE SET shift_id = EXCLUDED.shift_id \
+             WHERE shift_assignments.tenant_id = EXCLUDED.tenant_id",
         )
         .bind(actor.tenant_id)
         .bind(employee_id)
         .bind(date)
         .bind(shift_id)
         .execute(pool)
-        .await?;
+        .await?
+        .rows_affected();
+        if written == 0 {
+            return Err(ServerFnError::new("No se pudo asignar el turno."));
+        }
         Ok(())
     }
 
@@ -506,23 +537,26 @@ pub mod ssr {
         // themselves.
         let scope_sql = match user.role {
             Role::Admin => "",
-            Role::Leader => " AND e.manager_id = $3",
-            Role::Employee => " AND sa.employee_id = $3",
+            Role::Leader => " AND e.manager_id = $4",
+            Role::Employee => " AND sa.employee_id = $4",
         };
+        // Only the caller's tenant rows, joined to an employee and a shift of
+        // that same tenant.
         let sql = format!(
             "SELECT sa.employee_id, \
                     (e.first_name || ' ' || e.last_name) AS employee_name, \
                     sa.date, sa.shift_id, s.name AS shift_name, \
                     s.start_time, s.end_time \
              FROM shift_assignments sa \
-             JOIN employees e ON e.id = sa.employee_id \
-             JOIN shifts s ON s.id = sa.shift_id \
-             WHERE sa.date BETWEEN $1 AND $2{scope_sql} \
+             JOIN employees e ON e.id = sa.employee_id AND e.tenant_id = sa.tenant_id \
+             JOIN shifts s ON s.id = sa.shift_id AND s.tenant_id = sa.tenant_id \
+             WHERE sa.tenant_id = $3 AND sa.date BETWEEN $1 AND $2{scope_sql} \
              ORDER BY sa.date, e.last_name, e.first_name"
         );
         let mut query = sqlx::query_as::<_, ShiftAssignmentView>(&sql)
             .bind(first)
-            .bind(last);
+            .bind(last)
+            .bind(user.tenant_id);
         if user.role != Role::Admin {
             let Some(linked) = user.employee_id else {
                 return Ok((first, last, Vec::new()));
@@ -1175,7 +1209,9 @@ mod tests {
         assert_eq!(kinds, vec!["in".to_string(), "out".to_string()]);
 
         // The day state reflects the closed day.
-        let state = ssr::current_state(&pool, employee).await.unwrap();
+        let state = ssr::current_state(&pool, DEMO_ORG_ID, employee)
+            .await
+            .unwrap();
         assert_eq!(state.events.len(), 2);
         assert!(!state.is_in, "after in -> out the day is closed");
     }
@@ -1341,5 +1377,365 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(total, 2, "the leader's report and the admin's target");
+    }
+
+    // -----------------------------------------------------------------------
+    // Tenant isolation (org A = the demo organization, org B = a second one)
+    // -----------------------------------------------------------------------
+
+    /// A second tenant with its own shift catalog (migrations seed only the
+    /// demo org's) and one employee. B's employee may point at an A manager:
+    /// no composite FK prevents such a cross-tenant link, so the queries
+    /// must not rely on it.
+    struct OrgB {
+        tenant_id: Uuid,
+        employee_id: Uuid,
+        shift_id: Uuid,
+        night_shift_id: Uuid,
+    }
+
+    async fn create_org_b(pool: &sqlx::PgPool, manager_id: Option<Uuid>) -> OrgB {
+        let (tenant_id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO organizations (name, slug) VALUES ('Org B', 'org-b') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        // A shared name (`Mañana`) and one A lacks (`Guardia`).
+        let (shift_id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO shifts (tenant_id, name, start_time, end_time) \
+             VALUES ($1, 'Mañana', '06:00', '14:00') RETURNING id",
+        )
+        .bind(tenant_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let (night_shift_id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO shifts (tenant_id, name, start_time, end_time) \
+             VALUES ($1, 'Guardia', '20:00', '08:00') RETURNING id",
+        )
+        .bind(tenant_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let (employee_id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO employees \
+             (tenant_id, first_name, last_name, email, position, manager_id, hire_date) \
+             VALUES ($1, 'Bruno', 'Bravo', 'bruno@orgb.dev', 'Vendedor', $2, '2023-01-02') \
+             RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(manager_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        OrgB {
+            tenant_id,
+            employee_id,
+            shift_id,
+            night_shift_id,
+        }
+    }
+
+    /// Inserts an assignment row directly (any tenant, any pairing).
+    async fn insert_assignment(
+        pool: &sqlx::PgPool,
+        tenant_id: Uuid,
+        employee_id: Uuid,
+        date: NaiveDate,
+        shift_id: Uuid,
+    ) -> Uuid {
+        let (id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO shift_assignments (tenant_id, employee_id, date, shift_id) \
+             VALUES ($1, $2, $3, $4) RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(employee_id)
+        .bind(date)
+        .bind(shift_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        id
+    }
+
+    /// Inserts a clock event at the database clock (any tenant).
+    async fn insert_event(pool: &sqlx::PgPool, tenant_id: Uuid, employee_id: Uuid, kind: &str) {
+        sqlx::query(
+            "INSERT INTO attendance_events (tenant_id, employee_id, event_time, kind) \
+             VALUES ($1, $2, now(), $3)",
+        )
+        .bind(tenant_id)
+        .bind(employee_id)
+        .bind(kind)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// The full stored assignment row as JSON text, to prove it is unchanged.
+    async fn assignment_snapshot(pool: &sqlx::PgPool, id: Uuid) -> String {
+        let (json,): (String,) = sqlx::query_as(
+            "SELECT row_to_json(sa)::text FROM shift_assignments sa WHERE sa.id = $1",
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        json
+    }
+
+    async fn assignment_count(pool: &sqlx::PgPool) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM shift_assignments")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    /// `"ok"` or the error text, so a wrong success fails with a readable diff.
+    fn outcome<T>(result: Result<T, leptos::prelude::ServerFnError>) -> String {
+        match result {
+            Ok(_) => "ok".into(),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    /// A Monday, so the whole fixture falls in one week view.
+    fn monday() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, 7).unwrap()
+    }
+
+    fn day(offset: u64) -> NaiveDate {
+        monday()
+            .checked_add_days(chrono::Days::new(offset))
+            .unwrap()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn roster_and_admin_views_never_show_other_tenant_rows(pool: sqlx::PgPool) {
+        let admin_emp = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Clara", "Admin", "clara@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+        let manager = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Diego", "Fuentes", "fuentes@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+        let report = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Ana", "Ríos", "rios@nexo.dev", Some(manager)),
+        )
+        .await
+        .unwrap();
+        let admin = seed_user(&pool, "admin-a@nexo.dev", Role::Admin, Some(admin_emp)).await;
+        let leader = seed_user(&pool, "jefe@nexo.dev", Role::Leader, Some(manager)).await;
+        let employee = seed_user(&pool, "ana@nexo.dev", Role::Employee, Some(report)).await;
+        // B's employee is (wrongly) linked to A's leader as manager.
+        let b = create_org_b(&pool, Some(manager)).await;
+        let manana = shift_id(&pool, "Mañana").await;
+
+        // The only valid A row of the week…
+        insert_assignment(&pool, DEMO_ORG_ID, report, day(0), manana).await;
+        // …B's own row, a B row on A's employee, an A row typed with B's
+        // shift and an A row on B's employee.
+        insert_assignment(&pool, b.tenant_id, b.employee_id, day(0), b.shift_id).await;
+        insert_assignment(&pool, b.tenant_id, report, day(1), b.shift_id).await;
+        insert_assignment(&pool, DEMO_ORG_ID, report, day(2), b.night_shift_id).await;
+        insert_assignment(&pool, DEMO_ORG_ID, b.employee_id, day(3), manana).await;
+
+        // Weekly roster, for every role scope.
+        for user in [&admin, &leader, &employee] {
+            let (_, _, rows) = ssr::week_for(&pool, user, Some(monday())).await.unwrap();
+            let seen: Vec<(Uuid, NaiveDate, Uuid)> = rows
+                .iter()
+                .map(|r| (r.employee_id, r.date, r.shift_id))
+                .collect();
+            assert_eq!(
+                seen,
+                vec![(report, day(0), manana)],
+                "week view of {:?}",
+                user.role
+            );
+        }
+
+        // The assign form's employee options (admin: everyone; leader:
+        // reports) never offer B's employee.
+        let options = ssr::assignable_for(&pool, &admin).await.unwrap();
+        let mut option_ids: Vec<Uuid> = options.iter().map(|o| o.id).collect();
+        option_ids.sort();
+        let mut expected = vec![admin_emp, manager, report];
+        expected.sort();
+        assert_eq!(option_ids, expected, "admin options");
+        let options = ssr::assignable_for(&pool, &leader).await.unwrap();
+        let option_ids: Vec<Uuid> = options.iter().map(|o| o.id).collect();
+        assert_eq!(option_ids, vec![report], "leader options");
+
+        // B's clock events (an open day on A's employee and B's own) never
+        // reach A's day state, monthly history or admin view…
+        insert_event(&pool, b.tenant_id, report, "in").await;
+        insert_event(&pool, b.tenant_id, b.employee_id, "in").await;
+        // …nor does an A row on B's employee.
+        insert_event(&pool, DEMO_ORG_ID, b.employee_id, "in").await;
+
+        let state = ssr::current_state(&pool, DEMO_ORG_ID, report)
+            .await
+            .unwrap();
+        assert!(state.events.is_empty(), "A's day state shows B's events");
+        assert!(!state.is_in, "B's open day must not open A's day");
+
+        let (first, last) = ssr::resolved_month(&pool, "").await.unwrap();
+        let own = ssr::month_events(&pool, DEMO_ORG_ID, report, first, last)
+            .await
+            .unwrap();
+        assert!(own.is_empty(), "A's month history shows B's events");
+        let foreign = ssr::month_events(&pool, DEMO_ORG_ID, b.employee_id, first, last)
+            .await
+            .unwrap();
+        let missing = ssr::month_events(&pool, DEMO_ORG_ID, Uuid::new_v4(), first, last)
+            .await
+            .unwrap();
+        assert_eq!(
+            (foreign.len(), missing.len()),
+            (0, 0),
+            "B's employee in the admin view behaves like a nonexistent one"
+        );
+
+        // A's clock-in is judged on A's events only (B's open `in` on the
+        // same employee must not block it).
+        ssr::clock_in_for(&pool, DEMO_ORG_ID, report).await.unwrap();
+        let state = ssr::current_state(&pool, DEMO_ORG_ID, report)
+            .await
+            .unwrap();
+        assert_eq!((state.events.len(), state.is_in), (1, true));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn assigning_other_tenant_employee_behaves_like_nonexistent(pool: sqlx::PgPool) {
+        let manager = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Diego", "Fuentes", "fuentes@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+        let admin = seed_user(&pool, "admin-a@nexo.dev", Role::Admin, None).await;
+        let leader = seed_user(&pool, "jefe@nexo.dev", Role::Leader, Some(manager)).await;
+        // B's employee is (wrongly) linked to A's leader as manager.
+        let b = create_org_b(&pool, Some(manager)).await;
+        let manana = shift_id(&pool, "Mañana").await;
+
+        for actor in [&admin, &leader] {
+            let foreign = outcome(ssr::assign(&pool, actor, b.employee_id, monday(), manana).await);
+            let missing =
+                outcome(ssr::assign(&pool, actor, Uuid::new_v4(), monday(), manana).await);
+            assert_eq!(foreign, missing, "{:?}", actor.role);
+            assert!(
+                foreign.contains("El legajo no existe."),
+                "unexpected outcome: {foreign}"
+            );
+        }
+        assert_eq!(assignment_count(&pool).await, 0, "no row written");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn assigning_other_tenant_shift_behaves_like_nonexistent(pool: sqlx::PgPool) {
+        let employee = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Ana", "Ríos", "rios@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+        let admin = seed_user(&pool, "admin-a@nexo.dev", Role::Admin, None).await;
+        let b = create_org_b(&pool, None).await;
+
+        let missing = outcome(ssr::assign(&pool, &admin, employee, monday(), Uuid::new_v4()).await);
+        assert!(
+            missing.contains("Ese turno no existe."),
+            "unexpected outcome: {missing}"
+        );
+        for shift in [b.shift_id, b.night_shift_id] {
+            let foreign = outcome(ssr::assign(&pool, &admin, employee, monday(), shift).await);
+            assert_eq!(foreign, missing, "shift {shift}");
+        }
+        assert_eq!(assignment_count(&pool).await, 0, "no row written");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn assign_never_overwrites_other_tenant_assignment(pool: sqlx::PgPool) {
+        let report = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Ana", "Ríos", "rios@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+        let admin = seed_user(&pool, "admin-a@nexo.dev", Role::Admin, None).await;
+        let b = create_org_b(&pool, None).await;
+        let tarde = shift_id(&pool, "Tarde").await;
+
+        // B's own row, and a B row on A's employee: both hold an
+        // (employee, date) key A's admin may target.
+        let b_own = insert_assignment(&pool, b.tenant_id, b.employee_id, day(0), b.shift_id).await;
+        let b_on_a = insert_assignment(&pool, b.tenant_id, report, day(1), b.shift_id).await;
+        let own_before = assignment_snapshot(&pool, b_own).await;
+        let on_a_before = assignment_snapshot(&pool, b_on_a).await;
+
+        // B's employee: rejected exactly like a nonexistent one.
+        let foreign = outcome(ssr::assign(&pool, &admin, b.employee_id, day(0), tarde).await);
+        assert!(
+            foreign.contains("El legajo no existe."),
+            "unexpected outcome: {foreign}"
+        );
+
+        // A's employee on a key B already holds: the upsert must neither
+        // rewrite B's row nor move it into A.
+        let conflict = outcome(ssr::assign(&pool, &admin, report, day(1), tarde).await);
+        assert!(
+            conflict.contains("No se pudo asignar el turno."),
+            "unexpected outcome: {conflict}"
+        );
+
+        assert_eq!(assignment_snapshot(&pool, b_own).await, own_before);
+        assert_eq!(assignment_snapshot(&pool, b_on_a).await, on_a_before);
+        assert_eq!(assignment_count(&pool).await, 2, "no row written");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn shift_catalog_excludes_other_tenant(pool: sqlx::PgPool) {
+        let b = create_org_b(&pool, None).await;
+
+        let shifts = ssr::list_templates(&pool, DEMO_ORG_ID).await.unwrap();
+        let mut names: Vec<&str> = shifts.iter().map(|s| s.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, vec!["Descanso", "Mañana", "Noche", "Tarde"]);
+        assert!(shifts
+            .iter()
+            .all(|s| s.id != b.shift_id && s.id != b.night_shift_id));
+
+        // B sees exactly its own catalog.
+        let mut b_ids: Vec<Uuid> = ssr::list_templates(&pool, b.tenant_id)
+            .await
+            .unwrap()
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        b_ids.sort();
+        let mut expected = vec![b.shift_id, b.night_shift_id];
+        expected.sort();
+        assert_eq!(b_ids, expected);
     }
 }
