@@ -2,6 +2,8 @@
 
 MVP de una plataforma de recursos humanos **100% Rust**: Axum + Leptos (SSR + hidratación WASM) + SQLx sobre PostgreSQL + Tailwind CSS. Funcionalmente inspirada en el catálogo de módulos de Humand y visualmente en ithreexglobal.com/es.
 
+> Backlog vivo de ideas y siguientes pasos: [ROADMAP.md](ROADMAP.md)
+
 ## Módulos
 
 - Acceso con roles: admin (RR.HH.), líder y colaborador
