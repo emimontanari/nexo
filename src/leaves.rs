@@ -431,7 +431,9 @@ pub mod ssr {
     /// visible: another tenant's id behaves exactly like a nonexistent one.
     /// Only a pending request can be decided, once: the write is conditional
     /// on it still being pending, so of two concurrent decisions exactly one
-    /// lands and the other gets the "already decided" error.
+    /// lands and the other gets the "already decided" error. The status is
+    /// checked only after authorization, so a caller without authority gets
+    /// the same permission error for a pending and a resolved request.
     pub async fn decide(
         pool: &PgPool,
         approver: &AuthUser,
@@ -455,9 +457,6 @@ pub mod ssr {
         let Some((start, end, deducts, requester_id, requester_manager, status)) = row else {
             return Err(ServerFnError::new(REQUEST_NOT_FOUND));
         };
-        if status != "pending" {
-            return Err(ServerFnError::new(REQUEST_ALREADY_DECIDED));
-        }
 
         // Self-decisions are blocked before any role check: even an admin
         // cannot resolve their own request.
@@ -469,6 +468,12 @@ pub mod ssr {
         // manager (a leader from another team is denied here).
         if approver.role != Role::Admin && approver.employee_id != requester_manager {
             return Err(ServerFnError::new("No tenés permisos para esta acción."));
+        }
+
+        // Only after authorization: the status of a request is not revealed
+        // to a caller who may not decide it.
+        if status != "pending" {
+            return Err(ServerFnError::new(REQUEST_ALREADY_DECIDED));
         }
 
         // Approving a deducting type must fit the year's remaining balance;
@@ -1941,5 +1946,80 @@ pub(crate) mod tests {
                 .unwrap();
         assert_eq!((status.as_str(), approver), ("rejected", None));
         assert_eq!(request_count(&pool).await, 2);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn unauthorized_caller_cannot_tell_pending_from_resolved(pool: sqlx::PgPool) {
+        let manager = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Diego", "Fuentes", "fuentes@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+        let report = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Ana", "Ríos", "rios@nexo.dev", Some(manager)),
+        )
+        .await
+        .unwrap();
+        let other_leader = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Beto", "Soto", "soto@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+        let colleague = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Carla", "Paz", "paz@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+        // Same tenant, no authority over the requester: a leader of another
+        // team and a plain employee.
+        let callers = [
+            linked_user(&pool, "soto@nexo.dev", other_leader, Role::Leader).await,
+            linked_user(&pool, "paz@nexo.dev", colleague, Role::Employee).await,
+        ];
+        let day = (today(), today());
+        let a_type = demo_vacation_type(&pool).await;
+        let pending = insert_request(&pool, DEMO_ORG_ID, report, a_type, day, "pending").await;
+        let approved = insert_request(&pool, DEMO_ORG_ID, report, a_type, day, "approved").await;
+        let rejected = insert_request(&pool, DEMO_ORG_ID, report, a_type, day, "rejected").await;
+        let ids = [pending, approved, rejected];
+        let mut before = Vec::new();
+        for id in ids {
+            before.push(request_snapshot(&pool, id).await);
+        }
+
+        // Every request answers with the same permission error, whatever
+        // its status, so the status of someone else's request never leaks.
+        for caller in &callers {
+            for approve in [true, false] {
+                for id in ids {
+                    let answer = outcome(ssr::decide(&pool, caller, id, approve).await);
+                    assert_eq!(answer, outcome::<()>(Err(denied())), "{id}");
+                }
+            }
+        }
+
+        let mut after = Vec::new();
+        for id in ids {
+            after.push(request_snapshot(&pool, id).await);
+        }
+        assert_eq!(after, before, "a denied decision must not write");
+        assert_eq!(request_count(&pool).await, 3);
+    }
+
+    /// The permission error `decide` returns to a caller without authority.
+    fn denied() -> leptos::prelude::ServerFnError {
+        leptos::prelude::ServerFnError::new("No tenés permisos para esta acción.")
     }
 }
