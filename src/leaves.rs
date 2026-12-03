@@ -245,6 +245,9 @@ pub mod ssr {
     /// exactly this one too.
     const REQUEST_NOT_FOUND: &str = "La solicitud no existe.";
 
+    /// The error for deciding a request that is no longer pending.
+    const REQUEST_ALREADY_DECIDED: &str = "La solicitud ya fue resuelta.";
+
     /// The single error for a requester without a legajo in the tenant.
     const NO_LINKED_EMPLOYEE: &str = "Tu usuario no tiene un legajo asociado.";
 
@@ -426,6 +429,9 @@ pub mod ssr {
     /// admin or the requester's manager. Approvals of deducting types also
     /// check the yearly balance. Only requests of the approver's tenant are
     /// visible: another tenant's id behaves exactly like a nonexistent one.
+    /// Only a pending request can be decided, once: the write is conditional
+    /// on it still being pending, so of two concurrent decisions exactly one
+    /// lands and the other gets the "already decided" error.
     pub async fn decide(
         pool: &PgPool,
         approver: &AuthUser,
@@ -433,9 +439,10 @@ pub mod ssr {
         approve: bool,
     ) -> Result<(), ServerFnError> {
         let tenant_id = approver.tenant_id;
-        let row: Option<(NaiveDate, NaiveDate, bool, Uuid, Option<Uuid>)> = sqlx::query_as(
+        type Row = (NaiveDate, NaiveDate, bool, Uuid, Option<Uuid>, String);
+        let row: Option<Row> = sqlx::query_as(
             "SELECT lr.start_date, lr.end_date, lt.deducts_balance, \
-                    e.id, e.manager_id \
+                    e.id, e.manager_id, lr.status \
              FROM leave_requests lr \
              JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
              JOIN employees e ON e.id = lr.employee_id AND e.tenant_id = lr.tenant_id \
@@ -445,9 +452,12 @@ pub mod ssr {
         .bind(tenant_id)
         .fetch_optional(pool)
         .await?;
-        let Some((start, end, deducts, requester_id, requester_manager)) = row else {
+        let Some((start, end, deducts, requester_id, requester_manager, status)) = row else {
             return Err(ServerFnError::new(REQUEST_NOT_FOUND));
         };
+        if status != "pending" {
+            return Err(ServerFnError::new(REQUEST_ALREADY_DECIDED));
+        }
 
         // Self-decisions are blocked before any role check: even an admin
         // cannot resolve their own request.
@@ -474,10 +484,12 @@ pub mod ssr {
             }
         }
 
-        sqlx::query(
+        // Conditional on still pending: a decision that landed since the
+        // read above wins, and this one writes nothing.
+        let decided = sqlx::query(
             "UPDATE leave_requests \
              SET status = $1, approver_id = $2, decided_at = now() \
-             WHERE id = $3 AND tenant_id = $4",
+             WHERE id = $3 AND tenant_id = $4 AND status = 'pending'",
         )
         .bind(if approve { "approved" } else { "rejected" })
         .bind(approver.id)
@@ -485,6 +497,9 @@ pub mod ssr {
         .bind(tenant_id)
         .execute(pool)
         .await?;
+        if decided.rows_affected() == 0 {
+            return Err(ServerFnError::new(REQUEST_ALREADY_DECIDED));
+        }
         Ok(())
     }
 
@@ -1052,7 +1067,7 @@ fn TeamMonthView(
 // ---------------------------------------------------------------------------
 
 #[cfg(all(test, feature = "ssr"))]
-mod tests {
+pub(crate) mod tests {
     use super::{ssr, LeaveRequestInput};
     use crate::auth::{AuthUser, Role};
     use crate::employees::ssr as legajo;
@@ -1824,5 +1839,107 @@ mod tests {
         let mut expected = vec![b.vacation_type_id, b.sabbatical_type_id];
         expected.sort();
         assert_eq!(b_ids, expected);
+    }
+
+    /// Makes the check-then-act race of a decision deterministic: another
+    /// transaction locks row `id` of `table`; `decide` runs (its read still
+    /// sees the row pending, its UPDATE then waits on the lock); once it
+    /// waits, the other transaction resolves the row to `status` and
+    /// commits. Returns what `decide` returned.
+    pub(crate) async fn decide_racing_a_resolution<T>(
+        pool: &sqlx::PgPool,
+        table: &str,
+        id: Uuid,
+        status: &str,
+        decide: impl std::future::Future<Output = T>,
+    ) -> T {
+        let mut other = pool.begin().await.unwrap();
+        sqlx::query(&format!("SELECT 1 FROM {table} WHERE id = $1 FOR UPDATE"))
+            .bind(id)
+            .execute(&mut *other)
+            .await
+            .unwrap();
+        let resolve = async move {
+            let started = std::time::Instant::now();
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                     WHERE datname = current_database() AND wait_event_type = 'Lock')",
+                )
+                .fetch_one(pool)
+                .await
+                .unwrap();
+                if waiting {
+                    break;
+                }
+                let waited = started.elapsed();
+                assert!(
+                    waited.as_secs() < 10,
+                    "the decision never reached its write"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            sqlx::query(&format!(
+                "UPDATE {table} SET status = $1, decided_at = now() WHERE id = $2"
+            ))
+            .bind(status)
+            .bind(id)
+            .execute(&mut *other)
+            .await
+            .unwrap();
+            other.commit().await.unwrap();
+        };
+        let (decided, ()) = tokio::join!(decide, resolve);
+        decided
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_resolved_request_cannot_be_decided_again(pool: sqlx::PgPool) {
+        let admin_emp = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Clara", "Admin", "clara@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+        let report = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Ana", "Ríos", "rios@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+        let admin = linked_user(&pool, "admin-a@nexo.dev", admin_emp, Role::Admin).await;
+        let day = (today(), today());
+        let a_type = demo_vacation_type(&pool).await;
+
+        // Sequential: once resolved, any further decision is refused and
+        // the row keeps its first resolution.
+        let id = insert_request(&pool, DEMO_ORG_ID, report, a_type, day, "pending").await;
+        ssr::decide(&pool, &admin, id, true).await.unwrap();
+        let resolved = request_snapshot(&pool, id).await;
+        for approve in [true, false] {
+            let again = outcome(ssr::decide(&pool, &admin, id, approve).await);
+            assert!(again.contains("La solicitud ya fue resuelta."), "{again}");
+            assert_eq!(request_snapshot(&pool, id).await, resolved);
+        }
+
+        // Concurrent: another decision lands between this one's read and
+        // its write; this one is refused instead of overwriting it.
+        let id = insert_request(&pool, DEMO_ORG_ID, report, a_type, day, "pending").await;
+        let decide = ssr::decide(&pool, &admin, id, true);
+        let raced = decide_racing_a_resolution(&pool, "leave_requests", id, "rejected", decide);
+        let raced = outcome(raced.await);
+        assert!(raced.contains("La solicitud ya fue resuelta."), "{raced}");
+        let (status, approver): (String, Option<Uuid>) =
+            sqlx::query_as("SELECT status, approver_id FROM leave_requests WHERE id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!((status.as_str(), approver), ("rejected", None));
+        assert_eq!(request_count(&pool).await, 2);
     }
 }
