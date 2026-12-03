@@ -54,18 +54,18 @@ pub struct EmployeeInput {
 /// Lists all employees (admin only).
 #[server]
 pub async fn list_employees() -> Result<Vec<Employee>, ServerFnError> {
-    use crate::auth::ssr::{require_any_role, pool};
+    use crate::auth::ssr::{pool, require_any_role};
     use crate::employees::ssr as db;
 
     require_any_role(&[Role::Admin]).await?;
     let pool = pool().await?;
-    Ok(db::list(&pool).await?)
+    db::list(&pool).await
 }
 
 /// The current user's own record, if linked to one.
 #[server]
 pub async fn my_employee() -> Result<Option<Employee>, ServerFnError> {
-    use crate::auth::ssr::{require_user, pool};
+    use crate::auth::ssr::{pool, require_user};
     use crate::employees::ssr as db;
 
     let user = require_user().await?;
@@ -79,18 +79,18 @@ pub async fn my_employee() -> Result<Option<Employee>, ServerFnError> {
 /// Departments for the form's `<select>`.
 #[server]
 pub async fn list_departments() -> Result<Vec<Department>, ServerFnError> {
-    use crate::auth::ssr::{require_user, pool};
+    use crate::auth::ssr::{pool, require_user};
     use crate::employees::ssr as db;
 
     require_user().await?;
     let pool = pool().await?;
-    Ok(db::list_departments(&pool).await?)
+    db::list_departments(&pool).await
 }
 
 /// Data for the employee form (departments + possible managers), admin only.
 #[server]
 pub async fn employee_form_data() -> Result<(Vec<Department>, Vec<Employee>), ServerFnError> {
-    use crate::auth::ssr::{require_any_role, pool};
+    use crate::auth::ssr::{pool, require_any_role};
     use crate::employees::ssr as db;
 
     require_any_role(&[Role::Admin]).await?;
@@ -102,20 +102,23 @@ pub async fn employee_form_data() -> Result<(Vec<Department>, Vec<Employee>), Se
 
 /// Creates (`id` empty) or updates (`id` set) an employee (admin only).
 #[server]
-pub async fn save_employee(id: Option<String>, input: EmployeeInput) -> Result<Uuid, ServerFnError> {
-    use crate::auth::ssr::{require_any_role, pool};
+pub async fn save_employee(
+    id: Option<String>,
+    input: EmployeeInput,
+) -> Result<Uuid, ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
     use crate::employees::ssr as db;
 
     require_any_role(&[Role::Admin]).await?;
     let pool = pool().await?;
     let id = parse_id(id)?;
-    Ok(db::save(&pool, id, &input).await?)
+    db::save(&pool, id, &input).await
 }
 
 /// Soft-deactivates an employee (admin only; records are never deleted).
 #[server]
 pub async fn deactivate_employee(id: String) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{require_any_role, pool};
+    use crate::auth::ssr::{pool, require_any_role};
     use crate::employees::ssr as db;
 
     require_any_role(&[Role::Admin]).await?;
@@ -127,6 +130,7 @@ pub async fn deactivate_employee(id: String) -> Result<(), ServerFnError> {
     Ok(())
 }
 
+#[cfg(feature = "ssr")]
 fn parse_id(id: Option<String>) -> Result<Option<Uuid>, ServerFnError> {
     match id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
         None => Ok(None),
@@ -171,12 +175,10 @@ pub mod ssr {
 
     /// One employee by id, or `None`.
     pub async fn get(pool: &PgPool, id: Uuid) -> Result<Option<Employee>, ServerFnError> {
-        let row = sqlx::query_as::<_, Employee>(&format!(
-            "{EMPLOYEE_SELECT} WHERE e.id = $1"
-        ))
-        .bind(id)
-        .fetch_optional(pool)
-        .await?;
+        let row = sqlx::query_as::<_, Employee>(&format!("{EMPLOYEE_SELECT} WHERE e.id = $1"))
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
         Ok(row)
     }
 
@@ -193,11 +195,10 @@ pub mod ssr {
 
     /// All departments ordered by name.
     pub async fn list_departments(pool: &PgPool) -> Result<Vec<Department>, ServerFnError> {
-        let rows = sqlx::query_as::<_, Department>(
-            "SELECT id, name FROM departments ORDER BY name",
-        )
-        .fetch_all(pool)
-        .await?;
+        let rows =
+            sqlx::query_as::<_, Department>("SELECT id, name FROM departments ORDER BY name")
+                .fetch_all(pool)
+                .await?;
         Ok(rows)
     }
 
@@ -213,14 +214,13 @@ pub mod ssr {
         let hire_date = NaiveDate::parse_from_str(&input.hire_date, "%Y-%m-%d")
             .map_err(|_| ServerFnError::new("La fecha de ingreso debe ser AAAA-MM-DD."))?;
         // Optional birth date: empty means "sin fecha" (NULL).
-        let birth_date = match normalize_optional(&input.birth_date) {
-            None => None,
-            Some(text) => Some(
-                NaiveDate::parse_from_str(&text, "%Y-%m-%d").map_err(|_| {
+        let birth_date =
+            match normalize_optional(&input.birth_date) {
+                None => None,
+                Some(text) => Some(NaiveDate::parse_from_str(&text, "%Y-%m-%d").map_err(|_| {
                     ServerFnError::new("La fecha de nacimiento debe ser AAAA-MM-DD.")
-                })?,
-            ),
-        };
+                })?),
+            };
         let department_id = parse_opt_uuid(input.department_id.as_deref())?;
         let manager_id = parse_opt_uuid(input.manager_id.as_deref())?;
         let location = normalize_optional(&input.location);
@@ -321,12 +321,11 @@ pub mod ssr {
                     "Ciclo detectado en la línea de reporte.",
                 ));
             }
-            let next: Option<(Option<Uuid>,)> = sqlx::query_as(
-                "SELECT manager_id FROM employees WHERE id = $1",
-            )
-            .bind(current)
-            .fetch_optional(pool)
-            .await?;
+            let next: Option<(Option<Uuid>,)> =
+                sqlx::query_as("SELECT manager_id FROM employees WHERE id = $1")
+                    .bind(current)
+                    .fetch_optional(pool)
+                    .await?;
             match next {
                 Some((Some(next_id),)) => current = next_id,
                 _ => return Ok(()),
@@ -346,7 +345,9 @@ pub mod ssr {
             return Err(ServerFnError::new("El puesto es obligatorio."));
         }
         if NaiveDate::parse_from_str(&input.hire_date, "%Y-%m-%d").is_err() {
-            return Err(ServerFnError::new("La fecha de ingreso debe ser AAAA-MM-DD."));
+            return Err(ServerFnError::new(
+                "La fecha de ingreso debe ser AAAA-MM-DD.",
+            ));
         }
         Ok(())
     }
@@ -538,13 +539,24 @@ fn EmployeeForm(creating: RwSignal<bool>, editing_id: RwSignal<Option<Uuid>>) ->
         }
     });
 
-    let title = if editing.is_some() { "Editar legajo" } else { "Nuevo legajo" };
+    let title = if editing.is_some() {
+        "Editar legajo"
+    } else {
+        "Nuevo legajo"
+    };
     let id_value = editing.map(|id| id.to_string()).unwrap_or_default();
     let default_hire = {
         #[cfg(feature = "ssr")]
-        { chrono::Local::now().date_naive().format("%Y-%m-%d").to_string() }
+        {
+            chrono::Local::now()
+                .date_naive()
+                .format("%Y-%m-%d")
+                .to_string()
+        }
         #[cfg(not(feature = "ssr"))]
-        { "" }
+        {
+            String::new()
+        }
     };
 
     view! {

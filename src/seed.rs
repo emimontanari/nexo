@@ -7,6 +7,20 @@ use leptos::prelude::*;
 use std::collections::HashMap;
 use uuid::Uuid;
 
+/// One demo employee row:
+/// (first, last, email, position, department, manager_email, hire_date, location).
+#[cfg(feature = "ssr")]
+type SeedEmployee<'a> = (
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+    &'a str,
+    &'a str,
+);
+
 #[cfg(feature = "ssr")]
 pub async fn seed(pool: &sqlx::PgPool) -> Result<(), ServerFnError> {
     let existing: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
@@ -61,21 +75,147 @@ pub async fn seed(pool: &sqlx::PgPool) -> Result<(), ServerFnError> {
         }
 
         // (first, last, email, position, department, manager_email, hire_date, location)
-        let employees: &[(&str, &str, &str, &str, &str, Option<&str>, &str, &str)] = &[
-            ("Marta", "Intertron", "marta@nexo.dev", "CEO", "Dirección", None, "2019-01-02", "Quito"),
-            ("Paula", "Herrera", "hr@nexo.dev", "Jefa de RR.HH.", "Recursos Humanos", Some("marta@nexo.dev"), "2020-03-16", "Quito"),
-            ("Diego", "Fuentes", "lider@nexo.dev", "Líder de Operaciones", "Operaciones", Some("marta@nexo.dev"), "2019-08-05", "Buenos Aires"),
-            ("Ana", "Ríos", "colabora@nexo.dev", "Analista de Operaciones", "Operaciones", Some("lider@nexo.dev"), "2023-09-11", "Buenos Aires"),
-            ("Bruno", "Cárdenas", "bruno@nexo.dev", "Técnico de Planta", "Operaciones", Some("lider@nexo.dev"), "2021-02-01", "Quito"),
-            ("Camila", "Ortega", "camila@nexo.dev", "Coordinadora Logística", "Operaciones", Some("lider@nexo.dev"), "2022-06-13", "Remoto"),
-            ("Sofía", "Márquez", "sofia@nexo.dev", "Tech Lead", "Tecnología", Some("marta@nexo.dev"), "2020-11-09", "Remoto"),
-            ("Iván", "Petrov", "ivan@nexo.dev", "Desarrollador Backend", "Tecnología", Some("sofia@nexo.dev"), "2022-01-10", "Remoto"),
-            ("Julia", "Sandoval", "julia@nexo.dev", "Desarrolladora Frontend", "Tecnología", Some("sofia@nexo.dev"), "2023-03-20", "Remoto"),
-            ("Kevin", "Álvarez", "kevin@nexo.dev", "QA Engineer", "Tecnología", Some("sofia@nexo.dev"), "2024-02-05", "Remoto"),
-            ("Ricardo", "Paz", "ricardo@nexo.dev", "Director Comercial", "Comercial", Some("marta@nexo.dev"), "2019-05-06", "Buenos Aires"),
-            ("Lucía", "Fernández", "lucia@nexo.dev", "Ejecutiva de Ventas", "Comercial", Some("ricardo@nexo.dev"), "2021-09-15", "Buenos Aires"),
-            ("Tomás", "Giménez", "tomas@nexo.dev", "Ejecutivo de Ventas", "Comercial", Some("ricardo@nexo.dev"), "2022-10-03", "Quito"),
-            ("Marcos", "Duarte", "marcos@nexo.dev", "Analista de RR.HH.", "Recursos Humanos", Some("hr@nexo.dev"), "2023-01-23", "Quito"),
+        let employees: &[SeedEmployee] = &[
+            (
+                "Marta",
+                "Intertron",
+                "marta@nexo.dev",
+                "CEO",
+                "Dirección",
+                None,
+                "2019-01-02",
+                "Quito",
+            ),
+            (
+                "Paula",
+                "Herrera",
+                "hr@nexo.dev",
+                "Jefa de RR.HH.",
+                "Recursos Humanos",
+                Some("marta@nexo.dev"),
+                "2020-03-16",
+                "Quito",
+            ),
+            (
+                "Diego",
+                "Fuentes",
+                "lider@nexo.dev",
+                "Líder de Operaciones",
+                "Operaciones",
+                Some("marta@nexo.dev"),
+                "2019-08-05",
+                "Buenos Aires",
+            ),
+            (
+                "Ana",
+                "Ríos",
+                "colabora@nexo.dev",
+                "Analista de Operaciones",
+                "Operaciones",
+                Some("lider@nexo.dev"),
+                "2023-09-11",
+                "Buenos Aires",
+            ),
+            (
+                "Bruno",
+                "Cárdenas",
+                "bruno@nexo.dev",
+                "Técnico de Planta",
+                "Operaciones",
+                Some("lider@nexo.dev"),
+                "2021-02-01",
+                "Quito",
+            ),
+            (
+                "Camila",
+                "Ortega",
+                "camila@nexo.dev",
+                "Coordinadora Logística",
+                "Operaciones",
+                Some("lider@nexo.dev"),
+                "2022-06-13",
+                "Remoto",
+            ),
+            (
+                "Sofía",
+                "Márquez",
+                "sofia@nexo.dev",
+                "Tech Lead",
+                "Tecnología",
+                Some("marta@nexo.dev"),
+                "2020-11-09",
+                "Remoto",
+            ),
+            (
+                "Iván",
+                "Petrov",
+                "ivan@nexo.dev",
+                "Desarrollador Backend",
+                "Tecnología",
+                Some("sofia@nexo.dev"),
+                "2022-01-10",
+                "Remoto",
+            ),
+            (
+                "Julia",
+                "Sandoval",
+                "julia@nexo.dev",
+                "Desarrolladora Frontend",
+                "Tecnología",
+                Some("sofia@nexo.dev"),
+                "2023-03-20",
+                "Remoto",
+            ),
+            (
+                "Kevin",
+                "Álvarez",
+                "kevin@nexo.dev",
+                "QA Engineer",
+                "Tecnología",
+                Some("sofia@nexo.dev"),
+                "2024-02-05",
+                "Remoto",
+            ),
+            (
+                "Ricardo",
+                "Paz",
+                "ricardo@nexo.dev",
+                "Director Comercial",
+                "Comercial",
+                Some("marta@nexo.dev"),
+                "2019-05-06",
+                "Buenos Aires",
+            ),
+            (
+                "Lucía",
+                "Fernández",
+                "lucia@nexo.dev",
+                "Ejecutiva de Ventas",
+                "Comercial",
+                Some("ricardo@nexo.dev"),
+                "2021-09-15",
+                "Buenos Aires",
+            ),
+            (
+                "Tomás",
+                "Giménez",
+                "tomas@nexo.dev",
+                "Ejecutivo de Ventas",
+                "Comercial",
+                Some("ricardo@nexo.dev"),
+                "2022-10-03",
+                "Quito",
+            ),
+            (
+                "Marcos",
+                "Duarte",
+                "marcos@nexo.dev",
+                "Analista de RR.HH.",
+                "Recursos Humanos",
+                Some("hr@nexo.dev"),
+                "2023-01-23",
+                "Quito",
+            ),
         ];
 
         let mut emp_id: HashMap<&str, Uuid> = HashMap::new();

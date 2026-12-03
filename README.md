@@ -1,5 +1,7 @@
 # Nexo — Plataforma de RR.HH. en Rust
 
+[![CI](https://github.com/emimontanari/nexo/actions/workflows/ci.yml/badge.svg)](https://github.com/emimontanari/nexo/actions/workflows/ci.yml)
+
 MVP de una plataforma de recursos humanos **100% Rust**: Axum + Leptos (SSR + hidratación WASM) + SQLx sobre PostgreSQL + Tailwind CSS. Funcionalmente inspirada en el catálogo de módulos de Humand y visualmente en ithreexglobal.com/es.
 
 > Backlog vivo de ideas y siguientes pasos: [ROADMAP.md](ROADMAP.md)
@@ -39,6 +41,10 @@ DATABASE_URL=postgres://nexo:nexo@localhost:5433/nexo cargo test --features ssr
 ```
 
 Los tests de integración (`#[sqlx::test]`) crean bases aisladas por test.
+
+### CI
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) corre en cada push y pull request: `cargo test --features ssr` contra un PostgreSQL 17 como service container, y un chequeo de compilación del cliente WASM (`cargo check --lib --no-default-features --features hydrate --target wasm32-unknown-unknown`). Un job de lint aplica `cargo fmt --all -- --check`, `cargo clippy --features ssr --all-targets -- -D warnings` y `cargo clippy --lib --no-default-features --features hydrate --target wasm32-unknown-unknown -- -D warnings`. El toolchain sale de `rust-toolchain.toml`.
 
 ## Usuarios demo (seed automático la primera vez)
 
