@@ -7,7 +7,9 @@
 #
 # Covers backup-name and label validation, `list` ordering, retention,
 # startup cleanup of temp files, SIGTERM during a dump and while sleeping,
-# the freshness healthcheck (check-fresh), and restore.sh: plan only (exit 2) and interruptions before/after the swap.
+# the freshness healthcheck (check-fresh), and restore.sh: plan only (exit 2),
+# a failed restore before/after the swap or with the swap state unknown, and
+# interruptions before/after the swap.
 # The real-database path (pg_restore, swap, healthcheck) is covered by the
 # drill in the README, not here.
 
@@ -120,7 +122,9 @@ EOF
 # docker: logs every call. `compose run ... check` prints a description,
 # `compose run ... restore` hangs (STUB_RESTORE_FAIL: fails at once),
 # `stop NAME` ends the hanging one-off, `compose exec db psql` answers the
-# "was the swap done" query with STUB_SWAPPED (1 or 0).
+# "was the swap done" query with STUB_SWAPPED (1 or 0; "fail": the query
+# fails), `compose ps -q app` prints a container id whose health `inspect`
+# reports as STUB_HEALTH (default healthy).
 cat >"$stubs/docker" <<EOF
 #!/bin/sh
 echo "\$*" >>"$state/docker.log"
@@ -128,6 +132,7 @@ if [ "\$1" != compose ]; then
     case "\$1" in
         stop) [ -f "$state/oneoff.pid" ] && kill "\$(cat "$state/oneoff.pid")" 2>/dev/null; exit 0 ;;
         rm) exit 0 ;;
+        inspect) echo "\${STUB_HEALTH:-healthy}"; exit 0 ;;
     esac
     exit 1
 fi
@@ -135,8 +140,20 @@ shift
 [ "\$1" = -f ] && shift 2
 case "\$1" in
     config | stop | start | up) exit 0 ;;
-    ps) printf 'db\napp\nbackup\n' ;;
-    exec) cat >/dev/null; echo "\${STUB_SWAPPED:-0}" ;;
+    ps)
+        [ "\$2" = -q ] && { echo stub-app-cid; exit 0; }
+        printf 'db\napp\nbackup\n'
+        ;;
+    exec)
+        case "\$*" in
+            *' db psql '*)
+                cat >/dev/null
+                [ "\${STUB_SWAPPED:-0}" = fail ] && exit 1
+                echo "\${STUB_SWAPPED:-0}"
+                ;;
+        esac
+        exit 0
+        ;;
     run)
         for a in "\$@"; do
             case "\$a" in
@@ -292,10 +309,17 @@ for s in 20260101 20260102 20260103; do
     printf 'PGDMP\n' >"$store/nexo-auto-${s}T000000Z.dump"
     touch -t 202601010000 "$store/nexo-auto-${s}T000000Z.dump"
 done
-# Fresh temp files of a dump killed mid-way, plus hidden files that are not ours.
+# Fresh temp files of a periodic dump killed mid-way; a fresh manual one (a
+# `backup.sh` that may be running right now) and an old manual one; plus
+# hidden files that are not ours.
 : >"$store/.nexo-auto-20991231T000000Z.dump.tmp"
 : >"$store/.nexo-auto-20991231T000000Z.dump.tmp.err"
 : >"$store/.nexo-manual-20991231T000000Z-x.dump.tmp"
+: >"$store/.nexo-manual-20991231T000000Z-x.dump.tmp.err"
+: >"$store/.nexo-manual-20260101T000000Z-old.dump.tmp"
+: >"$store/.nexo-manual-20260101T000000Z-old.dump.tmp.err"
+touch -t 202601010000 "$store/.nexo-manual-20260101T000000Z-old.dump.tmp" \
+    "$store/.nexo-manual-20260101T000000Z-old.dump.tmp.err"
 : >"$store/.keep-me"
 : >"$store/.nexo-notes.tmp"
 NEXO_BACKUP_STORAGE="$store" PATH="$stubs:$PATH" NEXO_BACKUP_KEEP=2 NEXO_BACKUP_INTERVAL=3600 \
@@ -305,7 +329,8 @@ if wait_for 5 test -f "$state/sleep.pid"; then
     autos="$(listing | grep -c '^nexo-auto-')"
     check "loop: first backup taken at once (last one is older than the interval), auto pruned to 2" test "$autos" = 2
     hidden="$(listing | grep '^\.' | tr '\n' ' ')"
-    check "loop: startup removes our temp files whatever their age, keeps other hidden files" test "$hidden" = ".keep-me .nexo-notes.tmp "
+    check "loop: startup removes periodic temp files whatever their age, manual ones only when older than a day, keeps other hidden files" \
+        test "$hidden" = ".keep-me .nexo-manual-20991231T000000Z-x.dump.tmp .nexo-manual-20991231T000000Z-x.dump.tmp.err .nexo-notes.tmp "
     start="$(date +%s)"
     kill -TERM "$pid"
     if wait_for 3 eval '! alive '"$pid"; then
@@ -359,7 +384,8 @@ check "check-fresh: invalid interval -> exit 1" test "$status" = 1
 cd "$work" || exit 1
 dump=nexo-auto-20260101T000000Z.dump
 restore_sh() {
-    NEXO_COMPOSE_FILE="$root/docker-compose.prod.yml" PATH="$stubs:$PATH" sh "$RESTORE" "$@" >"$work/out" 2>"$work/err"
+    NEXO_COMPOSE_FILE="$root/docker-compose.prod.yml" PATH="$stubs:$PATH" NEXO_RESTORE_WAIT=5 \
+        sh "$RESTORE" "$@" </dev/null >"$work/out" 2>"$work/err"
     status=$?
 }
 dlog() { cat "$state/docker.log" 2>/dev/null; }
@@ -379,6 +405,43 @@ if [ "$status" = 1 ] && dlog | grep -q 'compose -f [^ ]* start app backup' && co
     ok "restore.sh --yes, restore fails: exit 1, starts app and backup again"
 else
     ko "restore.sh --yes, restore fails: exit 1, starts app and backup again" "status $status" "docker: $(dlog | tr '\n' '|')"
+fi
+
+# The restore one-off fails after its swap committed (e.g. the compose client
+# lost): the database is the restored one, so starting is the recovery.
+reset_state
+STUB_RESTORE_FAIL=1 STUB_SWAPPED=1 restore_sh --yes "$dump"
+if [ "$status" = 0 ] && dlog | grep -q 'compose -f [^ ]* up -d --no-deps app backup' &&
+    ! dlog | grep -q 'compose -f [^ ]* start' && contains "$work/err" "the database WAS restored from $dump" &&
+    grep -q 'previous database kept as nexo_pre_restore_[0-9]*' "$work/err" && contains "$work/err" "done: app healthy" &&
+    ! contains "$work/err" "error: restore failed"; then
+    ok "restore.sh --yes, fails after the swap: reports the database WAS restored, starts app and backup, exit 0 once healthy"
+else
+    ko "restore.sh --yes, fails after the swap: reports restored, starts app and backup, exit 0" "status $status" \
+        "docker: $(dlog | tr '\n' '|')" "err: $(tr '\n' '|' <"$work/err")"
+fi
+
+reset_state
+STUB_RESTORE_FAIL=1 STUB_SWAPPED=1 STUB_HEALTH=unhealthy restore_sh --yes "$dump"
+if [ "$status" = 1 ] && dlog | grep -q 'compose -f [^ ]* up -d --no-deps app backup' &&
+    contains "$work/err" "the database WAS restored from $dump" && contains "$work/err" "app is 'unhealthy' after the restore"; then
+    ok "restore.sh --yes, fails after the swap and app unhealthy: exit 1, says so"
+else
+    ko "restore.sh --yes, fails after the swap and app unhealthy: exit 1" "status $status" \
+        "docker: $(dlog | tr '\n' '|')" "err: $(tr '\n' '|' <"$work/err")"
+fi
+
+# Swap state unknown (the db query fails): nothing is started, instructions.
+reset_state
+STUB_RESTORE_FAIL=1 STUB_SWAPPED=fail restore_sh --yes "$dump"
+if [ "$status" = 1 ] && ! dlog | grep -qE 'compose -f [^ ]+ (start|up)' &&
+    grep -q 'could not tell whether the database was swapped; app backup *stay stopped' "$work/err" &&
+    contains "$work/err" "a database named nexo_pre_restore_" &&
+    contains "$work/err" "then start them: docker compose -f $root/docker-compose.prod.yml up -d --no-deps app backup"; then
+    ok "restore.sh --yes, fails with the swap state unknown: app and backup stay stopped, instructions, exit 1"
+else
+    ko "restore.sh --yes, fails with the swap state unknown: stay stopped, instructions" "status $status" \
+        "docker: $(dlog | tr '\n' '|')" "err: $(tr '\n' '|' <"$work/err")"
 fi
 
 # interrupt SIGNAL SWAPPED: SIGNAL to restore.sh while its restore one-off runs.

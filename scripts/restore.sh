@@ -11,8 +11,13 @@
 # swap it in place of $POSTGRES_DB, keeping the current database renamed as
 # <db>_pre_restore_<UTC>; start `app` (image nexo:$NEXO_TAG) and `backup`
 # again and wait until `app` is healthy (GET /healthz = 200). If the restore
-# fails, the database is left untouched and the stopped containers are
-# started again as they were.
+# fails before the swap, the database is left untouched and the stopped
+# containers are started again as they were. If it fails after the swap
+# committed (e.g. the restore container lost on the way out), the database
+# IS the restored one: the script says so and goes on starting `app` and
+# `backup` (exit 0 once `app` is healthy). If it cannot tell whether the
+# swap happened, `app` and `backup` stay stopped and it prints how to check
+# and start them.
 #
 # Interrupted (Ctrl-C, SIGTERM, SIGHUP such as a dropped SSH session): the
 # restore container is stopped and removed; before the swap, the stopped
@@ -65,6 +70,7 @@ phase=check
 oneoff=
 bg=
 signal=
+swap=     # swap_state, once known after a failed restore
 on_exit() {
     status=$?
     set +e
@@ -81,7 +87,8 @@ on_exit() {
         docker rm -f "$oneoff" >/dev/null 2>&1
     fi
     if [ "$phase" = stopped ]; then
-        case "$(swap_state)" in
+        [ -n "$swap" ] || swap="$(swap_state)"
+        case "$swap" in
             yes) phase=swapped ;;
             no)
                 say "the database was not changed (a leftover ${db}_restore database may remain; the next restore drops it)"
@@ -177,13 +184,19 @@ rc=0
 wait "$bg" || rc=$?
 bg=
 oneoff=
-# A failure is checked against the database by on_exit (swap_state): the
-# stopped containers are started again only if the swap did not happen.
-[ "$rc" -eq 0 ] || die "restore failed (exit $rc)"
+# A failure is checked against the database (swap_state). Swap done: the
+# restore is, so carry on starting app and backup. Otherwise on_exit starts
+# the stopped containers again (no) or leaves them stopped (unknown).
+if [ "$rc" -ne 0 ]; then
+    swap="$(swap_state)"
+    [ "$swap" = yes ] || die "restore failed (exit $rc)"
+    say "the restore container failed (exit $rc) after the swap had committed: the database WAS restored from $dump; previous database kept as $kept"
+fi
 phase=swapped
 
-say "starting app and backup"
-dc up -d --no-deps app backup
+say "starting app and backup (image ${NEXO_IMAGE:-nexo}:${NEXO_TAG:-?})"
+dc up -d --no-deps app backup ||
+    die "could not start app and backup on the restored database (previous database kept as $kept); run: docker compose -f $file up -d --no-deps app backup"
 
 cid="$(dc ps -q app)"
 [ -n "$cid" ] || die "no app container after 'up'"

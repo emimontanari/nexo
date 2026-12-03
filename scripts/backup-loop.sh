@@ -130,10 +130,14 @@ loop() {
     positive_int NEXO_BACKUP_INTERVAL "$INTERVAL"
     positive_int NEXO_BACKUP_RETRY "$RETRY"
     log "periodic backups every ${INTERVAL}s into $DIR, keeping the newest $KEEP"
-    # Temp files of a dump killed mid-way (SIGKILL, crash): whatever their
-    # age, since the dump that wrote them is gone. Only backup()'s own names.
-    find "$DIR" -maxdepth 1 -type f \( -name '.nexo-*.dump.tmp' -o -name '.nexo-*.dump.tmp.err' \) \
+    # Temp files of a dump killed mid-way (SIGKILL, crash). Periodic ones
+    # whatever their age: only this loop writes them, and it is starting.
+    # Manual ones (`once`, scripts/backup.sh) may belong to a backup running
+    # right now in a one-off container: only when older than a day.
+    find "$DIR" -maxdepth 1 -type f \( -name '.nexo-auto-*.dump.tmp' -o -name '.nexo-auto-*.dump.tmp.err' \) \
         -exec rm -f {} +
+    find "$DIR" -maxdepth 1 -type f \( -name '.nexo-manual-*.dump.tmp' -o -name '.nexo-manual-*.dump.tmp.err' \) \
+        -mtime +0 -exec rm -f {} +
     while :; do
         # Schedule from the newest periodic backup, so restarts and redeploys
         # neither skip a backup nor take an extra one.
