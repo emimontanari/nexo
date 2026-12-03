@@ -5,12 +5,12 @@ async fn main() {
     use leptos::prelude::*;
     use nexo::config::{Config, Environment};
 
-    // Environment variables (NEXO_ENV, DATABASE_URL, …; see README and
-    // .env.example), validated before anything else: an invalid value stops
-    // the process with a non-zero exit code.
-    let config = Config::from_env().unwrap_or_else(|e| {
-        eprintln!("nexo: invalid configuration: {e}");
-        std::process::exit(1);
+    // Environment variables (NEXO_ENV, DATABASE_URL, …; see README),
+    // validated before anything else: an invalid value stops the process
+    // with the message and exit code of `Config::for_startup` (tested there).
+    let config = Config::for_startup(|name| std::env::var_os(name)).unwrap_or_else(|failure| {
+        eprintln!("{}", failure.message);
+        std::process::exit(failure.exit_code);
     });
     if config.environment == Environment::Prod && !config.http.cookie_secure {
         leptos::logging::warn!(
@@ -38,7 +38,7 @@ async fn main() {
         .expect("failed to purge expired sessions");
 
     // Demo accounts on first boot, in dev only (idempotent; see README).
-    let seeded = nexo::seed::seed_on_boot(config.environment, &pool)
+    let seeded = nexo::seed::seed_on_boot(&config, &pool)
         .await
         .expect("failed to seed demo data");
     if !seeded {
