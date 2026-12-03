@@ -7,7 +7,7 @@
 #   scripts/backup.sh [LABEL]         back up now; prints the file name
 #   scripts/backup.sh --list          stored backups, newest first
 #   scripts/backup.sh --fetch NAME    write a stored backup to stdout
-#                                     (scripts/backup.sh --fetch NAME > NAME)
+#                                     ((umask 077; scripts/backup.sh --fetch NAME > NAME))
 #
 # Needs the same environment as any compose command on the stack
 # (POSTGRES_PASSWORD, NEXO_TAG, ...) and a running `db` service.
@@ -33,7 +33,7 @@ case "${1:-}" in
     --fetch)
         [ $# -eq 2 ] || usage
         if [ -t 1 ]; then
-            echo "backup.sh: redirect stdout to a file: $0 --fetch $2 > $2" >&2
+            echo "backup.sh: redirect stdout to a private file: (umask 077; $0 --fetch $2 > $2)" >&2
             exit 2
         fi
         run_backup fetch "$2"

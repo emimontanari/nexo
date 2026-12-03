@@ -82,9 +82,10 @@ services:
 
   # Periodic pg_dump -Fc of the database (scripts/backup-loop.sh): one file
   # per interval, written to a temp file, validated and renamed; keeps the
-  # newest NEXO_BACKUP_KEEP. scripts/backup.sh and scripts/restore.sh run
-  # one-off containers of this service. Official image only: the password
-  # comes from the same compose variable as the database, never the image.
+  # newest NEXO_BACKUP_KEEP. Unhealthy when the backups stop succeeding.
+  # scripts/backup.sh and scripts/restore.sh run one-off containers of this
+  # service. Official image only: the password comes from the same compose
+  # variable as the database, never the image.
   backup:
     image: postgres:17-alpine
     restart: unless-stopped
@@ -107,6 +108,15 @@ services:
     volumes:
       - ./scripts/backup-loop.sh:/usr/local/bin/nexo-backup:ro
       - ${NEXO_BACKUP_DIR:-nexo_prod_backups}:/backups
+    healthcheck:
+      # Healthy while the newest periodic backup is younger than
+      # 2 x NEXO_BACKUP_INTERVAL, or while the first one is being written;
+      # unhealthy when none exists after start_period (e.g. db unreachable).
+      test: ["CMD", "/bin/sh", "/usr/local/bin/nexo-backup", "check-fresh"]
+      interval: 5m
+      timeout: 10s
+      retries: 2
+      start_period: 5m
 
 volumes:
   nexo_prod_pgdata:

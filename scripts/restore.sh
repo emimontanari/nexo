@@ -14,6 +14,13 @@
 # fails, the database is left untouched and the stopped containers are
 # started again as they were.
 #
+# Interrupted (Ctrl-C, SIGTERM, SIGHUP such as a dropped SSH session): the
+# restore container is stopped and removed; before the swap, the stopped
+# containers are started again on the untouched database (a leftover
+# <db>_restore database may remain: the next restore drops it); after the
+# swap nothing is rolled back, the script only reports the state and the
+# command to start what is still stopped.
+#
 # Needs the same environment as any compose command on the stack
 # (POSTGRES_PASSWORD, NEXO_TAG, ...) and a running `db` service. On a
 # rollback, export the previous NEXO_TAG before running it: the app comes
@@ -31,16 +38,77 @@ dc() { docker compose -f "$file" "$@"; }
 say() { echo "restore.sh: $*" >&2; }
 die() { say "error: $*"; exit 1; }
 
-# The backup service's one-off container: has the client tools, the libpq
-# settings and the backup storage. PGOPTIONS blank lifts the read-only
-# default that protects the database from the periodic backups.
+# The backup service's one-off container, named $oneoff so an interruption
+# can stop it: has the client tools, the libpq settings and the backup
+# storage. PGOPTIONS blank lifts the read-only default that protects the
+# database from the periodic backups. Always called in a subshell (`$(...)`
+# or `&`): it execs, so `$!` is the compose process itself.
 in_backup() {
+    set -- run --rm --no-deps -T --name "$oneoff" -e PGOPTIONS= -e NEXO_RESTORE_KEEP="$kept" backup "$@"
     if [ -n "$local_dump" ]; then
-        dc run --rm --no-deps -T -e PGOPTIONS= backup "$@" - <"$local_dump"
+        exec docker compose -f "$file" "$@" - <"$local_dump"
     else
-        dc run --rm --no-deps -T -e PGOPTIONS= backup "$@" "$dump"
+        exec docker compose -f "$file" "$@" "$dump"
     fi
 }
+
+# Whether the swap happened, from the database itself: yes | no | unknown.
+swap_state() {
+    n="$(echo "SELECT count(*) FROM pg_database WHERE datname = :'k';" |
+        dc exec -T db psql -X -At -U "${POSTGRES_USER:-nexo}" -d postgres -v k="$kept" 2>/dev/null)" || n=
+    case "$n" in 1) echo yes ;; 0) echo no ;; *) echo unknown ;; esac
+}
+
+# Runs on every exit. phase: check (nothing changed yet) -> stopped (app and
+# backup stopped, database maybe being restored) -> swapped -> finished.
+phase=check
+oneoff=
+bg=
+signal=
+on_exit() {
+    status=$?
+    set +e
+    trap '' INT TERM HUP
+    trap - EXIT
+    [ -z "$signal" ] || say "interrupted by SIG$signal"
+    if [ -n "$oneoff" ]; then
+        # Stop the compose client first, so it cannot start the container
+        # after this; then the container (its restore stops; a swap in
+        # progress finishes first) and remove it if compose did not.
+        [ -z "$bg" ] || kill "$bg" 2>/dev/null
+        docker stop -t 30 "$oneoff" >/dev/null 2>&1 && say "restore container $oneoff stopped"
+        [ -z "$bg" ] || wait "$bg" 2>/dev/null
+        docker rm -f "$oneoff" >/dev/null 2>&1
+    fi
+    if [ "$phase" = stopped ]; then
+        case "$(swap_state)" in
+            yes) phase=swapped ;;
+            no)
+                say "the database was not changed (a leftover ${db}_restore database may remain; the next restore drops it)"
+                if [ -n "$running" ]; then
+                    say "starting the stopped containers again: $running"
+                    # shellcheck disable=SC2086 # service names, intentionally split
+                    dc start $running || say "could not start them; run: docker compose -f $file start $running"
+                fi
+                ;;
+            unknown)
+                say "could not tell whether the database was swapped; $running stay stopped"
+                say "a database named $kept means the dump WAS restored: docker compose -f $file exec db psql -U ${POSTGRES_USER:-nexo} -l"
+                say "then start them: docker compose -f $file up -d --no-deps app backup"
+                ;;
+        esac
+    fi
+    if [ "$phase" = swapped ] && [ -n "$signal" ]; then
+        say "the database WAS restored from $dump; previous database kept as $kept (nothing rolled back)"
+        say "running now: $(dc ps --status running --services 2>/dev/null | tr '\n' ' ')"
+        say "start what is missing and check it: docker compose -f $file up -d --no-deps app backup"
+    fi
+    exit "$status"
+}
+trap on_exit EXIT
+trap 'signal=INT; exit 130' INT
+trap 'signal=TERM; exit 143' TERM
+trap 'signal=HUP; exit 129' HUP
 
 usage() {
     sed -n 's/^#   //p' "$0" >&2
@@ -67,16 +135,21 @@ dc config --quiet || die "compose configuration is invalid (missing environment?
 dc ps --status running --services | grep -qx db || die "the db service is not running"
 running="$(dc ps --status running --services | grep -xE 'app|backup' | tr '\n' ' ')"
 
-say "checking $dump"
-info="$(in_backup check)" || die "'$dump' is not a usable backup; nothing was changed"
-
 project="${COMPOSE_PROJECT_NAME:-$(sed -n 's/^name:[[:space:]]*//p' "$file")}"
+db="${POSTGRES_DB:-nexo}"
+kept="${db}_pre_restore_$(date -u +%Y%m%d%H%M%S)"
+
+say "checking $dump"
+oneoff="${project:-nexo}-restore-check-$$"
+info="$(in_backup check)" || die "'$dump' is not a usable backup; nothing was changed"
+oneoff=
+
 cat >&2 <<EOF
 restore.sh: plan
   compose:   $file (project $project)
   dump:      $dump ($( [ -n "$local_dump" ] && echo "local file" || echo "backup storage"))
 $(echo "$info" | sed 's/^/             /')
-  database:  ${POSTGRES_DB:-nexo} (replaced; the current one is kept as ${POSTGRES_DB:-nexo}_pre_restore_<UTC>)
+  database:  $db (replaced; the current one is kept as $kept)
   1. stop:   ${running:-nothing running besides db}
   2. restore into a fresh database, verify it, swap it in
   3. start:  app (image ${NEXO_IMAGE:-nexo}:${NEXO_TAG:-?}) and backup; wait up to ${wait_s}s for app healthy
@@ -87,20 +160,27 @@ if [ -z "$yes" ]; then
     exit 2
 fi
 
+phase=stopped
 if [ -n "$running" ]; then
     say "stopping: $running"
     # shellcheck disable=SC2086 # service names, intentionally split
     dc stop $running
 fi
 
-if ! kept="$(in_backup restore)"; then
-    if [ -n "$running" ]; then
-        say "restore failed; starting the stopped containers again on the untouched database"
-        # shellcheck disable=SC2086
-        dc start $running || true
-    fi
-    die "restore failed; the database was not changed"
-fi
+# In the background so a signal is handled at once (a trap waits for the
+# foreground command); on_exit stops the container.
+oneoff="${project:-nexo}-restore-$$"
+say "restoring in container $oneoff (interrupting before the swap restarts: ${running:-nothing})"
+in_backup restore >/dev/null &
+bg=$!
+rc=0
+wait "$bg" || rc=$?
+bg=
+oneoff=
+# A failure is checked against the database by on_exit (swap_state): the
+# stopped containers are started again only if the swap did not happen.
+[ "$rc" -eq 0 ] || die "restore failed (exit $rc)"
+phase=swapped
 
 say "starting app and backup"
 dc up -d --no-deps app backup
@@ -118,6 +198,7 @@ while :; do
 done
 dc exec -T app /app/nexo healthcheck >/dev/null || die "app healthy but /healthz check failed"
 
+phase=finished
 say "done: app healthy (/healthz 200) on the restored database"
 say "previous database kept as $kept; once the restore is confirmed, drop it:"
 say "  docker compose -f $file exec db dropdb -U ${POSTGRES_USER:-nexo} $kept"
