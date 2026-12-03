@@ -72,11 +72,11 @@ pub async fn news_feed() -> Result<Vec<PostView>, ServerFnError> {
 #[server]
 pub async fn community_departments() -> Result<Vec<Department>, ServerFnError> {
     use crate::auth::ssr::{pool, require_user};
-    use crate::employees::ssr as legajos;
+    use crate::comms::ssr as db;
 
-    require_user().await?;
+    let user = require_user().await?;
     let pool = pool().await?;
-    legajos::list_departments(&pool).await
+    db::audience_departments(&pool, &user).await
 }
 
 /// Creates a wall post or a news item. News is admin-only; posts come
@@ -165,6 +165,10 @@ pub mod ssr {
     /// The shared feed SELECT: a post joined with its author (name + the
     /// author's department) and its audience department. Timestamps are
     /// rendered server-side (the wasm build has no clock).
+    ///
+    /// Tenant isolation: callers filter `p.tenant_id`; joins and reaction
+    /// counts only take rows of the post's own tenant (no composite FK
+    /// prevents a cross-tenant link, so the query must not rely on it).
     const POST_SELECT: &str = "\
         SELECT p.id, p.kind, p.title, p.body, \
                (e.first_name || ' ' || e.last_name) AS author_name, \
@@ -173,13 +177,16 @@ pub mod ssr {
                p.pinned, \
                to_char(p.created_at, 'DD/MM HH24:MI') AS created_label, \
                (SELECT COUNT(*) FROM post_reactions pr \
-                WHERE pr.post_id = p.id)::bigint AS reaction_count, \
+                WHERE pr.post_id = p.id \
+                  AND pr.tenant_id = p.tenant_id)::bigint AS reaction_count, \
                EXISTS(SELECT 1 FROM post_reactions pr \
-                      WHERE pr.post_id = p.id AND pr.employee_id = $2) \
+                      WHERE pr.post_id = p.id AND pr.employee_id = $2 \
+                        AND pr.tenant_id = p.tenant_id) \
                    AS reacted_by_me \
         FROM posts p \
-        JOIN employees e ON e.id = p.author_id \
-        LEFT JOIN departments d ON d.id = p.department_id";
+        JOIN employees e ON e.id = p.author_id AND e.tenant_id = p.tenant_id \
+        LEFT JOIN departments d \
+               ON d.id = p.department_id AND d.tenant_id = p.tenant_id";
 
     /// A comment row with its post id, for grouping (the shared
     /// `CommentView` deliberately omits the post id).
@@ -193,10 +200,10 @@ pub mod ssr {
     }
 
     /// The feed of one kind: `post` (muro) or `news` (noticias), pinned
-    /// first then newest. Community-wide posts reach everyone; a
-    /// department post only that department; admins see everything.
-    /// Comments ride along: they are visible to everyone who can see
-    /// the post.
+    /// first then newest, of the caller's tenant only. Within the tenant,
+    /// community-wide posts reach everyone; a department post only that
+    /// department; admins see everything. Comments ride along: they are
+    /// visible to everyone who can see the post.
     pub async fn feed_for(
         pool: &PgPool,
         user: &AuthUser,
@@ -206,40 +213,57 @@ pub mod ssr {
         // community-wide posts remain visible.
         let my_department: Option<Uuid> = match user.employee_id {
             Some(employee_id) => sqlx::query_as::<_, (Option<Uuid>,)>(
-                "SELECT department_id FROM employees WHERE id = $1",
+                "SELECT department_id FROM employees WHERE id = $1 AND tenant_id = $2",
             )
             .bind(employee_id)
+            .bind(user.tenant_id)
             .fetch_optional(pool)
             .await?
             .and_then(|(department_id,)| department_id),
             None => None,
         };
 
-        // Admins see every post of the kind; everyone else sees the
-        // community plus their own department.
+        // Admins see every post of the kind in their tenant; everyone else
+        // sees the community plus their own department.
         let visibility_sql = if user.role == Role::Admin {
             ""
         } else {
-            " AND (p.department_id IS NULL OR p.department_id = $3)"
+            " AND (p.department_id IS NULL OR p.department_id = $4)"
         };
         let sql = format!(
             "{POST_SELECT} \
-             WHERE p.kind = $1{visibility_sql} \
+             WHERE p.kind = $1 AND p.tenant_id = $3{visibility_sql} \
              ORDER BY p.pinned DESC, p.created_at DESC"
         );
         let mut query = sqlx::query_as::<_, PostView>(&sql)
             .bind(kind)
-            .bind(user.employee_id);
+            .bind(user.employee_id)
+            .bind(user.tenant_id);
         if user.role != Role::Admin {
             query = query.bind(my_department);
         }
         let mut posts = query.fetch_all(pool).await?;
-        attach_comments(pool, &mut posts).await?;
+        attach_comments(pool, user.tenant_id, &mut posts).await?;
         Ok(posts)
     }
 
+    /// The departments offered by the composers' audience `<select>`: the
+    /// caller's tenant only.
+    pub async fn audience_departments(
+        pool: &PgPool,
+        user: &AuthUser,
+    ) -> Result<Vec<crate::employees::Department>, ServerFnError> {
+        crate::employees::ssr::list_departments_in_tenant(pool, user.tenant_id).await
+    }
+
     /// Attaches each post's comments, oldest first, in one extra query.
-    async fn attach_comments(pool: &PgPool, posts: &mut [PostView]) -> Result<(), ServerFnError> {
+    /// Only comments (and authors) of `tenant_id` are taken, so a row
+    /// linked across tenants never surfaces.
+    async fn attach_comments(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        posts: &mut [PostView],
+    ) -> Result<(), ServerFnError> {
         if posts.is_empty() {
             return Ok(());
         }
@@ -250,11 +274,12 @@ pub mod ssr {
                     c.body, \
                     to_char(c.created_at, 'DD/MM HH24:MI') AS created_label \
              FROM post_comments c \
-             JOIN employees e ON e.id = c.author_id \
-             WHERE c.post_id = ANY($1) \
+             JOIN employees e ON e.id = c.author_id AND e.tenant_id = c.tenant_id \
+             WHERE c.post_id = ANY($1) AND c.tenant_id = $2 \
              ORDER BY c.post_id, c.created_at",
         )
         .bind(&post_ids)
+        .bind(tenant_id)
         .fetch_all(pool)
         .await?;
         let mut by_post: BTreeMap<Uuid, Vec<CommentView>> = BTreeMap::new();
@@ -335,7 +360,9 @@ pub mod ssr {
 
     /// Toggles the caller's reaction on a post: insert when absent,
     /// delete when present (the (post, employee) primary key makes
-    /// duplicates impossible).
+    /// duplicates impossible). Another tenant's post is rejected exactly
+    /// like a nonexistent one, so the reaction always carries the post's
+    /// tenant (= the actor's).
     pub async fn toggle_reaction_for(
         pool: &PgPool,
         actor: &AuthUser,
@@ -343,7 +370,7 @@ pub mod ssr {
     ) -> Result<(), ServerFnError> {
         // Reactions belong to employees: the column requires the legajo.
         let employee_id = crate::leaves::ssr::linked_employee_id(actor)?;
-        ensure_post_exists(pool, post_id).await?;
+        ensure_post_exists(pool, actor.tenant_id, post_id).await?;
         let insert = sqlx::query(
             "INSERT INTO post_reactions (tenant_id, post_id, employee_id) \
              VALUES ($1, $2, $3) ON CONFLICT (post_id, employee_id) DO NOTHING",
@@ -356,10 +383,11 @@ pub mod ssr {
         if insert.rows_affected() == 0 {
             sqlx::query(
                 "DELETE FROM post_reactions \
-                 WHERE post_id = $1 AND employee_id = $2",
+                 WHERE post_id = $1 AND employee_id = $2 AND tenant_id = $3",
             )
             .bind(post_id)
             .bind(employee_id)
+            .bind(actor.tenant_id)
             .execute(pool)
             .await?;
         }
@@ -367,7 +395,9 @@ pub mod ssr {
     }
 
     /// Adds a comment to a post: any authenticated user with an active
-    /// legajo; bodies follow the module-wide non-empty rule.
+    /// legajo; bodies follow the module-wide non-empty rule. Another
+    /// tenant's post is rejected exactly like a nonexistent one, so the
+    /// comment always carries the post's tenant (= the actor's).
     pub async fn add_comment_for(
         pool: &PgPool,
         actor: &AuthUser,
@@ -380,7 +410,7 @@ pub mod ssr {
             "El comentario no puede estar vacío.",
             "El comentario no puede superar 2000 caracteres.",
         )?;
-        ensure_post_exists(pool, post_id).await?;
+        ensure_post_exists(pool, actor.tenant_id, post_id).await?;
         sqlx::query(
             "INSERT INTO post_comments (tenant_id, post_id, author_id, body) \
              VALUES ($1, $2, $3, $4)",
@@ -403,8 +433,9 @@ pub mod ssr {
             ));
         };
         let status: Option<String> =
-            sqlx::query_scalar("SELECT status FROM employees WHERE id = $1")
+            sqlx::query_scalar("SELECT status FROM employees WHERE id = $1 AND tenant_id = $2")
                 .bind(employee_id)
+                .bind(user.tenant_id)
                 .fetch_optional(pool)
                 .await?;
         match status.as_deref() {
@@ -417,12 +448,19 @@ pub mod ssr {
     }
 
     /// Rejects a missing post with a friendly error (the FK would only
-    /// surface a database message).
-    async fn ensure_post_exists(pool: &PgPool, post_id: Uuid) -> Result<(), ServerFnError> {
-        let exists: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM posts WHERE id = $1")
-            .bind(post_id)
-            .fetch_optional(pool)
-            .await?;
+    /// surface a database message). Another tenant's post is missing too:
+    /// same error, so its existence never leaks.
+    async fn ensure_post_exists(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        post_id: Uuid,
+    ) -> Result<(), ServerFnError> {
+        let exists: Option<(Uuid,)> =
+            sqlx::query_as("SELECT id FROM posts WHERE id = $1 AND tenant_id = $2")
+                .bind(post_id)
+                .bind(tenant_id)
+                .fetch_optional(pool)
+                .await?;
         if exists.is_none() {
             return Err(ServerFnError::new("La publicación no existe."));
         }
@@ -901,12 +939,23 @@ mod tests {
         employee_id: Uuid,
         role: Role,
     ) -> AuthUser {
+        linked_user_in(pool, DEMO_ORG_ID, email, employee_id, role).await
+    }
+
+    /// [`linked_user`] for any tenant.
+    async fn linked_user_in(
+        pool: &sqlx::PgPool,
+        tenant_id: Uuid,
+        email: &str,
+        employee_id: Uuid,
+        role: Role,
+    ) -> AuthUser {
         let hash = crate::auth::ssr::hash_password("secreta-123").unwrap();
         let (id,): (Uuid,) = sqlx::query_as(
             "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
              VALUES ($1, $2, $3, $4, $5) RETURNING id",
         )
-        .bind(DEMO_ORG_ID)
+        .bind(tenant_id)
         .bind(email)
         .bind(&hash)
         .bind(role.as_str())
@@ -916,7 +965,7 @@ mod tests {
         .unwrap();
         AuthUser {
             id,
-            tenant_id: DEMO_ORG_ID,
+            tenant_id,
             email: email.to_string(),
             role,
             employee_id: Some(employee_id),
@@ -927,10 +976,15 @@ mod tests {
     /// Inserts a department and returns its id (the employee module has
     /// no department writer; tests seed areas directly).
     async fn department(pool: &sqlx::PgPool, name: &str) -> Uuid {
+        department_in(pool, DEMO_ORG_ID, name).await
+    }
+
+    /// [`department`] for any tenant.
+    async fn department_in(pool: &sqlx::PgPool, tenant_id: Uuid, name: &str) -> Uuid {
         let (id,): (Uuid,) = sqlx::query_as(
             "INSERT INTO departments (tenant_id, name) VALUES ($1, $2) RETURNING id",
         )
-        .bind(DEMO_ORG_ID)
+        .bind(tenant_id)
         .bind(name)
         .fetch_one(pool)
         .await
@@ -1263,5 +1317,342 @@ mod tests {
         assert!(feed[0].pinned);
         assert_eq!(feed[1].id, recent_id);
         assert!(!feed[1].pinned);
+    }
+
+    // -----------------------------------------------------------------------
+    // Tenant isolation (org A = the demo organization, org B = a second one)
+    // -----------------------------------------------------------------------
+
+    /// A second tenant with its own department, an admin and an employee
+    /// (both with legajos), a community wall post, a wall post addressed
+    /// to B's department, a news item, one comment and one reaction on
+    /// the community post.
+    struct OrgB {
+        tenant_id: Uuid,
+        department_id: Uuid,
+        admin: AuthUser,
+        employee: AuthUser,
+        post_id: Uuid,
+    }
+
+    async fn create_org_b(pool: &sqlx::PgPool) -> OrgB {
+        let (tenant_id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO organizations (name, slug) VALUES ('Org B', 'org-b') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let department_id = department_in(pool, tenant_id, "Ventas B").await;
+        let admin_legajo = legajo::save(
+            pool,
+            tenant_id,
+            None,
+            &employee_input("Berta", "Bianchi", "berta@orgb.dev", None),
+        )
+        .await
+        .unwrap();
+        let admin =
+            linked_user_in(pool, tenant_id, "admin@orgb.dev", admin_legajo, Role::Admin).await;
+        let employee_legajo = legajo::save(
+            pool,
+            tenant_id,
+            None,
+            &employee_input("Bruno", "Bravo", "bruno@orgb.dev", Some(department_id)),
+        )
+        .await
+        .unwrap();
+        let employee = linked_user_in(
+            pool,
+            tenant_id,
+            "usuario@orgb.dev",
+            employee_legajo,
+            Role::Employee,
+        )
+        .await;
+        let post_id = ssr::create_post_for(pool, &admin, "post", "Post de B", None, None, false)
+            .await
+            .unwrap();
+        ssr::create_post_for(
+            pool,
+            &admin,
+            "post",
+            "Post de área B",
+            None,
+            Some(department_id),
+            false,
+        )
+        .await
+        .unwrap();
+        ssr::create_post_for(
+            pool,
+            &admin,
+            "news",
+            "Noticia de B",
+            Some("Comunicado B".into()),
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+        ssr::add_comment_for(pool, &employee, post_id, "Comentario de B")
+            .await
+            .unwrap();
+        ssr::toggle_reaction_for(pool, &employee, post_id)
+            .await
+            .unwrap();
+        OrgB {
+            tenant_id,
+            department_id,
+            admin,
+            employee,
+            post_id,
+        }
+    }
+
+    /// Org A's admin and an employee in A's own department, both with
+    /// legajos in the demo organization.
+    async fn create_org_a(pool: &sqlx::PgPool) -> (AuthUser, AuthUser) {
+        let ventas = department(pool, "Ventas").await;
+        let admin_legajo = legajo::save(
+            pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Paula", "Gómez", "paula@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+        let admin = linked_user(pool, "paula@nexo.dev", admin_legajo, Role::Admin).await;
+        let employee_legajo = legajo::save(
+            pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Ana", "Ríos", "rios@nexo.dev", Some(ventas)),
+        )
+        .await
+        .unwrap();
+        let employee = linked_user(pool, "ana@nexo.dev", employee_legajo, Role::Employee).await;
+        (admin, employee)
+    }
+
+    async fn count(pool: &sqlx::PgPool, sql: &str) -> i64 {
+        sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+    }
+
+    /// (body, comment bodies, reaction count) per post of a feed.
+    fn summary(feed: &[super::PostView]) -> Vec<(String, Vec<String>, i64)> {
+        feed.iter()
+            .map(|post| {
+                (
+                    post.body.clone(),
+                    post.comments.iter().map(|c| c.body.clone()).collect(),
+                    post.reaction_count,
+                )
+            })
+            .collect()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn feeds_never_include_another_tenants_posts_or_comments(pool: sqlx::PgPool) {
+        let b = create_org_b(&pool).await;
+        let (a_admin, a_employee) = create_org_a(&pool).await;
+        let a_post = ssr::create_post_for(&pool, &a_admin, "post", "Post de A", None, None, false)
+            .await
+            .unwrap();
+        ssr::create_post_for(
+            &pool,
+            &a_admin,
+            "news",
+            "Noticia de A",
+            Some("Comunicado A".into()),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        // Cross-tenant rows no write path produces any more (written before
+        // post ids were validated): a B comment and a B reaction on A's post.
+        let b_legajo = b.employee.employee_id.unwrap();
+        sqlx::query(
+            "INSERT INTO post_comments (tenant_id, post_id, author_id, body) \
+             VALUES ($1, $2, $3, 'Comentario infiltrado de B')",
+        )
+        .bind(b.tenant_id)
+        .bind(a_post)
+        .bind(b_legajo)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO post_reactions (tenant_id, post_id, employee_id) VALUES ($1, $2, $3)",
+        )
+        .bind(b.tenant_id)
+        .bind(a_post)
+        .bind(b_legajo)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Org A — admin (sees every department) and employee alike: only
+        // A's posts, with none of B's comments or reactions.
+        let a_wall = vec![("Post de A".to_string(), Vec::<String>::new(), 0)];
+        let a_news = vec![("Noticia de A".to_string(), Vec::<String>::new(), 0)];
+        for user in [&a_admin, &a_employee] {
+            let wall = ssr::feed_for(&pool, user, "post").await.unwrap();
+            assert_eq!(summary(&wall), a_wall, "A's wall for {}", user.email);
+            assert!(!wall[0].reacted_by_me);
+            let news = ssr::feed_for(&pool, user, "news").await.unwrap();
+            assert_eq!(summary(&news), a_news, "A's news for {}", user.email);
+        }
+
+        // Org B keeps its own view: both wall posts (department audience
+        // applies within B), its comment and reaction, never A's post.
+        let b_wall = ssr::feed_for(&pool, &b.employee, "post").await.unwrap();
+        let mut b_bodies: Vec<&str> = b_wall.iter().map(|post| post.body.as_str()).collect();
+        b_bodies.sort();
+        assert_eq!(b_bodies, ["Post de B", "Post de área B"]);
+        let b_post = b_wall.iter().find(|post| post.id == b.post_id).unwrap();
+        assert_eq!(
+            b_post
+                .comments
+                .iter()
+                .map(|c| c.body.as_str())
+                .collect::<Vec<_>>(),
+            ["Comentario de B"]
+        );
+        assert_eq!(b_post.reaction_count, 1);
+        assert!(b_post.reacted_by_me);
+        let b_news = ssr::feed_for(&pool, &b.admin, "news").await.unwrap();
+        assert_eq!(
+            b_news
+                .iter()
+                .map(|post| post.body.as_str())
+                .collect::<Vec<_>>(),
+            ["Noticia de B"]
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn reacting_to_another_tenants_post_behaves_like_nonexistent(pool: sqlx::PgPool) {
+        let b = create_org_b(&pool).await;
+        let (_, a_employee) = create_org_a(&pool).await;
+
+        let missing = ssr::toggle_reaction_for(&pool, &a_employee, Uuid::new_v4())
+            .await
+            .expect_err("a nonexistent post is rejected")
+            .to_string();
+        let foreign = ssr::toggle_reaction_for(&pool, &a_employee, b.post_id)
+            .await
+            .expect_err("another tenant's post must be rejected")
+            .to_string();
+        assert!(missing.contains("La publicación no existe."), "{missing}");
+        assert_eq!(foreign, missing, "a foreign post must look nonexistent");
+
+        // No reaction row was written; B's only reaction is untouched.
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM post_reactions").await,
+            1,
+            "a rejected reaction must not create a row"
+        );
+        let b_wall = ssr::feed_for(&pool, &b.employee, "post").await.unwrap();
+        let b_post = b_wall.iter().find(|post| post.id == b.post_id).unwrap();
+        assert_eq!(b_post.reaction_count, 1);
+        assert!(b_post.reacted_by_me);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn commenting_on_another_tenants_post_behaves_like_nonexistent(pool: sqlx::PgPool) {
+        let b = create_org_b(&pool).await;
+        let (_, a_employee) = create_org_a(&pool).await;
+
+        let missing = ssr::add_comment_for(&pool, &a_employee, Uuid::new_v4(), "Hola")
+            .await
+            .expect_err("a nonexistent post is rejected")
+            .to_string();
+        let foreign = ssr::add_comment_for(&pool, &a_employee, b.post_id, "Hola")
+            .await
+            .expect_err("another tenant's post must be rejected")
+            .to_string();
+        assert!(missing.contains("La publicación no existe."), "{missing}");
+        assert_eq!(foreign, missing, "a foreign post must look nonexistent");
+
+        // No comment row was written; B's post keeps exactly its comment.
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM post_comments").await,
+            1,
+            "a rejected comment must not create a row"
+        );
+        let b_wall = ssr::feed_for(&pool, &b.admin, "post").await.unwrap();
+        let b_post = b_wall.iter().find(|post| post.id == b.post_id).unwrap();
+        assert_eq!(
+            b_post
+                .comments
+                .iter()
+                .map(|c| c.body.as_str())
+                .collect::<Vec<_>>(),
+            ["Comentario de B"]
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn posting_to_another_tenants_department_behaves_like_nonexistent(pool: sqlx::PgPool) {
+        let b = create_org_b(&pool).await;
+        let (a_admin, a_employee) = create_org_a(&pool).await;
+        let posts_before = count(&pool, "SELECT COUNT(*) FROM posts").await;
+
+        for (user, kind) in [(&a_employee, "post"), (&a_admin, "news")] {
+            let missing =
+                ssr::create_post_for(&pool, user, kind, "Hola", None, Some(Uuid::new_v4()), false)
+                    .await
+                    .expect_err("a nonexistent department is rejected")
+                    .to_string();
+            let foreign = ssr::create_post_for(
+                &pool,
+                user,
+                kind,
+                "Hola",
+                None,
+                Some(b.department_id),
+                false,
+            )
+            .await
+            .expect_err("another tenant's department must be rejected")
+            .to_string();
+            assert!(missing.contains("Esa área no existe."), "{missing}");
+            assert_eq!(
+                foreign, missing,
+                "a foreign department must look nonexistent"
+            );
+        }
+
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM posts").await,
+            posts_before,
+            "a rejected audience must not create a row"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn audience_catalog_lists_only_the_actors_departments(pool: sqlx::PgPool) {
+        let b = create_org_b(&pool).await;
+        let (a_admin, a_employee) = create_org_a(&pool).await;
+        let a_ids: Vec<Uuid> =
+            sqlx::query_scalar("SELECT id FROM departments WHERE tenant_id = $1 ORDER BY name")
+                .bind(DEMO_ORG_ID)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert!(!a_ids.is_empty());
+
+        for user in [&a_admin, &a_employee] {
+            let catalog = ssr::audience_departments(&pool, user).await.unwrap();
+            let ids: Vec<Uuid> = catalog.iter().map(|department| department.id).collect();
+            assert_eq!(ids, a_ids, "A's catalog for {}", user.email);
+            assert!(!catalog
+                .iter()
+                .any(|department| department.name == "Ventas B"));
+        }
+        let b_catalog = ssr::audience_departments(&pool, &b.employee).await.unwrap();
+        let b_ids: Vec<Uuid> = b_catalog.iter().map(|department| department.id).collect();
+        assert_eq!(b_ids, [b.department_id]);
     }
 }

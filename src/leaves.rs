@@ -59,9 +59,9 @@ pub async fn leave_types() -> Result<Vec<LeaveType>, ServerFnError> {
     use crate::auth::ssr::{pool, require_user};
     use crate::leaves::ssr as db;
 
-    require_user().await?;
+    let user = require_user().await?;
     let pool = pool().await?;
-    db::list_types(&pool).await
+    db::list_types(&pool, user.tenant_id).await
 }
 
 /// The signed-in employee's balance for the current year.
@@ -73,7 +73,7 @@ pub async fn my_leave_summary() -> Result<LeaveSummary, ServerFnError> {
     let user = require_user().await?;
     let pool = pool().await?;
     let employee_id = db::linked_employee_id(&user)?;
-    db::summary(&pool, employee_id, db::current_year()).await
+    db::summary(&pool, user.tenant_id, employee_id, db::current_year()).await
 }
 
 /// The signed-in employee's own requests, newest first.
@@ -85,7 +85,7 @@ pub async fn my_leave_requests() -> Result<Vec<LeaveRequestView>, ServerFnError>
     let user = require_user().await?;
     let pool = pool().await?;
     let employee_id = db::linked_employee_id(&user)?;
-    db::list_own(&pool, employee_id).await
+    db::list_own(&pool, user.tenant_id, employee_id).await
 }
 
 /// Creates a PENDING request for the signed-in employee.
@@ -228,7 +228,9 @@ pub mod ssr {
     use uuid::Uuid;
 
     /// The shared request SELECT: a request joined with its type and requester.
-    /// Days are calendar days, both ends inclusive.
+    /// Days are calendar days, both ends inclusive. Type and requester must
+    /// share the request's tenant (no composite FK enforces it); callers add
+    /// `WHERE lr.tenant_id = $1`.
     const REQUEST_SELECT: &str = "\
         SELECT lr.id, lt.code AS leave_type_code, lt.name AS leave_type_name, \
                lt.deducts_balance, lr.start_date, lr.end_date, \
@@ -236,8 +238,15 @@ pub mod ssr {
                lr.reason, lr.status, e.id AS requester_id, \
                (e.first_name || ' ' || e.last_name) AS requester_name \
         FROM leave_requests lr \
-        JOIN leave_types lt ON lt.id = lr.leave_type_id \
-        JOIN employees e ON e.id = lr.employee_id";
+        JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
+        JOIN employees e ON e.id = lr.employee_id AND e.tenant_id = lr.tenant_id";
+
+    /// The single error for an unknown request id; another tenant's id gets
+    /// exactly this one too.
+    const REQUEST_NOT_FOUND: &str = "La solicitud no existe.";
+
+    /// The single error for a requester without a legajo in the tenant.
+    const NO_LINKED_EMPLOYEE: &str = "Tu usuario no tiene un legajo asociado.";
 
     /// Calendar days between two dates, inclusive of both ends.
     pub fn days_between(start: NaiveDate, end: NaiveDate) -> i64 {
@@ -252,30 +261,38 @@ pub mod ssr {
     /// The employee id linked to `user`; time off requires a legajo.
     pub fn linked_employee_id(user: &AuthUser) -> Result<Uuid, ServerFnError> {
         user.employee_id
-            .ok_or_else(|| ServerFnError::new("Tu usuario no tiene un legajo asociado."))
+            .ok_or_else(|| ServerFnError::new(NO_LINKED_EMPLOYEE))
     }
 
-    /// The time-off type catalog ordered by name.
-    pub async fn list_types(pool: &PgPool) -> Result<Vec<LeaveType>, ServerFnError> {
+    /// The tenant's time-off type catalog ordered by name.
+    pub async fn list_types(
+        pool: &PgPool,
+        tenant_id: Uuid,
+    ) -> Result<Vec<LeaveType>, ServerFnError> {
         let rows = sqlx::query_as::<_, LeaveType>(
-            "SELECT id, code, name, deducts_balance FROM leave_types ORDER BY name",
+            "SELECT id, code, name, deducts_balance FROM leave_types \
+             WHERE tenant_id = $1 ORDER BY name",
         )
+        .bind(tenant_id)
         .fetch_all(pool)
         .await?;
         Ok(rows)
     }
 
-    /// The year's entitlement: the override row or the 15-day default.
+    /// The year's entitlement: the tenant's override row or the 15-day
+    /// default.
     pub async fn entitlement(
         pool: &PgPool,
+        tenant_id: Uuid,
         employee_id: Uuid,
         year: i32,
     ) -> Result<i64, ServerFnError> {
         let days: i64 = sqlx::query_scalar(
             "SELECT COALESCE(\
                  (SELECT days FROM leave_entitlements \
-                  WHERE employee_id = $1 AND year = $2), 15)::bigint",
+                  WHERE tenant_id = $1 AND employee_id = $2 AND year = $3), 15)::bigint",
         )
+        .bind(tenant_id)
         .bind(employee_id)
         .bind(year)
         .fetch_one(pool)
@@ -283,10 +300,12 @@ pub mod ssr {
         Ok(days)
     }
 
-    /// Days of requests with `status` whose type deducts and whose start
-    /// falls in `year` (shared core of used/pending).
+    /// Days of the tenant's requests with `status` whose type (from the same
+    /// tenant's catalog) deducts and whose start falls in `year` (shared core
+    /// of used/pending).
     async fn deducting_days(
         pool: &PgPool,
+        tenant_id: Uuid,
         employee_id: Uuid,
         status: &str,
         year: i32,
@@ -294,11 +313,12 @@ pub mod ssr {
         let days: i64 = sqlx::query_scalar(
             "SELECT COALESCE(SUM(lr.end_date - lr.start_date + 1), 0)::bigint \
              FROM leave_requests lr \
-             JOIN leave_types lt ON lt.id = lr.leave_type_id \
-             WHERE lr.employee_id = $1 AND lr.status = $2 \
+             JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
+             WHERE lr.tenant_id = $1 AND lr.employee_id = $2 AND lr.status = $3 \
                AND lt.deducts_balance \
-               AND EXTRACT(YEAR FROM lr.start_date) = $3",
+               AND EXTRACT(YEAR FROM lr.start_date) = $4",
         )
+        .bind(tenant_id)
         .bind(employee_id)
         .bind(status)
         .bind(year)
@@ -310,30 +330,33 @@ pub mod ssr {
     /// Days approved this year (only deducting types count).
     pub async fn used_days(
         pool: &PgPool,
+        tenant_id: Uuid,
         employee_id: Uuid,
         year: i32,
     ) -> Result<i64, ServerFnError> {
-        deducting_days(pool, employee_id, "approved", year).await
+        deducting_days(pool, tenant_id, employee_id, "approved", year).await
     }
 
     /// Days pending this year (only deducting types count).
     pub async fn pending_days(
         pool: &PgPool,
+        tenant_id: Uuid,
         employee_id: Uuid,
         year: i32,
     ) -> Result<i64, ServerFnError> {
-        deducting_days(pool, employee_id, "pending", year).await
+        deducting_days(pool, tenant_id, employee_id, "pending", year).await
     }
 
-    /// The employee's balance for one year.
+    /// The employee's balance for one year, counting only the tenant's rows.
     pub async fn summary(
         pool: &PgPool,
+        tenant_id: Uuid,
         employee_id: Uuid,
         year: i32,
     ) -> Result<LeaveSummary, ServerFnError> {
-        let entitlement_days = entitlement(pool, employee_id, year).await?;
-        let used = used_days(pool, employee_id, year).await?;
-        let pending = pending_days(pool, employee_id, year).await?;
+        let entitlement_days = entitlement(pool, tenant_id, employee_id, year).await?;
+        let used = used_days(pool, tenant_id, employee_id, year).await?;
+        let pending = pending_days(pool, tenant_id, employee_id, year).await?;
         Ok(LeaveSummary {
             entitlement_days,
             used_days: used,
@@ -343,13 +366,21 @@ pub mod ssr {
     }
 
     /// Validates input and inserts a PENDING request into `tenant_id`; the
-    /// leave type is looked up in that tenant's catalog. Returns its id.
+    /// requester must be an employee of that tenant (another tenant's id gets
+    /// the same error as a nonexistent one) and the leave type is looked up
+    /// in that tenant's catalog. Returns its id.
     pub async fn create(
         pool: &PgPool,
         tenant_id: Uuid,
         employee_id: Uuid,
         input: &LeaveRequestInput,
     ) -> Result<Uuid, ServerFnError> {
+        if crate::employees::ssr::get_in_tenant(pool, tenant_id, employee_id)
+            .await?
+            .is_none()
+        {
+            return Err(ServerFnError::new(NO_LINKED_EMPLOYEE));
+        }
         let code = input.leave_type_code.trim();
         if code.is_empty() {
             return Err(ServerFnError::new("Elegí un tipo de permiso."));
@@ -393,26 +424,29 @@ pub mod ssr {
     /// Decides a request under the approval rules: the requester can never
     /// decide their own request (even as admin), and anyone else must be an
     /// admin or the requester's manager. Approvals of deducting types also
-    /// check the yearly balance.
+    /// check the yearly balance. Only requests of the approver's tenant are
+    /// visible: another tenant's id behaves exactly like a nonexistent one.
     pub async fn decide(
         pool: &PgPool,
         approver: &AuthUser,
         id: Uuid,
         approve: bool,
     ) -> Result<(), ServerFnError> {
+        let tenant_id = approver.tenant_id;
         let row: Option<(NaiveDate, NaiveDate, bool, Uuid, Option<Uuid>)> = sqlx::query_as(
             "SELECT lr.start_date, lr.end_date, lt.deducts_balance, \
                     e.id, e.manager_id \
              FROM leave_requests lr \
-             JOIN leave_types lt ON lt.id = lr.leave_type_id \
-             JOIN employees e ON e.id = lr.employee_id \
-             WHERE lr.id = $1",
+             JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
+             JOIN employees e ON e.id = lr.employee_id AND e.tenant_id = lr.tenant_id \
+             WHERE lr.id = $1 AND lr.tenant_id = $2",
         )
         .bind(id)
+        .bind(tenant_id)
         .fetch_optional(pool)
         .await?;
         let Some((start, end, deducts, requester_id, requester_manager)) = row else {
-            return Err(ServerFnError::new("La solicitud no existe."));
+            return Err(ServerFnError::new(REQUEST_NOT_FOUND));
         };
 
         // Self-decisions are blocked before any role check: even an admin
@@ -431,8 +465,8 @@ pub mod ssr {
         // the request stays pending otherwise.
         if approve && deducts {
             let year = start.year();
-            let used = used_days(pool, requester_id, year).await?;
-            let entitlement = entitlement(pool, requester_id, year).await?;
+            let used = used_days(pool, tenant_id, requester_id, year).await?;
+            let entitlement = entitlement(pool, tenant_id, requester_id, year).await?;
             if used + days_between(start, end) > entitlement {
                 return Err(ServerFnError::new(
                     "Saldo insuficiente: la solicitud supera los días disponibles del año.",
@@ -443,42 +477,47 @@ pub mod ssr {
         sqlx::query(
             "UPDATE leave_requests \
              SET status = $1, approver_id = $2, decided_at = now() \
-             WHERE id = $3",
+             WHERE id = $3 AND tenant_id = $4",
         )
         .bind(if approve { "approved" } else { "rejected" })
         .bind(approver.id)
         .bind(id)
+        .bind(tenant_id)
         .execute(pool)
         .await?;
         Ok(())
     }
 
-    /// The employee's own requests, newest first.
+    /// The employee's own requests in the tenant, newest first.
     pub async fn list_own(
         pool: &PgPool,
+        tenant_id: Uuid,
         employee_id: Uuid,
     ) -> Result<Vec<LeaveRequestView>, ServerFnError> {
         let rows = sqlx::query_as::<_, LeaveRequestView>(&format!(
-            "{REQUEST_SELECT} WHERE lr.employee_id = $1 \
+            "{REQUEST_SELECT} WHERE lr.tenant_id = $1 AND lr.employee_id = $2 \
              ORDER BY lr.created_at DESC"
         ))
+        .bind(tenant_id)
         .bind(employee_id)
         .fetch_all(pool)
         .await?;
         Ok(rows)
     }
 
-    /// The approval queue: every pending request for admins, the caller's
-    /// reports for anyone else (the server fn role-guards callers).
+    /// The approval queue within the caller's tenant: every pending request
+    /// for admins, the caller's reports for anyone else (the server fn
+    /// role-guards callers).
     pub async fn pending_queue(
         pool: &PgPool,
         user: &AuthUser,
     ) -> Result<Vec<LeaveRequestView>, ServerFnError> {
         if user.role == Role::Admin {
             let rows = sqlx::query_as::<_, LeaveRequestView>(&format!(
-                "{REQUEST_SELECT} WHERE lr.status = 'pending' \
+                "{REQUEST_SELECT} WHERE lr.tenant_id = $1 AND lr.status = 'pending' \
                  ORDER BY lr.created_at DESC"
             ))
+            .bind(user.tenant_id)
             .fetch_all(pool)
             .await?;
             return Ok(rows);
@@ -488,9 +527,11 @@ pub mod ssr {
             return Ok(Vec::new());
         };
         let rows = sqlx::query_as::<_, LeaveRequestView>(&format!(
-            "{REQUEST_SELECT} WHERE lr.status = 'pending' AND e.manager_id = $1 \
+            "{REQUEST_SELECT} WHERE lr.tenant_id = $1 AND lr.status = 'pending' \
+               AND e.manager_id = $2 \
              ORDER BY lr.created_at DESC"
         ))
+        .bind(user.tenant_id)
         .bind(manager_id)
         .fetch_all(pool)
         .await?;
@@ -498,8 +539,8 @@ pub mod ssr {
     }
 
     /// Approved absences overlapping the shown month, plus the selectable
-    /// month options. Scope: admins see everyone, leaders their reports,
-    /// employees themselves.
+    /// month options, within the caller's tenant. Scope: admins see everyone,
+    /// leaders their reports, employees themselves.
     pub async fn team_absences_for(
         pool: &PgPool,
         user: &AuthUser,
@@ -522,18 +563,19 @@ pub mod ssr {
         // themselves. Unlinked non-admins have nothing to show.
         let scope_sql = match user.role {
             Role::Admin => "",
-            Role::Leader => " AND e.manager_id = $3",
-            Role::Employee => " AND lr.employee_id = $3",
+            Role::Leader => " AND e.manager_id = $4",
+            Role::Employee => " AND lr.employee_id = $4",
         };
         let sql = format!(
             "{REQUEST_SELECT} \
-             WHERE lr.status = 'approved' \
+             WHERE lr.tenant_id = $3 AND lr.status = 'approved' \
                AND lr.start_date <= $2 AND lr.end_date >= $1{scope_sql} \
              ORDER BY lr.start_date, e.last_name, e.first_name"
         );
         let mut query = sqlx::query_as::<_, LeaveRequestView>(&sql)
             .bind(first)
-            .bind(last);
+            .bind(last)
+            .bind(user.tenant_id);
         if user.role != Role::Admin {
             let Some(linked) = user.employee_id else {
                 return Ok((months, Vec::new()));
@@ -1122,7 +1164,9 @@ mod tests {
         ssr::decide(&pool, &manager_user, id, true).await.unwrap();
 
         // The spec's exact case: 15 - 3 = 12.
-        let summary = ssr::summary(&pool, report, start.year()).await.unwrap();
+        let summary = ssr::summary(&pool, DEMO_ORG_ID, report, start.year())
+            .await
+            .unwrap();
         assert_eq!(summary.entitlement_days, 15, "default entitlement");
         assert_eq!(summary.used_days, 3);
         assert_eq!(summary.remaining_days, 12);
@@ -1360,11 +1404,425 @@ mod tests {
         .unwrap();
         ssr::decide(&pool, &manager_user, id, true).await.unwrap();
 
-        let summary = ssr::summary(&pool, report, start.year()).await.unwrap();
+        let summary = ssr::summary(&pool, DEMO_ORG_ID, report, start.year())
+            .await
+            .unwrap();
         assert_eq!(
             summary.used_days, 0,
             "non-deducting types must not consume balance"
         );
         assert_eq!(summary.remaining_days, summary.entitlement_days);
+    }
+
+    // -----------------------------------------------------------------------
+    // Tenant isolation (org A = the demo organization, org B = a second one)
+    // -----------------------------------------------------------------------
+
+    /// A second tenant with its own leave catalog and one employee. B's
+    /// employee may point at an A manager: no composite FK prevents such a
+    /// cross-tenant link, so the queries must not rely on it.
+    struct OrgB {
+        tenant_id: Uuid,
+        employee_id: Uuid,
+        vacation_type_id: Uuid,
+        sabbatical_type_id: Uuid,
+    }
+
+    async fn create_org_b(pool: &sqlx::PgPool, manager_id: Option<Uuid>) -> OrgB {
+        let (tenant_id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO organizations (name, slug) VALUES ('Org B', 'org-b') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        // Migrations seed only the demo org's catalog: B gets its own, with a
+        // shared code (`vacaciones`) and one A lacks (`sabatico`).
+        let (vacation_type_id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO leave_types (tenant_id, code, name, deducts_balance) \
+             VALUES ($1, 'vacaciones', 'Vacaciones B', TRUE) RETURNING id",
+        )
+        .bind(tenant_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let (sabbatical_type_id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO leave_types (tenant_id, code, name, deducts_balance) \
+             VALUES ($1, 'sabatico', 'Sabático B', TRUE) RETURNING id",
+        )
+        .bind(tenant_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let (employee_id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO employees \
+             (tenant_id, first_name, last_name, email, position, manager_id, hire_date) \
+             VALUES ($1, 'Bruno', 'Bravo', 'bruno@orgb.dev', 'Vendedor', $2, '2023-01-02') \
+             RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(manager_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        OrgB {
+            tenant_id,
+            employee_id,
+            vacation_type_id,
+            sabbatical_type_id,
+        }
+    }
+
+    /// Inserts a request row directly (any tenant, any status).
+    async fn insert_request(
+        pool: &sqlx::PgPool,
+        tenant_id: Uuid,
+        employee_id: Uuid,
+        leave_type_id: Uuid,
+        (start, end): (NaiveDate, NaiveDate),
+        status: &str,
+    ) -> Uuid {
+        let (id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO leave_requests \
+                 (tenant_id, employee_id, leave_type_id, start_date, end_date, status) \
+             VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(employee_id)
+        .bind(leave_type_id)
+        .bind(start)
+        .bind(end)
+        .bind(status)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        id
+    }
+
+    /// The demo org's `vacaciones` type id.
+    async fn demo_vacation_type(pool: &sqlx::PgPool) -> Uuid {
+        let (id,): (Uuid,) = sqlx::query_as(
+            "SELECT id FROM leave_types WHERE tenant_id = $1 AND code = 'vacaciones'",
+        )
+        .bind(DEMO_ORG_ID)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        id
+    }
+
+    /// The full stored request row as JSON text, to prove it is unchanged.
+    async fn request_snapshot(pool: &sqlx::PgPool, id: Uuid) -> String {
+        let (json,): (String,) =
+            sqlx::query_as("SELECT row_to_json(lr)::text FROM leave_requests lr WHERE lr.id = $1")
+                .bind(id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        json
+    }
+
+    async fn request_count(pool: &sqlx::PgPool) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM leave_requests")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    /// `"ok"` or the error text, so a wrong success fails with a readable diff.
+    fn outcome<T>(result: Result<T, leptos::prelude::ServerFnError>) -> String {
+        match result {
+            Ok(_) => "ok".into(),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    fn ids(rows: &[super::LeaveRequestView]) -> Vec<Uuid> {
+        rows.iter().map(|r| r.id).collect()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn approver_queue_and_views_never_list_other_tenant_requests(pool: sqlx::PgPool) {
+        let admin_emp = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Clara", "Admin", "clara@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+        let manager = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Diego", "Fuentes", "fuentes@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+        let report = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Ana", "Ríos", "rios@nexo.dev", Some(manager)),
+        )
+        .await
+        .unwrap();
+        let admin = linked_user(&pool, "admin-a@nexo.dev", admin_emp, Role::Admin).await;
+        let leader = linked_user(&pool, "jefe@nexo.dev", manager, Role::Leader).await;
+        let employee = linked_user(&pool, "ana@nexo.dev", report, Role::Employee).await;
+        // B's employee is (wrongly) linked to A's leader as manager.
+        let b = create_org_b(&pool, Some(manager)).await;
+
+        let day = (today(), today());
+        let a_type = demo_vacation_type(&pool).await;
+        let a_pending = insert_request(&pool, DEMO_ORG_ID, report, a_type, day, "pending").await;
+        let a_approved = insert_request(&pool, DEMO_ORG_ID, report, a_type, day, "approved").await;
+        for status in ["pending", "approved"] {
+            // B's own request, and a B row pointing at A's employee.
+            insert_request(
+                &pool,
+                b.tenant_id,
+                b.employee_id,
+                b.vacation_type_id,
+                day,
+                status,
+            )
+            .await;
+            insert_request(&pool, b.tenant_id, report, b.vacation_type_id, day, status).await;
+        }
+
+        // Approval queue: admin (everything pending) and leader (reports).
+        let queue = ssr::pending_queue(&pool, &admin).await.unwrap();
+        assert_eq!(ids(&queue), vec![a_pending], "admin queue");
+        let queue = ssr::pending_queue(&pool, &leader).await.unwrap();
+        assert_eq!(ids(&queue), vec![a_pending], "leader queue");
+
+        // Team month view, for every role scope.
+        for user in [&admin, &leader, &employee] {
+            let (_, rows) = ssr::team_absences_for(&pool, user, "").await.unwrap();
+            assert_eq!(ids(&rows), vec![a_approved], "team view of {:?}", user.role);
+        }
+
+        // Own history.
+        let mut own = ids(&ssr::list_own(&pool, DEMO_ORG_ID, report).await.unwrap());
+        own.sort();
+        let mut expected = vec![a_pending, a_approved];
+        expected.sort();
+        assert_eq!(own, expected, "own history");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn deciding_other_tenant_request_behaves_like_nonexistent(pool: sqlx::PgPool) {
+        let admin_emp = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Clara", "Admin", "clara@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+        let manager = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Diego", "Fuentes", "fuentes@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+        let admin = linked_user(&pool, "admin-a@nexo.dev", admin_emp, Role::Admin).await;
+        let leader = linked_user(&pool, "jefe@nexo.dev", manager, Role::Leader).await;
+        let b = create_org_b(&pool, Some(manager)).await;
+        let b_request = insert_request(
+            &pool,
+            b.tenant_id,
+            b.employee_id,
+            b.vacation_type_id,
+            (today(), today()),
+            "pending",
+        )
+        .await;
+        let before = request_snapshot(&pool, b_request).await;
+
+        for actor in [&admin, &leader] {
+            for approve in [true, false] {
+                let foreign = outcome(ssr::decide(&pool, actor, b_request, approve).await);
+                let missing = outcome(ssr::decide(&pool, actor, Uuid::new_v4(), approve).await);
+                assert_eq!(foreign, missing, "{:?} approve={approve}", actor.role);
+                assert!(
+                    foreign.contains("La solicitud no existe."),
+                    "unexpected outcome: {foreign}"
+                );
+                assert_eq!(request_snapshot(&pool, b_request).await, before);
+            }
+        }
+        assert_eq!(request_count(&pool).await, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn create_with_other_tenant_type_or_employee_is_rejected(pool: sqlx::PgPool) {
+        let a = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Ana", "Ríos", "rios@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+        let b = create_org_b(&pool, None).await;
+        let start = today();
+
+        // B's type code, B's type id as code: same as a nonexistent code.
+        let missing = outcome(
+            ssr::create(
+                &pool,
+                DEMO_ORG_ID,
+                a,
+                &leave_input("inexistente", start, start),
+            )
+            .await,
+        );
+        assert!(
+            missing.contains("Ese tipo de permiso no existe."),
+            "unexpected outcome: {missing}"
+        );
+        for code in ["sabatico".to_string(), b.sabbatical_type_id.to_string()] {
+            let foreign = outcome(
+                ssr::create(&pool, DEMO_ORG_ID, a, &leave_input(&code, start, start)).await,
+            );
+            assert_eq!(foreign, missing, "code {code}");
+        }
+
+        // B's employee as requester: same as a nonexistent employee.
+        let input = leave_input("vacaciones", start, start);
+        let foreign = outcome(ssr::create(&pool, DEMO_ORG_ID, b.employee_id, &input).await);
+        let missing = outcome(ssr::create(&pool, DEMO_ORG_ID, Uuid::new_v4(), &input).await);
+        assert_eq!(foreign, missing);
+        assert!(
+            foreign.contains("Tu usuario no tiene un legajo asociado."),
+            "unexpected outcome: {foreign}"
+        );
+
+        assert_eq!(request_count(&pool).await, 0, "no row inserted");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn balance_ignores_other_tenant_rows(pool: sqlx::PgPool) {
+        let manager = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Diego", "Fuentes", "fuentes@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+        let report = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Ana", "Ríos", "rios@nexo.dev", Some(manager)),
+        )
+        .await
+        .unwrap();
+        let manager_user = linked_user(&pool, "jefe@nexo.dev", manager, Role::Leader).await;
+        let b = create_org_b(&pool, None).await;
+        let year = today().year();
+        let jan = |d| NaiveDate::from_ymd_opt(year, 1, d).unwrap();
+
+        // B rows pointing at A's employee: an approved and a pending
+        // deducting request, and a 5-day entitlement override…
+        insert_request(
+            &pool,
+            b.tenant_id,
+            report,
+            b.vacation_type_id,
+            (jan(2), jan(11)),
+            "approved",
+        )
+        .await;
+        insert_request(
+            &pool,
+            b.tenant_id,
+            report,
+            b.vacation_type_id,
+            (jan(12), jan(13)),
+            "pending",
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO leave_entitlements (tenant_id, employee_id, year, days) \
+             VALUES ($1, $2, $3, 5)",
+        )
+        .bind(b.tenant_id)
+        .bind(report)
+        .bind(year)
+        .execute(&pool)
+        .await
+        .unwrap();
+        // …and an A row typed with B's deducting catalog entry.
+        insert_request(
+            &pool,
+            DEMO_ORG_ID,
+            report,
+            b.sabbatical_type_id,
+            (jan(20), jan(24)),
+            "approved",
+        )
+        .await;
+
+        let summary = ssr::summary(&pool, DEMO_ORG_ID, report, year)
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                summary.entitlement_days,
+                summary.used_days,
+                summary.pending_days,
+                summary.remaining_days
+            ),
+            (15, 0, 0, 15),
+            "B's rows must not touch A's balance"
+        );
+
+        // The approval balance check uses the same tenant-scoped numbers:
+        // 14 days fit the default 15 (B's override of 5 would reject them).
+        let start = today();
+        let end = start.checked_add_days(Days::new(13)).unwrap();
+        let id = ssr::create(
+            &pool,
+            DEMO_ORG_ID,
+            report,
+            &leave_input("vacaciones", start, end),
+        )
+        .await
+        .unwrap();
+        ssr::decide(&pool, &manager_user, id, true).await.unwrap();
+        let summary = ssr::summary(&pool, DEMO_ORG_ID, report, start.year())
+            .await
+            .unwrap();
+        assert_eq!((summary.used_days, summary.remaining_days), (14, 1));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn leave_types_list_excludes_other_tenant(pool: sqlx::PgPool) {
+        let b = create_org_b(&pool, None).await;
+
+        let types = ssr::list_types(&pool, DEMO_ORG_ID).await.unwrap();
+        let mut codes: Vec<&str> = types.iter().map(|t| t.code.as_str()).collect();
+        codes.sort();
+        assert_eq!(codes, vec!["enfermedad", "permiso", "vacaciones"]);
+        assert!(types
+            .iter()
+            .all(|t| t.id != b.vacation_type_id && t.id != b.sabbatical_type_id));
+
+        // B sees exactly its own catalog.
+        let mut b_ids: Vec<Uuid> = ssr::list_types(&pool, b.tenant_id)
+            .await
+            .unwrap()
+            .iter()
+            .map(|t| t.id)
+            .collect();
+        b_ids.sort();
+        let mut expected = vec![b.vacation_type_id, b.sabbatical_type_id];
+        expected.sort();
+        assert_eq!(b_ids, expected);
     }
 }

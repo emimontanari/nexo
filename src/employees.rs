@@ -57,9 +57,9 @@ pub async fn list_employees() -> Result<Vec<Employee>, ServerFnError> {
     use crate::auth::ssr::{pool, require_any_role};
     use crate::employees::ssr as db;
 
-    require_any_role(&[Role::Admin]).await?;
+    let user = require_any_role(&[Role::Admin]).await?;
     let pool = pool().await?;
-    db::list(&pool).await
+    db::list(&pool, user.tenant_id).await
 }
 
 /// The current user's own record, if linked to one.
@@ -70,10 +70,7 @@ pub async fn my_employee() -> Result<Option<Employee>, ServerFnError> {
 
     let user = require_user().await?;
     let pool = pool().await?;
-    match user.employee_id {
-        Some(employee_id) => Ok(db::get(&pool, employee_id).await?),
-        None => Ok(None),
-    }
+    db::my_record(&pool, &user).await
 }
 
 /// Departments for the form's `<select>`.
@@ -82,9 +79,9 @@ pub async fn list_departments() -> Result<Vec<Department>, ServerFnError> {
     use crate::auth::ssr::{pool, require_user};
     use crate::employees::ssr as db;
 
-    require_user().await?;
+    let user = require_user().await?;
     let pool = pool().await?;
-    db::list_departments(&pool).await
+    db::list_departments_in_tenant(&pool, user.tenant_id).await
 }
 
 /// Data for the employee form (departments + possible managers), admin only.
@@ -93,10 +90,10 @@ pub async fn employee_form_data() -> Result<(Vec<Department>, Vec<Employee>), Se
     use crate::auth::ssr::{pool, require_any_role};
     use crate::employees::ssr as db;
 
-    require_any_role(&[Role::Admin]).await?;
+    let user = require_any_role(&[Role::Admin]).await?;
     let pool = pool().await?;
-    let departments = db::list_departments(&pool).await?;
-    let managers = db::list(&pool).await?;
+    let departments = db::list_departments_in_tenant(&pool, user.tenant_id).await?;
+    let managers = db::list(&pool, user.tenant_id).await?;
     Ok((departments, managers))
 }
 
@@ -121,15 +118,18 @@ pub async fn deactivate_employee(id: String) -> Result<(), ServerFnError> {
     use crate::auth::ssr::{pool, require_any_role};
     use crate::employees::ssr as db;
 
-    require_any_role(&[Role::Admin]).await?;
+    let user = require_any_role(&[Role::Admin]).await?;
     let pool = pool().await?;
     let Some(id) = parse_id(Some(id))? else {
         return Err(ServerFnError::new("Id inválido."));
     };
-    db::set_status(&pool, id, "inactive").await?;
+    db::set_status(&pool, user.tenant_id, id, "inactive").await?;
     Ok(())
 }
 
+// Server-only on purpose: its only callers are `#[server]` fn bodies, which
+// the macro compiles only under `ssr` (the hydrate build gets client stubs),
+// so without the cfg it would be dead code in the WASM build.
 #[cfg(feature = "ssr")]
 fn parse_id(id: Option<String>) -> Result<Option<Uuid>, ServerFnError> {
     match id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
@@ -160,20 +160,27 @@ pub mod ssr {
                e.manager_id, (m.first_name || ' ' || m.last_name) AS manager_name, \
                e.location, e.phone, e.hire_date, e.birth_date, e.status \
         FROM employees e \
-        LEFT JOIN departments d ON d.id = e.department_id \
-        LEFT JOIN employees m ON m.id = e.manager_id";
+        LEFT JOIN departments d ON d.id = e.department_id AND d.tenant_id = e.tenant_id \
+        LEFT JOIN employees m ON m.id = e.manager_id AND m.tenant_id = e.tenant_id";
 
-    /// All employees ordered by name (search is applied client-side).
-    pub async fn list(pool: &PgPool) -> Result<Vec<Employee>, ServerFnError> {
+    /// Generic duplicate-email error, shared by the in-tenant pre-check and
+    /// the global `employees_email_key` constraint (see [`save`]).
+    const DUPLICATE_EMAIL: &str = "Ya existe un legajo con ese email.";
+
+    /// The tenant's employees ordered by name (search is applied client-side).
+    pub async fn list(pool: &PgPool, tenant_id: Uuid) -> Result<Vec<Employee>, ServerFnError> {
         let rows = sqlx::query_as::<_, Employee>(&format!(
-            "{EMPLOYEE_SELECT} ORDER BY e.last_name, e.first_name"
+            "{EMPLOYEE_SELECT} WHERE e.tenant_id = $1 ORDER BY e.last_name, e.first_name"
         ))
+        .bind(tenant_id)
         .fetch_all(pool)
         .await?;
         Ok(rows)
     }
 
-    /// One employee by id, or `None`.
+    /// One employee by id, or `None`, in any tenant. Not for request paths
+    /// (use [`get_in_tenant`]); kept for callers outside this module that
+    /// are not tenant-scoped yet.
     pub async fn get(pool: &PgPool, id: Uuid) -> Result<Option<Employee>, ServerFnError> {
         let row = sqlx::query_as::<_, Employee>(&format!("{EMPLOYEE_SELECT} WHERE e.id = $1"))
             .bind(id)
@@ -182,18 +189,83 @@ pub mod ssr {
         Ok(row)
     }
 
+    /// One employee of `tenant_id` by id; another tenant's id is `None`,
+    /// exactly like a nonexistent one.
+    pub async fn get_in_tenant(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        id: Uuid,
+    ) -> Result<Option<Employee>, ServerFnError> {
+        let row = sqlx::query_as::<_, Employee>(&format!(
+            "{EMPLOYEE_SELECT} WHERE e.id = $1 AND e.tenant_id = $2"
+        ))
+        .bind(id)
+        .bind(tenant_id)
+        .fetch_optional(pool)
+        .await?;
+        Ok(row)
+    }
+
+    /// The tenant's departments ordered by name.
+    pub async fn list_departments_in_tenant(
+        pool: &PgPool,
+        tenant_id: Uuid,
+    ) -> Result<Vec<Department>, ServerFnError> {
+        let rows = sqlx::query_as::<_, Department>(
+            "SELECT id, name FROM departments WHERE tenant_id = $1 ORDER BY name",
+        )
+        .bind(tenant_id)
+        .fetch_all(pool)
+        .await?;
+        Ok(rows)
+    }
+
+    /// Whether `id` names a department of `tenant_id`.
+    async fn department_in_tenant(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        id: Uuid,
+    ) -> Result<bool, ServerFnError> {
+        let (found,): (bool,) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM departments WHERE id = $1 AND tenant_id = $2)",
+        )
+        .bind(id)
+        .bind(tenant_id)
+        .fetch_one(pool)
+        .await?;
+        Ok(found)
+    }
+
+    /// Whether `id` names an employee of `tenant_id`.
+    async fn employee_in_tenant(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        id: Uuid,
+    ) -> Result<bool, ServerFnError> {
+        let (found,): (bool,) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM employees WHERE id = $1 AND tenant_id = $2)",
+        )
+        .bind(id)
+        .bind(tenant_id)
+        .fetch_one(pool)
+        .await?;
+        Ok(found)
+    }
+
     /// The record linked to `user`, if any.
     pub async fn my_record(
         pool: &PgPool,
         user: &AuthUser,
     ) -> Result<Option<Employee>, ServerFnError> {
         match user.employee_id {
-            Some(employee_id) => get(pool, employee_id).await,
+            Some(employee_id) => get_in_tenant(pool, user.tenant_id, employee_id).await,
             None => Ok(None),
         }
     }
 
-    /// All departments ordered by name.
+    /// All departments of every tenant, ordered by name. Not for request
+    /// paths of this module (use [`list_departments_in_tenant`]); kept for
+    /// callers outside this module that are not tenant-scoped yet.
     pub async fn list_departments(pool: &PgPool) -> Result<Vec<Department>, ServerFnError> {
         let rows =
             sqlx::query_as::<_, Department>("SELECT id, name FROM departments ORDER BY name")
@@ -204,6 +276,12 @@ pub mod ssr {
 
     /// Validates input, guards against manager cycles and duplicate emails,
     /// then inserts (into `tenant_id`) or updates. Returns the employee id.
+    ///
+    /// Tenant isolation: every client-supplied UUID (the updated `id`,
+    /// `department_id`, `manager_id`) must belong to `tenant_id`. Another
+    /// tenant's UUID behaves exactly like a nonexistent one: same error
+    /// text (or, for the updated `id`, the same silent no-op) and nothing
+    /// is written.
     pub async fn save(
         pool: &PgPool,
         tenant_id: Uuid,
@@ -227,29 +305,50 @@ pub mod ssr {
         let location = normalize_optional(&input.location);
         let phone = normalize_optional(&input.phone);
 
-        if let Some(id) = id {
-            ensure_no_cycle(pool, id, manager_id).await?;
+        if let Some(department_id) = department_id {
+            if !department_in_tenant(pool, tenant_id, department_id).await? {
+                return Err(ServerFnError::new("El área seleccionada no existe."));
+            }
+        }
+        if let Some(manager_id) = manager_id {
+            if !employee_in_tenant(pool, tenant_id, manager_id).await? {
+                return Err(ServerFnError::new("El manager seleccionado no existe."));
+            }
         }
 
+        if let Some(id) = id {
+            ensure_no_cycle(pool, tenant_id, id, manager_id).await?;
+        }
+
+        // employees.email is globally unique (decision L8: one user = one
+        // company, login by email). The pre-check only looks inside the
+        // actor's tenant; a collision with another tenant's email is left to
+        // the `employees_email_key` constraint and mapped to this same
+        // generic message, so it never reveals the other tenant or its row.
         let duplicate: Option<(Uuid,)> = sqlx::query_as(
-            "SELECT id FROM employees WHERE email = $1 AND ($2::uuid IS NULL OR id <> $2)",
+            "SELECT id FROM employees \
+             WHERE tenant_id = $1 AND email = $2 AND ($3::uuid IS NULL OR id <> $3)",
         )
+        .bind(tenant_id)
         .bind(&email)
         .bind(id)
         .fetch_optional(pool)
         .await?;
         if duplicate.is_some() {
-            return Err(ServerFnError::new("Ya existe un legajo con ese email."));
+            return Err(ServerFnError::new(DUPLICATE_EMAIL));
         }
 
         match id {
             Some(id) => {
+                // Scoped to the tenant: another tenant's id matches no row,
+                // the same silent no-op as a nonexistent id (T4 turns both
+                // into an explicit rejection).
                 sqlx::query(
                     "UPDATE employees \
                      SET first_name = $1, last_name = $2, email = $3, position = $4, \
                          department_id = $5, manager_id = $6, location = $7, phone = $8, \
                          hire_date = $9, birth_date = $10 \
-                     WHERE id = $11",
+                     WHERE id = $11 AND tenant_id = $12",
                 )
                 .bind(input.first_name.trim())
                 .bind(input.last_name.trim())
@@ -262,8 +361,10 @@ pub mod ssr {
                 .bind(hire_date)
                 .bind(birth_date)
                 .bind(id)
+                .bind(tenant_id)
                 .execute(pool)
-                .await?;
+                .await
+                .map_err(email_conflict)?;
                 Ok(id)
             }
             None => {
@@ -286,31 +387,56 @@ pub mod ssr {
                 .bind(hire_date)
                 .bind(birth_date)
                 .fetch_one(pool)
-                .await?;
+                .await
+                .map_err(email_conflict)?;
                 Ok(new_id)
             }
         }
     }
 
+    /// Maps a violation of the global email constraint to the generic
+    /// duplicate error (see [`save`]); any other error passes through.
+    fn email_conflict(err: sqlx::Error) -> ServerFnError {
+        match &err {
+            sqlx::Error::Database(db) if db.constraint() == Some("employees_email_key") => {
+                ServerFnError::new(DUPLICATE_EMAIL)
+            }
+            _ => ServerFnError::from(err),
+        }
+    }
+
     /// Soft status change (`active` / `inactive`); no physical deletes.
-    pub async fn set_status(pool: &PgPool, id: Uuid, status: &str) -> Result<(), ServerFnError> {
-        sqlx::query("UPDATE employees SET status = $1 WHERE id = $2")
+    /// Scoped to `tenant_id`: another tenant's id matches no row, the same
+    /// silent no-op as a nonexistent id (T4 turns both into a rejection).
+    pub async fn set_status(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        id: Uuid,
+        status: &str,
+    ) -> Result<(), ServerFnError> {
+        sqlx::query("UPDATE employees SET status = $1 WHERE id = $2 AND tenant_id = $3")
             .bind(status)
             .bind(id)
+            .bind(tenant_id)
             .execute(pool)
             .await?;
         Ok(())
     }
 
     /// Rejects a manager chain that loops back to `employee_id` (or itself).
+    /// The walk stays inside `tenant_id`: a chain never leaves the tenant.
     pub async fn ensure_no_cycle(
         pool: &PgPool,
+        tenant_id: Uuid,
         employee_id: Uuid,
         new_manager_id: Option<Uuid>,
     ) -> Result<(), ServerFnError> {
         let Some(mut current) = new_manager_id else {
             return Ok(());
         };
+        // Managers already walked: revisiting one means the existing chain
+        // already loops (only possible via a direct SQL write), so stop with
+        // an error instead of walking forever.
         let mut visited = HashSet::new();
         loop {
             if current == employee_id {
@@ -324,8 +450,9 @@ pub mod ssr {
                 ));
             }
             let next: Option<(Option<Uuid>,)> =
-                sqlx::query_as("SELECT manager_id FROM employees WHERE id = $1")
+                sqlx::query_as("SELECT manager_id FROM employees WHERE id = $1 AND tenant_id = $2")
                     .bind(current)
+                    .bind(tenant_id)
                     .fetch_optional(pool)
                     .await?;
             match next {
@@ -755,7 +882,100 @@ const FIELD_CLASS: &str =
 mod tests {
     use super::ssr;
     use super::EmployeeInput;
+    use crate::auth::{AuthUser, Role};
     use crate::tenant::DEMO_ORG_ID;
+    use uuid::Uuid;
+
+    /// A second tenant ("org B") with its own department, admin user and
+    /// employee, for the isolation tests. Org A is the demo organization.
+    struct OrgB {
+        department_id: Uuid,
+        employee_id: Uuid,
+    }
+
+    async fn create_org_b(pool: &sqlx::PgPool) -> OrgB {
+        let (tenant_id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO organizations (name, slug) VALUES ('Org B', 'org-b') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let (department_id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO departments (tenant_id, name) VALUES ($1, 'Ventas B') RETURNING id",
+        )
+        .bind(tenant_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let (employee_id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO employees \
+             (tenant_id, first_name, last_name, email, position, department_id, hire_date) \
+             VALUES ($1, 'Bruno', 'Bravo', 'bruno@orgb.dev', 'Vendedor', $2, '2023-01-02') \
+             RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(department_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let hash = crate::auth::ssr::hash_password("secreta-123").unwrap();
+        sqlx::query(
+            "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
+             VALUES ($1, 'admin@orgb.dev', $2, 'admin', $3)",
+        )
+        .bind(tenant_id)
+        .bind(&hash)
+        .bind(employee_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        OrgB {
+            department_id,
+            employee_id,
+        }
+    }
+
+    /// The full stored row as JSON text, to prove a row is byte-unchanged.
+    async fn row_snapshot(pool: &sqlx::PgPool, id: Uuid) -> String {
+        let (json,): (String,) =
+            sqlx::query_as("SELECT row_to_json(e)::text FROM employees e WHERE e.id = $1")
+                .bind(id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        json
+    }
+
+    async fn employee_count(pool: &sqlx::PgPool) -> i64 {
+        let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM employees")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        count
+    }
+
+    fn err_text<T: std::fmt::Debug>(result: Result<T, leptos::prelude::ServerFnError>) -> String {
+        result.unwrap_err().to_string()
+    }
+
+    /// `"ok"` or the error text, to compare outcomes whose `Ok` ids differ.
+    fn outcome<T>(result: Result<T, leptos::prelude::ServerFnError>) -> String {
+        match result {
+            Ok(_) => "ok".into(),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    fn demo_admin(employee_id: Option<Uuid>) -> AuthUser {
+        AuthUser {
+            id: Uuid::new_v4(),
+            tenant_id: DEMO_ORG_ID,
+            email: "admin@nexo.dev".into(),
+            role: Role::Admin,
+            employee_id,
+            employee_full_name: None,
+        }
+    }
 
     fn sample_input(email: &str, manager_id: Option<String>) -> EmployeeInput {
         EmployeeInput {
@@ -871,8 +1091,260 @@ mod tests {
         )
         .await
         .unwrap();
-        ssr::set_status(&pool, id, "inactive").await.unwrap();
+        ssr::set_status(&pool, DEMO_ORG_ID, id, "inactive")
+            .await
+            .unwrap();
         let employee = ssr::get(&pool, id).await.unwrap().unwrap();
         assert_eq!(employee.status, "inactive");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn tenant_reads_never_include_other_tenant(pool: sqlx::PgPool) {
+        let b = create_org_b(&pool).await;
+        let (dept_a,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO departments (tenant_id, name) VALUES ($1, 'Ventas A') RETURNING id",
+        )
+        .bind(DEMO_ORG_ID)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let a = ssr::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &EmployeeInput {
+                department_id: Some(dept_a.to_string()),
+                ..sample_input("ana@nexo.dev", None)
+            },
+        )
+        .await
+        .unwrap();
+
+        // Employee list (also the form's manager catalog).
+        let ids: Vec<Uuid> = ssr::list(&pool, DEMO_ORG_ID)
+            .await
+            .unwrap()
+            .iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(ids, vec![a]);
+
+        // Department catalog.
+        let departments: Vec<Uuid> = ssr::list_departments_in_tenant(&pool, DEMO_ORG_ID)
+            .await
+            .unwrap()
+            .iter()
+            .map(|d| d.id)
+            .collect();
+        assert!(departments.contains(&dept_a));
+        assert!(!departments.contains(&b.department_id));
+
+        // Single-record reads: B's employee is invisible from A.
+        assert!(ssr::get_in_tenant(&pool, DEMO_ORG_ID, b.employee_id)
+            .await
+            .unwrap()
+            .is_none());
+        // Own legajo: an A user pointing at B's employee resolves to nothing,
+        // an A user pointing at A's employee still sees it.
+        assert!(ssr::my_record(&pool, &demo_admin(Some(b.employee_id)))
+            .await
+            .unwrap()
+            .is_none());
+        let own = ssr::my_record(&pool, &demo_admin(Some(a)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(own.id, a);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn update_of_other_tenant_employee_is_a_noop(pool: sqlx::PgPool) {
+        let b = create_org_b(&pool).await;
+        let before = row_snapshot(&pool, b.employee_id).await;
+        let unknown = Uuid::new_v4();
+
+        // Same outcome as a nonexistent id (today: silent success), no write.
+        let foreign = ssr::save(
+            &pool,
+            DEMO_ORG_ID,
+            Some(b.employee_id),
+            &sample_input("hijack@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+        let missing = ssr::save(
+            &pool,
+            DEMO_ORG_ID,
+            Some(unknown),
+            &sample_input("hijack@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+        assert_eq!((foreign, missing), (b.employee_id, unknown));
+        assert_eq!(row_snapshot(&pool, b.employee_id).await, before);
+
+        // Reusing B's own email must not reveal that the id exists: the
+        // outcome matches the nonexistent id's exactly.
+        let foreign = outcome(
+            ssr::save(
+                &pool,
+                DEMO_ORG_ID,
+                Some(b.employee_id),
+                &EmployeeInput {
+                    first_name: "Hijack".into(),
+                    ..sample_input("bruno@orgb.dev", None)
+                },
+            )
+            .await,
+        );
+        let missing = outcome(
+            ssr::save(
+                &pool,
+                DEMO_ORG_ID,
+                Some(unknown),
+                &EmployeeInput {
+                    first_name: "Hijack".into(),
+                    ..sample_input("bruno@orgb.dev", None)
+                },
+            )
+            .await,
+        );
+        assert_eq!(foreign, missing);
+        assert_eq!(row_snapshot(&pool, b.employee_id).await, before);
+        assert_eq!(employee_count(&pool).await, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn other_tenant_department_or_manager_is_rejected(pool: sqlx::PgPool) {
+        let b = create_org_b(&pool).await;
+        let unknown = Uuid::new_v4().to_string();
+        let b_department = b.department_id.to_string();
+        let b_employee = b.employee_id.to_string();
+
+        // Create path: B's department behaves exactly like a nonexistent one.
+        let foreign = err_text(
+            ssr::save(
+                &pool,
+                DEMO_ORG_ID,
+                None,
+                &EmployeeInput {
+                    department_id: Some(b_department.clone()),
+                    ..sample_input("d1@nexo.dev", None)
+                },
+            )
+            .await,
+        );
+        let missing = err_text(
+            ssr::save(
+                &pool,
+                DEMO_ORG_ID,
+                None,
+                &EmployeeInput {
+                    department_id: Some(unknown.clone()),
+                    ..sample_input("d2@nexo.dev", None)
+                },
+            )
+            .await,
+        );
+        assert_eq!(foreign, missing);
+        assert!(foreign.contains("El área seleccionada no existe."));
+
+        // Create path: B's employee as manager, same as a nonexistent one.
+        let foreign = err_text(
+            ssr::save(
+                &pool,
+                DEMO_ORG_ID,
+                None,
+                &sample_input("m1@nexo.dev", Some(b_employee.clone())),
+            )
+            .await,
+        );
+        let missing = err_text(
+            ssr::save(
+                &pool,
+                DEMO_ORG_ID,
+                None,
+                &sample_input("m2@nexo.dev", Some(unknown.clone())),
+            )
+            .await,
+        );
+        assert_eq!(foreign, missing);
+        assert!(foreign.contains("El manager seleccionado no existe."));
+        assert_eq!(employee_count(&pool).await, 1, "no row inserted");
+
+        // Update path: an A employee cannot be moved under B's catalogs.
+        let a = ssr::save(&pool, DEMO_ORG_ID, None, &sample_input("a@nexo.dev", None))
+            .await
+            .unwrap();
+        let before = row_snapshot(&pool, a).await;
+        let result = ssr::save(
+            &pool,
+            DEMO_ORG_ID,
+            Some(a),
+            &EmployeeInput {
+                department_id: Some(b_department),
+                ..sample_input("a@nexo.dev", Some(b_employee))
+            },
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(row_snapshot(&pool, a).await, before);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn other_tenant_email_gets_the_generic_duplicate_error(pool: sqlx::PgPool) {
+        create_org_b(&pool).await;
+        ssr::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &sample_input("dup@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+
+        let in_tenant = err_text(
+            ssr::save(
+                &pool,
+                DEMO_ORG_ID,
+                None,
+                &sample_input("dup@nexo.dev", None),
+            )
+            .await,
+        );
+        let cross_tenant = err_text(
+            ssr::save(
+                &pool,
+                DEMO_ORG_ID,
+                None,
+                &sample_input("bruno@orgb.dev", None),
+            )
+            .await,
+        );
+        assert_eq!(in_tenant, cross_tenant);
+        assert!(in_tenant.contains("Ya existe un legajo con ese email."));
+        assert_eq!(employee_count(&pool).await, 2, "no row inserted");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn deactivate_of_other_tenant_employee_leaves_it_active(pool: sqlx::PgPool) {
+        let b = create_org_b(&pool).await;
+        let before = row_snapshot(&pool, b.employee_id).await;
+
+        // Same outcome as a nonexistent id (today: silent success), no write.
+        ssr::set_status(&pool, DEMO_ORG_ID, b.employee_id, "inactive")
+            .await
+            .unwrap();
+        ssr::set_status(&pool, DEMO_ORG_ID, Uuid::new_v4(), "inactive")
+            .await
+            .unwrap();
+
+        assert_eq!(row_snapshot(&pool, b.employee_id).await, before);
+        let (status,): (String,) = sqlx::query_as("SELECT status FROM employees WHERE id = $1")
+            .bind(b.employee_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(status, "active");
     }
 }

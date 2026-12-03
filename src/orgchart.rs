@@ -78,8 +78,8 @@ pub mod ssr {
                e.manager_id, (m.first_name || ' ' || m.last_name) AS manager_name, \
                e.location, e.phone, e.hire_date, e.birth_date, e.status \
         FROM employees e \
-        LEFT JOIN departments d ON d.id = e.department_id \
-        LEFT JOIN employees m ON m.id = e.manager_id";
+        LEFT JOIN departments d ON d.id = e.department_id AND d.tenant_id = e.tenant_id \
+        LEFT JOIN employees m ON m.id = e.manager_id AND m.tenant_id = e.tenant_id";
 
     /// Which employees the viewer may see.
     enum Scope {
@@ -92,13 +92,14 @@ pub mod ssr {
     }
 
     /// The pool-level chart builder: resolves what `user` may see, fetches
-    /// the employees once and assembles the reporting forest.
+    /// the employees of the user's tenant once and assembles the reporting
+    /// forest. Nothing outside `user.tenant_id` is ever read.
     pub async fn org_chart(
         pool: &PgPool,
         user: &AuthUser,
     ) -> Result<(Vec<OrgNode>, Vec<Department>), ServerFnError> {
         let scope = scope_for(pool, user).await?;
-        let rows = fetch_employees(pool).await?;
+        let rows = fetch_employees(pool, user.tenant_id).await?;
         let scoped: Vec<&Employee> = match scope {
             Scope::Full => rows.iter().collect(),
             Scope::Department(department) => rows
@@ -108,7 +109,8 @@ pub mod ssr {
             Scope::Empty => Vec::new(),
         };
         let tree = build_forest(&scoped);
-        let departments = crate::employees::ssr::list_departments(pool).await?;
+        let departments =
+            crate::employees::ssr::list_departments_in_tenant(pool, user.tenant_id).await?;
         Ok((tree, departments))
     }
 
@@ -120,7 +122,8 @@ pub mod ssr {
         }
         match user.employee_id {
             Some(employee_id) => {
-                let employee = crate::employees::ssr::get(pool, employee_id).await?;
+                let employee =
+                    crate::employees::ssr::get_in_tenant(pool, user.tenant_id, employee_id).await?;
                 Ok(match employee.and_then(|employee| employee.department_id) {
                     Some(department) => Scope::Department(department),
                     None => Scope::Empty,
@@ -130,11 +133,16 @@ pub mod ssr {
         }
     }
 
-    /// All employees at once, ordered by name; the tree keeps this order.
-    async fn fetch_employees(pool: &PgPool) -> Result<Vec<Employee>, ServerFnError> {
+    /// The tenant's employees at once, ordered by name; the tree keeps this
+    /// order.
+    async fn fetch_employees(
+        pool: &PgPool,
+        tenant_id: Uuid,
+    ) -> Result<Vec<Employee>, ServerFnError> {
         let rows = sqlx::query_as::<_, Employee>(&format!(
-            "{EMPLOYEE_SELECT} ORDER BY e.last_name, e.first_name"
+            "{EMPLOYEE_SELECT} WHERE e.tenant_id = $1 ORDER BY e.last_name, e.first_name"
         ))
+        .bind(tenant_id)
         .fetch_all(pool)
         .await?;
         Ok(rows)
@@ -166,6 +174,8 @@ pub mod ssr {
             }
         }
 
+        // Every node already emitted: guards against cycles (no infinite
+        // recursion) and duplicates (each employee appears exactly once).
         let mut visited = HashSet::new();
         let mut forest: Vec<OrgNode> = Vec::new();
         for employee in roots {
@@ -191,6 +201,7 @@ pub mod ssr {
         let mut children = Vec::new();
         if let Some(reports) = children_of.get(&employee.id) {
             for report in reports.iter().copied() {
+                // Skip a report already emitted elsewhere (cycle guard).
                 if visited.insert(report.id) {
                     children.push(build_node(report, children_of, visited));
                 }
@@ -442,6 +453,59 @@ mod tests {
         }
     }
 
+    /// A second tenant ("org B"): organization, department, admin user and
+    /// an employee in that department (reporting to a B manager). Returns
+    /// (department, manager, employee).
+    async fn create_org_b(pool: &sqlx::PgPool) -> (Uuid, Uuid, Uuid) {
+        let (tenant_id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO organizations (name, slug) VALUES ('Org B', 'org-b') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let (department,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO departments (tenant_id, name) VALUES ($1, 'Ventas') RETURNING id",
+        )
+        .bind(tenant_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let insert = "INSERT INTO employees \
+             (tenant_id, first_name, last_name, email, position, department_id, \
+              manager_id, hire_date) \
+             VALUES ($1, $2, 'Bravo', $3, 'Vendedor', $4, $5, '2023-01-02') RETURNING id";
+        let (manager,): (Uuid,) = sqlx::query_as(insert)
+            .bind(tenant_id)
+            .bind("Berta")
+            .bind("berta@orgb.dev")
+            .bind(department)
+            .bind(None::<Uuid>)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        let (employee,): (Uuid,) = sqlx::query_as(insert)
+            .bind(tenant_id)
+            .bind("Bruno")
+            .bind("bruno@orgb.dev")
+            .bind(department)
+            .bind(Some(manager))
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        let hash = crate::auth::ssr::hash_password("secreta-123").unwrap();
+        sqlx::query(
+            "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
+             VALUES ($1, 'admin@orgb.dev', $2, 'admin', $3)",
+        )
+        .bind(tenant_id)
+        .bind(&hash)
+        .bind(manager)
+        .execute(pool)
+        .await
+        .unwrap();
+        (department, manager, employee)
+    }
+
     /// Collects every id in the forest, depth-first.
     fn collect_ids(nodes: &[OrgNode], ids: &mut Vec<Uuid>) {
         for node in nodes {
@@ -621,6 +685,52 @@ mod tests {
         assert_eq!(ids, vec![head, rios, soto]);
         assert!(!ids.contains(&ceo));
         assert!(!ids.contains(&dev));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn org_chart_never_includes_other_tenant_nodes(pool: sqlx::PgPool) {
+        let (b_department, b_manager, b_employee) = create_org_b(&pool).await;
+        let (ventas,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO departments (tenant_id, name) VALUES ($1, 'Ventas') RETURNING id",
+        )
+        .bind(DEMO_ORG_ID)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let head = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &input("Laura", "Vera", "vera@nexo.dev", None, Some(ventas)),
+        )
+        .await
+        .unwrap();
+        let seller = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &input("Ana", "Rios", "rios@nexo.dev", Some(head), Some(ventas)),
+        )
+        .await
+        .unwrap();
+
+        // Admin of A: the whole of A, nothing of B (nodes or departments).
+        let (tree, departments) = ssr::org_chart(&pool, &admin()).await.unwrap();
+        let mut ids = Vec::new();
+        collect_ids(&tree, &mut ids);
+        assert_eq!(ids, vec![head, seller]);
+        let department_ids: Vec<Uuid> = departments.iter().map(|d| d.id).collect();
+        assert_eq!(department_ids, vec![ventas]);
+        assert!(!department_ids.contains(&b_department));
+
+        // Non-admin of A scoped to its department: still no B nodes.
+        let user = linked_user(&pool, "vendedor@nexo.dev", seller, Role::Employee).await;
+        let (tree, departments) = ssr::org_chart(&pool, &user).await.unwrap();
+        let mut ids = Vec::new();
+        collect_ids(&tree, &mut ids);
+        assert_eq!(ids, vec![head, seller]);
+        assert!(!ids.contains(&b_manager) && !ids.contains(&b_employee));
+        assert_eq!(departments.len(), 1);
     }
 
     #[test]
