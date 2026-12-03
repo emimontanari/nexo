@@ -1,0 +1,19 @@
+# Allowlist: the build context holds only what `cargo leptos build` needs.
+# Everything else (target/, .git, odd/, end2end/, .github, .env files,
+# docs, compose files) stays out of the context and the image.
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!src/
+!migrations/
+!public/
+!style/
+# Tailwind v4 detects class sources by scanning the project and skips what
+# .gitignore lists. Without it, it scans target/ (the build cache, GBs) and
+# runs out of memory.
+!.gitignore
+
+# Editor/OS noise inside the allowed directories.
+**/.DS_Store
+**/*.rs.bk
