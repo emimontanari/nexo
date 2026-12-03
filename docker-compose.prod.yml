@@ -18,7 +18,10 @@
 #   NEXO_TRUSTED_PROXIES= (unset -> trust no proxy; exact proxy IPs or tight CIDRs)
 #   NEXO_DB_POOL_SIZE= (unset -> 8)
 #   NEXO_IMAGE=nexo (image repository, without the tag)
-# See README ("Producción con Docker").
+#   NEXO_BACKUP_DIR=nexo_prod_backups (backup storage: this named volume, or
+#     an absolute host path), NEXO_BACKUP_INTERVAL=86400 (seconds),
+#     NEXO_BACKUP_KEEP=7 (backups of each kind kept)
+# See README ("Producción con Docker", "Backups y restore").
 
 name: nexo-prod
 
@@ -77,5 +80,34 @@ services:
       retries: 3
       start_period: 30s
 
+  # Periodic pg_dump -Fc of the database (scripts/backup-loop.sh): one file
+  # per interval, written to a temp file, validated and renamed; keeps the
+  # newest NEXO_BACKUP_KEEP. scripts/backup.sh and scripts/restore.sh run
+  # one-off containers of this service. Official image only: the password
+  # comes from the same compose variable as the database, never the image.
+  backup:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "/usr/local/bin/nexo-backup"]
+    command: ["loop"]
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGUSER: ${POSTGRES_USER:-nexo}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (required, URL-safe)}
+      PGDATABASE: ${POSTGRES_DB:-nexo}
+      # Read-only sessions: the backups never write to the app's database.
+      # Only scripts/restore.sh lifts it, for its own one-off container.
+      PGOPTIONS: "-c default_transaction_read_only=on"
+      NEXO_BACKUP_INTERVAL: ${NEXO_BACKUP_INTERVAL:-86400}
+      NEXO_BACKUP_KEEP: ${NEXO_BACKUP_KEEP:-7}
+    volumes:
+      - ./scripts/backup-loop.sh:/usr/local/bin/nexo-backup:ro
+      - ${NEXO_BACKUP_DIR:-nexo_prod_backups}:/backups
+
 volumes:
   nexo_prod_pgdata:
+  nexo_prod_backups:

@@ -66,7 +66,7 @@ docker build --build-arg CARGO_BUILD_JOBS=1 --build-arg GIT_SHA="$TAG" -t "nexo:
 
 La imagen lleva su versión: el build arg `GIT_SHA` (default `dev`) queda como label OCI `org.opencontainers.image.revision` y como `NEXO_VERSION`, que el servidor imprime al arrancar (`nexo <versión> listening on http://0.0.0.0:8080`) y devuelve `nexo version`. El cuerpo de `/healthz` no cambia.
 
-[`docker-compose.prod.yml`](docker-compose.prod.yml) levanta la app y PostgreSQL 17 (con healthcheck; la app espera a que la base esté sana; volumen con nombre `nexo_prod_pgdata`; la base no se publica en el host). El `docker-compose.yml` de desarrollo no cambia.
+[`docker-compose.prod.yml`](docker-compose.prod.yml) levanta la app, PostgreSQL 17 (con healthcheck; la app espera a que la base esté sana; volumen con nombre `nexo_prod_pgdata`; la base no se publica en el host) y el servicio `backup` (ver [Backups y restore](#backups-y-restore)). El `docker-compose.yml` de desarrollo no cambia.
 
 | Variable               | Default            | Descripción |
 | ---------------------- | ------------------ | ----------- |
@@ -80,6 +80,9 @@ La imagen lleva su versión: el build arg `GIT_SHA` (default `dev`) queda como l
 | `NEXO_DB_POOL_SIZE`    | vacío → `8`        | Conexiones máximas del pool. |
 | `NEXO_TAG`             | **obligatoria**    | Release a correr: el tag de la imagen (el SHA del commit con el que se construyó). Sin ella compose no arranca (`required variable NEXO_TAG is missing a value`). Nunca un tag flotante como `latest`. |
 | `NEXO_IMAGE`           | `nexo`             | Repositorio de la imagen, sin el tag (por ejemplo `registry.example.com/nexo`); compose usa `${NEXO_IMAGE}:${NEXO_TAG}`. |
+| `NEXO_BACKUP_DIR`      | `nexo_prod_backups` | Dónde quedan los backups: el volumen con nombre `nexo_prod_backups` o una ruta absoluta del host (por ejemplo `/srv/nexo/backups`). Ver [Backups y restore](#backups-y-restore). |
+| `NEXO_BACKUP_INTERVAL` | `86400`            | Segundos entre backups periódicos (un día). |
+| `NEXO_BACKUP_KEEP`     | `7`                | Backups de cada tipo que se conservan (periódicos y manuales por separado); los más viejos se borran después de cada backup exitoso. |
 
 El `build:` del compose sirve para builds locales (`up --build`, que usa `NEXO_TAG` como `GIT_SHA`); para un release construí la imagen con `docker build` desde un checkout limpio de ese commit (ver [Release y rollback](#release-y-rollback)).
 
@@ -106,11 +109,43 @@ La imagen no trae curl, así que el chequeo lo hace el propio binario: `nexo hea
 docker compose -f docker-compose.prod.yml exec app /app/nexo healthcheck && echo sano
 ```
 
+### Backups y restore
+
+El servicio `backup` del compose de producción (imagen oficial `postgres:17-alpine` con [`scripts/backup-loop.sh`](scripts/backup-loop.sh) montado de solo lectura; sin imágenes de terceros) hace un `pg_dump -Fc` de la base cada `NEXO_BACKUP_INTERVAL` segundos (por defecto, uno por día). Usa las mismas variables que la base (`POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`): la contraseña no va en ninguna imagen. Sus sesiones son de solo lectura (`default_transaction_read_only`), así que nunca escribe en la base de la app.
+
+- **Dónde**: en `NEXO_BACKUP_DIR`, por defecto el volumen `nexo_prod_backups` (montado en `/backups` del contenedor). Archivos `nexo-auto-<UTC>.dump` (periódicos) y `nexo-manual-<UTC>[-<etiqueta>].dump` (de `scripts/backup.sh`), con permisos `600`. Cada dump se escribe en un archivo temporal oculto, se valida con `pg_restore --list` y recién entonces se renombra: un `*.dump` siempre está completo.
+- **Cuándo**: el primero al arrancar el servicio (si no hay ninguno) y después cada intervalo contado desde el último periódico, así que reiniciar o redeployar no saltea ni duplica backups. Si un backup falla (por ejemplo, la base está caída) lo reintenta a los 5 minutos.
+- **Retención**: después de cada backup exitoso se conservan los `NEXO_BACKUP_KEEP` (7) más nuevos de ese tipo y se borran los demás; los manuales se cuentan aparte, así que los diarios nunca desplazan al backup previo a un release. Si los backups fallan, no se borra nada.
+- **Log**: una línea por backup, `nexo-backup: ok nexo-auto-….dump (<bytes> bytes, <s>s, db nexo@db); kept newest 7 auto, pruned 1` o `nexo-backup: FAILED …` con el error (`docker compose -f docker-compose.prod.yml logs backup`).
+
+> **Un backup en el mismo host no es recuperación ante desastres**: si se pierde el disco o el servidor, se pierden la base y sus backups juntos. Copiá los backups fuera del host (otro servidor, almacenamiento de objetos) con regularidad y siempre el previo a un release. Son datos personales de RR.HH.: guardalos cifrados y con acceso restringido.
+
+Todos los comandos necesitan el mismo entorno que cualquier comando de compose del stack (`POSTGRES_PASSWORD`, `NEXO_TAG`, …) y la base corriendo. `COMPOSE_PROJECT_NAME` cambia el proyecto y `NEXO_COMPOSE_FILE` el archivo de compose.
+
+```bash
+scripts/backup.sh before-$NEW                     # backup ahora; imprime el nombre (nexo-manual-<UTC>-before-<sha>.dump)
+scripts/backup.sh --list                          # backups guardados, del más nuevo al más viejo, con su tamaño
+scripts/backup.sh --fetch NOMBRE > NOMBRE         # copiar uno del almacenamiento al directorio actual
+chmod 600 NOMBRE && scp NOMBRE backup-host:/ruta/ # …y sacarlo del host
+```
+
+Con `NEXO_BACKUP_DIR` apuntando a una ruta del host, los archivos también se pueden copiar directo desde ahí (son de root, `600`).
+
+**Restore** con [`scripts/restore.sh`](scripts/restore.sh). Reemplaza la base: **se pierde todo lo escrito después del backup**.
+
+```bash
+scripts/restore.sh NOMBRE            # muestra el plan (dump, base, servicios) y no hace nada
+scripts/restore.sh --yes NOMBRE      # restaura
+scripts/restore.sh --yes ./x.dump    # también acepta un archivo local (pg_dump -Fc)
+```
+
+Pasos: valida el dump (si no sirve, no toca nada); frena `app` y `backup`; restaura en una base nueva (`<db>_restore`, `pg_restore --single-transaction --exit-on-error --no-owner --no-privileges`) y la verifica (tiene tablas y `_sqlx_migrations`; muestra la última migración); la cambia por la actual, que **no se borra** sino que queda renombrada como `<db>_pre_restore_<UTC>`; levanta `app` (con la imagen `${NEXO_IMAGE}:${NEXO_TAG}` del entorno) y `backup`, y espera hasta que `app` esté `healthy` (`/healthz` = 200; hasta `NEXO_RESTORE_WAIT`, 180 s). Si el restore falla, la base queda intacta y vuelve a arrancar los mismos contenedores que frenó. Confirmado el restore, borrá la base anterior con el comando que imprime al final (`… exec db dropdb -U nexo nexo_pre_restore_<UTC>`): ocupa tanto espacio como la base.
+
 ### Release y rollback
 
 Cada release es una imagen `nexo:<sha>` (SHA corto o completo del commit) que **no se pisa ni se borra**: conservá al menos los tags de los últimos releases (no corras `docker image prune -a` en el host ni borres tags del registry), porque el rollback es volver a uno de ellos.
 
-> **Las migraciones solo van hacia adelante.** El servidor aplica las migraciones nuevas al arrancar y no hay migraciones de bajada. Si un release aplicó una migración, el binario anterior no arranca contra esa base (sqlx encuentra una migración aplicada que no conoce y el arranque falla), así que volver al tag anterior exige **restaurar el backup previo al release** (procedimiento de restore: T3 de [`odd/tasks/deploy-readiness.md`](odd/tasks/deploy-readiness.md), pendiente). Restaurar descarta lo escrito después del backup.
+> **Las migraciones solo van hacia adelante.** El servidor aplica las migraciones nuevas al arrancar y no hay migraciones de bajada. Si un release aplicó una migración, el binario anterior no arranca contra esa base (sqlx encuentra una migración aplicada que no conoce y el arranque falla), así que volver al tag anterior exige **restaurar el backup previo al release** (ver [Backups y restore](#backups-y-restore)). Restaurar descarta lo escrito después del backup.
 
 Orden: **backup → deploy → verificar `/healthz` → (si falla) rollback = tag anterior (+ restore si el release aplicó una migración)**.
 
@@ -132,11 +167,11 @@ Compose interpola el archivo entero en cualquier comando (también `ps`, `logs` 
    git diff --stat "$PREV" "$NEW" -- migrations/                          # vacío = sin migraciones nuevas
    ```
 
-3. Backup de la base **antes** de deployar (guardalo fuera del host):
+3. Backup de la base **antes** de deployar, y una copia fuera del host:
 
    ```bash
-   docker compose -f docker-compose.prod.yml exec -T db \
-     sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "nexo-before-$NEW.dump"
+   DUMP="$(scripts/backup.sh "before-$NEW")"            # nexo-manual-<UTC>-before-<NEW>.dump
+   scripts/backup.sh --fetch "$DUMP" > "$DUMP" && chmod 600 "$DUMP"   # copialo a otro host
    ```
 
 4. Deploy: cambiar solo `NEXO_TAG`.
@@ -156,7 +191,7 @@ Compose interpola el archivo entero en cualquier comando (también `ps`, `logs` 
 
 6. Rollback, si la verificación falla:
    - **Sin migraciones nuevas** (paso 2 vacío): `export NEXO_TAG="$PREV"`, `docker compose -f docker-compose.prod.yml up -d app` y verificar como en el paso 5 (la versión vuelve a ser `PREV`).
-   - **Con migraciones nuevas**: frenar la app (`docker compose -f docker-compose.prod.yml stop app`), restaurar el backup del paso 3 y recién después `export NEXO_TAG="$PREV"` y `up -d app`; verificar como en el paso 5.
+   - **Con migraciones nuevas**: `export NEXO_TAG="$PREV"` y `scripts/restore.sh --yes "$DUMP"` (el backup del paso 3): frena la app nueva, restaura la base previa al release y levanta `PREV` esperando a que esté `healthy`. Verificar como en el paso 5. Se pierde lo escrito desde el backup.
 
 En producción no hay usuarios demo: la base arranca solo con la organización demo vacía de la migración 0010. El deploy real (dokploy u otro) queda **fuera de este repositorio** y requiere autorización aparte; no publiques la imagen ni la expongas sin TLS y sin revisar la configuración anterior.
 
