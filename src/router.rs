@@ -11,6 +11,7 @@ use leptos_axum::{generate_route_list, LeptosRoutes};
 use crate::app::{shell, App};
 use crate::auth::ssr::{prepare_dummy_password_hash, LoginRateLimiter};
 use crate::config::HttpSettings;
+use crate::health::{healthz, HEALTH_PATH};
 
 /// Builds the application router with the default (`dev`) HTTP settings:
 /// see [`build_router_with`].
@@ -29,10 +30,12 @@ pub fn build_router_with_limiter(
     build_router_with(pool, leptos_options, login_limiter, HttpSettings::default())
 }
 
-/// Builds the application router: the Leptos routes and server-function
-/// endpoints (each request providing the shared `PgPool`, the login rate
-/// limiter and the HTTP settings — `Secure` cookie, trusted proxies — in
-/// context), plus the static-file fallback. Serve it with
+/// Builds the application router: the health endpoint (`GET /healthz`, see
+/// [`crate::health`]: outside the Leptos routes, so no session or rate
+/// limit), the Leptos routes and server-function endpoints (each request
+/// providing the shared `PgPool`, the login rate limiter and the HTTP
+/// settings — `Secure` cookie, trusted proxies — in context), plus the
+/// static-file fallback. Serve it with
 /// `into_make_service_with_connect_info::<SocketAddr>()` so the limiter sees
 /// the peer IP.
 pub fn build_router_with(
@@ -46,7 +49,12 @@ pub fn build_router_with(
     // Generate the list of routes in the Leptos App.
     let routes = generate_route_list(App);
 
+    let health_pool = pool.clone();
     axum::Router::new()
+        .route(
+            HEALTH_PATH,
+            axum::routing::get(move || healthz(health_pool.clone())),
+        )
         .leptos_routes_with_context(
             &leptos_options,
             routes,

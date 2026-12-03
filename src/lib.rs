@@ -6,6 +6,8 @@ pub mod comms;
 pub mod config;
 pub mod culture;
 pub mod employees;
+#[cfg(feature = "ssr")]
+pub mod health;
 pub mod landing;
 pub mod layout;
 pub mod leaves;
