@@ -4,9 +4,10 @@
 //! Sessions are opaque random (UUID v4) tokens sent to the browser as an
 //! httpOnly `nexo_session` cookie; the `sessions` table stores only their
 //! SHA-256 (`token_hash`), so a database leak does not leak live sessions.
-//! Login runs an equal-cost Argon2 verification whether or not the email
-//! exists, and is rate-limited per email and per peer IP
-//! (`ssr::LoginRateLimiter`).
+//! Login runs an equal-cost Argon2 verification (off the async runtime, at
+//! most a few at once) whether or not the email exists; it is slowed down
+//! per email with a progressive, capped delay and hard-limited only per peer
+//! IP (`ssr::LoginRateLimiter`). Every HTTP 429 is logged with its cause.
 
 use crate::layout::PanelShell;
 use leptos::prelude::*;
@@ -99,18 +100,20 @@ pub mod ssr {
         password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
         Argon2,
     };
-    use axum::http::{header::SET_COOKIE, HeaderValue};
+    use axum::http::{header::SET_COOKIE, HeaderValue, StatusCode};
     use axum_extra::extract::cookie::{Cookie, SameSite};
     use axum_extra::extract::CookieJar;
     use leptos::prelude::*;
     use leptos_axum::{extract, ResponseOptions};
     use sha2::{Digest, Sha256};
     use sqlx::PgPool;
-    use std::collections::{HashMap, VecDeque};
+    use std::collections::{BTreeMap, HashMap, VecDeque};
+    use std::hash::Hash;
     use std::net::{IpAddr, SocketAddr};
-    use std::sync::{Arc, Mutex, OnceLock};
-    use std::time::Instant;
-    use time::Duration;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+    use std::time::{Duration, Instant};
+    use tokio::sync::{OwnedSemaphorePermit, Semaphore};
     use uuid::Uuid;
 
     pub const SESSION_COOKIE: &str = "nexo_session";
@@ -141,104 +144,731 @@ pub mod ssr {
 
     /// Error shown when credentials are wrong or the email does not exist.
     pub const INVALID_CREDENTIALS: &str = "Credenciales inválidas.";
-    /// Error shown when a login attempt is refused by the rate limiter.
+    /// Error shown (with HTTP 429) when a login attempt is refused because
+    /// the peer IP (or its aggregate) is over its limit, the limiter cannot
+    /// track a new IP even in an aggregate, or no password-verification slot
+    /// frees up in time. The server logs which one (see `LoginRefusal`).
     pub const TOO_MANY_ATTEMPTS: &str = "Demasiados intentos. Probá de nuevo en unos minutos.";
 
     /// Sliding window of the login rate limiter: 15 minutes.
-    pub const LOGIN_WINDOW: std::time::Duration = std::time::Duration::from_secs(15 * 60);
-    /// Failed logins allowed per (normalized) email within `LOGIN_WINDOW`.
-    /// Slows down guessing one account's password.
-    pub const MAX_FAILED_LOGINS_PER_EMAIL: usize = 5;
-    /// Failed logins allowed per peer IP within `LOGIN_WINDOW` (IPv6 peers
-    /// are grouped by their /64). Slows down spraying many accounts from one
-    /// host while leaving room for an office behind one NAT address.
+    pub const LOGIN_WINDOW: Duration = Duration::from_secs(15 * 60);
+    /// Failed logins per (normalized) email within `LOGIN_WINDOW` that cost
+    /// no delay: room for a user's own typos.
+    pub const FREE_FAILED_LOGINS_PER_EMAIL: usize = 5;
+    /// Delay of the first attempt past the free failures of an email; it
+    /// doubles with each further failure inside the window...
+    pub const LOGIN_BACKOFF_BASE: Duration = Duration::from_millis(250);
+    /// ...up to this cap. An email is never refused: its attempts wait
+    /// 0.25 s, 0.5 s, 1 s, 2 s, 4 s and then 5 s each, which slows down
+    /// guessing its password without locking its owner out.
+    pub const LOGIN_BACKOFF_MAX: Duration = Duration::from_secs(5);
+    /// Failed logins allowed per IP bucket within `LOGIN_WINDOW` (see
+    /// `IpBucket`: an IPv4 address or IPv6 /64, or, when the host pool is
+    /// full, an IPv4 /24 or IPv6 /48 aggregate): the limiter's only hard
+    /// limit. Slows down spraying many accounts from one host while leaving
+    /// room for an office behind one NAT address.
     pub const MAX_FAILED_LOGINS_PER_IP: usize = 20;
-    /// Above this many tracked keys, keys with no attempt inside the window
-    /// are dropped, so the limiter's memory stays bounded by recent activity.
-    const MAX_TRACKED_KEYS: usize = 10_000;
+    /// Longest email (bytes; the RFC 5321 path limit) a login accepts.
+    /// Longer ones get the generic invalid-credentials error before they
+    /// reach the limiter, which bounds the size of its keys.
+    pub const MAX_LOGIN_EMAIL_LEN: usize = 254;
+    /// Hard cap on the keys the limiter tracks, split evenly between emails
+    /// and IPs (separate pools, so a flood of emails cannot evict an IP's
+    /// key); the IP half is split again into host buckets and
+    /// `MAX_TRACKED_IP_AGGREGATES` aggregates. At the cap a pool evicts only
+    /// cold keys (least recently used first): an email with at most its free
+    /// failures in the window, an IP bucket with no attempt and no success
+    /// in it. Live keys are never evicted, so a flood cannot reset a backoff
+    /// or reopen an exhausted IP. When a pool holds only live keys, a new
+    /// email is not tracked but waits the maximum delay (it is never
+    /// refused); a new IP is counted in its aggregate (IPv4 /24, IPv6 /48),
+    /// and is refused with HTTP 429 only when that aggregate is over its
+    /// limit or cannot be tracked either.
+    pub const MAX_TRACKED_KEYS: usize = 20_000;
+    /// Aggregate buckets (IPv4 /24, IPv6 /48) the IP pool reserves for peers
+    /// that arrive while its host buckets are all live. Each aggregate has
+    /// the per-IP limit, so one /48 that fills the host pool cannot shut out
+    /// peers of other networks, and gets at most `MAX_FAILED_LOGINS_PER_IP`
+    /// more attempts itself.
+    pub const MAX_TRACKED_IP_AGGREGATES: usize = 1_000;
+    /// Attempts remembered per email. The backoff reaches its cap well
+    /// before this many failures, so older ones can be forgotten.
+    const MAX_ATTEMPTS_PER_EMAIL: usize = 32;
+    /// Fewest password verifications that may run at once...
+    pub const MIN_VERIFICATION_SLOTS: usize = 2;
+    /// ...and the most: each Argon2 verification takes ~19 MiB and hundreds
+    /// of milliseconds of CPU, so a burst of logins must queue instead of
+    /// spawning hundreds of them on the blocking pool.
+    pub const MAX_VERIFICATION_SLOTS: usize = 16;
+    /// Longest a login waits for a verification slot (after its backoff
+    /// delay). Past it the attempt is given back and answered with HTTP 429.
+    pub const VERIFICATION_WAIT: Duration = Duration::from_secs(10);
 
-    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-    enum LimitKey {
-        Email(String),
-        Ip(IpAddr),
+    /// Password verifications allowed at once in production: twice the
+    /// available CPU parallelism, within `MIN_VERIFICATION_SLOTS..=
+    /// MAX_VERIFICATION_SLOTS`.
+    pub fn default_verification_slots() -> usize {
+        std::thread::available_parallelism()
+            .map_or(MIN_VERIFICATION_SLOTS, |n| n.get().saturating_mul(2))
+            .clamp(MIN_VERIFICATION_SLOTS, MAX_VERIFICATION_SLOTS)
     }
 
-    /// In-process login rate limiter (one per router; see `build_router`).
-    ///
-    /// Each attempt reserves a slot under its email key and, when the peer
-    /// address is known, its IP key; an attempt is refused — before any
-    /// credential check — once either key holds its maximum of attempts in
-    /// the last `LOGIN_WINDOW`. A successful login gives its slots back
-    /// (clears the email key, returns the IP slot), so only failures count
-    /// and a success is never blocked by keys other than its own email/IP.
-    /// The peer IP comes from the TCP connection, never from
-    /// `X-Forwarded-For` (a trusted-proxy setting belongs to deploy config).
-    #[derive(Clone, Default)]
-    pub struct LoginRateLimiter {
-        attempts: Arc<Mutex<HashMap<LimitKey, VecDeque<Instant>>>>,
+    /// A reserved login attempt: how long it must wait before the
+    /// credential check, and the instant it was reserved at (so a success
+    /// can give back exactly this attempt). Not `Clone`: giving it back
+    /// consumes it, so an attempt is given back at most once.
+    #[derive(Debug)]
+    pub struct LoginPermit {
+        delay: Duration,
+        at: Instant,
+        ip: Option<IpBucket>,
     }
 
-    impl LoginRateLimiter {
-        /// Reserves an attempt for `email` (already normalized) from `ip`;
-        /// `false` means the attempt must be refused.
-        pub fn try_acquire(&self, email: &str, ip: Option<IpAddr>) -> bool {
-            self.try_acquire_at(email, ip, Instant::now())
+    impl LoginPermit {
+        /// The progressive per-email delay to await before verifying.
+        pub fn delay(&self) -> Duration {
+            self.delay
         }
 
-        /// `try_acquire` at an explicit instant (lets tests move the clock).
-        pub(crate) fn try_acquire_at(&self, email: &str, ip: Option<IpAddr>, now: Instant) -> bool {
-            let mut attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
-            if attempts.len() > MAX_TRACKED_KEYS {
-                attempts.retain(|_, queue| {
-                    queue
-                        .back()
-                        .is_some_and(|last| now.duration_since(*last) < LOGIN_WINDOW)
-                });
-            }
-            let mut keys = vec![(
-                LimitKey::Email(email.to_string()),
-                MAX_FAILED_LOGINS_PER_EMAIL,
-            )];
-            if let Some(ip) = ip {
-                keys.push((LimitKey::Ip(ip_bucket(ip)), MAX_FAILED_LOGINS_PER_IP));
-            }
-            let limited = keys.iter().any(|(key, max)| {
-                attempts.get_mut(key).is_some_and(|queue| {
-                    while queue
-                        .front()
-                        .is_some_and(|first| now.duration_since(*first) >= LOGIN_WINDOW)
-                    {
-                        queue.pop_front();
-                    }
-                    queue.len() >= *max
-                })
-            });
-            if limited {
-                return false;
-            }
-            for (key, _) in keys {
-                attempts.entry(key).or_default().push_back(now);
-            }
-            true
+        /// The IP bucket this attempt was counted in (`None` without a
+        /// known peer address).
+        pub fn charged_bucket(&self) -> Option<IpBucket> {
+            self.ip
         }
+    }
 
-        /// Gives back the slots of a successful login.
-        pub fn record_success(&self, email: &str, ip: Option<IpAddr>) {
-            let mut attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
-            attempts.remove(&LimitKey::Email(email.to_string()));
-            if let Some(ip) = ip {
-                let key = LimitKey::Ip(ip_bucket(ip));
-                if let Some(queue) = attempts.get_mut(&key) {
-                    queue.pop_back();
-                    if queue.is_empty() {
-                        attempts.remove(&key);
-                    }
+    /// A rate-limited group of peer addresses; displayed as a CIDR prefix.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum IpBucket {
+        /// One host: an IPv4 (or IPv4-mapped) address, or an IPv6 /64 (one
+        /// host usually owns a whole /64).
+        Host(IpAddr),
+        /// An overflow aggregate, used only for peers that arrive while the
+        /// host buckets are all live: an IPv4 /24 or an IPv6 /48.
+        Aggregate(IpAddr),
+    }
+
+    impl std::fmt::Display for IpBucket {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            let (network, prefix) = match *self {
+                IpBucket::Host(ip @ IpAddr::V4(_)) => (ip, 32),
+                IpBucket::Host(ip @ IpAddr::V6(_)) => (ip, 64),
+                IpBucket::Aggregate(ip @ IpAddr::V4(_)) => (ip, 24),
+                IpBucket::Aggregate(ip @ IpAddr::V6(_)) => (ip, 48),
+            };
+            write!(f, "{network}/{prefix}")
+        }
+    }
+
+    /// Why a login attempt was refused with HTTP 429. Its `Display` is the
+    /// logged cause: it names the IP bucket, never the email or password.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum LoginRefusal {
+        /// The bucket already holds `MAX_FAILED_LOGINS_PER_IP` attempts in
+        /// the window.
+        IpLimit(IpBucket),
+        /// The host buckets and the aggregates are all live, so the peer's
+        /// aggregate cannot be tracked.
+        PoolFull(IpBucket),
+        /// No password-verification slot freed up within the wait.
+        VerificationTimeout,
+    }
+
+    impl std::fmt::Display for LoginRefusal {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                LoginRefusal::IpLimit(bucket) => write!(
+                    f,
+                    "per-IP limit: {bucket} has {MAX_FAILED_LOGINS_PER_IP} attempts in the window"
+                ),
+                LoginRefusal::PoolFull(bucket) => write!(
+                    f,
+                    "IP pool full: every bucket is live, {bucket} cannot be tracked"
+                ),
+                LoginRefusal::VerificationTimeout => {
+                    write!(f, "verification slot timeout: no slot freed up in time")
                 }
             }
         }
     }
 
-    /// The limiter key of a peer address: IPv4 (and IPv4-mapped IPv6) as is,
+    /// Per-email backoff: free failures, then `base` doubling up to `max`.
+    #[derive(Clone, Copy, Debug)]
+    struct Backoff {
+        free_failures: usize,
+        base: Duration,
+        max: Duration,
+    }
+
+    impl Backoff {
+        /// The delay of an attempt made after `failures` failures.
+        fn delay(&self, failures: usize) -> Duration {
+            let Some(extra) = failures.checked_sub(self.free_failures) else {
+                return Duration::ZERO;
+            };
+            let doublings = u32::try_from(extra).unwrap_or(u32::MAX).min(20);
+            self.base.saturating_mul(1 << doublings).min(self.max)
+        }
+    }
+
+    /// Where a tracked key sits in its tracker's eviction indexes.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Heat {
+        /// At most `cold_threshold` attempts in the window: evictable;
+        /// indexed by last use.
+        Cold(u64),
+        /// More than `cold_threshold` attempts in the window: never evicted;
+        /// indexed by the instant it turns cold (then by last use).
+        Hot(Instant, u64),
+    }
+
+    /// The heat of a key with `attempts` (oldest first) and last `success`,
+    /// last used at `last_use`: hot until its (`cold_threshold` + 1)-th
+    /// newest attempt and its success leave the window. A `Hot` instant
+    /// already past is moved to the cold index by `Tracker::settle`.
+    fn heat_of(
+        cold_threshold: usize,
+        attempts: &VecDeque<Instant>,
+        success: Option<Instant>,
+        last_use: u64,
+    ) -> Heat {
+        let pivot = attempts
+            .len()
+            .checked_sub(cold_threshold + 1)
+            .and_then(|index| attempts.get(index))
+            .map(|at| *at + LOGIN_WINDOW);
+        match pivot.max(success.map(|at| at + LOGIN_WINDOW)) {
+            Some(until) => Heat::Hot(until, last_use),
+            None => Heat::Cold(last_use),
+        }
+    }
+
+    /// Recent attempts per key with a strict key cap. Keys are indexed by
+    /// heat: cold keys by last use (expiry and eviction pop the oldest end),
+    /// hot keys by the instant they turn cold (`settle` pops the earliest),
+    /// so no operation scans the whole map.
+    struct Tracker<K> {
+        cap: usize,
+        max_attempts: usize,
+        cold_threshold: usize,
+        entries: HashMap<K, Tracked>,
+        cold: BTreeMap<u64, K>,
+        hot: BTreeMap<(Instant, u64), K>,
+        next_use: u64,
+    }
+
+    struct Tracked {
+        attempts: VecDeque<Instant>,
+        /// The latest successful login (only marked on IP buckets).
+        success: Option<Instant>,
+        last_use: u64,
+        heat: Heat,
+    }
+
+    impl Tracked {
+        /// The newest attempt or success.
+        fn last_activity(&self) -> Option<Instant> {
+            self.attempts.back().copied().max(self.success)
+        }
+    }
+
+    impl<K: Clone + Eq + Hash> Tracker<K> {
+        /// A tracker of at most `cap` keys and `max_attempts` attempts per
+        /// key, where a key with more than `cold_threshold` attempts in the
+        /// window is live and never evicted.
+        fn new(cap: usize, max_attempts: usize, cold_threshold: usize) -> Self {
+            Self {
+                cap,
+                max_attempts,
+                cold_threshold,
+                entries: HashMap::new(),
+                cold: BTreeMap::new(),
+                hot: BTreeMap::new(),
+                next_use: 0,
+            }
+        }
+
+        fn len(&self) -> usize {
+            self.entries.len()
+        }
+
+        fn contains(&self, key: &K) -> bool {
+            self.entries.contains_key(key)
+        }
+
+        /// Moves the keys whose hot period ended by `now` to the cold index.
+        fn settle(&mut self, now: Instant) {
+            while let Some(earliest) = self.hot.first_entry() {
+                if earliest.key().0 > now {
+                    break;
+                }
+                let key = earliest.remove();
+                if let Some(tracked) = self.entries.get_mut(&key) {
+                    tracked.heat = Heat::Cold(tracked.last_use);
+                    self.cold.insert(tracked.last_use, key);
+                }
+            }
+        }
+
+        /// Settles the hot keys, then drops, least recently used first, the
+        /// cold keys whose newest attempt (or success) left the window; stops
+        /// at the first live one, so each call does amortized O(1) work.
+        fn expire(&mut self, now: Instant) {
+            self.settle(now);
+            while let Some(oldest) = self.cold.first_entry() {
+                let live = self
+                    .entries
+                    .get(oldest.get())
+                    .and_then(Tracked::last_activity)
+                    .is_some_and(|last| now.saturating_duration_since(last) < LOGIN_WINDOW);
+                if live {
+                    break;
+                }
+                let key = oldest.remove();
+                self.entries.remove(&key);
+            }
+        }
+
+        /// Recomputes the heat of `key` after its attempts or last use
+        /// changed, and moves it to the matching index.
+        fn reindex(&mut self, key: &K) {
+            let Some(tracked) = self.entries.get_mut(key) else {
+                return;
+            };
+            let heat = heat_of(
+                self.cold_threshold,
+                &tracked.attempts,
+                tracked.success,
+                tracked.last_use,
+            );
+            let old = std::mem::replace(&mut tracked.heat, heat);
+            if old == heat {
+                return;
+            }
+            match old {
+                Heat::Cold(use_id) => {
+                    self.cold.remove(&use_id);
+                }
+                Heat::Hot(until, use_id) => {
+                    self.hot.remove(&(until, use_id));
+                }
+            }
+            match heat {
+                Heat::Cold(use_id) => {
+                    self.cold.insert(use_id, key.clone());
+                }
+                Heat::Hot(until, use_id) => {
+                    self.hot.insert((until, use_id), key.clone());
+                }
+            }
+        }
+
+        /// Removes `key` and its index entry.
+        fn remove(&mut self, key: &K) {
+            let Some(tracked) = self.entries.remove(key) else {
+                return;
+            };
+            match tracked.heat {
+                Heat::Cold(use_id) => {
+                    self.cold.remove(&use_id);
+                }
+                Heat::Hot(until, use_id) => {
+                    self.hot.remove(&(until, use_id));
+                }
+            }
+        }
+
+        /// The attempts of `key` inside the window.
+        fn count(&mut self, key: &K, now: Instant) -> usize {
+            let Some(tracked) = self.entries.get_mut(key) else {
+                return 0;
+            };
+            while tracked
+                .attempts
+                .front()
+                .is_some_and(|first| now.saturating_duration_since(*first) >= LOGIN_WINDOW)
+            {
+                tracked.attempts.pop_front();
+            }
+            tracked.attempts.len()
+        }
+
+        /// Records an attempt of `key` at `now` and marks the key as the
+        /// most recently used. A new key at the cap first evicts the least
+        /// recently used cold key; when every key is live, nothing is
+        /// recorded and `false` is returned.
+        fn record(&mut self, key: K, now: Instant) -> bool {
+            let use_id = self.next_use;
+            self.next_use += 1;
+            if let Some(tracked) = self.entries.get_mut(&key) {
+                tracked.last_use = use_id;
+                if tracked.attempts.len() >= self.max_attempts {
+                    tracked.attempts.pop_front();
+                }
+                tracked.attempts.push_back(now);
+                self.reindex(&key);
+                return true;
+            }
+            if self.entries.len() >= self.cap {
+                self.expire(now);
+            }
+            while self.entries.len() >= self.cap {
+                let Some((_, coldest)) = self.cold.pop_first() else {
+                    return false;
+                };
+                self.entries.remove(&coldest);
+            }
+            let attempts = VecDeque::from([now]);
+            let heat = heat_of(self.cold_threshold, &attempts, None, use_id);
+            match heat {
+                Heat::Cold(use_id) => {
+                    self.cold.insert(use_id, key.clone());
+                }
+                Heat::Hot(until, use_id) => {
+                    self.hot.insert((until, use_id), key.clone());
+                }
+            }
+            let tracked = Tracked {
+                attempts,
+                success: None,
+                last_use: use_id,
+                heat,
+            };
+            self.entries.insert(key, tracked);
+            true
+        }
+
+        /// Gives back the attempt of `key` recorded at `at`.
+        fn refund(&mut self, key: &K, at: Instant) {
+            let Some(tracked) = self.entries.get_mut(key) else {
+                return;
+            };
+            if let Some(index) = tracked.attempts.iter().rposition(|t| *t == at) {
+                tracked.attempts.remove(index);
+            }
+            if tracked.attempts.is_empty() && tracked.success.is_none() {
+                self.remove(key);
+            } else {
+                self.reindex(key);
+            }
+        }
+
+        /// Remembers a successful login of `key` at `at`: the key stays
+        /// tracked (hot, so never evicted) until `at` leaves the window. Its
+        /// attempts are untouched, so its failures keep counting.
+        fn mark_success(&mut self, key: &K, at: Instant) {
+            let Some(tracked) = self.entries.get_mut(key) else {
+                return;
+            };
+            tracked.success = tracked.success.max(Some(at));
+            self.reindex(key);
+        }
+    }
+
+    /// Live/peak counters of running password verifications.
+    #[derive(Default)]
+    struct VerificationStats {
+        running: AtomicUsize,
+        peak: AtomicUsize,
+    }
+
+    /// The router-wide bound on concurrent password verifications.
+    #[derive(Clone)]
+    struct VerificationGate {
+        slots: Arc<Semaphore>,
+        size: usize,
+        wait: Duration,
+        stats: Arc<VerificationStats>,
+    }
+
+    impl VerificationGate {
+        fn new(size: usize, wait: Duration) -> Self {
+            let size = size.max(1);
+            Self {
+                slots: Arc::new(Semaphore::new(size)),
+                size,
+                wait,
+                stats: Arc::default(),
+            }
+        }
+    }
+
+    /// A reserved password-verification slot (see
+    /// `LoginRateLimiter::verification_slot`). It is moved into the blocking
+    /// task that runs Argon2, so the slot stays taken until the hash is done
+    /// even if the request is dropped meanwhile.
+    pub struct VerificationSlot {
+        permit: OwnedSemaphorePermit,
+        stats: Arc<VerificationStats>,
+    }
+
+    impl VerificationSlot {
+        /// Marks the verification as running until the returned guard drops.
+        fn run(self) -> RunningVerification {
+            let running = self.stats.running.fetch_add(1, Ordering::SeqCst) + 1;
+            self.stats.peak.fetch_max(running, Ordering::SeqCst);
+            RunningVerification {
+                stats: self.stats,
+                _permit: self.permit,
+            }
+        }
+    }
+
+    /// A running verification; dropping it frees its slot.
+    struct RunningVerification {
+        stats: Arc<VerificationStats>,
+        _permit: OwnedSemaphorePermit,
+    }
+
+    impl Drop for RunningVerification {
+        fn drop(&mut self) {
+            // Runs before the permit (a field) is released.
+            self.stats.running.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    struct LimiterState {
+        emails: Tracker<String>,
+        /// Host buckets (`IpBucket::Host`), keyed by `ip_bucket`.
+        ips: Tracker<IpAddr>,
+        /// Overflow buckets (`IpBucket::Aggregate`), keyed by `ip_aggregate`.
+        ip_aggregates: Tracker<IpAddr>,
+    }
+
+    impl LimiterState {
+        /// Counts an attempt from `ip` in its bucket. A tracked host bucket
+        /// is used while under its limit. A new host is refused if its
+        /// aggregate is already over the limit (so an exhausted aggregate
+        /// stays refused even after host buckets free up); otherwise it gets
+        /// a host bucket, or, when the host buckets are all live, is counted
+        /// in its aggregate. Only when that aggregate cannot be tracked
+        /// either is the pool full.
+        fn charge_ip(&mut self, ip: IpAddr, now: Instant) -> Result<IpBucket, LoginRefusal> {
+            let host = ip_bucket(ip);
+            if self.ips.contains(&host) {
+                if self.ips.count(&host, now) >= MAX_FAILED_LOGINS_PER_IP {
+                    return Err(LoginRefusal::IpLimit(IpBucket::Host(host)));
+                }
+                // A tracked key is always recorded.
+                self.ips.record(host, now);
+                return Ok(IpBucket::Host(host));
+            }
+            let aggregate = ip_aggregate(ip);
+            if self.ip_aggregates.count(&aggregate, now) >= MAX_FAILED_LOGINS_PER_IP {
+                return Err(LoginRefusal::IpLimit(IpBucket::Aggregate(aggregate)));
+            }
+            if self.ips.record(host, now) {
+                return Ok(IpBucket::Host(host));
+            }
+            if self.ip_aggregates.record(aggregate, now) {
+                return Ok(IpBucket::Aggregate(aggregate));
+            }
+            Err(LoginRefusal::PoolFull(IpBucket::Aggregate(aggregate)))
+        }
+
+        /// The tracker of `bucket` and its key.
+        fn ip_tracker(&mut self, bucket: IpBucket) -> (&mut Tracker<IpAddr>, IpAddr) {
+            match bucket {
+                IpBucket::Host(key) => (&mut self.ips, key),
+                IpBucket::Aggregate(key) => (&mut self.ip_aggregates, key),
+            }
+        }
+    }
+
+    /// In-process login rate limiter (one per router; see `build_router`).
+    ///
+    /// Every attempt is recorded under its email key and, when the peer
+    /// address is known, its IP key. Per IP there is a hard limit: once the
+    /// IP holds `MAX_FAILED_LOGINS_PER_IP` attempts in the last
+    /// `LOGIN_WINDOW`, further attempts are refused before any credential
+    /// check. Per email there is no refusal, only a progressive delay (see
+    /// `LOGIN_BACKOFF_BASE`): someone hammering an account slows it down but
+    /// can never lock its owner out.
+    ///
+    /// A successful login gives back only its own attempt (email and IP
+    /// slot); the other failures in the window keep counting, so a success —
+    /// the owner's or an attacker's own — never hands out a fresh budget. It
+    /// does keep its IP bucket tracked for the window (success allowance), so
+    /// that peer is still admitted while the IP pool is full of live keys.
+    /// The lock is held only to update counters; the delay is awaited by the
+    /// caller after releasing it. The peer IP comes from the TCP connection,
+    /// never from `X-Forwarded-For` (a trusted-proxy setting belongs to
+    /// deploy config). Memory is bounded by `MAX_TRACKED_KEYS`, whose
+    /// eviction never drops a live key.
+    ///
+    /// The limiter also owns the verification slots: after its delay, an
+    /// attempt waits (up to `VERIFICATION_WAIT`) for one of a few slots
+    /// before the account lookup and the Argon2 check, real or dummy alike.
+    #[derive(Clone)]
+    pub struct LoginRateLimiter {
+        state: Arc<Mutex<LimiterState>>,
+        backoff: Backoff,
+        verifications: VerificationGate,
+    }
+
+    impl Default for LoginRateLimiter {
+        /// The production limiter (see the constants above).
+        fn default() -> Self {
+            Self::with_backoff(
+                FREE_FAILED_LOGINS_PER_EMAIL,
+                LOGIN_BACKOFF_BASE,
+                LOGIN_BACKOFF_MAX,
+            )
+        }
+    }
+
+    impl LoginRateLimiter {
+        /// A limiter with a custom per-email backoff (`free_failures`
+        /// undelayed, then `base` doubling up to `max`); the IP limit, window,
+        /// caps and verification slots are the production ones. Tests use it
+        /// to keep the real sleeps short.
+        pub fn with_backoff(free_failures: usize, base: Duration, max: Duration) -> Self {
+            let pool_cap = MAX_TRACKED_KEYS / 2;
+            let host_cap = pool_cap - MAX_TRACKED_IP_AGGREGATES;
+            Self {
+                state: Arc::new(Mutex::new(LimiterState {
+                    emails: Tracker::new(pool_cap, MAX_ATTEMPTS_PER_EMAIL, free_failures),
+                    ips: Tracker::new(host_cap, MAX_FAILED_LOGINS_PER_IP, 0),
+                    ip_aggregates: Tracker::new(
+                        MAX_TRACKED_IP_AGGREGATES,
+                        MAX_FAILED_LOGINS_PER_IP,
+                        0,
+                    ),
+                })),
+                backoff: Backoff {
+                    free_failures,
+                    base,
+                    max,
+                },
+                verifications: VerificationGate::new(
+                    default_verification_slots(),
+                    VERIFICATION_WAIT,
+                ),
+            }
+        }
+
+        /// This limiter with `slots` verification slots (at least one) and a
+        /// `wait` for a free slot. Call it before cloning the limiter: clones
+        /// share their slots. Tests use it to keep the queues short.
+        pub fn with_verification_slots(mut self, slots: usize, wait: Duration) -> Self {
+            self.verifications = VerificationGate::new(slots, wait);
+            self
+        }
+
+        /// How many password verifications may run at once.
+        pub fn verification_slots(&self) -> usize {
+            self.verifications.size
+        }
+
+        /// The most password verifications seen running at once (a
+        /// diagnostic; never above `verification_slots`).
+        pub fn peak_verifications(&self) -> usize {
+            self.verifications.stats.peak.load(Ordering::SeqCst)
+        }
+
+        /// Waits up to the configured wait for a verification slot; `None`
+        /// means none freed up and the attempt must be refused (HTTP 429).
+        pub async fn verification_slot(&self) -> Option<VerificationSlot> {
+            let gate = &self.verifications;
+            let acquire = gate.slots.clone().acquire_owned();
+            let permit = tokio::time::timeout(gate.wait, acquire).await.ok()?.ok()?;
+            Some(VerificationSlot {
+                permit,
+                stats: gate.stats.clone(),
+            })
+        }
+
+        /// Keys currently tracked (emails + IP buckets + IP aggregates);
+        /// never above `MAX_TRACKED_KEYS`.
+        pub fn tracked_keys(&self) -> usize {
+            let state = self.lock();
+            state.emails.len() + state.ips.len() + state.ip_aggregates.len()
+        }
+
+        /// A poisoned lock only means another thread panicked mid-update;
+        /// the counters are still usable, so keep limiting with them.
+        fn lock(&self) -> MutexGuard<'_, LimiterState> {
+            self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        /// Reserves an attempt for `email` (already normalized) from `ip`;
+        /// the error is why the attempt must be refused with HTTP 429: its IP
+        /// bucket is over the limit, or no bucket can track it (see
+        /// `MAX_TRACKED_KEYS`). An email the full email pool cannot track
+        /// gets the maximum delay instead.
+        pub fn acquire(
+            &self,
+            email: &str,
+            ip: Option<IpAddr>,
+        ) -> Result<LoginPermit, LoginRefusal> {
+            self.acquire_at(email, ip, Instant::now())
+        }
+
+        /// `acquire` at an explicit instant (lets tests move the clock).
+        pub fn acquire_at(
+            &self,
+            email: &str,
+            ip: Option<IpAddr>,
+            now: Instant,
+        ) -> Result<LoginPermit, LoginRefusal> {
+            let mut state = self.lock();
+            state.emails.expire(now);
+            state.ips.expire(now);
+            state.ip_aggregates.expire(now);
+            let ip = ip.map(|ip| state.charge_ip(ip, now)).transpose()?;
+            let email = email.to_owned();
+            let failures = state.emails.count(&email, now);
+            let delay = if state.emails.record(email, now) {
+                self.backoff.delay(failures)
+            } else {
+                self.backoff.max
+            };
+            Ok(LoginPermit { delay, at: now, ip })
+        }
+
+        /// `acquire`, without the refusal cause.
+        pub fn try_acquire(&self, email: &str, ip: Option<IpAddr>) -> Option<LoginPermit> {
+            self.acquire(email, ip).ok()
+        }
+
+        /// `acquire_at`, without the refusal cause.
+        pub fn try_acquire_at(
+            &self,
+            email: &str,
+            ip: Option<IpAddr>,
+            now: Instant,
+        ) -> Option<LoginPermit> {
+            self.acquire_at(email, ip, now).ok()
+        }
+
+        /// Gives back the attempt of a successful login (its email and IP
+        /// slot), and nothing else, and keeps the IP bucket it was counted in
+        /// tracked until the permit's instant leaves the window.
+        pub fn record_success(&self, email: &str, permit: LoginPermit) {
+            let mut state = self.lock();
+            if let Some(bucket) = permit.ip {
+                let (tracker, key) = state.ip_tracker(bucket);
+                tracker.mark_success(&key, permit.at);
+            }
+            Self::refund(&mut state, email, permit);
+        }
+
+        /// Gives back an attempt that was never checked (no verification
+        /// slot freed up), so it counts as no failure.
+        pub fn give_back(&self, email: &str, permit: LoginPermit) {
+            Self::refund(&mut self.lock(), email, permit);
+        }
+
+        fn refund(state: &mut LimiterState, email: &str, permit: LoginPermit) {
+            state.emails.refund(&email.to_owned(), permit.at);
+            if let Some(bucket) = permit.ip {
+                let (tracker, key) = state.ip_tracker(bucket);
+                tracker.refund(&key, permit.at);
+            }
+        }
+    }
+
+    /// The host bucket of a peer address: IPv4 (and IPv4-mapped IPv6) as is,
     /// other IPv6 addresses by their /64 (one host usually owns a whole /64).
     fn ip_bucket(ip: IpAddr) -> IpAddr {
         match ip.to_canonical() {
@@ -248,6 +878,24 @@ pub mod ssr {
                 IpAddr::V6(segments.into())
             }
             v4 => v4,
+        }
+    }
+
+    /// The aggregate bucket of a peer address: its IPv4 /24 (a typical
+    /// customer or office allocation; a /16 would lump whole ISPs together)
+    /// or its IPv6 /48 (a typical site allocation).
+    fn ip_aggregate(ip: IpAddr) -> IpAddr {
+        match ip.to_canonical() {
+            IpAddr::V6(v6) => {
+                let mut segments = v6.segments();
+                segments[3..].fill(0);
+                IpAddr::V6(segments.into())
+            }
+            IpAddr::V4(v4) => {
+                let mut octets = v4.octets();
+                octets[3] = 0;
+                IpAddr::V4(octets.into())
+            }
         }
     }
 
@@ -264,6 +912,13 @@ pub mod ssr {
     /// Tokens are random UUIDs (122 random bits), so a fast hash suffices.
     pub fn hash_token(token: &str) -> Vec<u8> {
         Sha256::digest(token.as_bytes()).to_vec()
+    }
+
+    /// Builds the dummy hash now (it costs one Argon2 hash), so the first
+    /// login with an unknown email does not pay for it. Called when the
+    /// router is built.
+    pub fn prepare_dummy_password_hash() {
+        dummy_password_hash();
     }
 
     /// Argon2 hash (default cost, like every stored hash) of a throwaway
@@ -300,19 +955,21 @@ pub mod ssr {
             .path("/")
             .http_only(true)
             .same_site(SameSite::Lax)
-            .max_age(Duration::seconds(max_age_seconds))
+            .max_age(time::Duration::seconds(max_age_seconds))
             .build();
         if let Ok(value) = HeaderValue::from_str(&cookie.to_string()) {
             options.insert_header(SET_COOKIE, value);
         }
     }
 
-    /// Verifies credentials; `None` means the email/password pair is invalid.
+    /// Verifies credentials inside a verification `slot` (held until the
+    /// Argon2 check ends); `None` means the email/password pair is invalid.
     /// The error is uniform so login never reveals whether an email exists.
     pub async fn verify_credentials(
         pool: &PgPool,
         email: &str,
         password: &str,
+        slot: VerificationSlot,
     ) -> Result<Option<Uuid>, ServerFnError> {
         let row = sqlx::query_as::<_, (Uuid, String)>(
             "SELECT id, password_hash FROM users WHERE email = $1",
@@ -321,6 +978,24 @@ pub mod ssr {
         .fetch_optional(pool)
         .await?;
 
+        // Argon2 is CPU-bound (hundreds of ms): run it on the blocking pool
+        // so it never stalls an async worker thread. The slot moves along,
+        // so it stays taken until the hash is done.
+        let password = password.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let _running = slot.run();
+            verify_password_or_dummy(row, &password)
+        })
+        .await
+        .map_err(|e| ServerFnError::new(format!("internal: password check: {e}")))?
+    }
+
+    /// The blocking half of `verify_credentials`: checks `password` against
+    /// the stored hash, or against the dummy hash when there is none.
+    fn verify_password_or_dummy(
+        row: Option<(Uuid, String)>,
+        password: &str,
+    ) -> Result<Option<Uuid>, ServerFnError> {
         // Unknown email (or an unparsable stored hash): verify against the
         // dummy hash anyway, so the response time does not reveal it.
         let stored = row.as_ref().and_then(|(user_id, password_hash)| {
@@ -414,7 +1089,7 @@ pub mod ssr {
     }
 
     /// Deletes every expired session row; returns how many were removed.
-    /// Called when a session is created and at startup.
+    /// Called at startup and, best-effort, when a session is created.
     pub async fn purge_expired_sessions(pool: &PgPool) -> Result<u64, ServerFnError> {
         let result = sqlx::query("DELETE FROM sessions WHERE expires_at <= now()")
             .execute(pool)
@@ -422,23 +1097,53 @@ pub mod ssr {
         Ok(result.rows_affected())
     }
 
-    /// Verifies credentials (unless the rate limiter refuses the attempt)
-    /// and opens a new session. `email` must already be normalized.
+    /// The HTTP 429 answer of a refused login attempt; logs its cause (the IP
+    /// bucket at most, never the email or password).
+    fn too_many_attempts(cause: LoginRefusal) -> ServerFnError {
+        leptos::logging::warn!("login refused with HTTP 429: {cause}");
+        if let Some(options) = use_context::<ResponseOptions>() {
+            options.set_status(StatusCode::TOO_MANY_REQUESTS);
+        }
+        ServerFnError::new(TOO_MANY_ATTEMPTS)
+    }
+
+    /// Verifies credentials and opens a new session. `email` must already be
+    /// normalized. An overlong email gets the generic error; a peer IP over
+    /// its limit gets HTTP 429; otherwise the attempt first waits out its
+    /// per-email delay (if any), then for a verification slot (HTTP 429 and
+    /// the attempt given back if none frees up in time), and is verified.
     pub async fn create_session(email: &str, password: &str) -> Result<(), ServerFnError> {
+        // No real account has such an email; rejecting it before the limiter
+        // keeps the limiter's keys bounded.
+        if email.len() > MAX_LOGIN_EMAIL_LEN {
+            return Err(ServerFnError::new(INVALID_CREDENTIALS));
+        }
         let pool = pool().await?;
         let limiter = use_context::<LoginRateLimiter>()
             .ok_or_else(|| ServerFnError::new("internal: no LoginRateLimiter in context"))?;
         let ip = peer_ip().await;
-        if !limiter.try_acquire(email, ip) {
-            return Err(ServerFnError::new(TOO_MANY_ATTEMPTS));
+        let permit = limiter.acquire(email, ip).map_err(too_many_attempts)?;
+        // The limiter lock is already released: the delay runs on the tokio
+        // timer and never blocks a worker thread or other logins.
+        if !permit.delay().is_zero() {
+            tokio::time::sleep(permit.delay()).await;
         }
-        let Some(user_id) = verify_credentials(&pool, email, password).await? else {
+        // Same path for known and unknown emails: the slot is taken before
+        // the account lookup.
+        let Some(slot) = limiter.verification_slot().await else {
+            limiter.give_back(email, permit);
+            return Err(too_many_attempts(LoginRefusal::VerificationTimeout));
+        };
+        let Some(user_id) = verify_credentials(&pool, email, password, slot).await? else {
             return Err(ServerFnError::new(INVALID_CREDENTIALS));
         };
-        limiter.record_success(email, ip);
+        limiter.record_success(email, permit);
         let token = Uuid::new_v4().to_string();
-        purge_expired_sessions(&pool).await?;
         create_session_row(&pool, user_id, &token).await?;
+        // Housekeeping only: a failed purge must not fail a verified login.
+        if let Err(e) = purge_expired_sessions(&pool).await {
+            leptos::logging::error!("purging expired sessions failed: {e}");
+        }
         set_cookie_header(&token, SESSION_TTL_SECONDS);
         Ok(())
     }
@@ -471,6 +1176,176 @@ pub mod ssr {
                 "employee" => Some(Role::Employee),
                 _ => None,
             }
+        }
+    }
+
+    /// Tests that need the limiter's lock or the private dummy hash.
+    #[cfg(test)]
+    mod internal_tests {
+        use super::*;
+
+        #[test]
+        fn poisoned_lock_keeps_limiting() {
+            let limiter = LoginRateLimiter::default();
+            let ip: IpAddr = "192.0.2.77".parse().unwrap();
+            for i in 0..MAX_FAILED_LOGINS_PER_IP {
+                assert!(limiter
+                    .try_acquire(&format!("v{i}@x.test"), Some(ip))
+                    .is_some());
+            }
+            let poisoner = limiter.clone();
+            let _ = std::thread::spawn(move || {
+                let _guard = poisoner.state.lock().unwrap();
+                panic!("poison the limiter lock");
+            })
+            .join();
+            assert!(limiter.state.is_poisoned());
+            assert!(
+                limiter.try_acquire("w@x.test", Some(ip)).is_none(),
+                "still limited after poison"
+            );
+            let other: IpAddr = "192.0.2.78".parse().unwrap();
+            let permit = limiter.try_acquire("w@x.test", Some(other));
+            assert!(permit.is_some(), "other keys work after poison");
+            limiter.record_success("w@x.test", permit.unwrap());
+        }
+
+        /// Asserts the tracker's indexes match its entries and its caps hold.
+        fn assert_consistent<K: Clone + Eq + Hash + std::fmt::Debug>(tracker: &Tracker<K>) {
+            assert_eq!(
+                tracker.entries.len(),
+                tracker.cold.len() + tracker.hot.len(),
+                "index desync"
+            );
+            for (use_id, key) in &tracker.cold {
+                let heat = tracker.entries.get(key).map(|tracked| tracked.heat);
+                assert_eq!(heat, Some(Heat::Cold(*use_id)), "{key:?}");
+            }
+            for ((until, use_id), key) in &tracker.hot {
+                let heat = tracker.entries.get(key).map(|tracked| tracked.heat);
+                assert_eq!(heat, Some(Heat::Hot(*until, *use_id)), "{key:?}");
+            }
+            for tracked in tracker.entries.values() {
+                let use_id = match tracked.heat {
+                    Heat::Cold(use_id) | Heat::Hot(_, use_id) => use_id,
+                };
+                assert_eq!(use_id, tracked.last_use);
+                assert!(tracked.attempts.len() <= tracker.max_attempts);
+            }
+            assert!(tracker.len() <= tracker.cap);
+        }
+
+        /// A tiny deterministic PRNG (no `rand` dependency in tests).
+        struct Lcg(u64);
+
+        impl Lcg {
+            fn next(&mut self) -> u64 {
+                self.0 = self
+                    .0
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                self.0 >> 33
+            }
+        }
+
+        #[test]
+        fn tracker_indexes_stay_consistent_under_random_operations() {
+            let base = Instant::now();
+            for seed in 1..40u64 {
+                let mut rng = Lcg(seed);
+                let mut tracker: Tracker<u32> = Tracker::new(8, 4, 1);
+                let mut recorded: Vec<(u32, Instant)> = Vec::new();
+                let mut secs = 0u64;
+                for _ in 0..20_000 {
+                    let now = base + Duration::from_secs(secs);
+                    match rng.next() % 6 {
+                        0 | 1 => {
+                            let key = (rng.next() % 20) as u32;
+                            if tracker.record(key, now) {
+                                recorded.push((key, now));
+                            }
+                        }
+                        2 if !recorded.is_empty() => {
+                            let index = (rng.next() as usize) % recorded.len();
+                            let (key, at) = recorded.swap_remove(index);
+                            tracker.refund(&key, at);
+                        }
+                        3 => tracker.expire(now),
+                        4 => {
+                            let key = (rng.next() % 20) as u32;
+                            tracker.mark_success(&key, now);
+                        }
+                        _ => {
+                            let key = (rng.next() % 20) as u32;
+                            tracker.count(&key, now);
+                        }
+                    }
+                    assert_consistent(&tracker);
+                    secs += rng.next() % 120;
+                }
+            }
+        }
+
+        #[test]
+        fn concurrent_mixed_operations_at_the_cap_keep_indexes_consistent() {
+            let limiter = LoginRateLimiter::default();
+            let handles: Vec<_> = (0..16u64)
+                .map(|thread| {
+                    let limiter = limiter.clone();
+                    std::thread::spawn(move || {
+                        let mut rng = Lcg(thread + 7);
+                        for _ in 0..4_000 {
+                            let email = format!("{}@x.test", rng.next() % 15_000);
+                            let n = rng.next() as u32 % 14_000;
+                            let ip = IpAddr::from([10, (n >> 16) as u8, (n >> 8) as u8, n as u8]);
+                            if let Some(permit) = limiter.try_acquire(&email, Some(ip)) {
+                                if rng.next().is_multiple_of(3) {
+                                    limiter.record_success(&email, permit);
+                                }
+                            }
+                        }
+                    })
+                })
+                .collect();
+            for handle in handles {
+                handle.join().unwrap();
+            }
+            let state = limiter.lock();
+            assert_consistent(&state.emails);
+            assert_consistent(&state.ips);
+            assert_consistent(&state.ip_aggregates);
+            assert!(state.emails.len() <= MAX_TRACKED_KEYS / 2);
+            assert!(state.ips.len() + state.ip_aggregates.len() <= MAX_TRACKED_KEYS / 2);
+        }
+
+        #[test]
+        fn a_success_refunds_one_attempt_even_with_equal_instants() {
+            // All 20 attempts share one instant; the success (which consumes
+            // its permit, so it cannot be refunded twice) gives back one.
+            let limiter = LoginRateLimiter::default();
+            let now = Instant::now();
+            let ip: IpAddr = "192.0.2.200".parse().unwrap();
+            for _ in 0..19 {
+                limiter.try_acquire_at("v@x.test", Some(ip), now).unwrap();
+            }
+            let ok = limiter.try_acquire_at("v@x.test", Some(ip), now).unwrap();
+            limiter.record_success("v@x.test", ok);
+            // 19 attempts still count per IP: exactly one more is allowed.
+            assert!(limiter.try_acquire_at("w@x.test", Some(ip), now).is_some());
+            assert!(limiter.try_acquire_at("w@x.test", Some(ip), now).is_none());
+            let state = limiter.lock();
+            assert_consistent(&state.emails);
+            assert_consistent(&state.ips);
+        }
+
+        #[test]
+        fn dummy_hash_has_the_same_parameters_as_real_hashes() {
+            let real = hash_password("x").unwrap();
+            let real = PasswordHash::new(&real).unwrap();
+            let dummy = PasswordHash::new(dummy_password_hash()).unwrap();
+            assert_eq!(real.algorithm, dummy.algorithm);
+            assert_eq!(real.version, dummy.version);
+            assert_eq!(real.params, dummy.params);
         }
     }
 }
@@ -566,16 +1441,25 @@ pub fn LoginPage() -> impl IntoView {
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::ssr::{
-        create_session_row, delete_session_row, hash_password, purge_expired_sessions,
-        session_user_by_token, verify_credentials, LoginRateLimiter, LOGIN_WINDOW,
-        MAX_FAILED_LOGINS_PER_EMAIL, MAX_FAILED_LOGINS_PER_IP,
+        create_session_row, default_verification_slots, delete_session_row, hash_password,
+        purge_expired_sessions, session_user_by_token, verify_credentials, IpBucket,
+        LoginRateLimiter, LoginRefusal, FREE_FAILED_LOGINS_PER_EMAIL, LOGIN_BACKOFF_BASE,
+        LOGIN_BACKOFF_MAX, LOGIN_WINDOW, MAX_FAILED_LOGINS_PER_IP, MAX_TRACKED_IP_AGGREGATES,
+        MAX_TRACKED_KEYS, MAX_VERIFICATION_SLOTS, MIN_VERIFICATION_SLOTS, VERIFICATION_WAIT,
     };
     use super::Role;
     use crate::tenant::DEMO_ORG_ID;
     use argon2::PasswordVerifier;
-    use std::net::IpAddr;
+    use std::collections::HashMap;
+    use std::net::{IpAddr, Ipv6Addr};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
     use uuid::Uuid;
+
+    fn ms(millis: u64) -> Duration {
+        Duration::from_millis(millis)
+    }
 
     async fn seed_user(pool: &sqlx::PgPool) -> Uuid {
         let hash = hash_password("secreta-123").unwrap();
@@ -592,6 +1476,19 @@ mod tests {
         id
     }
 
+    /// `verify_credentials` inside a slot of a fresh production limiter.
+    async fn verify(
+        pool: &sqlx::PgPool,
+        email: &str,
+        password: &str,
+    ) -> Result<Option<Uuid>, leptos::prelude::ServerFnError> {
+        let slot = LoginRateLimiter::default()
+            .verification_slot()
+            .await
+            .expect("a free slot");
+        verify_credentials(pool, email, password, slot).await
+    }
+
     #[test]
     fn hash_password_roundtrip() {
         let hash = hash_password("secreta-123").unwrap();
@@ -605,35 +1502,594 @@ mod tests {
     }
 
     #[test]
-    fn login_limiter_window_and_ip_grouping() {
+    fn email_backoff_grows_and_is_capped_without_refusing() {
+        // The documented production values.
+        assert_eq!(FREE_FAILED_LOGINS_PER_EMAIL, 5);
+        assert_eq!(LOGIN_BACKOFF_BASE, ms(250));
+        assert_eq!(LOGIN_BACKOFF_MAX, ms(5_000));
+
+        let limiter = LoginRateLimiter::default();
+        let start = Instant::now();
+        let delays: Vec<Duration> = (0..12)
+            .map(|_| {
+                limiter
+                    .try_acquire_at("a@nexo.dev", None, start)
+                    .expect("an email alone is never refused")
+                    .delay()
+            })
+            .collect();
+        let expected: Vec<Duration> = [0, 0, 0, 0, 0, 250, 500, 1_000, 2_000, 4_000, 5_000, 5_000]
+            .into_iter()
+            .map(ms)
+            .collect();
+        assert_eq!(delays, expected, "5 free failures, then doubling, capped");
+
+        // Hundreds more failures: still never refused, still capped.
+        for _ in 0..500 {
+            let permit = limiter.try_acquire_at("a@nexo.dev", None, start);
+            assert_eq!(permit.map(|p| p.delay()), Some(LOGIN_BACKOFF_MAX));
+        }
+
+        // Other emails are not delayed by it.
+        let other = limiter.try_acquire_at("b@nexo.dev", None, start).unwrap();
+        assert_eq!(other.delay(), Duration::ZERO);
+
+        // Once the failures leave the sliding window, the delay is gone.
+        let later = limiter
+            .try_acquire_at("a@nexo.dev", None, start + LOGIN_WINDOW)
+            .unwrap();
+        assert_eq!(later.delay(), Duration::ZERO);
+    }
+
+    #[test]
+    fn success_refunds_only_its_own_attempt() {
+        let limiter = LoginRateLimiter::default();
+        let now = Instant::now();
+        let ip: IpAddr = "192.0.2.10".parse().unwrap();
+
+        // 7 failures (e.g. an attacker's), then the user's right password.
+        for _ in 0..7 {
+            limiter.try_acquire_at("v@nexo.dev", Some(ip), now).unwrap();
+        }
+        let ok = limiter.try_acquire_at("v@nexo.dev", Some(ip), now).unwrap();
+        assert_eq!(ok.delay(), ms(1_000), "7 failures: 250 ms << 2");
+        limiter.record_success("v@nexo.dev", ok);
+
+        // The success gives back only its own slot: the 7 failures still
+        // count, so the next attempt is just as delayed (no fresh budget).
+        let next = limiter.try_acquire_at("v@nexo.dev", Some(ip), now).unwrap();
+        assert_eq!(next.delay(), ms(1_000));
+
+        // Per IP: 8 slots used (7 + `next`); exactly 12 more, then refused.
+        for i in 0..12 {
+            let email = format!("x{i}@nexo.dev");
+            assert!(limiter.try_acquire_at(&email, Some(ip), now).is_some());
+        }
+        assert!(limiter
+            .try_acquire_at("y@nexo.dev", Some(ip), now)
+            .is_none());
+    }
+
+    #[test]
+    fn ip_limit_window_and_grouping() {
         let limiter = LoginRateLimiter::default();
         let start = Instant::now();
 
-        // Per email: the 6th attempt inside the window is refused; once the
+        // Per IP: the 21st attempt inside the window is refused; once the
         // oldest attempt leaves the window, one more is allowed.
-        for i in 0..MAX_FAILED_LOGINS_PER_EMAIL {
+        let v4: IpAddr = "192.0.2.5".parse().unwrap();
+        for i in 0..MAX_FAILED_LOGINS_PER_IP {
             let at = start + Duration::from_secs(i as u64);
-            assert!(limiter.try_acquire_at("a@nexo.dev", None, at));
+            assert!(limiter
+                .try_acquire_at(&format!("a{i}@nexo.dev"), Some(v4), at)
+                .is_some());
         }
-        assert!(!limiter.try_acquire_at("a@nexo.dev", None, start + Duration::from_secs(60)));
-        assert!(
-            limiter.try_acquire_at("b@nexo.dev", None, start),
-            "other emails unaffected"
-        );
-        assert!(limiter.try_acquire_at("a@nexo.dev", None, start + LOGIN_WINDOW));
-        assert!(!limiter.try_acquire_at("a@nexo.dev", None, start + LOGIN_WINDOW));
+        let at = start + Duration::from_secs(60);
+        assert!(limiter.try_acquire_at("b@nexo.dev", Some(v4), at).is_none());
+        // IPv4-mapped IPv6 shares the IPv4 bucket.
+        let mapped: IpAddr = "::ffff:192.0.2.5".parse().unwrap();
+        assert!(limiter
+            .try_acquire_at("b@nexo.dev", Some(mapped), at)
+            .is_none());
+        assert!(limiter
+            .try_acquire_at("b@nexo.dev", Some(v4), start + LOGIN_WINDOW)
+            .is_some());
+        assert!(limiter
+            .try_acquire_at("c@nexo.dev", Some(v4), start + LOGIN_WINDOW)
+            .is_none());
 
-        // Per IP: IPv6 peers of one /64 share a budget; another /64 does not.
+        // IPv6 peers of one /64 share a budget; another /64 does not.
         let same_64: Vec<IpAddr> = (0..MAX_FAILED_LOGINS_PER_IP)
             .map(|i| format!("2001:db8:1:2::{:x}", i + 1).parse().unwrap())
             .collect();
         for (i, ip) in same_64.iter().enumerate() {
-            assert!(limiter.try_acquire_at(&format!("u{i}@nexo.dev"), Some(*ip), start));
+            assert!(limiter
+                .try_acquire_at(&format!("u{i}@nexo.dev"), Some(*ip), start)
+                .is_some());
         }
         let neighbour: IpAddr = "2001:db8:1:2:ffff::1".parse().unwrap();
         let elsewhere: IpAddr = "2001:db8:1:3::1".parse().unwrap();
-        assert!(!limiter.try_acquire_at("z@nexo.dev", Some(neighbour), start));
-        assert!(limiter.try_acquire_at("z@nexo.dev", Some(elsewhere), start));
+        assert!(limiter
+            .try_acquire_at("z@nexo.dev", Some(neighbour), start)
+            .is_none());
+        assert!(limiter
+            .try_acquire_at("z@nexo.dev", Some(elsewhere), start)
+            .is_some());
+    }
+
+    #[test]
+    fn concurrent_attempts_are_counted_exactly() {
+        // 64 threads on one email: all proceed, exactly the free ones undelayed.
+        let limiter = LoginRateLimiter::default();
+        let undelayed = Arc::new(AtomicUsize::new(0));
+        let handles: Vec<_> = (0..64)
+            .map(|_| {
+                let limiter = limiter.clone();
+                let undelayed = undelayed.clone();
+                std::thread::spawn(move || {
+                    let permit = limiter
+                        .try_acquire("v@nexo.dev", None)
+                        .expect("an email alone is never refused");
+                    if permit.delay().is_zero() {
+                        undelayed.fetch_add(1, Ordering::SeqCst);
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(
+            undelayed.load(Ordering::SeqCst),
+            FREE_FAILED_LOGINS_PER_EMAIL
+        );
+
+        // 64 threads, distinct emails, one IP: exactly the IP budget passes.
+        let limiter = LoginRateLimiter::default();
+        let ip: IpAddr = "10.0.0.1".parse().unwrap();
+        let granted = Arc::new(AtomicUsize::new(0));
+        let handles: Vec<_> = (0..64)
+            .map(|i| {
+                let limiter = limiter.clone();
+                let granted = granted.clone();
+                std::thread::spawn(move || {
+                    if limiter
+                        .try_acquire(&format!("u{i}@nexo.dev"), Some(ip))
+                        .is_some()
+                    {
+                        granted.fetch_add(1, Ordering::SeqCst);
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(granted.load(Ordering::SeqCst), MAX_FAILED_LOGINS_PER_IP);
+    }
+
+    #[test]
+    fn tracked_keys_stay_capped_under_a_flood() {
+        let now = Instant::now();
+
+        // Distinct emails from distinct IPs, all inside the window: once the
+        // host buckets are all live, new IPs are counted in their /24, which
+        // admits the per-IP limit and refuses the rest.
+        let limiter = LoginRateLimiter::default();
+        let host_cap = (MAX_TRACKED_KEYS / 2 - MAX_TRACKED_IP_AGGREGATES) as u32;
+        let mut per_aggregate: HashMap<u32, usize> = HashMap::new();
+        for i in 0..(MAX_TRACKED_KEYS as u32 + 2_000) {
+            let ip = IpAddr::from([10, (i >> 16) as u8, (i >> 8) as u8, i as u8]);
+            let permit = limiter.try_acquire_at(&format!("{i}@x.test"), Some(ip), now);
+            let expected = i < host_cap || {
+                let counted = per_aggregate.entry(i >> 8).or_default();
+                *counted += 1;
+                *counted <= MAX_FAILED_LOGINS_PER_IP
+            };
+            assert_eq!(permit.is_some(), expected, "attempt {i}");
+            assert!(
+                limiter.tracked_keys() <= MAX_TRACKED_KEYS,
+                "{} keys after {} attempts",
+                limiter.tracked_keys(),
+                i + 1
+            );
+        }
+        // Keys expire with the window.
+        limiter.try_acquire_at("late@x.test", None, now + LOGIN_WINDOW);
+        assert_eq!(limiter.tracked_keys(), 1);
+
+        // A flood of emails cannot evict an exhausted IP's key.
+        let limiter = LoginRateLimiter::default();
+        let attacker: IpAddr = "203.0.113.50".parse().unwrap();
+        for i in 0..MAX_FAILED_LOGINS_PER_IP {
+            limiter
+                .try_acquire_at(&format!("p{i}@x.test"), Some(attacker), now)
+                .unwrap();
+        }
+        for i in 0..(MAX_TRACKED_KEYS + 2_000) {
+            limiter.try_acquire_at(&format!("{i}@x.test"), None, now);
+            assert!(limiter.tracked_keys() <= MAX_TRACKED_KEYS);
+        }
+        assert!(limiter
+            .try_acquire_at("q@x.test", Some(attacker), now)
+            .is_none());
+    }
+
+    #[test]
+    fn email_flood_does_not_reset_a_targets_backoff() {
+        let limiter = LoginRateLimiter::default();
+        let now = Instant::now();
+        for _ in 0..12 {
+            limiter.try_acquire_at("target@x.test", None, now).unwrap();
+        }
+        let before = limiter.try_acquire_at("target@x.test", None, now);
+        assert_eq!(before.map(|p| p.delay()), Some(LOGIN_BACKOFF_MAX));
+
+        // A pool's worth of junk emails (one failure each, so cold keys).
+        for i in 0..(MAX_TRACKED_KEYS / 2) {
+            let junk = limiter.try_acquire_at(&format!("junk{i}@x.test"), None, now);
+            assert!(junk.is_some(), "an email is never refused");
+            assert!(limiter.tracked_keys() <= MAX_TRACKED_KEYS / 2);
+        }
+
+        let after = limiter.try_acquire_at("target@x.test", None, now);
+        assert_eq!(
+            after.map(|p| p.delay()),
+            Some(LOGIN_BACKOFF_MAX),
+            "the flood evicted the target's live key"
+        );
+    }
+
+    #[test]
+    fn ip_flood_does_not_reopen_an_exhausted_ip() {
+        let limiter = LoginRateLimiter::default();
+        let now = Instant::now();
+        let exhausted: IpAddr = "2001:db8:ffff:1::1".parse().unwrap();
+        for i in 0..MAX_FAILED_LOGINS_PER_IP {
+            limiter
+                .try_acquire_at(&format!("a{i}@x.test"), Some(exhausted), now)
+                .unwrap();
+        }
+        assert!(limiter
+            .try_acquire_at("a@x.test", Some(exhausted), now)
+            .is_none());
+
+        // A pool's worth of other /64 buckets, one attempt each.
+        for i in 0..(MAX_TRACKED_KEYS / 2) as u32 {
+            let ip = IpAddr::V6(std::net::Ipv6Addr::new(
+                0x2001,
+                0xdb8,
+                (i >> 16) as u16,
+                i as u16,
+                0,
+                0,
+                0,
+                1,
+            ));
+            limiter.try_acquire_at("s@x.test", Some(ip), now);
+            assert!(limiter.tracked_keys() <= MAX_TRACKED_KEYS);
+        }
+
+        assert!(
+            limiter
+                .try_acquire_at("a@x.test", Some(exhausted), now)
+                .is_none(),
+            "the flood evicted the exhausted IP's key"
+        );
+    }
+
+    #[test]
+    fn full_email_pool_delays_new_emails_at_the_cap_without_refusing() {
+        let limiter = LoginRateLimiter::default();
+        let now = Instant::now();
+        // Fill the email pool with live keys: each one past its free failures.
+        for i in 0..(MAX_TRACKED_KEYS / 2) {
+            let email = format!("live{i}@x.test");
+            for _ in 0..=FREE_FAILED_LOGINS_PER_EMAIL {
+                limiter.try_acquire_at(&email, None, now).unwrap();
+            }
+        }
+        assert_eq!(limiter.tracked_keys(), MAX_TRACKED_KEYS / 2);
+
+        // A new email is never refused, but waits the maximum delay (it
+        // cannot be tracked, so it cannot earn free attempts either).
+        for _ in 0..3 {
+            let permit = limiter.try_acquire_at("new@x.test", None, now);
+            assert_eq!(permit.map(|p| p.delay()), Some(LOGIN_BACKOFF_MAX));
+        }
+        assert_eq!(limiter.tracked_keys(), MAX_TRACKED_KEYS / 2);
+        // The live keys keep their own backoff.
+        let live = limiter.try_acquire_at("live0@x.test", None, now).unwrap();
+        assert_eq!(live.delay(), LOGIN_BACKOFF_BASE * 2);
+
+        // Once the window passes, the pool frees up again.
+        let later = limiter
+            .try_acquire_at("new@x.test", None, now + LOGIN_WINDOW)
+            .unwrap();
+        assert_eq!(later.delay(), Duration::ZERO);
+    }
+
+    /// `2001:db8:<net>:<subnet>::1`: `net` picks the /48, `subnet` the /64.
+    fn v6(net: u16, subnet: u16) -> IpAddr {
+        IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, net, subnet, 0, 0, 0, 1))
+    }
+
+    #[test]
+    fn full_ip_pool_aggregates_new_ipv4_peers_by_24() {
+        let limiter = LoginRateLimiter::default();
+        let now = Instant::now();
+        let try_ip = |ip: IpAddr, at: Instant| limiter.try_acquire_at("n@x.test", Some(ip), at);
+        let ip = |i: u32| IpAddr::from([10, (i >> 16) as u8, (i >> 8) as u8, i as u8]);
+        // Every tracked IP holds a failure inside the window: all live.
+        for i in 0..(MAX_TRACKED_KEYS / 2) as u32 {
+            limiter.try_acquire_at(&format!("{i}@x.test"), Some(ip(i)), now);
+            assert!(limiter.tracked_keys() <= MAX_TRACKED_KEYS);
+        }
+        // A new IPv4 peer is admitted, counted with its /24 neighbours in
+        // one aggregate that has the per-IP limit.
+        for host in 1..=MAX_FAILED_LOGINS_PER_IP as u8 {
+            let peer = IpAddr::from([198, 51, 100, host]);
+            assert!(try_ip(peer, now).is_some(), "new peer {peer}");
+        }
+        assert!(try_ip(IpAddr::from([198, 51, 100, 200]), now).is_none());
+        // Tracked IPs under their limit keep working.
+        assert!(try_ip(ip(0), now).is_some());
+        // A 429 for a full pool remains only when no aggregate can be
+        // tracked: a pool's worth of /24s, one attempt each.
+        for i in 0..(MAX_TRACKED_KEYS / 2) as u32 {
+            try_ip(IpAddr::from([100, 64 + (i >> 8) as u8, i as u8, 1]), now);
+            assert!(limiter.tracked_keys() <= MAX_TRACKED_KEYS);
+        }
+        let new_ip = IpAddr::from([203, 0, 113, 1]);
+        assert!(
+            try_ip(new_ip, now).is_none(),
+            "no aggregate can be tracked: refused"
+        );
+        // Once the window passes, new buckets are admitted again.
+        assert!(try_ip(new_ip, now + LOGIN_WINDOW).is_some());
+    }
+
+    #[test]
+    fn full_ip_pool_aggregates_new_ipv6_peers_by_48() {
+        let limiter = LoginRateLimiter::default();
+        let now = Instant::now();
+        let try_ip = |ip: IpAddr| limiter.try_acquire_at("s@x.test", Some(ip), now);
+        // One attacker /48 fills the IP pool with live /64 buckets (and
+        // spends its own overflow aggregate).
+        for subnet in 0..(MAX_TRACKED_KEYS / 2) as u16 {
+            try_ip(v6(0xa, subnet));
+            assert!(limiter.tracked_keys() <= MAX_TRACKED_KEYS);
+        }
+        assert!(try_ip(v6(0xa, 0xffff)).is_none(), "its /48 is spent");
+        // A legit new /64 in another /48 is still admitted...
+        assert!(try_ip(v6(0xb, 1)).is_some(), "legit /64 refused");
+        // ...sharing one aggregate budget with the rest of its /48.
+        for subnet in 2..=MAX_FAILED_LOGINS_PER_IP as u16 {
+            assert!(try_ip(v6(0xb, subnet)).is_some(), "/64 {subnet}");
+        }
+        assert!(try_ip(v6(0xb, 0x100)).is_none());
+        // A tracked /64 keeps its own budget.
+        assert!(try_ip(v6(0xa, 0)).is_some());
+        assert!(limiter.tracked_keys() <= MAX_TRACKED_KEYS);
+    }
+
+    #[test]
+    fn an_exhausted_aggregate_stays_refused() {
+        let limiter = LoginRateLimiter::default();
+        let now = Instant::now();
+        let later = now + Duration::from_secs(60);
+        let try_ip = |ip: IpAddr, at: Instant| limiter.try_acquire_at("a@x.test", Some(ip), at);
+        // Live IPv4 hosts fill the IP pool.
+        for i in 0..(MAX_TRACKED_KEYS / 2) as u32 {
+            let ip = IpAddr::from([10, (i >> 16) as u8, (i >> 8) as u8, i as u8]);
+            try_ip(ip, now);
+        }
+        // A minute later, an attacker /48 spends its aggregate.
+        for subnet in 0..MAX_FAILED_LOGINS_PER_IP as u16 {
+            assert!(try_ip(v6(0xc, subnet), later).is_some(), "/64 {subnet}");
+        }
+        assert!(try_ip(v6(0xc, 0x100), later).is_none());
+        // A flood of other /48s (one attempt each) cannot evict it.
+        for net in 0..(MAX_TRACKED_KEYS / 2) as u16 {
+            try_ip(v6(0x2000 + net, 1), later);
+            assert!(limiter.tracked_keys() <= MAX_TRACKED_KEYS);
+        }
+        assert!(try_ip(v6(0xc, 0x101), later).is_none());
+        // Once the hosts leave the window the host pool has room again, but
+        // the spent /48 keeps refusing new /64s until its own window ends.
+        assert!(try_ip(v6(0xc, 0x102), now + LOGIN_WINDOW).is_none());
+        assert!(try_ip(v6(0xc, 0x103), later + LOGIN_WINDOW).is_some());
+    }
+
+    #[test]
+    fn an_ip_with_a_recent_success_is_admitted_when_the_pool_is_full() {
+        let limiter = LoginRateLimiter::default();
+        let now = Instant::now();
+        let try_ip = |ip: IpAddr| limiter.try_acquire_at("u@x.test", Some(ip), now);
+        // X signs in at its first attempt, before the pool fills.
+        let x = v6(0xd, 1);
+        let ok = try_ip(x).unwrap();
+        limiter.record_success("u@x.test", ok);
+        // Y fails 19 times, then signs in.
+        let y = v6(0xd, 2);
+        for _ in 0..MAX_FAILED_LOGINS_PER_IP - 1 {
+            try_ip(y).unwrap();
+        }
+        let ok = try_ip(y).unwrap();
+        limiter.record_success("u@x.test", ok);
+        // The rest of their /48 fills the pool and spends its aggregate.
+        for subnet in 3..(MAX_TRACKED_KEYS / 2 + 3) as u16 {
+            try_ip(v6(0xd, subnet));
+            assert!(limiter.tracked_keys() <= MAX_TRACKED_KEYS);
+        }
+        assert!(try_ip(v6(0xd, 0xffff)).is_none(), "their /48 is spent");
+        // X is still admitted: its success keeps its bucket tracked.
+        assert!(try_ip(x).is_some(), "a recent success was refused");
+        // So is Y, but with no fresh budget: its 19 failures still count.
+        assert!(try_ip(y).is_some());
+        assert!(try_ip(y).is_none());
+    }
+
+    #[test]
+    fn an_aggregate_with_a_recent_success_stays_tracked_when_full() {
+        let limiter = LoginRateLimiter::default();
+        let now = Instant::now();
+        let try_ip = |ip: IpAddr| limiter.try_acquire_at("u@x.test", Some(ip), now);
+        for i in 0..(MAX_TRACKED_KEYS / 2) as u32 {
+            try_ip(IpAddr::from([10, (i >> 16) as u8, (i >> 8) as u8, i as u8]));
+        }
+        // Z arrives with the host pool full (counted in its /48) and signs in.
+        let z = v6(0xe, 1);
+        let ok = try_ip(z).expect("a new /48 is aggregated");
+        limiter.record_success("u@x.test", ok);
+        // A flood of other /48s fills the aggregates too.
+        for net in 0..(MAX_TRACKED_KEYS / 2) as u16 {
+            try_ip(v6(0x2000 + net, 1));
+            assert!(limiter.tracked_keys() <= MAX_TRACKED_KEYS);
+        }
+        assert!(try_ip(v6(0x1, 1)).is_none(), "no aggregate can be tracked");
+        // Z's aggregate kept its success, so Z is still admitted.
+        assert!(try_ip(z).is_some(), "a recent success was refused");
+    }
+
+    #[test]
+    fn every_refusal_names_its_cause_without_the_email() {
+        assert_eq!(MAX_TRACKED_IP_AGGREGATES, 1_000);
+        let limiter = LoginRateLimiter::default();
+        let now = Instant::now();
+        let email = "secreto@x.test";
+        let acquire = |ip: IpAddr| limiter.acquire_at(email, Some(ip), now);
+        let v4 = |a: u8, b: u8, c: u8, d: u8| IpAddr::from([a, b, c, d]);
+
+        // Per-IP limit of a host bucket (IPv4 /32; IPv6 /64).
+        let host = v4(192, 0, 2, 9);
+        for _ in 0..MAX_FAILED_LOGINS_PER_IP {
+            let permit = acquire(host).unwrap();
+            assert_eq!(permit.charged_bucket(), Some(IpBucket::Host(host)));
+        }
+        let refusal = acquire(host).unwrap_err();
+        assert_eq!(refusal, LoginRefusal::IpLimit(IpBucket::Host(host)));
+        assert_eq!(
+            refusal.to_string(),
+            "per-IP limit: 192.0.2.9/32 has 20 attempts in the window"
+        );
+        let net64 = "2001:db8:1:2::".parse().unwrap();
+        assert_eq!(
+            acquire(v6(1, 2)).unwrap().charged_bucket(),
+            Some(IpBucket::Host(net64))
+        );
+        assert_eq!(IpBucket::Host(net64).to_string(), "2001:db8:1:2::/64");
+
+        // Fill the host buckets, then the aggregates.
+        for i in 0..(MAX_TRACKED_KEYS / 2) as u32 {
+            let _ = acquire(v4(10, (i >> 16) as u8, (i >> 8) as u8, i as u8));
+        }
+        // Per-IP limit of an IPv6 /48 aggregate.
+        let net48 = "2001:db8:a::".parse().unwrap();
+        for subnet in 0..MAX_FAILED_LOGINS_PER_IP as u16 {
+            let permit = acquire(v6(0xa, subnet)).unwrap();
+            assert_eq!(permit.charged_bucket(), Some(IpBucket::Aggregate(net48)));
+        }
+        let refusal = acquire(v6(0xa, 0x100)).unwrap_err();
+        assert_eq!(refusal, LoginRefusal::IpLimit(IpBucket::Aggregate(net48)));
+        assert_eq!(
+            refusal.to_string(),
+            "per-IP limit: 2001:db8:a::/48 has 20 attempts in the window"
+        );
+        // Pool full: no aggregate can be tracked.
+        for i in 0..MAX_TRACKED_IP_AGGREGATES as u32 {
+            let _ = acquire(v4(100, 64 + (i >> 8) as u8, i as u8, 1));
+        }
+        let refusal = acquire(v4(203, 0, 113, 7)).unwrap_err();
+        let net24 = v4(203, 0, 113, 0);
+        assert_eq!(refusal, LoginRefusal::PoolFull(IpBucket::Aggregate(net24)));
+        assert_eq!(
+            refusal.to_string(),
+            "IP pool full: every bucket is live, 203.0.113.0/24 cannot be tracked"
+        );
+        assert_eq!(
+            LoginRefusal::VerificationTimeout.to_string(),
+            "verification slot timeout: no slot freed up in time"
+        );
+        assert!(limiter.tracked_keys() <= MAX_TRACKED_KEYS);
+    }
+
+    #[test]
+    fn backoff_is_latency_not_throughput() {
+        // Documents the residual accepted in L22/L26: the per-email backoff
+        // delays each attempt but does not cap parallel attempts; only the
+        // per-IP limit does. 200 attempts on one email from 10 IPs all pass.
+        let limiter = LoginRateLimiter::default();
+        let now = Instant::now();
+        let granted = (0..200u8)
+            .filter(|i| {
+                let ip = IpAddr::from([192, 0, 2, i / 20]);
+                limiter.try_acquire_at("t@x.test", Some(ip), now).is_some()
+            })
+            .count();
+        assert_eq!(granted, 200);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn argon2_runs_off_the_async_runtime(pool: sqlx::PgPool) {
+        seed_user(&pool).await;
+        // Known email (real hash) and unknown email (dummy hash).
+        for email in ["test@nexo.dev", "nadie@nexo.dev"] {
+            let done = AtomicBool::new(false);
+            let mut max_gap = Duration::ZERO;
+            let start = Instant::now();
+            let verify = async {
+                let got = verify(&pool, email, "incorrecta").await;
+                done.store(true, Ordering::SeqCst);
+                got
+            };
+            // A task polled alongside: it stalls only if the runtime blocks.
+            let ticker = async {
+                let mut last = Instant::now();
+                while !done.load(Ordering::SeqCst) {
+                    tokio::task::yield_now().await;
+                    let tick = Instant::now();
+                    max_gap = max_gap.max(tick - last);
+                    last = tick;
+                }
+            };
+            let (got, ()) = tokio::join!(verify, ticker);
+            let total = start.elapsed();
+            assert_eq!(got.unwrap(), None);
+            assert!(
+                max_gap < total / 2,
+                "{email}: the runtime stalled {max_gap:?} of {total:?}"
+            );
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn stored_hash_is_not_a_session_token(pool: sqlx::PgPool) {
+        let user_id = seed_user(&pool).await;
+        let token = Uuid::new_v4().to_string();
+        create_session_row(&pool, user_id, &token).await.unwrap();
+        let stored: Vec<u8> = sqlx::query_scalar("SELECT token_hash FROM sessions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let hex: String = stored.iter().map(|b| format!("{b:02x}")).collect();
+        assert!(session_user_by_token(&pool, &hex).await.unwrap().is_none());
+        let upper = token.to_uppercase();
+        assert!(session_user_by_token(&pool, &upper)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(session_user_by_token(&pool, &token)
+            .await
+            .unwrap()
+            .is_some());
+
+        // Purge boundary: a session expiring in a second is kept.
+        sqlx::query("UPDATE sessions SET expires_at = now() + interval '1 second'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(purge_expired_sessions(&pool).await.unwrap(), 0);
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -727,21 +2183,71 @@ mod tests {
         let user_id = seed_user(&pool).await;
 
         // Unknown email, right password: invalid.
-        let got = verify_credentials(&pool, "nadie@nexo.dev", "secreta-123")
+        let got = verify(&pool, "nadie@nexo.dev", "secreta-123")
             .await
             .unwrap();
         assert!(got.is_none());
 
         // Known email, wrong password: invalid.
-        let got = verify_credentials(&pool, "test@nexo.dev", "incorrecta")
-            .await
-            .unwrap();
+        let got = verify(&pool, "test@nexo.dev", "incorrecta").await.unwrap();
         assert!(got.is_none());
 
         // Known email, right password: the user id.
-        let got = verify_credentials(&pool, "test@nexo.dev", "secreta-123")
-            .await
-            .unwrap();
+        let got = verify(&pool, "test@nexo.dev", "secreta-123").await.unwrap();
         assert_eq!(got, Some(user_id));
+    }
+
+    #[test]
+    fn verification_slots_are_bounded() {
+        assert_eq!((MIN_VERIFICATION_SLOTS, MAX_VERIFICATION_SLOTS), (2, 16));
+        assert_eq!(VERIFICATION_WAIT, Duration::from_secs(10));
+        let slots = default_verification_slots();
+        assert!((MIN_VERIFICATION_SLOTS..=MAX_VERIFICATION_SLOTS).contains(&slots));
+        assert_eq!(LoginRateLimiter::default().verification_slots(), slots);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn concurrent_verifications_never_exceed_the_slots(pool: sqlx::PgPool) {
+        seed_user(&pool).await;
+        let limiter =
+            LoginRateLimiter::default().with_verification_slots(2, Duration::from_secs(60));
+        // A burst of 8 checks, real and dummy hashes alike, on 2 slots.
+        let checks: Vec<_> = (0..8)
+            .map(|i| {
+                let pool = pool.clone();
+                let limiter = limiter.clone();
+                tokio::spawn(async move {
+                    let slot = limiter.verification_slot().await.expect("a slot in time");
+                    let email = if i % 2 == 0 {
+                        "test@nexo.dev"
+                    } else {
+                        "nadie@nexo.dev"
+                    };
+                    verify_credentials(&pool, email, "incorrecta", slot).await
+                })
+            })
+            .collect();
+        for check in checks {
+            assert_eq!(check.await.unwrap().unwrap(), None);
+        }
+        assert_eq!(
+            limiter.peak_verifications(),
+            2,
+            "peak in-flight verifications must equal the slot count"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_slot_wait_times_out_and_frees_with_its_holder() {
+        let limiter = LoginRateLimiter::default().with_verification_slots(1, ms(50));
+        let held = limiter.verification_slot().await.expect("the only slot");
+        let started = Instant::now();
+        assert!(
+            limiter.verification_slot().await.is_none(),
+            "no slot in time"
+        );
+        assert!(started.elapsed() >= ms(50));
+        drop(held);
+        assert!(limiter.verification_slot().await.is_some());
     }
 }
