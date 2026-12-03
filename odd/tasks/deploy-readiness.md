@@ -15,11 +15,13 @@ Out of scope: deploy real en dokploy (autorización aparte), `.env.example` (lo 
 
 ## Tasks
 
-- T1 | S1 | delegado | en curso — Endpoint de salud con ping a la DB + healthcheck del compose. Risk: item 5.
-- T2 | S2 | delegado | pendiente — Tag por SHA + procedimiento de release/rollback. Risk: item 5.
+- T1 | S1 | delegado | hecho salvo smoke en contenedor (ver L3-L4) — Endpoint de salud con ping a la DB + healthcheck del compose. Risk: item 5.
+- T2 | S2 | delegado | pendiente — Tag por SHA + procedimiento de release/rollback (+ advisory de L4). Risk: item 5.
 - T3 | S3 | delegado | pendiente — Backup periódico + restore probado. Risk: items 1, 5.
 
 ## Log
 
 L1 — Pedido del usuario (2026-12-03): aprobó con "dale" la recomendación del padre, punto 2 verbatim: "Después, una tarea chica antes de deployar: Backup y rollback: dejar un backup automático de Postgres y un restore probado. Las migraciones se aplican solas al arrancar y no tienen vuelta atrás, así que sin backup un deploy malo te deja sin salida. Imagen versionada: etiquetarla con el SHA del commit en vez de `nexo:local`, así se puede volver a la versión anterior. Healthcheck real: que también consulte la base, para que dokploy detecte cuando la app está viva pero rota. `.env.example`: lo creás vos, que es lo único que me bloquea el harness."
 L2 — Cadena plataforma-saas mergeada: #7–#14 en main con merge commits (main @ 50c40dc, contenido idéntico a feat/plataforma-saas). Causa de que Actions no corriera: el workflow nunca había estado en main.
+L3 — T1 worker: `GET /healthz` (fuera de las rutas Leptos; `SELECT 1` con tope de 2 s → `200 ok` / `503 unavailable` sin detalles; sin sesión, rate-limit ni log) en src/health.rs; el healthcheck del compose prod y el HEALTHCHECK del Dockerfile usan `nexo healthcheck` (GET local a /healthz solo con std, exit 0 solo con 200; la imagen no tiene curl), interval 10s/timeout 5s/retries 3/start_period 30s. RED 5 → GREEN 5; suite 159/159 (spot check padre tras `colima restart` + `docker start nexo-ci-pg`), fmt y clippy limpios. Smoke en contenedor NO corrido: el dockerd de colima (2 GiB, sin swap) se cayó otra vez durante `docker build` aun con CARGO_BUILD_JOBS=1.
+L4 — T1 commit 291dd9d; revisión nativa (resilience+reliability+readability, escalada item 5) aprobada, lineage review-14eefc07c901f470. Advisory → T2: /healthz usa el mismo pool que el tráfico (con pool saturado da 503 y un orquestador que reinicia unhealthy empeora la carga); el 503 no deja rastro de la causa en los logs (log por cambio de estado); PROBE_TIMEOUT es por operación, no un deadline total (comentario y README engañosos); test del timeout con números fijos; dispatch de `nexo healthcheck` en main sin test de proceso.
