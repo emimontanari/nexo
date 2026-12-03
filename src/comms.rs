@@ -301,11 +301,13 @@ pub mod ssr {
         let title = title
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
-        // The audience department must exist (friendlier than the FK error).
+        // The audience department must exist in the actor's organization
+        // (friendlier than the FK error).
         if let Some(department_id) = department_id {
             let exists: Option<(Uuid,)> =
-                sqlx::query_as("SELECT id FROM departments WHERE id = $1")
+                sqlx::query_as("SELECT id FROM departments WHERE id = $1 AND tenant_id = $2")
                     .bind(department_id)
+                    .bind(actor.tenant_id)
                     .fetch_optional(pool)
                     .await?;
             if exists.is_none() {
@@ -315,9 +317,11 @@ pub mod ssr {
         // Pinning is a news-channel feature; wall posts ignore it.
         let pinned = kind == "news" && pinned;
         let (id,): (Uuid,) = sqlx::query_as(
-            "INSERT INTO posts (author_id, kind, title, body, department_id, pinned) \
-             VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+            "INSERT INTO posts \
+                 (tenant_id, author_id, kind, title, body, department_id, pinned) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
         )
+        .bind(actor.tenant_id)
         .bind(author_id)
         .bind(kind)
         .bind(&title)
@@ -341,9 +345,10 @@ pub mod ssr {
         let employee_id = crate::leaves::ssr::linked_employee_id(actor)?;
         ensure_post_exists(pool, post_id).await?;
         let insert = sqlx::query(
-            "INSERT INTO post_reactions (post_id, employee_id) \
-             VALUES ($1, $2) ON CONFLICT (post_id, employee_id) DO NOTHING",
+            "INSERT INTO post_reactions (tenant_id, post_id, employee_id) \
+             VALUES ($1, $2, $3) ON CONFLICT (post_id, employee_id) DO NOTHING",
         )
+        .bind(actor.tenant_id)
         .bind(post_id)
         .bind(employee_id)
         .execute(pool)
@@ -377,9 +382,10 @@ pub mod ssr {
         )?;
         ensure_post_exists(pool, post_id).await?;
         sqlx::query(
-            "INSERT INTO post_comments (post_id, author_id, body) \
-             VALUES ($1, $2, $3)",
+            "INSERT INTO post_comments (tenant_id, post_id, author_id, body) \
+             VALUES ($1, $2, $3, $4)",
         )
+        .bind(actor.tenant_id)
         .bind(post_id)
         .bind(author_id)
         .bind(&body)
@@ -863,6 +869,7 @@ mod tests {
     use crate::auth::{AuthUser, Role};
     use crate::employees::ssr as legajo;
     use crate::employees::EmployeeInput;
+    use crate::tenant::DEMO_ORG_ID;
     use uuid::Uuid;
 
     /// A minimal employee form input with an optional department line.
@@ -896,9 +903,10 @@ mod tests {
     ) -> AuthUser {
         let hash = crate::auth::ssr::hash_password("secreta-123").unwrap();
         let (id,): (Uuid,) = sqlx::query_as(
-            "INSERT INTO users (email, password_hash, role, employee_id) \
-             VALUES ($1, $2, $3, $4) RETURNING id",
+            "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
+             VALUES ($1, $2, $3, $4, $5) RETURNING id",
         )
+        .bind(DEMO_ORG_ID)
         .bind(email)
         .bind(&hash)
         .bind(role.as_str())
@@ -908,6 +916,7 @@ mod tests {
         .unwrap();
         AuthUser {
             id,
+            tenant_id: DEMO_ORG_ID,
             email: email.to_string(),
             role,
             employee_id: Some(employee_id),
@@ -918,12 +927,14 @@ mod tests {
     /// Inserts a department and returns its id (the employee module has
     /// no department writer; tests seed areas directly).
     async fn department(pool: &sqlx::PgPool, name: &str) -> Uuid {
-        let (id,): (Uuid,) =
-            sqlx::query_as("INSERT INTO departments (name) VALUES ($1) RETURNING id")
-                .bind(name)
-                .fetch_one(pool)
-                .await
-                .unwrap();
+        let (id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO departments (tenant_id, name) VALUES ($1, $2) RETURNING id",
+        )
+        .bind(DEMO_ORG_ID)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap();
         id
     }
 
@@ -931,6 +942,7 @@ mod tests {
     async fn news_publishing_requires_admin(pool: sqlx::PgPool) {
         let employee_id = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Ana", "Ríos", "rios@nexo.dev", None),
         )
@@ -939,6 +951,7 @@ mod tests {
         let employee = linked_user(&pool, "ana@nexo.dev", employee_id, Role::Employee).await;
         let admin_legajo = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Paula", "Gómez", "paula@nexo.dev", None),
         )
@@ -1000,6 +1013,7 @@ mod tests {
     async fn reaction_toggles_once_per_user(pool: sqlx::PgPool) {
         let employee_id = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Ana", "Ríos", "rios@nexo.dev", None),
         )
@@ -1051,6 +1065,7 @@ mod tests {
     async fn comment_requires_body(pool: sqlx::PgPool) {
         let employee_id = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Ana", "Ríos", "rios@nexo.dev", None),
         )
@@ -1109,6 +1124,7 @@ mod tests {
         // One author in Ventas, one reader in Tecnología, one admin.
         let ventas_id = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Ana", "Ríos", "rios@nexo.dev", Some(ventas)),
         )
@@ -1117,6 +1133,7 @@ mod tests {
         let ventas_user = linked_user(&pool, "ana@nexo.dev", ventas_id, Role::Employee).await;
         let tec_id = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Beto", "Soto", "soto@nexo.dev", Some(tecnologia)),
         )
@@ -1125,6 +1142,7 @@ mod tests {
         let tec_user = linked_user(&pool, "beto@nexo.dev", tec_id, Role::Employee).await;
         let admin_legajo = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Paula", "Gómez", "paula@nexo.dev", None),
         )
@@ -1191,6 +1209,7 @@ mod tests {
     async fn news_pinned_first(pool: sqlx::PgPool) {
         let admin_legajo = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Paula", "Gómez", "paula@nexo.dev", None),
         )
@@ -1200,29 +1219,32 @@ mod tests {
 
         // The pinned news is one hour OLDER: pinning must beat recency.
         let (pinned_id,): (Uuid,) = sqlx::query_as(
-            "INSERT INTO posts (author_id, kind, title, body, pinned, created_at) \
-             VALUES ($1, 'news', 'Comunicado fijado', 'Leé esto primero', true, \
+            "INSERT INTO posts (tenant_id, author_id, kind, title, body, pinned, created_at) \
+             VALUES ($1, $2, 'news', 'Comunicado fijado', 'Leé esto primero', true, \
                      now() - interval '1 hour') \
              RETURNING id",
         )
+        .bind(DEMO_ORG_ID)
         .bind(admin_legajo)
         .fetch_one(&pool)
         .await
         .unwrap();
         let (recent_id,): (Uuid,) = sqlx::query_as(
-            "INSERT INTO posts (author_id, kind, title, body, pinned) \
-             VALUES ($1, 'news', 'Noticia nueva', 'Recién publicada', false) \
+            "INSERT INTO posts (tenant_id, author_id, kind, title, body, pinned) \
+             VALUES ($1, $2, 'news', 'Noticia nueva', 'Recién publicada', false) \
              RETURNING id",
         )
+        .bind(DEMO_ORG_ID)
         .bind(admin_legajo)
         .fetch_one(&pool)
         .await
         .unwrap();
         // A wall post must never leak into the news channel.
         sqlx::query(
-            "INSERT INTO posts (author_id, kind, body) \
-             VALUES ($1, 'post', 'Post del muro')",
+            "INSERT INTO posts (tenant_id, author_id, kind, body) \
+             VALUES ($1, $2, 'post', 'Post del muro')",
         )
+        .bind(DEMO_ORG_ID)
         .bind(admin_legajo)
         .execute(&pool)
         .await

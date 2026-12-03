@@ -376,8 +376,9 @@ pub mod ssr {
             return Err(ServerFnError::new("Los puntos deben ser 10, 25 o 50."));
         }
         let Some((value_name,)): Option<(String,)> =
-            sqlx::query_as("SELECT name FROM company_values WHERE id = $1")
+            sqlx::query_as("SELECT name FROM company_values WHERE id = $1 AND tenant_id = $2")
                 .bind(value_id)
+                .bind(actor.tenant_id)
                 .fetch_optional(pool)
                 .await?
         else {
@@ -402,9 +403,10 @@ pub mod ssr {
                 .await?;
         let (id,): (Uuid,) = sqlx::query_as(
             "INSERT INTO recognitions \
-                 (from_employee_id, to_employee_id, value_id, message, points) \
-             VALUES ($1, $2, $3, $4, $5) RETURNING id",
+                 (tenant_id, from_employee_id, to_employee_id, value_id, message, points) \
+             VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
         )
+        .bind(actor.tenant_id)
         .bind(from_id)
         .bind(to_employee_id)
         .bind(value_id)
@@ -413,7 +415,7 @@ pub mod ssr {
         .fetch_one(pool)
         .await?;
         // The recognition is public: announce it on the community wall
-        // right after the insert.
+        // right after the insert (same actor, so the same tenant).
         let body = format!("🏆 {from_name} reconoció a {to_name} por {value_name}: {message}");
         crate::comms::ssr::create_post_for(pool, actor, "post", &body, None, None, false).await?;
         Ok(id)
@@ -471,9 +473,10 @@ pub mod ssr {
             return Err(ServerFnError::new("Puntos insuficientes."));
         }
         let (id,): (Uuid,) = sqlx::query_as(
-            "INSERT INTO redemptions (employee_id, points, description) \
-             VALUES ($1, $2, $3) RETURNING id",
+            "INSERT INTO redemptions (tenant_id, employee_id, points, description) \
+             VALUES ($1, $2, $3, $4) RETURNING id",
         )
+        .bind(actor.tenant_id)
         .bind(employee_id)
         .bind(points)
         .bind(&description)
@@ -1308,6 +1311,7 @@ mod tests {
     use crate::auth::{AuthUser, Role};
     use crate::employees::ssr as legajo;
     use crate::employees::EmployeeInput;
+    use crate::tenant::DEMO_ORG_ID;
     use chrono::NaiveDate;
     use uuid::Uuid;
 
@@ -1338,9 +1342,10 @@ mod tests {
     ) -> AuthUser {
         let hash = crate::auth::ssr::hash_password("secreta-123").unwrap();
         let (id,): (Uuid,) = sqlx::query_as(
-            "INSERT INTO users (email, password_hash, role, employee_id) \
-             VALUES ($1, $2, $3, $4) RETURNING id",
+            "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
+             VALUES ($1, $2, $3, $4, $5) RETURNING id",
         )
+        .bind(DEMO_ORG_ID)
         .bind(email)
         .bind(&hash)
         .bind(role.as_str())
@@ -1350,6 +1355,7 @@ mod tests {
         .unwrap();
         AuthUser {
             id,
+            tenant_id: DEMO_ORG_ID,
             email: email.to_string(),
             role,
             employee_id: Some(employee_id),
@@ -1359,19 +1365,26 @@ mod tests {
 
     /// The id of a seeded company value by name (migration 0009).
     async fn value_id(pool: &sqlx::PgPool, name: &str) -> Uuid {
-        let (id,): (Uuid,) = sqlx::query_as("SELECT id FROM company_values WHERE name = $1")
-            .bind(name)
-            .fetch_one(pool)
-            .await
-            .unwrap();
+        let (id,): (Uuid,) =
+            sqlx::query_as("SELECT id FROM company_values WHERE tenant_id = $1 AND name = $2")
+                .bind(DEMO_ORG_ID)
+                .bind(name)
+                .fetch_one(pool)
+                .await
+                .unwrap();
         id
     }
 
     #[sqlx::test(migrations = "./migrations")]
     async fn self_recognition_blocked(pool: sqlx::PgPool) {
-        let ana = legajo::save(&pool, None, &employee_input("Ana", "Ríos", "ana@nexo.dev"))
-            .await
-            .unwrap();
+        let ana = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Ana", "Ríos", "ana@nexo.dev"),
+        )
+        .await
+        .unwrap();
         let ana_user = linked_user(&pool, "ana@nexo.dev", ana, Role::Employee).await;
         let value = value_id(&pool, "Excelencia").await;
 
@@ -1398,9 +1411,10 @@ mod tests {
         // The DB CHECK backs the rule even for raw writes.
         let raw = sqlx::query(
             "INSERT INTO recognitions \
-                 (from_employee_id, to_employee_id, value_id, message, points) \
-             VALUES ($1, $1, $2, 'x', 10)",
+                 (tenant_id, from_employee_id, to_employee_id, value_id, message, points) \
+             VALUES ($1, $2, $2, $3, 'x', 10)",
         )
+        .bind(DEMO_ORG_ID)
         .bind(ana)
         .bind(value)
         .execute(&pool)
@@ -1413,12 +1427,18 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn recognition_creates_wall_post(pool: sqlx::PgPool) {
-        let ana = legajo::save(&pool, None, &employee_input("Ana", "Ríos", "ana@nexo.dev"))
-            .await
-            .unwrap();
+        let ana = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Ana", "Ríos", "ana@nexo.dev"),
+        )
+        .await
+        .unwrap();
         let ana_user = linked_user(&pool, "ana@nexo.dev", ana, Role::Employee).await;
         let beto = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Beto", "Soto", "beto@nexo.dev"),
         )
@@ -1466,9 +1486,14 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn redemption_above_balance_rejected_without_row(pool: sqlx::PgPool) {
-        let ana = legajo::save(&pool, None, &employee_input("Ana", "Ríos", "ana@nexo.dev"))
-            .await
-            .unwrap();
+        let ana = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Ana", "Ríos", "ana@nexo.dev"),
+        )
+        .await
+        .unwrap();
         let ana_user = linked_user(&pool, "ana@nexo.dev", ana, Role::Employee).await;
 
         // No recognitions received: nothing is available to redeem.
@@ -1494,12 +1519,18 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn deciding_redemption_requires_admin(pool: sqlx::PgPool) {
-        let ana = legajo::save(&pool, None, &employee_input("Ana", "Ríos", "ana@nexo.dev"))
-            .await
-            .unwrap();
+        let ana = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Ana", "Ríos", "ana@nexo.dev"),
+        )
+        .await
+        .unwrap();
         let ana_user = linked_user(&pool, "ana@nexo.dev", ana, Role::Employee).await;
         let beto = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Beto", "Soto", "beto@nexo.dev"),
         )
@@ -1507,6 +1538,7 @@ mod tests {
         .unwrap();
         let leader = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Diego", "Fuentes", "diego@nexo.dev"),
         )
@@ -1515,6 +1547,7 @@ mod tests {
         let leader_user = linked_user(&pool, "diego@nexo.dev", leader, Role::Leader).await;
         let admin_legajo = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Paula", "Gómez", "paula@nexo.dev"),
         )
@@ -1526,9 +1559,10 @@ mod tests {
         // Ana earned 50 points (a peer recognition).
         sqlx::query(
             "INSERT INTO recognitions \
-                 (from_employee_id, to_employee_id, value_id, message, points) \
-             VALUES ($1, $2, $3, 'Gran soporte', 50)",
+                 (tenant_id, from_employee_id, to_employee_id, value_id, message, points) \
+             VALUES ($1, $2, $3, $4, 'Gran soporte', 50)",
         )
+        .bind(DEMO_ORG_ID)
         .bind(beto)
         .bind(ana)
         .bind(value)
@@ -1587,9 +1621,14 @@ mod tests {
         let today = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
 
         // A birthday tomorrow…
-        let ana = legajo::save(&pool, None, &employee_input("Ana", "Ríos", "ana@nexo.dev"))
-            .await
-            .unwrap();
+        let ana = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Ana", "Ríos", "ana@nexo.dev"),
+        )
+        .await
+        .unwrap();
         sqlx::query("UPDATE employees SET birth_date = DATE '1990-12-03' WHERE id = $1")
             .bind(ana)
             .execute(&pool)
@@ -1598,6 +1637,7 @@ mod tests {
         // …an anniversary today (exactly one completed year)…
         let diego = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Diego", "Fuentes", "diego@nexo.dev"),
         )
@@ -1611,6 +1651,7 @@ mod tests {
         // …and a birthday 39 days away, outside the window.
         let camila = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Camila", "Ortega", "camila@nexo.dev"),
         )
@@ -1654,7 +1695,9 @@ mod tests {
             birth_date: Some("1990-05-20".into()),
             ..employee_input("Ana", "Ríos", "ana@nexo.dev")
         };
-        let id = legajo::save(&pool, None, &input).await.unwrap();
+        let id = legajo::save(&pool, DEMO_ORG_ID, None, &input)
+            .await
+            .unwrap();
 
         let employee = legajo::get(&pool, id).await.unwrap().unwrap();
         assert_eq!(

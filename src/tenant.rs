@@ -1,0 +1,273 @@
+//! Multi-tenant foundation: every data row belongs to one organization
+//! (`organizations`, migration 0010). The tenant of a request is the
+//! organization of the signed-in user (`AuthUser::tenant_id`).
+
+use uuid::Uuid;
+
+/// The demo organization ("Nexo Demo", slug `nexo-demo`), inserted with
+/// this fixed id by migration 0010. Pre-existing rows were backfilled into
+/// it and the demo seed writes into it.
+pub const DEMO_ORG_ID: Uuid = Uuid::from_u128(0x6e65786f_0000_4000_8000_000000000001);
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use super::DEMO_ORG_ID;
+    use uuid::Uuid;
+
+    /// The demo organization's fixed id, as written in migration 0010.
+    const DEMO: &str = "6e65786f-0000-4000-8000-000000000001";
+
+    #[test]
+    fn demo_org_constant_matches_the_migration() {
+        assert_eq!(DEMO_ORG_ID, Uuid::parse_str(DEMO).unwrap());
+    }
+
+    /// Every table holding tenant data. `sessions` is deliberately absent:
+    /// a session's tenant is its user's.
+    const DATA_TABLES: [&str; 15] = [
+        "users",
+        "departments",
+        "employees",
+        "leave_types",
+        "leave_requests",
+        "leave_entitlements",
+        "attendance_events",
+        "shifts",
+        "shift_assignments",
+        "posts",
+        "post_comments",
+        "post_reactions",
+        "company_values",
+        "recognitions",
+        "redemptions",
+    ];
+
+    /// Rows written the pre-0010 way (no tenant_id), one or more per data
+    /// table, using the catalogs migrations 0005/0006/0009 seed.
+    const LEGACY_ROWS: &str = "
+        INSERT INTO departments (id, name)
+            VALUES ('00000000-0000-0000-0000-0000000000d1', 'Ventas');
+        INSERT INTO employees (id, first_name, last_name, email, position, department_id, hire_date)
+            VALUES ('00000000-0000-0000-0000-0000000000e1', 'Ana', 'Ríos', 'ana@legacy.dev',
+                    'Analista', '00000000-0000-0000-0000-0000000000d1', '2024-01-01'),
+                   ('00000000-0000-0000-0000-0000000000e2', 'Beto', 'Soto', 'beto@legacy.dev',
+                    'Analista', NULL, '2024-01-01');
+        INSERT INTO users (email, password_hash, role, employee_id)
+            VALUES ('ana@legacy.dev', 'x', 'admin', '00000000-0000-0000-0000-0000000000e1');
+        INSERT INTO sessions (token, user_id, expires_at)
+            SELECT 'legacy-token', id, now() + interval '1 day' FROM users;
+        INSERT INTO leave_requests (employee_id, leave_type_id, start_date, end_date)
+            SELECT '00000000-0000-0000-0000-0000000000e1', id, '2026-01-05', '2026-01-06'
+            FROM leave_types WHERE code = 'vacaciones';
+        INSERT INTO leave_entitlements (employee_id, year, days)
+            VALUES ('00000000-0000-0000-0000-0000000000e1', 2026, 20);
+        INSERT INTO attendance_events (employee_id, kind)
+            VALUES ('00000000-0000-0000-0000-0000000000e1', 'in');
+        INSERT INTO shift_assignments (employee_id, date, shift_id)
+            SELECT '00000000-0000-0000-0000-0000000000e1', '2026-01-05', id
+            FROM shifts WHERE name = 'Mañana';
+        INSERT INTO posts (id, author_id, body)
+            VALUES ('00000000-0000-0000-0000-0000000000a1',
+                    '00000000-0000-0000-0000-0000000000e1', 'Hola');
+        INSERT INTO post_comments (post_id, author_id, body)
+            VALUES ('00000000-0000-0000-0000-0000000000a1',
+                    '00000000-0000-0000-0000-0000000000e2', 'Chau');
+        INSERT INTO post_reactions (post_id, employee_id)
+            VALUES ('00000000-0000-0000-0000-0000000000a1',
+                    '00000000-0000-0000-0000-0000000000e2');
+        INSERT INTO recognitions (from_employee_id, to_employee_id, value_id, message, points)
+            SELECT '00000000-0000-0000-0000-0000000000e1',
+                   '00000000-0000-0000-0000-0000000000e2', id, 'Bien', 10
+            FROM company_values WHERE name = 'Excelencia';
+        INSERT INTO redemptions (employee_id, points, description)
+            VALUES ('00000000-0000-0000-0000-0000000000e2', 10, 'Café');
+    ";
+
+    /// Inserts an organization and returns its id.
+    async fn organization(pool: &sqlx::PgPool, slug: &str) -> Uuid {
+        let (id,): (Uuid,) =
+            sqlx::query_as("INSERT INTO organizations (name, slug) VALUES ($1, $1) RETURNING id")
+                .bind(slug)
+                .fetch_one(pool)
+                .await
+                .expect("inserting an organization");
+        id
+    }
+
+    /// Asserts the schema contract on every data table: `tenant_id` exists,
+    /// is NOT NULL and references `organizations`.
+    async fn assert_tenant_columns(pool: &sqlx::PgPool) {
+        for table in DATA_TABLES {
+            let nullable: Option<String> = sqlx::query_scalar(
+                "SELECT is_nullable FROM information_schema.columns \
+                 WHERE table_schema = 'public' AND table_name = $1 \
+                   AND column_name = 'tenant_id'",
+            )
+            .bind(table)
+            .fetch_optional(pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                nullable.as_deref(),
+                Some("NO"),
+                "{table}.tenant_id must exist and be NOT NULL"
+            );
+
+            let references: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM pg_constraint c \
+                 JOIN pg_attribute a \
+                   ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey) \
+                 WHERE c.contype = 'f' \
+                   AND c.conrelid = $1::regclass \
+                   AND c.confrelid = 'organizations'::regclass \
+                   AND a.attname = 'tenant_id'",
+            )
+            .bind(table)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                references, 1,
+                "{table}.tenant_id must reference organizations"
+            );
+        }
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn migration_0010_backfills_existing_rows_into_the_demo_org(pool: sqlx::PgPool) {
+        let migrator = sqlx::migrate!("./migrations");
+
+        // A database as it stood before 0010, holding data in every table.
+        for migration in migrator.iter().filter(|m| m.version < 10) {
+            sqlx::raw_sql(&migration.sql)
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("migration {} failed: {e}", migration.version));
+        }
+        sqlx::raw_sql(LEGACY_ROWS)
+            .execute(&pool)
+            .await
+            .expect("pre-0010 rows");
+
+        for migration in migrator.iter().filter(|m| m.version >= 10) {
+            sqlx::raw_sql(&migration.sql)
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("migration {} failed: {e}", migration.version));
+        }
+
+        let demo = Uuid::parse_str(DEMO).unwrap();
+        let slug: Option<String> =
+            sqlx::query_scalar("SELECT slug FROM organizations WHERE id = $1")
+                .bind(demo)
+                .fetch_optional(&pool)
+                .await
+                .expect("the organizations table must exist");
+        assert_eq!(slug.as_deref(), Some("nexo-demo"), "the demo org exists");
+
+        assert_tenant_columns(&pool).await;
+
+        // Every pre-existing row now belongs to the demo organization.
+        for table in DATA_TABLES {
+            let (total, in_demo): (i64, i64) = sqlx::query_as(&format!(
+                "SELECT COUNT(*), COUNT(*) FILTER (WHERE tenant_id = $1) FROM {table}"
+            ))
+            .bind(demo)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(total > 0, "{table} must hold legacy rows for this test");
+            assert_eq!(
+                in_demo, total,
+                "every legacy {table} row must be backfilled to the demo org"
+            );
+        }
+
+        // Sessions survive the migration (their tenant is their user's).
+        let sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(sessions, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn fresh_database_has_demo_org_owning_the_seeded_catalogs(pool: sqlx::PgPool) {
+        assert_tenant_columns(&pool).await;
+
+        let demo = Uuid::parse_str(DEMO).unwrap();
+        for (table, expected) in [("leave_types", 3), ("shifts", 4), ("company_values", 4)] {
+            let in_demo: i64 = sqlx::query_scalar(&format!(
+                "SELECT COUNT(*) FROM {table} WHERE tenant_id = $1"
+            ))
+            .bind(demo)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                in_demo, expected,
+                "the {table} catalog belongs to the demo org"
+            );
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn catalog_uniqueness_is_per_tenant_but_user_email_is_global(pool: sqlx::PgPool) {
+        let demo = Uuid::parse_str(DEMO).unwrap();
+        let other = organization(&pool, "empresa-b").await;
+
+        // The same catalog key is free in another tenant…
+        let per_tenant = [
+            "INSERT INTO departments (tenant_id, name) VALUES ($1, 'Ventas')",
+            "INSERT INTO leave_types (tenant_id, code, name) \
+             VALUES ($1, 'vacaciones', 'Vacaciones')",
+            "INSERT INTO shifts (tenant_id, name, start_time, end_time) \
+             VALUES ($1, 'Mañana', '09:00', '17:00')",
+            "INSERT INTO company_values (tenant_id, emoji, name) \
+             VALUES ($1, '🏆', 'Excelencia')",
+        ];
+        sqlx::query(per_tenant[0])
+            .bind(demo)
+            .execute(&pool)
+            .await
+            .expect("a demo department");
+        for sql in per_tenant {
+            sqlx::query(sql)
+                .bind(other)
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("another tenant may reuse the key ({sql}): {e}"));
+        }
+        // …but stays unique inside one tenant.
+        for sql in per_tenant {
+            let duplicate = sqlx::query(sql).bind(other).execute(&pool).await;
+            assert!(
+                duplicate.is_err(),
+                "a duplicate key inside one tenant must be rejected ({sql})"
+            );
+        }
+
+        // users.email stays globally unique (login is by email alone).
+        for tenant in [demo, other] {
+            let result = sqlx::query(
+                "INSERT INTO users (tenant_id, email, password_hash, role) \
+                 VALUES ($1, 'unico@nexo.dev', 'x', 'admin')",
+            )
+            .bind(tenant)
+            .execute(&pool)
+            .await;
+            if tenant == demo {
+                result.expect("the first user with that email");
+            } else {
+                assert!(
+                    result.is_err(),
+                    "the same email in another tenant must be rejected"
+                );
+            }
+        }
+    }
+}

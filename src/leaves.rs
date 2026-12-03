@@ -97,7 +97,7 @@ pub async fn create_leave_request(input: LeaveRequestInput) -> Result<Uuid, Serv
     let user = require_user().await?;
     let pool = pool().await?;
     let employee_id = db::linked_employee_id(&user)?;
-    db::create(&pool, employee_id, &input).await
+    db::create(&pool, user.tenant_id, employee_id, &input).await
 }
 
 /// The pending queue: every pending request for admins, only the caller's
@@ -342,9 +342,11 @@ pub mod ssr {
         })
     }
 
-    /// Validates input and inserts a PENDING request; returns its id.
+    /// Validates input and inserts a PENDING request into `tenant_id`; the
+    /// leave type is looked up in that tenant's catalog. Returns its id.
     pub async fn create(
         pool: &PgPool,
+        tenant_id: Uuid,
         employee_id: Uuid,
         input: &LeaveRequestInput,
     ) -> Result<Uuid, ServerFnError> {
@@ -353,7 +355,8 @@ pub mod ssr {
             return Err(ServerFnError::new("Elegí un tipo de permiso."));
         }
         let Some((leave_type_id,)): Option<(Uuid,)> =
-            sqlx::query_as("SELECT id FROM leave_types WHERE code = $1")
+            sqlx::query_as("SELECT id FROM leave_types WHERE tenant_id = $1 AND code = $2")
+                .bind(tenant_id)
                 .bind(code)
                 .fetch_optional(pool)
                 .await?
@@ -373,9 +376,10 @@ pub mod ssr {
 
         let (id,): (Uuid,) = sqlx::query_as(
             "INSERT INTO leave_requests \
-                 (employee_id, leave_type_id, start_date, end_date, reason) \
-             VALUES ($1, $2, $3, $4, $5) RETURNING id",
+                 (tenant_id, employee_id, leave_type_id, start_date, end_date, reason) \
+             VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
         )
+        .bind(tenant_id)
         .bind(employee_id)
         .bind(leave_type_id)
         .bind(start)
@@ -1011,6 +1015,7 @@ mod tests {
     use crate::auth::{AuthUser, Role};
     use crate::employees::ssr as legajo;
     use crate::employees::EmployeeInput;
+    use crate::tenant::DEMO_ORG_ID;
     use chrono::Datelike;
     use chrono::{Days, Local, NaiveDate};
     use uuid::Uuid;
@@ -1056,9 +1061,10 @@ mod tests {
     ) -> AuthUser {
         let hash = crate::auth::ssr::hash_password("secreta-123").unwrap();
         let (id,): (Uuid,) = sqlx::query_as(
-            "INSERT INTO users (email, password_hash, role, employee_id) \
-             VALUES ($1, $2, $3, $4) RETURNING id",
+            "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
+             VALUES ($1, $2, $3, $4, $5) RETURNING id",
         )
+        .bind(DEMO_ORG_ID)
         .bind(email)
         .bind(&hash)
         .bind(role.as_str())
@@ -1068,6 +1074,7 @@ mod tests {
         .unwrap();
         AuthUser {
             id,
+            tenant_id: DEMO_ORG_ID,
             email: email.to_string(),
             role,
             employee_id: Some(employee_id),
@@ -1084,6 +1091,7 @@ mod tests {
     async fn balance_deducts_approved_vacations(pool: sqlx::PgPool) {
         let manager = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Diego", "Fuentes", "fuentes@nexo.dev", None),
         )
@@ -1091,6 +1099,7 @@ mod tests {
         .unwrap();
         let report = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Ana", "Ríos", "rios@nexo.dev", Some(manager)),
         )
@@ -1101,9 +1110,14 @@ mod tests {
         // A 3-day vacation starting today.
         let start = today();
         let end = start.checked_add_days(Days::new(2)).unwrap();
-        let id = ssr::create(&pool, report, &leave_input("vacaciones", start, end))
-            .await
-            .unwrap();
+        let id = ssr::create(
+            &pool,
+            DEMO_ORG_ID,
+            report,
+            &leave_input("vacaciones", start, end),
+        )
+        .await
+        .unwrap();
 
         ssr::decide(&pool, &manager_user, id, true).await.unwrap();
 
@@ -1118,6 +1132,7 @@ mod tests {
     async fn rejects_invalid_date_range(pool: sqlx::PgPool) {
         let employee = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Ana", "Ríos", "rios@nexo.dev", None),
         )
@@ -1127,11 +1142,14 @@ mod tests {
         // The end precedes the start: rejected at create.
         let start = today();
         let end = start.pred_opt().unwrap();
-        assert!(
-            ssr::create(&pool, employee, &leave_input("vacaciones", start, end))
-                .await
-                .is_err()
-        );
+        assert!(ssr::create(
+            &pool,
+            DEMO_ORG_ID,
+            employee,
+            &leave_input("vacaciones", start, end)
+        )
+        .await
+        .is_err());
 
         let requests: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM leave_requests")
             .fetch_one(&pool)
@@ -1144,6 +1162,7 @@ mod tests {
     async fn self_approval_blocked(pool: sqlx::PgPool) {
         let requester = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Ana", "Ríos", "rios@nexo.dev", None),
         )
@@ -1154,9 +1173,14 @@ mod tests {
         let requester_admin = linked_user(&pool, "ana@nexo.dev", requester, Role::Admin).await;
 
         let start = today();
-        let id = ssr::create(&pool, requester, &leave_input("vacaciones", start, start))
-            .await
-            .unwrap();
+        let id = ssr::create(
+            &pool,
+            DEMO_ORG_ID,
+            requester,
+            &leave_input("vacaciones", start, start),
+        )
+        .await
+        .unwrap();
 
         let decision = ssr::decide(&pool, &requester_admin, id, true).await;
         assert!(
@@ -1177,6 +1201,7 @@ mod tests {
     async fn foreign_leader_denied_but_own_manager_approves(pool: sqlx::PgPool) {
         let own_manager = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Diego", "Fuentes", "fuentes@nexo.dev", None),
         )
@@ -1184,6 +1209,7 @@ mod tests {
         .unwrap();
         let report = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Ana", "Ríos", "rios@nexo.dev", Some(own_manager)),
         )
@@ -1191,6 +1217,7 @@ mod tests {
         .unwrap();
         let foreign_manager = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Beto", "Soto", "soto@nexo.dev", None),
         )
@@ -1201,9 +1228,14 @@ mod tests {
         let foreign = linked_user(&pool, "soto@nexo.dev", foreign_manager, Role::Leader).await;
 
         let start = today();
-        let id = ssr::create(&pool, report, &leave_input("vacaciones", start, start))
-            .await
-            .unwrap();
+        let id = ssr::create(
+            &pool,
+            DEMO_ORG_ID,
+            report,
+            &leave_input("vacaciones", start, start),
+        )
+        .await
+        .unwrap();
 
         // A leader outside the requester's reporting line is denied…
         let denied = ssr::decide(&pool, &foreign, id, true).await;
@@ -1226,6 +1258,7 @@ mod tests {
     async fn insufficient_balance_rejected(pool: sqlx::PgPool) {
         let manager = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Diego", "Fuentes", "fuentes@nexo.dev", None),
         )
@@ -1233,6 +1266,7 @@ mod tests {
         .unwrap();
         let report = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Ana", "Ríos", "rios@nexo.dev", Some(manager)),
         )
@@ -1243,16 +1277,19 @@ mod tests {
         // 14 vacation days already approved this year (Jan 2 through Jan 15),
         // against the default entitlement of 15.
         let year = today().year();
-        let (vacation_type,): (Uuid,) =
-            sqlx::query_as("SELECT id FROM leave_types WHERE code = 'vacaciones'")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let (vacation_type,): (Uuid,) = sqlx::query_as(
+            "SELECT id FROM leave_types WHERE tenant_id = $1 AND code = 'vacaciones'",
+        )
+        .bind(DEMO_ORG_ID)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         sqlx::query(
             "INSERT INTO leave_requests \
-                 (employee_id, leave_type_id, start_date, end_date, status) \
-             VALUES ($1, $2, $3, $4, 'approved')",
+                 (tenant_id, employee_id, leave_type_id, start_date, end_date, status) \
+             VALUES ($1, $2, $3, $4, $5, 'approved')",
         )
+        .bind(DEMO_ORG_ID)
         .bind(report)
         .bind(vacation_type)
         .bind(NaiveDate::from_ymd_opt(year, 1, 2).unwrap())
@@ -1264,9 +1301,14 @@ mod tests {
         // Approving 3 more days would exceed the entitlement.
         let start = today();
         let end = start.checked_add_days(Days::new(2)).unwrap();
-        let id = ssr::create(&pool, report, &leave_input("vacaciones", start, end))
-            .await
-            .unwrap();
+        let id = ssr::create(
+            &pool,
+            DEMO_ORG_ID,
+            report,
+            &leave_input("vacaciones", start, end),
+        )
+        .await
+        .unwrap();
 
         let decision = ssr::decide(&pool, &manager_user, id, true).await;
         let message = decision
@@ -1291,6 +1333,7 @@ mod tests {
     async fn non_deducting_types_do_not_consume(pool: sqlx::PgPool) {
         let manager = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Diego", "Fuentes", "fuentes@nexo.dev", None),
         )
@@ -1298,6 +1341,7 @@ mod tests {
         .unwrap();
         let report = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &employee_input("Ana", "Ríos", "rios@nexo.dev", Some(manager)),
         )
@@ -1306,9 +1350,14 @@ mod tests {
         let manager_user = linked_user(&pool, "jefe@nexo.dev", manager, Role::Leader).await;
 
         let start = today();
-        let id = ssr::create(&pool, report, &leave_input("permiso", start, start))
-            .await
-            .unwrap();
+        let id = ssr::create(
+            &pool,
+            DEMO_ORG_ID,
+            report,
+            &leave_input("permiso", start, start),
+        )
+        .await
+        .unwrap();
         ssr::decide(&pool, &manager_user, id, true).await.unwrap();
 
         let summary = ssr::summary(&pool, report, start.year()).await.unwrap();

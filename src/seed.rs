@@ -1,6 +1,8 @@
-//! Idempotent demo seed. Creates the three demo accounts (see README) the
-//! first time the server boots with an empty `users` table. Employee records
-//! and the demo organization arrive with the legajo module (task T3).
+//! Idempotent demo seed. Creates the three demo accounts (see README) and
+//! the demo company's departments and employees inside the demo
+//! organization (`crate::tenant::DEMO_ORG_ID`), the first time the server
+//! boots with that organization empty. Everything is written in a single
+//! transaction: a failure leaves no partial demo data behind.
 
 use chrono::NaiveDate;
 use leptos::prelude::*;
@@ -23,8 +25,12 @@ type SeedEmployee<'a> = (
 
 #[cfg(feature = "ssr")]
 pub async fn seed(pool: &sqlx::PgPool) -> Result<(), ServerFnError> {
-    let existing: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
-        .fetch_one(pool)
+    use crate::tenant::DEMO_ORG_ID;
+
+    let mut tx = pool.begin().await?;
+    let existing: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE tenant_id = $1")
+        .bind(DEMO_ORG_ID)
+        .fetch_one(&mut *tx)
         .await?;
 
     // Demo accounts (only when `users` is empty; password overridable).
@@ -41,21 +47,27 @@ pub async fn seed(pool: &sqlx::PgPool) -> Result<(), ServerFnError> {
         for (email, role) in users {
             let password_hash = crate::auth::ssr::hash_password(&demo_password)
                 .map_err(|e| ServerFnError::new(format!("password hashing failed: {e}")))?;
-            sqlx::query("INSERT INTO users (email, password_hash, role) VALUES ($1, $2, $3)")
-                .bind(email)
-                .bind(&password_hash)
-                .bind(role)
-                .execute(pool)
-                .await?;
+            sqlx::query(
+                "INSERT INTO users (tenant_id, email, password_hash, role) \
+                 VALUES ($1, $2, $3, $4)",
+            )
+            .bind(DEMO_ORG_ID)
+            .bind(email)
+            .bind(&password_hash)
+            .bind(role)
+            .execute(&mut *tx)
+            .await?;
             leptos::logging::log!("seeded demo user {email} ({role})");
         }
     }
 
     // Demo organization: 5 departments, 14 employees, top-down so managers
     // exist before their reports. Only runs when `employees` is empty.
-    let employees_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM employees")
-        .fetch_one(pool)
-        .await?;
+    let employees_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM employees WHERE tenant_id = $1")
+            .bind(DEMO_ORG_ID)
+            .fetch_one(&mut *tx)
+            .await?;
     if employees_count == 0 {
         let departments = [
             "Dirección",
@@ -66,11 +78,13 @@ pub async fn seed(pool: &sqlx::PgPool) -> Result<(), ServerFnError> {
         ];
         let mut dept_id = HashMap::new();
         for name in departments {
-            let (id,): (Uuid,) =
-                sqlx::query_as("INSERT INTO departments (name) VALUES ($1) RETURNING id")
-                    .bind(name)
-                    .fetch_one(pool)
-                    .await?;
+            let (id,): (Uuid,) = sqlx::query_as(
+                "INSERT INTO departments (tenant_id, name) VALUES ($1, $2) RETURNING id",
+            )
+            .bind(DEMO_ORG_ID)
+            .bind(name)
+            .fetch_one(&mut *tx)
+            .await?;
             dept_id.insert(name, id);
         }
 
@@ -228,10 +242,11 @@ pub async fn seed(pool: &sqlx::PgPool) -> Result<(), ServerFnError> {
             let manager_id = manager_email.and_then(|m| emp_id.get(m)).copied();
             let (id,): (Uuid,) = sqlx::query_as(
                 "INSERT INTO employees \
-                 (first_name, last_name, email, position, department_id, manager_id, \
-                  location, hire_date) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+                 (tenant_id, first_name, last_name, email, position, department_id, \
+                  manager_id, location, hire_date) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
             )
+            .bind(DEMO_ORG_ID)
             .bind(first)
             .bind(last)
             .bind(*email)
@@ -243,7 +258,7 @@ pub async fn seed(pool: &sqlx::PgPool) -> Result<(), ServerFnError> {
                 NaiveDate::parse_from_str(hire_date, "%Y-%m-%d")
                     .expect("hardcoded seed dates are valid"),
             )
-            .fetch_one(pool)
+            .fetch_one(&mut *tx)
             .await?;
             emp_id.insert(email, id);
         }
@@ -252,15 +267,53 @@ pub async fn seed(pool: &sqlx::PgPool) -> Result<(), ServerFnError> {
         for email in ["hr@nexo.dev", "lider@nexo.dev", "colabora@nexo.dev"] {
             sqlx::query(
                 "UPDATE users \
-                 SET employee_id = (SELECT id FROM employees WHERE email = $1) \
-                 WHERE email = $1",
+                 SET employee_id = (SELECT id FROM employees \
+                                    WHERE email = $1 AND tenant_id = $2) \
+                 WHERE email = $1 AND tenant_id = $2",
             )
             .bind(email)
-            .execute(pool)
+            .bind(DEMO_ORG_ID)
+            .execute(&mut *tx)
             .await?;
         }
         leptos::logging::log!("seeded demo organization ({} employees)", emp_id.len());
     }
 
+    tx.commit().await?;
     Ok(())
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use crate::tenant::DEMO_ORG_ID;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn seed_writes_the_demo_org_once(pool: sqlx::PgPool) {
+        // Running twice must not duplicate anything (idempotent boot).
+        super::seed(&pool).await.unwrap();
+        super::seed(&pool).await.unwrap();
+
+        for (table, expected) in [("users", 3), ("departments", 5), ("employees", 14)] {
+            let (total, in_demo): (i64, i64) = sqlx::query_as(&format!(
+                "SELECT COUNT(*), COUNT(*) FILTER (WHERE tenant_id = $1) FROM {table}"
+            ))
+            .bind(DEMO_ORG_ID)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                (total, in_demo),
+                (expected, expected),
+                "every seeded {table} row belongs to the demo org, exactly once"
+            );
+        }
+
+        // The three demo accounts are linked to their legajos.
+        let linked: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE employee_id IS NOT NULL")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(linked, 3);
+    }
 }

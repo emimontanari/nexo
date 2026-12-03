@@ -374,6 +374,7 @@ mod tests {
     use crate::auth::{AuthUser, Role};
     use crate::employees::ssr as legajo;
     use crate::employees::EmployeeInput;
+    use crate::tenant::DEMO_ORG_ID;
     use uuid::Uuid;
 
     /// A minimal employee form input.
@@ -402,6 +403,7 @@ mod tests {
     fn admin() -> AuthUser {
         AuthUser {
             id: Uuid::new_v4(),
+            tenant_id: DEMO_ORG_ID,
             email: "admin@nexo.dev".into(),
             role: Role::Admin,
             employee_id: None,
@@ -419,9 +421,10 @@ mod tests {
     ) -> AuthUser {
         let hash = crate::auth::ssr::hash_password("secreta-123").unwrap();
         let (id,): (Uuid,) = sqlx::query_as(
-            "INSERT INTO users (email, password_hash, role, employee_id) \
-             VALUES ($1, $2, $3, $4) RETURNING id",
+            "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
+             VALUES ($1, $2, $3, $4, $5) RETURNING id",
         )
+        .bind(DEMO_ORG_ID)
         .bind(email)
         .bind(&hash)
         .bind(role.as_str())
@@ -431,6 +434,7 @@ mod tests {
         .unwrap();
         AuthUser {
             id,
+            tenant_id: DEMO_ORG_ID,
             email: email.to_string(),
             role,
             employee_id: Some(employee_id),
@@ -463,6 +467,7 @@ mod tests {
     async fn tree_builds_from_manager_lines(pool: sqlx::PgPool) {
         let ceo = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &input("María", "Fuentes", "ceo@nexo.dev", None, None),
         )
@@ -470,6 +475,7 @@ mod tests {
         .unwrap();
         let lead = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &input("Diego", "López", "lead@nexo.dev", Some(ceo), None),
         )
@@ -477,6 +483,7 @@ mod tests {
         .unwrap();
         let rios = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &input("Ana", "Rios", "rios@nexo.dev", Some(lead), None),
         )
@@ -484,6 +491,7 @@ mod tests {
         .unwrap();
         let soto = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &input("Beto", "Soto", "soto@nexo.dev", Some(lead), None),
         )
@@ -504,12 +512,22 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn cycle_members_appear_once_and_build_terminates(pool: sqlx::PgPool) {
-        let x = legajo::save(&pool, None, &input("X", "Xavier", "x@nexo.dev", None, None))
-            .await
-            .unwrap();
-        let y = legajo::save(&pool, None, &input("Y", "Yanina", "y@nexo.dev", None, None))
-            .await
-            .unwrap();
+        let x = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &input("X", "Xavier", "x@nexo.dev", None, None),
+        )
+        .await
+        .unwrap();
+        let y = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &input("Y", "Yanina", "y@nexo.dev", None, None),
+        )
+        .await
+        .unwrap();
 
         // Corrupt the reporting lines directly, bypassing the app-level
         // cycle guard: x reports to y and y reports to x.
@@ -534,21 +552,26 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn department_scope_for_non_admin(pool: sqlx::PgPool) {
-        let (ventas,): (Uuid,) =
-            sqlx::query_as("INSERT INTO departments (name) VALUES ('Ventas') RETURNING id")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        let (sistemas,): (Uuid,) =
-            sqlx::query_as("INSERT INTO departments (name) VALUES ('Sistemas') RETURNING id")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let (ventas,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO departments (tenant_id, name) VALUES ($1, 'Ventas') RETURNING id",
+        )
+        .bind(DEMO_ORG_ID)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let (sistemas,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO departments (tenant_id, name) VALUES ($1, 'Sistemas') RETURNING id",
+        )
+        .bind(DEMO_ORG_ID)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
 
         // A CEO outside Ventas, a Ventas head reporting to the CEO, two
         // Ventas sellers under the head, and an unrelated Sistemas dev.
         let ceo = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &input("María", "Fuentes", "ceo@nexo.dev", None, None),
         )
@@ -556,6 +579,7 @@ mod tests {
         .unwrap();
         let head = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &input("Laura", "Vera", "vera@nexo.dev", Some(ceo), Some(ventas)),
         )
@@ -563,6 +587,7 @@ mod tests {
         .unwrap();
         let rios = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &input("Ana", "Rios", "rios@nexo.dev", Some(head), Some(ventas)),
         )
@@ -570,6 +595,7 @@ mod tests {
         .unwrap();
         let soto = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &input("Beto", "Soto", "soto@nexo.dev", Some(head), Some(ventas)),
         )
@@ -577,6 +603,7 @@ mod tests {
         .unwrap();
         let dev = legajo::save(
             &pool,
+            DEMO_ORG_ID,
             None,
             &input("Caro", "Puente", "dev@nexo.dev", Some(ceo), Some(sistemas)),
         )

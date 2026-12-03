@@ -43,8 +43,9 @@ pub fn build_router(pool: sqlx::PgPool, leptos_options: LeptosOptions) -> axum::
 mod tests {
     use super::build_router;
     use crate::auth::ssr::hash_password;
-    use crate::auth::Login;
+    use crate::auth::{CurrentUser, Login};
     use crate::employees::{DeactivateEmployee, SaveEmployee};
+    use crate::tenant::DEMO_ORG_ID;
     use axum::body::{to_bytes, Body};
     use axum::http::{
         header::{CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE},
@@ -152,16 +153,36 @@ mod tests {
         value.split(';').next().unwrap_or_default().to_string()
     }
 
-    /// Inserts a user with the shared test password straight into the DB.
+    /// Inserts a demo-organization user with the shared test password
+    /// straight into the DB.
     async fn seed_user(pool: &sqlx::PgPool, email: &str, role: &str) {
+        seed_user_in(pool, DEMO_ORG_ID, email, role).await;
+    }
+
+    /// Inserts an organization (tenant) and returns its id.
+    async fn seed_org(pool: &sqlx::PgPool, slug: &str) -> Uuid {
+        let (id,): (Uuid,) =
+            sqlx::query_as("INSERT INTO organizations (name, slug) VALUES ($1, $1) RETURNING id")
+                .bind(slug)
+                .fetch_one(pool)
+                .await
+                .expect("seeding the test organization");
+        id
+    }
+
+    /// Inserts a user of organization `tenant_id` with the shared password.
+    async fn seed_user_in(pool: &sqlx::PgPool, tenant_id: Uuid, email: &str, role: &str) {
         let hash = hash_password(PASSWORD).expect("hashing the test password");
-        sqlx::query("INSERT INTO users (email, password_hash, role) VALUES ($1, $2, $3)")
-            .bind(email)
-            .bind(&hash)
-            .bind(role)
-            .execute(pool)
-            .await
-            .expect("seeding the test user");
+        sqlx::query(
+            "INSERT INTO users (tenant_id, email, password_hash, role) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(tenant_id)
+        .bind(email)
+        .bind(&hash)
+        .bind(role)
+        .execute(pool)
+        .await
+        .expect("seeding the tenant user");
     }
 
     /// The full field set the UI's `ActionForm` posts for an employee.
@@ -270,6 +291,67 @@ mod tests {
 
         // The success body is the JSON-encoded new id.
         assert_eq!(text.trim_matches('"'), id.to_string());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn session_user_carries_the_tenant_of_their_organization(pool: sqlx::PgPool) {
+        let org_a = seed_org(&pool, "empresa-a").await;
+        let org_b = seed_org(&pool, "empresa-b").await;
+        seed_user_in(&pool, org_a, "admin@empresa-a.test", "admin").await;
+        seed_user_in(&pool, org_b, "colabora@empresa-b.test", "employee").await;
+        let app = test_router(pool.clone());
+
+        // Each login resolves, through the session cookie, to the user's own
+        // organization.
+        for (email, tenant) in [
+            ("admin@empresa-a.test", org_a),
+            ("colabora@empresa-b.test", org_b),
+        ] {
+            let session = login(app.clone(), email).await;
+            let response = form_post(app.clone(), CurrentUser::PATH, "", Some(&session)).await;
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "current_user for {email}"
+            );
+            let text = body_text(response).await;
+            assert!(
+                text.contains(&format!("\"email\":\"{email}\"")),
+                "the session must resolve {email}, got: {text}"
+            );
+            assert!(
+                text.contains(&format!("\"tenant_id\":\"{tenant}\"")),
+                "{email} must carry tenant_id {tenant}, got: {text}"
+            );
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn save_employee_stores_the_admins_tenant(pool: sqlx::PgPool) {
+        let org_b = seed_org(&pool, "empresa-b").await;
+        seed_user_in(&pool, org_b, "admin@empresa-b.test", "admin").await;
+        let app = test_router(pool.clone());
+        let session = login(app.clone(), "admin@empresa-b.test").await;
+
+        let response = form_post(
+            app.clone(),
+            SaveEmployee::PATH,
+            &save_employee_body("", "nuevo@empresa-b.test", "Cargo"),
+            Some(&session),
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "an admin write must succeed"
+        );
+
+        let tenant: Uuid = sqlx::query_scalar("SELECT tenant_id FROM employees WHERE email = $1")
+            .bind("nuevo@empresa-b.test")
+            .fetch_one(&pool)
+            .await
+            .expect("the created employee must exist");
+        assert_eq!(tenant, org_b, "the employee belongs to the admin's tenant");
     }
 
     #[sqlx::test(migrations = "./migrations")]
