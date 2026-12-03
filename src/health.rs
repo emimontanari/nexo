@@ -3,16 +3,23 @@
 //! `GET /healthz` answers `200 ok` only when the server can run a query on
 //! PostgreSQL (`SELECT 1`, bounded by [`DB_CHECK_TIMEOUT`]) and `503
 //! unavailable` otherwise. It is registered outside the Leptos routes: no
-//! session lookup, no login rate limit, no logging per call, and the body
-//! never carries the database error or URL.
+//! session lookup, no login rate limit, and the body never carries the
+//! database error or URL. The check shares the application's pool, so a
+//! saturated pool (no connection free within the bound) also answers 503.
+//!
+//! Nothing is logged per call: the server logs only when the outcome
+//! changes (healthy → unhealthy with the cause, and back), see
+//! [`HealthLog`]. The cause is the sqlx error or the timeout, never the
+//! database URL.
 //!
 //! The runtime image has no curl, so `nexo healthcheck` (see `main`) runs
 //! [`probe`]: a plain HTTP GET of `/healthz` on the server's own address
 //! that exits 0 only on a `200` status line.
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
@@ -23,19 +30,78 @@ pub const HEALTH_PATH: &str = "/healthz";
 /// Upper bound for the database check (pool acquire + `SELECT 1`).
 pub const DB_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Upper bound for each step of the probe (connect, write, read). Longer
-/// than [`DB_CHECK_TIMEOUT`] so a slow database answers 503 instead of
-/// timing out the probe, and shorter than the compose healthcheck timeout.
+/// Total deadline of the probe (connect + write + read, all together).
+/// Longer than [`DB_CHECK_TIMEOUT`] so a slow database answers 503 instead
+/// of timing out the probe, and shorter than the 5 s healthcheck timeout of
+/// the Dockerfile and docker-compose.prod.yml.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Runs `SELECT 1` on `pool` (pool acquire included) within
+/// [`DB_CHECK_TIMEOUT`]; `Err` carries the cause for the server log: the
+/// sqlx error or the timeout, never the database URL.
+pub async fn check_database(pool: &sqlx::PgPool) -> Result<(), String> {
+    let check = sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(pool);
+    match tokio::time::timeout(DB_CHECK_TIMEOUT, check).await {
+        Ok(Ok(1)) => Ok(()),
+        Ok(Ok(other)) => Err(format!("SELECT 1 returned {other}")),
+        Ok(Err(error)) => Err(format!("database check failed: {error}")),
+        Err(_) => Err(format!(
+            "database check timed out after {DB_CHECK_TIMEOUT:?}"
+        )),
+    }
+}
+
+/// The last `/healthz` outcome, so the server logs transitions only: one
+/// line when it turns unhealthy (with the cause) and one when it recovers,
+/// never one per call. Starts healthy: the server only listens after it
+/// connected to PostgreSQL and applied the migrations.
+pub struct HealthLog {
+    healthy: AtomicBool,
+}
+
+impl HealthLog {
+    pub const fn new() -> HealthLog {
+        HealthLog {
+            healthy: AtomicBool::new(true),
+        }
+    }
+
+    /// Records `outcome`; returns the line to log when it differs from the
+    /// previous outcome, `None` otherwise.
+    pub fn record(&self, outcome: &Result<(), String>) -> Option<String> {
+        let was_healthy = self.healthy.swap(outcome.is_ok(), Ordering::Relaxed);
+        match (was_healthy, outcome) {
+            (true, Err(cause)) => Some(format!("{HEALTH_PATH}: unhealthy: {cause}")),
+            (false, Ok(())) => Some(format!("{HEALTH_PATH}: healthy again")),
+            _ => None,
+        }
+    }
+}
+
+impl Default for HealthLog {
+    fn default() -> HealthLog {
+        HealthLog::new()
+    }
+}
+
+/// The process-wide transition log of [`healthz`].
+static HEALTH_LOG: HealthLog = HealthLog::new();
 
 /// The `/healthz` handler: `200 ok` when `SELECT 1` succeeds within
 /// [`DB_CHECK_TIMEOUT`], `503 unavailable` otherwise.
 pub async fn healthz(pool: sqlx::PgPool) -> impl IntoResponse {
-    let check = sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(&pool);
-    let (status, body) = match tokio::time::timeout(DB_CHECK_TIMEOUT, check).await {
-        Ok(Ok(1)) => (StatusCode::OK, "ok"),
-        // Unreachable, failing or too slow: the cause stays out of the body.
-        _ => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    let outcome = check_database(&pool).await;
+    if let Some(line) = HEALTH_LOG.record(&outcome) {
+        if outcome.is_ok() {
+            leptos::logging::log!("{line}");
+        } else {
+            leptos::logging::warn!("{line}");
+        }
+    }
+    // Unreachable, failing or too slow: the cause stays out of the body.
+    let (status, body) = match outcome {
+        Ok(()) => (StatusCode::OK, "ok"),
+        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     };
     (
         status,
@@ -58,29 +124,50 @@ pub fn probe_target(site_addr: SocketAddr) -> SocketAddr {
     SocketAddr::new(ip, site_addr.port())
 }
 
-/// GETs `/healthz` on `addr`; `Ok` only on a `200` status line, otherwise
+/// GETs `/healthz` on `addr` within the total deadline `timeout` (connect,
+/// write and read together); `Ok` only on a `200` status line, otherwise
 /// the reason (never the response body).
 pub fn probe(addr: SocketAddr, timeout: Duration) -> Result<(), String> {
-    let mut stream = TcpStream::connect_timeout(&addr, timeout)
-        .map_err(|error| format!("cannot connect to {addr}: {error}"))?;
+    let deadline = Instant::now() + timeout;
+    let timed_out = || format!("timed out after {timeout:?} waiting for {HEALTH_PATH}");
+    // Time left before the deadline, or the timeout error once it passed.
+    let remaining = || {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            Err(timed_out())
+        } else {
+            Ok(left)
+        }
+    };
+    // A socket timeout of a single operation is the deadline passing too.
+    let io_error = |what: &str, error: std::io::Error| match error.kind() {
+        ErrorKind::TimedOut | ErrorKind::WouldBlock => timed_out(),
+        _ => format!("{what}: {error}"),
+    };
+
+    let mut stream = TcpStream::connect_timeout(&addr, remaining()?)
+        .map_err(|error| io_error(&format!("cannot connect to {addr}"), error))?;
     stream
-        .set_read_timeout(Some(timeout))
-        .and_then(|()| stream.set_write_timeout(Some(timeout)))
+        .set_write_timeout(Some(remaining()?))
         .map_err(|error| format!("cannot set socket timeouts: {error}"))?;
     let request =
         format!("GET {HEALTH_PATH} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
     stream
         .write_all(request.as_bytes())
-        .map_err(|error| format!("cannot send the request: {error}"))?;
+        .map_err(|error| io_error("cannot send the request", error))?;
 
-    // Only the status line matters: read until its end (or a small cap).
+    // Only the status line matters: read until its end (or a small cap),
+    // each read bounded by the time left.
     let mut head = Vec::new();
     let mut chunk = [0u8; 256];
     while !head.windows(2).any(|w| w == b"\r\n") && head.len() < 1024 {
+        stream
+            .set_read_timeout(Some(remaining()?))
+            .map_err(|error| format!("cannot set socket timeouts: {error}"))?;
         match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => head.extend_from_slice(&chunk[..n]),
-            Err(error) => return Err(format!("cannot read the response: {error}")),
+            Err(error) => return Err(io_error("cannot read the response", error)),
         }
     }
     let head = String::from_utf8_lossy(&head);
@@ -97,7 +184,10 @@ pub fn probe(addr: SocketAddr, timeout: Duration) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{probe, probe_target, HEALTH_PATH, PROBE_TIMEOUT};
+    use super::{
+        check_database, probe, probe_target, HealthLog, DB_CHECK_TIMEOUT, HEALTH_PATH,
+        PROBE_TIMEOUT,
+    };
     use crate::router::build_router;
     use axum::body::{to_bytes, Body};
     use axum::http::{
@@ -225,7 +315,7 @@ mod tests {
     #[tokio::test]
     async fn healthz_answers_503_when_the_db_check_times_out() {
         // A peer that accepts TCP and never answers the Postgres handshake;
-        // the pool would wait 30 s, the endpoint gives up after 2 s.
+        // the pool would wait 30 s, the endpoint gives up at DB_CHECK_TIMEOUT.
         let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = silent.local_addr().unwrap().port();
         let held = tokio::spawn(async move {
@@ -245,11 +335,57 @@ mod tests {
             (StatusCode::SERVICE_UNAVAILABLE, "unavailable")
         );
         assert!(
-            elapsed >= Duration::from_secs(2) && elapsed < Duration::from_secs(5),
-            "expected the 2 s bound, took {elapsed:?}"
+            elapsed >= DB_CHECK_TIMEOUT && elapsed < PROBE_TIMEOUT,
+            "expected the {DB_CHECK_TIMEOUT:?} bound (and under the probe's \
+             {PROBE_TIMEOUT:?}), took {elapsed:?}"
         );
         assert_no_leak(&body, &url, port);
         held.abort();
+    }
+
+    #[test]
+    fn the_db_check_answers_before_the_probe_gives_up() {
+        // A slow database must surface as a 503, not as a probe timeout, and
+        // the probe must finish inside the 5 s healthcheck timeout of the
+        // Dockerfile and docker-compose.prod.yml.
+        assert!(DB_CHECK_TIMEOUT < PROBE_TIMEOUT);
+        assert!(PROBE_TIMEOUT < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn the_logged_cause_names_the_failure_without_the_database_url() {
+        let port = closed_port();
+        let (pool, url) = unreachable_pool(port, Duration::from_millis(300));
+
+        let cause = check_database(&pool).await.unwrap_err();
+
+        assert!(cause.starts_with("database check failed: "), "{cause}");
+        assert_no_leak(&cause, &url, port);
+    }
+
+    #[test]
+    fn the_health_log_reports_transitions_only() {
+        let log = HealthLog::new();
+        let down = || Err("database check failed: refused".to_string());
+
+        // Starts healthy: successes log nothing.
+        assert_eq!(log.record(&Ok(())), None);
+        assert_eq!(log.record(&Ok(())), None);
+        // healthy -> unhealthy: one line with the cause, then silence.
+        assert_eq!(
+            log.record(&down()),
+            Some("/healthz: unhealthy: database check failed: refused".to_string())
+        );
+        assert_eq!(log.record(&down()), None);
+        assert_eq!(log.record(&Err("other cause".to_string())), None);
+        // unhealthy -> healthy: one line, then silence.
+        assert_eq!(
+            log.record(&Ok(())),
+            Some("/healthz: healthy again".to_string())
+        );
+        assert_eq!(log.record(&Ok(())), None);
+        // And down again: logged again.
+        assert!(log.record(&down()).is_some());
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -267,6 +403,42 @@ mod tests {
         // Nothing listening: fails too.
         let nobody: SocketAddr = format!("127.0.0.1:{}", closed_port()).parse().unwrap();
         assert!(run_probe(nobody).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn probe_gives_up_at_its_total_deadline_against_a_slow_drip() {
+        // A peer that answers one byte at a time, never finishing the status
+        // line: every single read succeeds well within the timeout, so only
+        // a total deadline stops the probe.
+        let drip = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = drip.local_addr().unwrap();
+        let timeout = Duration::from_millis(600);
+        let step = timeout / 4;
+        let server = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let (mut socket, _) = drip.accept().await.unwrap();
+            // Drips for ~5x the timeout, then closes.
+            for _ in 0..20 {
+                if socket.write_all(b"H").await.is_err() {
+                    break;
+                }
+                tokio::time::sleep(step).await;
+            }
+        });
+
+        let started = Instant::now();
+        let result = tokio::task::spawn_blocking(move || probe(addr, timeout))
+            .await
+            .unwrap();
+        let elapsed = started.elapsed();
+
+        let error = result.unwrap_err();
+        assert!(error.contains("timed out"), "{error}");
+        assert!(
+            elapsed >= timeout && elapsed < timeout + step * 2,
+            "expected the {timeout:?} deadline, took {elapsed:?}"
+        );
+        server.abort();
     }
 
     #[test]

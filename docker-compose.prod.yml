@@ -1,16 +1,23 @@
 # Production compose: Nexo (image built from ./Dockerfile) + PostgreSQL 17.
 # The dev database stays in docker-compose.yml; this file is independent.
 #
-#   POSTGRES_PASSWORD=<strong-password> docker compose -f docker-compose.prod.yml up -d
+#   NEXO_TAG=<release tag> POSTGRES_PASSWORD=<strong-password> \
+#       docker compose -f docker-compose.prod.yml up -d
 #
-# Required: POSTGRES_PASSWORD (URL-safe: it goes inside DATABASE_URL; e.g.
-# `openssl rand -hex 32`). Optional, with their defaults:
+# Required:
+#   NEXO_TAG: the release to run, i.e. the image tag (the git SHA it was built
+#     from). Rollback = the previous tag; see README ("Release y rollback"):
+#     migrations are forward-only, so restore the pre-release backup if the
+#     release applied one.
+#   POSTGRES_PASSWORD (URL-safe: it goes inside DATABASE_URL; e.g.
+#     `openssl rand -hex 32`).
+# Optional, with their defaults:
 #   POSTGRES_USER=nexo, POSTGRES_DB=nexo
 #   NEXO_HTTP_BIND=127.0.0.1, NEXO_HTTP_PORT=8080 (host address/port of the app)
 #   NEXO_COOKIE_SECURE= (unset -> true in prod; "false" only without HTTPS)
 #   NEXO_TRUSTED_PROXIES= (unset -> trust no proxy; exact proxy IPs or tight CIDRs)
 #   NEXO_DB_POOL_SIZE= (unset -> 8)
-#   NEXO_IMAGE=nexo:local
+#   NEXO_IMAGE=nexo (image repository, without the tag)
 # See README ("Producción con Docker").
 
 name: nexo-prod
@@ -34,10 +41,16 @@ services:
       start_period: 10s
 
   app:
-    image: ${NEXO_IMAGE:-nexo:local}
+    # Always an explicit release tag, never a floating one.
+    image: ${NEXO_IMAGE:-nexo}:${NEXO_TAG:?set NEXO_TAG to the release tag, e.g. the git SHA}
+    # Local builds only (`up --build`): the image gets NEXO_TAG as its
+    # revision label and NEXO_VERSION. Releases build with `docker build`
+    # from a clean checkout of that commit (README).
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        GIT_SHA: ${NEXO_TAG:?set NEXO_TAG to the release tag, e.g. the git SHA}
     restart: unless-stopped
     depends_on:
       db:

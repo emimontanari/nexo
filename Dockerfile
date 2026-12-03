@@ -6,7 +6,13 @@
 # binary at compile time (`sqlx::migrate!`) and applied at startup, so the
 # runtime needs no `migrations/` directory.
 #
-#   docker build -t nexo:local .
+#   docker build --build-arg GIT_SHA="$(git rev-parse --short HEAD)" \
+#       -t "nexo:$(git rev-parse --short HEAD)" .
+#
+# GIT_SHA (default "dev") is the release: recorded as the OCI label
+# org.opencontainers.image.revision and as NEXO_VERSION (printed by
+# `nexo version` and in the startup log). Tag the image with the same value
+# and keep previous tags for rollback (README, "Release y rollback").
 #
 # See README ("Producción con Docker") and docker-compose.prod.yml.
 
@@ -92,6 +98,12 @@ WORKDIR /app
 COPY --from=builder --chown=root:root /out/nexo /app/nexo
 COPY --from=builder --chown=root:root /out/site /app/site
 
+# The release version. Declared in the runtime stage, after the build, so a
+# new SHA only changes this metadata and never invalidates the build cache.
+ARG GIT_SHA=dev
+LABEL org.opencontainers.image.title="nexo" \
+      org.opencontainers.image.revision="${GIT_SHA}"
+
 # Leptos settings (the server reads them at startup) and Nexo's environment.
 # DATABASE_URL has no default in prod: pass it at runtime (see compose).
 ENV LEPTOS_OUTPUT_NAME=nexo \
@@ -99,7 +111,8 @@ ENV LEPTOS_OUTPUT_NAME=nexo \
     LEPTOS_SITE_PKG_DIR=pkg \
     LEPTOS_SITE_ADDR=0.0.0.0:8080 \
     LEPTOS_ENV=PROD \
-    NEXO_ENV=prod
+    NEXO_ENV=prod \
+    NEXO_VERSION="${GIT_SHA}"
 
 USER nexo:nexo
 EXPOSE 8080
