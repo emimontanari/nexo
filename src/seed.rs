@@ -31,22 +31,24 @@ type SeedEmployee<'a> = (
 #[cfg(feature = "ssr")]
 const SEED_LOCK_KEY: i64 = 0x6e65_786f_7365_6564;
 
-/// The boot-time seed: runs [`seed`] in `dev` and returns `true`; never
-/// touches the database in `prod` and returns `false`.
+/// The boot-time seed: runs [`seed`] in `dev` (with the configured
+/// `NEXO_DEMO_PASSWORD`) and returns `true`; never touches the database in
+/// `prod` and returns `false`.
 #[cfg(feature = "ssr")]
 pub async fn seed_on_boot(
-    environment: crate::config::Environment,
+    config: &crate::config::Config,
     pool: &sqlx::PgPool,
 ) -> Result<bool, ServerFnError> {
-    if environment != crate::config::Environment::Dev {
+    if !config.seeds_demo() {
         return Ok(false);
     }
-    seed(pool).await?;
+    seed(pool, &config.demo_password).await?;
     Ok(true)
 }
 
+/// Writes the demo organization; new demo accounts get `demo_password`.
 #[cfg(feature = "ssr")]
-pub async fn seed(pool: &sqlx::PgPool) -> Result<(), ServerFnError> {
+pub async fn seed(pool: &sqlx::PgPool, demo_password: &str) -> Result<(), ServerFnError> {
     use crate::tenant::DEMO_ORG_ID;
 
     let mut tx = pool.begin().await?;
@@ -63,12 +65,6 @@ pub async fn seed(pool: &sqlx::PgPool) -> Result<(), ServerFnError> {
 
     // Demo accounts (only when `users` is empty; password overridable).
     if existing == 0 {
-        // A blank value counts as unset, like every other variable.
-        let demo_password = std::env::var("NEXO_DEMO_PASSWORD")
-            .ok()
-            .filter(|password| !password.trim().is_empty())
-            .unwrap_or_else(|| "nexo-demo123".to_string());
-
         let users = [
             ("hr@nexo.dev", "admin"),
             ("lider@nexo.dev", "leader"),
@@ -76,7 +72,7 @@ pub async fn seed(pool: &sqlx::PgPool) -> Result<(), ServerFnError> {
         ];
 
         for (email, role) in users {
-            let password_hash = crate::auth::ssr::hash_password(&demo_password)
+            let password_hash = crate::auth::ssr::hash_password(demo_password)
                 .map_err(|e| ServerFnError::new(format!("password hashing failed: {e}")))?;
             sqlx::query(
                 "INSERT INTO users (tenant_id, email, password_hash, role) \
@@ -316,8 +312,23 @@ pub async fn seed(pool: &sqlx::PgPool) -> Result<(), ServerFnError> {
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
-    use crate::config::Environment;
+    use crate::config::{Config, DEFAULT_DEMO_PASSWORD};
     use crate::tenant::DEMO_ORG_ID;
+
+    /// A configuration from exactly these variables.
+    fn config(vars: &[(&str, &str)]) -> Config {
+        Config::from_lookup(|name| {
+            vars.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        })
+        .unwrap()
+    }
+
+    const PROD: &[(&str, &str)] = &[
+        ("NEXO_ENV", "prod"),
+        ("DATABASE_URL", "postgres://app:placeholder@db:5432/nexo"),
+    ];
 
     /// Rows of the tables the demo seed writes: (users, departments, employees).
     async fn seeded_rows(pool: &sqlx::PgPool) -> (i64, i64, i64) {
@@ -332,11 +343,11 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn the_demo_seed_runs_on_boot_only_in_dev(pool: sqlx::PgPool) {
-        let ran = super::seed_on_boot(Environment::Prod, &pool).await.unwrap();
+        let ran = super::seed_on_boot(&config(PROD), &pool).await.unwrap();
         assert!(!ran, "prod never seeds");
         assert_eq!(seeded_rows(&pool).await, (0, 0, 0), "prod writes nothing");
 
-        let ran = super::seed_on_boot(Environment::Dev, &pool).await.unwrap();
+        let ran = super::seed_on_boot(&config(&[]), &pool).await.unwrap();
         assert!(ran, "dev seeds");
         assert_eq!(seeded_rows(&pool).await, (3, 5, 14));
     }
@@ -345,17 +356,38 @@ mod tests {
     async fn concurrent_boots_seed_the_demo_org_once(pool: sqlx::PgPool) {
         // Two processes booting against the same empty database at once:
         // both boots succeed and the demo data exists exactly once.
-        let (first, second) = tokio::join!(super::seed(&pool), super::seed(&pool));
+        let (first, second) = tokio::join!(
+            super::seed(&pool, DEFAULT_DEMO_PASSWORD),
+            super::seed(&pool, DEFAULT_DEMO_PASSWORD)
+        );
         first.expect("first boot");
         second.expect("second boot");
         assert_eq!(seeded_rows(&pool).await, (3, 5, 14));
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn eight_concurrent_dev_boots_seed_once(pool: sqlx::PgPool) {
+        // Eight boots on separate tasks: all succeed, the data exists once,
+        // and a later prod boot still writes nothing.
+        let boots: Vec<_> = (0..8)
+            .map(|_| {
+                let pool = pool.clone();
+                tokio::spawn(async move { super::seed_on_boot(&config(&[]), &pool).await })
+            })
+            .collect();
+        for boot in boots {
+            assert!(boot.await.unwrap().unwrap(), "dev boot seeds");
+        }
+        assert_eq!(seeded_rows(&pool).await, (3, 5, 14));
+        assert!(!super::seed_on_boot(&config(PROD), &pool).await.unwrap());
+        assert_eq!(seeded_rows(&pool).await, (3, 5, 14));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn seed_writes_the_demo_org_once(pool: sqlx::PgPool) {
         // Running twice must not duplicate anything (idempotent boot).
-        super::seed(&pool).await.unwrap();
-        super::seed(&pool).await.unwrap();
+        super::seed(&pool, DEFAULT_DEMO_PASSWORD).await.unwrap();
+        super::seed(&pool, DEFAULT_DEMO_PASSWORD).await.unwrap();
 
         for (table, expected) in [("users", 3), ("departments", 5), ("employees", 14)] {
             let (total, in_demo): (i64, i64) = sqlx::query_as(&format!(
@@ -379,5 +411,32 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(linked, 3);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn demo_accounts_use_the_configured_password(pool: sqlx::PgPool) {
+        use argon2::{password_hash::PasswordHash, Argon2, PasswordVerifier};
+
+        let config = config(&[("NEXO_DEMO_PASSWORD", "otra-clave-9")]);
+        assert!(super::seed_on_boot(&config, &pool).await.unwrap());
+        let hashes: Vec<String> =
+            sqlx::query_scalar("SELECT password_hash FROM users ORDER BY email")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(hashes.len(), 3);
+        for hash in &hashes {
+            let parsed = PasswordHash::new(hash).unwrap();
+            assert!(Argon2::default()
+                .verify_password(b"otra-clave-9", &parsed)
+                .is_ok());
+        }
+        let parsed = PasswordHash::new(&hashes[0]).unwrap();
+        assert!(
+            Argon2::default()
+                .verify_password(DEFAULT_DEMO_PASSWORD.as_bytes(), &parsed)
+                .is_err(),
+            "the default password no longer opens the demo accounts"
+        );
     }
 }

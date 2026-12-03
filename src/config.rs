@@ -9,10 +9,15 @@
 //! | `DATABASE_URL`         | dev: `postgres://nexo:nexo@localhost:5433/nexo`; prod: required | PostgreSQL URL |
 //! | `NEXO_DB_POOL_SIZE`    | `8`                                      | max pool connections, 1–1000 |
 //! | `NEXO_COOKIE_SECURE`   | dev: `false`; prod: `true`               | `Secure` attribute of the session cookie |
-//! | `NEXO_TRUSTED_PROXIES` | empty (trust no proxy)                   | comma-separated IPs/CIDRs whose `X-Forwarded-For` the login limiter trusts |
+//! | `NEXO_TRUSTED_PROXIES` | empty (trust no proxy)                   | comma-separated IPs/CIDRs whose `X-Forwarded-For` the login limiter trusts; `/0` is rejected |
+//! | `NEXO_DEMO_PASSWORD`   | `nexo-demo123`                           | password of the demo accounts (the seed only runs in `dev`) |
 //!
-//! A variable set to an empty (or blank) value counts as unset.
+//! A variable set to an empty (or blank) value counts as unset; a value that
+//! is not valid UTF-8 is an error. Numbers (pool size, CIDR prefixes) are
+//! plain decimal digits.
 
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -23,6 +28,19 @@ pub const DEV_DATABASE_URL: &str = "postgres://nexo:nexo@localhost:5433/nexo";
 pub const DEFAULT_DB_POOL_SIZE: u32 = 8;
 /// Largest accepted `NEXO_DB_POOL_SIZE`.
 pub const MAX_DB_POOL_SIZE: u32 = 1000;
+/// Default `NEXO_DEMO_PASSWORD` (the demo accounts of the README).
+pub const DEFAULT_DEMO_PASSWORD: &str = "nexo-demo123";
+/// Exit code of a server that refuses to start on an invalid configuration.
+pub const INVALID_CONFIG_EXIT_CODE: i32 = 1;
+/// Every variable this module reads.
+pub const VARIABLES: [&str; 6] = [
+    "NEXO_ENV",
+    "DATABASE_URL",
+    "NEXO_DB_POOL_SIZE",
+    "NEXO_COOKIE_SECURE",
+    "NEXO_TRUSTED_PROXIES",
+    "NEXO_DEMO_PASSWORD",
+];
 
 /// Deployment environment (`NEXO_ENV`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +63,14 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+/// Why the server refuses to start: the line `main` prints to stderr and
+/// the process exit code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartupFailure {
+    pub message: String,
+    pub exit_code: i32,
+}
+
 /// Per-request HTTP settings, provided to every server function by the
 /// router (`crate::router::build_router_with`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -65,6 +91,9 @@ pub struct Config {
     /// Maximum connections of the PostgreSQL pool.
     pub db_pool_size: u32,
     pub http: HttpSettings,
+    /// Password of the demo accounts written by the `dev` seed. Used
+    /// verbatim; `Debug` redacts it.
+    pub demo_password: String,
 }
 
 impl fmt::Debug for Config {
@@ -74,6 +103,7 @@ impl fmt::Debug for Config {
             .field("database_url", &"<redacted>")
             .field("db_pool_size", &self.db_pool_size)
             .field("http", &self.http)
+            .field("demo_password", &"<redacted>")
             .finish()
     }
 }
@@ -81,17 +111,45 @@ impl fmt::Debug for Config {
 impl Config {
     /// Reads the configuration from the process environment.
     pub fn from_env() -> Result<Config, ConfigError> {
-        Config::from_lookup(|name| std::env::var(name).ok())
+        Config::from_os_lookup(|name| std::env::var_os(name))
+    }
+
+    /// The startup step of `main`: the configuration read through `lookup`
+    /// (`std::env::var_os` in production), or the stderr line and exit code
+    /// that stop the process.
+    pub fn for_startup(
+        lookup: impl Fn(&str) -> Option<OsString>,
+    ) -> Result<Config, StartupFailure> {
+        Config::from_os_lookup(lookup).map_err(|e| StartupFailure {
+            message: format!("nexo: invalid configuration: {e}"),
+            exit_code: INVALID_CONFIG_EXIT_CODE,
+        })
+    }
+
+    /// Reads the configuration through an OS-string `lookup`: a value that is
+    /// not valid UTF-8 is an error (never silently unset, never echoed).
+    pub fn from_os_lookup(
+        lookup: impl Fn(&str) -> Option<OsString>,
+    ) -> Result<Config, ConfigError> {
+        let mut values = HashMap::new();
+        for name in VARIABLES {
+            if let Some(value) = lookup(name) {
+                let value = value
+                    .into_string()
+                    .map_err(|_| ConfigError(format!("{name} must be valid UTF-8")))?;
+                values.insert(name, value);
+            }
+        }
+        Config::from_lookup(|name| values.get(name).cloned())
     }
 
     /// Reads the configuration through `lookup` (variable name → value).
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Config, ConfigError> {
-        // Blank values count as unset (e.g. `VAR=` in a compose file).
-        let var = |name: &str| {
-            lookup(name)
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-        };
+        // The one blank-as-unset rule (e.g. `VAR=` in a compose file): a
+        // blank value is `None`; any other value is returned verbatim.
+        let raw = |name: &str| lookup(name).filter(|value| !value.trim().is_empty());
+        // Settings are compared and echoed without surrounding whitespace.
+        let var = |name: &str| raw(name).map(|value| value.trim().to_string());
 
         let environment = match var("NEXO_ENV").as_deref() {
             None | Some("dev") => Environment::Dev,
@@ -119,19 +177,16 @@ impl Config {
             ));
         }
 
-        let db_pool_size = match lookup("NEXO_DB_POOL_SIZE") {
-            Some(raw) if !raw.trim().is_empty() => raw
-                .trim()
-                .parse::<u32>()
-                .ok()
+        let db_pool_size = match var("NEXO_DB_POOL_SIZE") {
+            Some(size) => decimal::<u32>(&size)
                 .filter(|size| (1..=MAX_DB_POOL_SIZE).contains(size))
                 .ok_or_else(|| {
                     ConfigError(format!(
                         "NEXO_DB_POOL_SIZE must be an integer from 1 to {MAX_DB_POOL_SIZE}, \
-                         got \"{raw}\""
+                         got \"{size}\""
                     ))
                 })?,
-            _ => DEFAULT_DB_POOL_SIZE,
+            None => DEFAULT_DB_POOL_SIZE,
         };
 
         let cookie_secure = match var("NEXO_COOKIE_SECURE").as_deref() {
@@ -150,6 +205,9 @@ impl Config {
             None => TrustedProxies::default(),
         };
 
+        let demo_password =
+            raw("NEXO_DEMO_PASSWORD").unwrap_or_else(|| DEFAULT_DEMO_PASSWORD.to_string());
+
         Ok(Config {
             environment,
             database_url,
@@ -158,6 +216,7 @@ impl Config {
                 cookie_secure,
                 trusted_proxies,
             },
+            demo_password,
         })
     }
 
@@ -175,7 +234,9 @@ struct IpNet {
 }
 
 impl IpNet {
-    /// Parses `addr` or `addr/prefix`.
+    /// Parses `addr` or `addr/prefix` (the prefix in plain decimal digits).
+    /// An IPv4-mapped IPv6 range (`::ffff:10.0.0.0/104`) becomes the IPv4
+    /// range it denotes (`10.0.0.0/8`), so it matches plain IPv4 peers.
     fn parse(entry: &str) -> Option<IpNet> {
         let (addr, prefix) = match entry.split_once('/') {
             Some((addr, prefix)) => (addr, Some(prefix)),
@@ -184,13 +245,29 @@ impl IpNet {
         let addr: IpAddr = addr.parse().ok()?;
         let max = if addr.is_ipv4() { 32 } else { 128 };
         let prefix = match prefix {
-            Some(prefix) => prefix.parse::<u8>().ok().filter(|p| *p <= max)?,
+            Some(prefix) => decimal::<u8>(prefix).filter(|p| *p <= max)?,
             None => max,
         };
+        if let IpAddr::V6(v6) = addr {
+            if let (Some(v4), true) = (v6.to_ipv4_mapped(), prefix >= 96) {
+                return Some(IpNet {
+                    addr: IpAddr::V4(v4),
+                    prefix: prefix - 96,
+                });
+            }
+        }
         Some(IpNet { addr, prefix })
     }
 
     /// Whether `ip` (of the same family) lies inside this network.
+    ///
+    /// The mask keeps the top `prefix` bits: `MAX << (bits - prefix)`. A
+    /// full-length prefix (`/32`, `/128`) shifts by 0 and keeps every bit
+    /// (exact address). A `/0` would shift by the full width, which
+    /// `checked_shl` reports as `None`; `unwrap_or(0)` turns it into the
+    /// empty mask, so `/0` matches every address of its family (see the
+    /// `zero_and_full_length_prefixes` test). `TrustedProxies::parse`
+    /// rejects `/0`, so a configured network never has it.
     fn contains(&self, ip: IpAddr) -> bool {
         match (self.addr, ip) {
             (IpAddr::V4(net), IpAddr::V4(ip)) => {
@@ -217,18 +294,22 @@ impl IpNet {
 pub struct TrustedProxies(Arc<[IpNet]>);
 
 impl TrustedProxies {
-    /// Parses a comma-separated list of IPs and CIDRs (`10.0.0.0/8`,
-    /// `192.168.1.10`, `fd00::/8`).
+    /// Parses a comma-separated list of IPs and CIDRs (`172.18.0.1`,
+    /// `10.0.1.0/24`, `fd00:1::/64`). A `/0` range (`0.0.0.0/0`, `::/0`)
+    /// is rejected: it would let any client choose its rate-limit address.
     pub fn parse(list: &str) -> Result<TrustedProxies, ConfigError> {
         list.split(',')
             .map(str::trim)
             .filter(|entry| !entry.is_empty())
-            .map(|entry| {
-                IpNet::parse(entry).ok_or_else(|| {
-                    ConfigError(format!(
-                        "NEXO_TRUSTED_PROXIES has an invalid IP or CIDR: \"{entry}\""
-                    ))
-                })
+            .map(|entry| match IpNet::parse(entry) {
+                None => Err(ConfigError(format!(
+                    "NEXO_TRUSTED_PROXIES has an invalid IP or CIDR: \"{entry}\""
+                ))),
+                Some(net) if net.prefix == 0 => Err(ConfigError(format!(
+                    "NEXO_TRUSTED_PROXIES must not contain a /0 range (it would trust every \
+                     address): \"{entry}\""
+                ))),
+                Some(net) => Ok(net),
             })
             .collect::<Result<Vec<_>, _>>()
             .map(|nets| TrustedProxies(nets.into()))
@@ -280,6 +361,15 @@ impl TrustedProxies {
     }
 }
 
+/// A number written in plain decimal digits only: no sign (`+5`), spaces or
+/// other notation; leading zeros are fine.
+fn decimal<T: std::str::FromStr>(text: &str) -> Option<T> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
 /// One `X-Forwarded-For` entry: an IP, optionally with a port
 /// (`1.2.3.4:5`, `[2001:db8::1]:5`).
 fn parse_forwarded_ip(entry: &str) -> Option<IpAddr> {
@@ -297,6 +387,7 @@ fn parse_forwarded_ip(entry: &str) -> Option<IpAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
 
     /// Parses a configuration from exactly these variables.
     fn parse(vars: &[(&str, &str)]) -> Result<Config, ConfigError> {
@@ -400,6 +491,194 @@ mod tests {
     }
 
     #[test]
+    fn pool_size_blank_is_unset_and_errors_echo_the_trimmed_value() {
+        for value in ["", "   "] {
+            let config = parse(&[("NEXO_DB_POOL_SIZE", value)]).unwrap();
+            assert_eq!(config.db_pool_size, DEFAULT_DB_POOL_SIZE, "{value:?}");
+        }
+        assert_eq!(
+            error(&[("NEXO_DB_POOL_SIZE", " 0 ")]),
+            "NEXO_DB_POOL_SIZE must be an integer from 1 to 1000, got \"0\""
+        );
+    }
+
+    #[test]
+    fn demo_password_defaults_and_blank_counts_as_unset() {
+        assert_eq!(DEFAULT_DEMO_PASSWORD, "nexo-demo123");
+        for vars in [
+            &[][..],
+            &[("NEXO_DEMO_PASSWORD", "")][..],
+            &[("NEXO_DEMO_PASSWORD", "   ")][..],
+        ] {
+            assert_eq!(parse(vars).unwrap().demo_password, DEFAULT_DEMO_PASSWORD);
+        }
+        // A non-blank password is used verbatim (surrounding spaces included).
+        let config = parse(&[("NEXO_DEMO_PASSWORD", " otra clave ")]).unwrap();
+        assert_eq!(config.demo_password, " otra clave ");
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("otra clave"), "{debug}");
+    }
+
+    /// `main`'s startup step over exactly these (UTF-8) variables.
+    fn startup(vars: &[(&str, &str)]) -> Result<Config, StartupFailure> {
+        Config::for_startup(|name| {
+            vars.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| OsString::from(value))
+        })
+    }
+
+    #[test]
+    fn invalid_configuration_stops_startup_with_exit_code_1() {
+        let failure = startup(&[("NEXO_ENV", "staging")]).expect_err("startup must stop");
+        assert_eq!(
+            failure,
+            StartupFailure {
+                message: "nexo: invalid configuration: NEXO_ENV must be \"dev\" or \"prod\", \
+                          got \"staging\""
+                    .to_string(),
+                exit_code: 1,
+            }
+        );
+        // A rejected URL never reaches stderr.
+        let failure = startup(&[("DATABASE_URL", "mysql://root:hunter2@db/nexo")])
+            .expect_err("startup must stop");
+        assert_eq!(failure.exit_code, 1);
+        assert_eq!(
+            failure.message,
+            "nexo: invalid configuration: DATABASE_URL must start with postgres:// or postgresql://"
+        );
+        // A valid environment starts with exactly the parsed configuration.
+        assert_eq!(startup(&[]).ok(), parse(&[]).ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_value_is_an_invalid_configuration() {
+        use std::os::unix::ffi::OsStringExt;
+
+        for name in VARIABLES {
+            let failure = Config::for_startup(|key| {
+                if key == name {
+                    Some(OsString::from_vec(b"postgres://u:hunter2\xff@h/d".to_vec()))
+                } else {
+                    None
+                }
+            })
+            .expect_err("a non-UTF-8 value must stop startup");
+            assert_eq!(
+                failure,
+                StartupFailure {
+                    message: format!("nexo: invalid configuration: {name} must be valid UTF-8"),
+                    exit_code: 1,
+                },
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn numbers_are_plain_decimal_digits() {
+        for (value, echoed) in [("+5", "+5"), (" +5 ", "+5"), ("5 0", "5 0"), ("0x8", "0x8")] {
+            assert_eq!(
+                error(&[("NEXO_DB_POOL_SIZE", value)]),
+                format!("NEXO_DB_POOL_SIZE must be an integer from 1 to 1000, got \"{echoed}\"")
+            );
+        }
+        assert_eq!(
+            parse(&[("NEXO_DB_POOL_SIZE", "007")]).unwrap().db_pool_size,
+            7
+        );
+        for entry in ["10.0.0.0/+8", "fd00::/+64"] {
+            assert_eq!(
+                error(&[("NEXO_TRUSTED_PROXIES", entry)]),
+                format!("NEXO_TRUSTED_PROXIES has an invalid IP or CIDR: \"{entry}\"")
+            );
+        }
+    }
+
+    #[test]
+    fn trusting_every_address_is_rejected() {
+        for entry in ["0.0.0.0/0", "::/0", "10.1.2.3/0", "::ffff:0.0.0.0/96"] {
+            assert_eq!(
+                error(&[("NEXO_TRUSTED_PROXIES", &format!("10.0.0.1, {entry}"))]),
+                format!(
+                    "NEXO_TRUSTED_PROXIES must not contain a /0 range (it would trust every \
+                     address): \"{entry}\""
+                )
+            );
+        }
+        let failure = startup(&[("NEXO_TRUSTED_PROXIES", "0.0.0.0/0")]).unwrap_err();
+        assert_eq!(failure.exit_code, 1);
+    }
+
+    #[test]
+    fn ipv4_mapped_trusted_range_matches_plain_ipv4() {
+        let mapped = proxies("::ffff:10.0.0.0/104, ::ffff:192.0.2.7");
+        assert_eq!(mapped, proxies("10.0.0.0/8, 192.0.2.7/32"));
+        for (address, expected) in [
+            ("10.1.2.3", true),
+            ("::ffff:10.1.2.3", true),
+            ("11.0.0.1", false),
+            ("192.0.2.7", true),
+            ("192.0.2.8", false),
+        ] {
+            assert_eq!(mapped.contains(ip(address)), expected, "{address}");
+        }
+        assert_eq!(
+            mapped.client_ip(ip("10.0.0.1"), ["203.0.113.7"]),
+            ip("203.0.113.7")
+        );
+    }
+
+    #[test]
+    fn zero_and_full_length_prefixes() {
+        // `parse` rejects /0, but the mask itself handles it: /0 matches
+        // every address of its family, whatever the host bits.
+        let all_v4 = IpNet {
+            addr: ip("10.1.2.3"),
+            prefix: 0,
+        };
+        for address in ["0.0.0.0", "192.168.0.1", "255.255.255.255"] {
+            assert!(all_v4.contains(ip(address)), "{address}");
+        }
+        assert!(!all_v4.contains(ip("2001:db8::1")));
+        let all_v6 = IpNet {
+            addr: ip("::"),
+            prefix: 0,
+        };
+        for address in [
+            "::",
+            "2001:db8::1",
+            "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        ] {
+            assert!(all_v6.contains(ip(address)), "{address}");
+        }
+        assert!(!all_v6.contains(ip("10.0.0.1")));
+        // /31 boundary.
+        let pair = proxies("10.0.0.0/31");
+        assert!(pair.contains(ip("10.0.0.1")));
+        assert!(!pair.contains(ip("10.0.0.2")));
+        // An empty list trusts nothing.
+        assert_eq!(
+            TrustedProxies::parse(" , ,").unwrap(),
+            TrustedProxies::default()
+        );
+        // A full-length prefix is the exact address.
+        let exact = proxies("192.0.2.7/32, 2001:db8::7/128");
+        for (address, expected) in [
+            ("192.0.2.7", true),
+            ("192.0.2.6", false),
+            ("192.0.2.8", false),
+            ("2001:db8::7", true),
+            ("2001:db8::6", false),
+            ("2001:db8::8", false),
+        ] {
+            assert_eq!(exact.contains(ip(address)), expected, "{address}");
+        }
+    }
+
+    #[test]
     fn cookie_secure_overrides_the_environment_default() {
         let config = parse(&[("NEXO_COOKIE_SECURE", "true")]).unwrap();
         assert!(config.http.cookie_secure, "dev behind HTTPS");
@@ -450,12 +729,130 @@ mod tests {
             "proxy.local",
             "10.0.0.0/",
             "/8",
+            "10.0.0.1:80",
+            "[::1]",
+            "10.0.0.0/8/8",
+            "10.0.0.0/-1",
+            "fe80::1%en0",
+            "10.0.0",
+            "10.0.0.0/ 8",
+            "::ffff:10.0.0.0/129",
         ] {
             assert_eq!(
                 error(&[("NEXO_TRUSTED_PROXIES", &format!("10.0.0.1, {entry}"))]),
                 format!("NEXO_TRUSTED_PROXIES has an invalid IP or CIDR: \"{entry}\"")
             );
         }
+    }
+
+    #[test]
+    fn no_error_or_debug_output_echoes_the_database_password() {
+        for vars in [
+            &[("DATABASE_URL", "hunter2://x")][..],
+            &[("DATABASE_URL", "POSTGRES://u:hunter2@h/d")][..],
+            &[
+                ("NEXO_ENV", "prod"),
+                ("DATABASE_URL", "mysql://u:hunter2@h/d"),
+            ][..],
+            &[
+                ("DATABASE_URL", "postgres://u:hunter2@h/d"),
+                ("NEXO_DB_POOL_SIZE", "x"),
+            ][..],
+            &[
+                ("DATABASE_URL", "postgres://u:hunter2@h/d"),
+                ("NEXO_COOKIE_SECURE", "x"),
+            ][..],
+            &[
+                ("DATABASE_URL", "postgres://u:hunter2@h/d"),
+                ("NEXO_TRUSTED_PROXIES", "x"),
+            ][..],
+        ] {
+            let e = parse(vars).unwrap_err();
+            assert!(!format!("{e} {e:?}").contains("hunter2"), "{e:?}");
+        }
+        let config = parse(&[
+            ("DATABASE_URL", "postgres://u:hunter2@h/d"),
+            ("NEXO_TRUSTED_PROXIES", "10.0.0.1"),
+        ])
+        .unwrap();
+        assert!(!format!("{config:?} {config:#?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn settings_are_trimmed_and_checked_in_order() {
+        // The first invalid variable (NEXO_ENV) is the one reported.
+        assert!(error(&[("NEXO_ENV", "x"), ("NEXO_DB_POOL_SIZE", "0")]).starts_with("NEXO_ENV"));
+        let config = parse(&[
+            ("NEXO_ENV", " prod "),
+            ("DATABASE_URL", " postgres://h/d "),
+            ("NEXO_COOKIE_SECURE", " false "),
+        ])
+        .unwrap();
+        assert_eq!(config.environment, Environment::Prod);
+        assert_eq!(config.database_url, "postgres://h/d");
+        assert!(!config.http.cookie_secure);
+        // Blank values fall back to the defaults.
+        let config = parse(&[
+            ("NEXO_ENV", "prod"),
+            ("DATABASE_URL", "postgres://h/d"),
+            ("NEXO_COOKIE_SECURE", " "),
+            ("NEXO_DB_POOL_SIZE", "  "),
+        ])
+        .unwrap();
+        assert!(config.http.cookie_secure);
+        assert_eq!(config.db_pool_size, DEFAULT_DB_POOL_SIZE);
+    }
+
+    #[test]
+    fn forwarded_for_walk_edge_cases() {
+        let trusted = proxies("10.0.0.0/8");
+        let proxy = ip("10.0.0.1");
+        // IPv4-mapped entries are canonicalised; a mapped trusted hop is skipped.
+        assert_eq!(
+            trusted.client_ip(proxy, ["::ffff:203.0.113.7"]),
+            ip("203.0.113.7")
+        );
+        assert_eq!(
+            trusted.client_ip(proxy, ["203.0.113.7, ::ffff:10.0.0.9"]),
+            ip("203.0.113.7")
+        );
+        // A mapped peer is trusted (or not) as its IPv4 address.
+        assert_eq!(
+            trusted.client_ip(ip("::ffff:10.0.0.1"), ["203.0.113.7"]),
+            ip("203.0.113.7")
+        );
+        assert_eq!(
+            trusted.client_ip(ip("::ffff:11.0.0.1"), ["203.0.113.7"]),
+            ip("::ffff:11.0.0.1")
+        );
+        assert_eq!(trusted.client_ip(proxy, ["2001:db8::5"]), ip("2001:db8::5"));
+        // Malformed right-most entries stop at the proxy, never at a spoof.
+        for header in [
+            "[2001:db8::5]",
+            "1.1.1.1, bogus",
+            "1.1.1.1, 300.1.1.1",
+            "1.1.1.1, \u{fffd}",
+            "203.0.113.7:",
+        ] {
+            assert_eq!(trusted.client_ip(proxy, [header]), proxy, "{header}");
+        }
+        // Empty entries are ignored.
+        assert_eq!(
+            trusted.client_ip(proxy, [" , 203.0.113.7 ,"]),
+            ip("203.0.113.7")
+        );
+        // All hops trusted: the left-most trusted hop.
+        assert_eq!(
+            trusted.client_ip(proxy, ["10.0.0.5, 10.0.0.6"]),
+            ip("10.0.0.5")
+        );
+        // Many spoofed entries on the left, one real client.
+        let many = (0..50)
+            .map(|i| format!("198.51.100.{i}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+            + ", 203.0.113.7";
+        assert_eq!(trusted.client_ip(proxy, [many.as_str()]), ip("203.0.113.7"));
     }
 
     #[test]

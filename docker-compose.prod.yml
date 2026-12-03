@@ -1,0 +1,65 @@
+# Production compose: Nexo (image built from ./Dockerfile) + PostgreSQL 17.
+# The dev database stays in docker-compose.yml; this file is independent.
+#
+#   POSTGRES_PASSWORD=<strong-password> docker compose -f docker-compose.prod.yml up -d
+#
+# Required: POSTGRES_PASSWORD (URL-safe: it goes inside DATABASE_URL; e.g.
+# `openssl rand -hex 32`). Optional, with their defaults:
+#   POSTGRES_USER=nexo, POSTGRES_DB=nexo
+#   NEXO_HTTP_BIND=127.0.0.1, NEXO_HTTP_PORT=8080 (host address/port of the app)
+#   NEXO_COOKIE_SECURE= (unset -> true in prod; "false" only without HTTPS)
+#   NEXO_TRUSTED_PROXIES= (unset -> trust no proxy; exact proxy IPs or tight CIDRs)
+#   NEXO_DB_POOL_SIZE= (unset -> 8)
+#   NEXO_IMAGE=nexo:local
+# See README ("Producción con Docker").
+
+name: nexo-prod
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-nexo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (required, URL-safe)}
+      POSTGRES_DB: ${POSTGRES_DB:-nexo}
+    volumes:
+      - nexo_prod_pgdata:/var/lib/postgresql/data
+    # Not published on the host: only the app reaches it on the compose network.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  app:
+    image: ${NEXO_IMAGE:-nexo:local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NEXO_ENV: prod
+      DATABASE_URL: postgres://${POSTGRES_USER:-nexo}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (required, URL-safe)}@db:5432/${POSTGRES_DB:-nexo}
+      # Blank = unset: the server applies its documented defaults.
+      NEXO_COOKIE_SECURE: ${NEXO_COOKIE_SECURE:-}
+      NEXO_TRUSTED_PROXIES: ${NEXO_TRUSTED_PROXIES:-}
+      NEXO_DB_POOL_SIZE: ${NEXO_DB_POOL_SIZE:-}
+      LEPTOS_SITE_ADDR: 0.0.0.0:8080
+    ports:
+      # Loopback by default: put a TLS reverse proxy in front.
+      - "${NEXO_HTTP_BIND:-127.0.0.1}:${NEXO_HTTP_PORT:-8080}:8080"
+    healthcheck:
+      # The runtime image has no curl: a bare TCP connect via bash.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+
+volumes:
+  nexo_prod_pgdata:
