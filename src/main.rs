@@ -3,17 +3,28 @@
 async fn main() {
     use leptos::logging::log;
     use leptos::prelude::*;
+    use nexo::config::{Config, Environment};
+
+    // Environment variables (NEXO_ENV, DATABASE_URL, …; see README and
+    // .env.example), validated before anything else: an invalid value stops
+    // the process with a non-zero exit code.
+    let config = Config::from_env().unwrap_or_else(|e| {
+        eprintln!("nexo: invalid configuration: {e}");
+        std::process::exit(1);
+    });
+    if config.environment == Environment::Prod && !config.http.cookie_secure {
+        leptos::logging::warn!(
+            "NEXO_COOKIE_SECURE=false in prod: the session cookie is sent over plain HTTP"
+        );
+    }
 
     let conf = get_configuration(None).unwrap();
     let addr = conf.leptos_options.site_addr;
     let leptos_options = conf.leptos_options;
 
-    // PostgreSQL connection (see docker-compose.yml; DATABASE_URL in .env)
-    let database_url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://nexo:nexo@localhost:5433/nexo".into());
     let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(8)
-        .connect(&database_url)
+        .max_connections(config.db_pool_size)
+        .connect(&config.database_url)
         .await
         .expect("failed to connect to PostgreSQL (is `docker compose up -d db` running?)");
     sqlx::migrate!("./migrations")
@@ -26,12 +37,20 @@ async fn main() {
         .await
         .expect("failed to purge expired sessions");
 
-    // Demo accounts on first boot (idempotent; see README).
-    nexo::seed::seed(&pool)
+    // Demo accounts on first boot, in dev only (idempotent; see README).
+    let seeded = nexo::seed::seed_on_boot(config.environment, &pool)
         .await
         .expect("failed to seed demo data");
+    if !seeded {
+        log!("demo seed skipped (NEXO_ENV=prod)");
+    }
 
-    let app = nexo::router::build_router(pool, leptos_options);
+    let app = nexo::router::build_router_with(
+        pool,
+        leptos_options,
+        nexo::auth::ssr::LoginRateLimiter::default(),
+        config.http.clone(),
+    );
 
     // Run the app with hyper
     log!("listening on http://{}", &addr);

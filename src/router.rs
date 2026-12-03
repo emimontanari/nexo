@@ -10,12 +10,10 @@ use leptos_axum::{generate_route_list, LeptosRoutes};
 
 use crate::app::{shell, App};
 use crate::auth::ssr::{prepare_dummy_password_hash, LoginRateLimiter};
+use crate::config::HttpSettings;
 
-/// Builds the application router: the Leptos routes and server-function
-/// endpoints (each request providing the shared `PgPool` and the login rate
-/// limiter in context), plus the static-file fallback. Serve it with
-/// `into_make_service_with_connect_info::<SocketAddr>()` so the limiter sees
-/// the peer IP.
+/// Builds the application router with the default (`dev`) HTTP settings:
+/// see [`build_router_with`].
 pub fn build_router(pool: sqlx::PgPool, leptos_options: LeptosOptions) -> axum::Router {
     // One login rate limiter per router (i.e. per process in production).
     build_router_with_limiter(pool, leptos_options, LoginRateLimiter::default())
@@ -27,6 +25,21 @@ pub fn build_router_with_limiter(
     pool: sqlx::PgPool,
     leptos_options: LeptosOptions,
     login_limiter: LoginRateLimiter,
+) -> axum::Router {
+    build_router_with(pool, leptos_options, login_limiter, HttpSettings::default())
+}
+
+/// Builds the application router: the Leptos routes and server-function
+/// endpoints (each request providing the shared `PgPool`, the login rate
+/// limiter and the HTTP settings — `Secure` cookie, trusted proxies — in
+/// context), plus the static-file fallback. Serve it with
+/// `into_make_service_with_connect_info::<SocketAddr>()` so the limiter sees
+/// the peer IP.
+pub fn build_router_with(
+    pool: sqlx::PgPool,
+    leptos_options: LeptosOptions,
+    login_limiter: LoginRateLimiter,
+    http: HttpSettings,
 ) -> axum::Router {
     // Pay for the login timing equalizer up front, not on the first login.
     prepare_dummy_password_hash();
@@ -42,6 +55,7 @@ pub fn build_router_with_limiter(
                 move || {
                     provide_context::<sqlx::PgPool>(pool.clone());
                     provide_context(login_limiter.clone());
+                    provide_context(http.clone());
                 }
             },
             {
@@ -60,9 +74,10 @@ pub fn build_router_with_limiter(
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
-    use super::{build_router, build_router_with_limiter};
+    use super::{build_router, build_router_with, build_router_with_limiter};
     use crate::auth::ssr::{hash_password, LoginRateLimiter, MAX_LOGIN_EMAIL_LEN};
     use crate::auth::{CurrentUser, Login, Logout};
+    use crate::config::{HttpSettings, TrustedProxies};
     use crate::culture::PendingRedemptions;
     use crate::employees::{DeactivateEmployee, SaveEmployee};
     use crate::tenant::DEMO_ORG_ID;
@@ -121,6 +136,16 @@ mod tests {
             pool,
             get_configuration(None).unwrap().leptos_options,
             limiter,
+        )
+    }
+
+    /// The router under test with explicit HTTP settings.
+    fn test_router_with_settings(pool: sqlx::PgPool, http: HttpSettings) -> axum::Router {
+        build_router_with(
+            pool,
+            get_configuration(None).unwrap().leptos_options,
+            LoginRateLimiter::default(),
+            http,
         )
     }
 
@@ -818,6 +843,114 @@ mod tests {
             set_cookie(&response).is_some(),
             "the other peer gets a session"
         );
+        assert_eq!(session_count(&pool).await, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn session_cookie_is_secure_only_when_configured(pool: sqlx::PgPool) {
+        seed_user(&pool, "segura@nexo.test", "employee").await;
+        for secure in [false, true] {
+            let app = test_router_with_settings(
+                pool.clone(),
+                HttpSettings {
+                    cookie_secure: secure,
+                    ..HttpSettings::default()
+                },
+            );
+            let response = login_attempt(app.clone(), "segura@nexo.test", PASSWORD).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let cookie = set_cookie(&response).expect("login sets the cookie");
+            let token = cookie
+                .strip_prefix("nexo_session=")
+                .and_then(|rest| rest.split(';').next())
+                .unwrap()
+                .to_string();
+
+            let response = form_post(app.clone(), Logout::PATH, "", Some(&token)).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let cleared = set_cookie(&response).expect("logout clears the cookie");
+            assert!(cleared.starts_with("nexo_session=;"), "{cleared}");
+            assert!(cleared.contains("Max-Age=0"), "{cleared}");
+
+            // Login and logout cookies carry the same attributes.
+            for header in [&cookie, &cleared] {
+                let attributes: Vec<&str> = header.split(';').map(str::trim).skip(1).collect();
+                for attribute in ["HttpOnly", "SameSite=Lax", "Path=/"] {
+                    assert!(attributes.contains(&attribute), "{attribute}: {header}");
+                }
+                assert_eq!(
+                    attributes.contains(&"Secure"),
+                    secure,
+                    "Secure must be {secure}: {header}"
+                );
+            }
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn trusted_proxy_forwarded_for_keys_the_login_limit(pool: sqlx::PgPool) {
+        seed_user(&pool, "valida@nexo.test", "employee").await;
+        let app = test_router_with_settings(
+            pool.clone(),
+            HttpSettings {
+                trusted_proxies: TrustedProxies::parse("10.0.0.0/8").unwrap(),
+                ..HttpSettings::default()
+            },
+        );
+        let proxy: SocketAddr = "10.0.0.1:443".parse().unwrap();
+
+        // 20 failures from the client 203.0.113.7 behind the proxy, each with
+        // a different spoofed left-most entry.
+        for i in 0..20 {
+            let response = login_from(
+                app.clone(),
+                proxy,
+                &format!("nadie{i}@nexo.test"),
+                "incorrecta",
+                Some(&format!("198.51.100.{i}, 203.0.113.7")),
+            )
+            .await;
+            assert_login_rejected(response, INVALID_CREDENTIALS).await;
+        }
+
+        // That client is limited, whatever it puts on the left.
+        let response = login_from(
+            app.clone(),
+            proxy,
+            "valida@nexo.test",
+            PASSWORD,
+            Some("198.51.100.200, 203.0.113.7"),
+        )
+        .await;
+        assert_login_rejected_with(response, StatusCode::TOO_MANY_REQUESTS, TOO_MANY_ATTEMPTS)
+            .await;
+
+        // Another client behind the same proxy is not (even when it spoofs
+        // the limited address on the left).
+        let response = login_from(
+            app.clone(),
+            proxy,
+            "valida@nexo.test",
+            PASSWORD,
+            Some("203.0.113.7, 198.51.100.9"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(set_cookie(&response).is_some());
+
+        // An untrusted peer's X-Forwarded-For is still ignored: the limited
+        // client connecting directly cannot claim another address.
+        let limited: SocketAddr = "203.0.113.7:50000".parse().unwrap();
+        let response = login_from(
+            app.clone(),
+            limited,
+            "valida@nexo.test",
+            PASSWORD,
+            Some("198.51.100.10"),
+        )
+        .await;
+        assert_login_rejected_with(response, StatusCode::TOO_MANY_REQUESTS, TOO_MANY_ATTEMPTS)
+            .await;
         assert_eq!(session_count(&pool).await, 1);
     }
 

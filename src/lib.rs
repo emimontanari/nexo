@@ -2,6 +2,8 @@ pub mod app;
 pub mod attendance;
 pub mod auth;
 pub mod comms;
+#[cfg(feature = "ssr")]
+pub mod config;
 pub mod culture;
 pub mod employees;
 pub mod landing;

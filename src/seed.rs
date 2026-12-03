@@ -2,7 +2,11 @@
 //! the demo company's departments and employees inside the demo
 //! organization (`crate::tenant::DEMO_ORG_ID`), the first time the server
 //! boots with that organization empty. Everything is written in a single
-//! transaction: a failure leaves no partial demo data behind.
+//! transaction: a failure leaves no partial demo data behind. Boots that
+//! seed at once are serialized by a transaction-scoped advisory lock, so
+//! the data is written once and every boot succeeds. The seed only runs in
+//! `dev` (`NEXO_ENV`, see `seed_on_boot`): a production database is never
+//! seeded, not even when its demo organization is empty.
 
 use chrono::NaiveDate;
 use leptos::prelude::*;
@@ -23,11 +27,35 @@ type SeedEmployee<'a> = (
     &'a str,
 );
 
+/// Advisory-lock key ("nexoseed") that serializes concurrent seeds.
+#[cfg(feature = "ssr")]
+const SEED_LOCK_KEY: i64 = 0x6e65_786f_7365_6564;
+
+/// The boot-time seed: runs [`seed`] in `dev` and returns `true`; never
+/// touches the database in `prod` and returns `false`.
+#[cfg(feature = "ssr")]
+pub async fn seed_on_boot(
+    environment: crate::config::Environment,
+    pool: &sqlx::PgPool,
+) -> Result<bool, ServerFnError> {
+    if environment != crate::config::Environment::Dev {
+        return Ok(false);
+    }
+    seed(pool).await?;
+    Ok(true)
+}
+
 #[cfg(feature = "ssr")]
 pub async fn seed(pool: &sqlx::PgPool) -> Result<(), ServerFnError> {
     use crate::tenant::DEMO_ORG_ID;
 
     let mut tx = pool.begin().await?;
+    // A concurrent boot waits here until the first one commits, then sees
+    // the seeded rows and skips. Released at commit or rollback.
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(SEED_LOCK_KEY)
+        .execute(&mut *tx)
+        .await?;
     let existing: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE tenant_id = $1")
         .bind(DEMO_ORG_ID)
         .fetch_one(&mut *tx)
@@ -35,8 +63,11 @@ pub async fn seed(pool: &sqlx::PgPool) -> Result<(), ServerFnError> {
 
     // Demo accounts (only when `users` is empty; password overridable).
     if existing == 0 {
-        let demo_password =
-            std::env::var("NEXO_DEMO_PASSWORD").unwrap_or_else(|_| "nexo-demo123".to_string());
+        // A blank value counts as unset, like every other variable.
+        let demo_password = std::env::var("NEXO_DEMO_PASSWORD")
+            .ok()
+            .filter(|password| !password.trim().is_empty())
+            .unwrap_or_else(|| "nexo-demo123".to_string());
 
         let users = [
             ("hr@nexo.dev", "admin"),
@@ -285,7 +316,40 @@ pub async fn seed(pool: &sqlx::PgPool) -> Result<(), ServerFnError> {
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
+    use crate::config::Environment;
     use crate::tenant::DEMO_ORG_ID;
+
+    /// Rows of the tables the demo seed writes: (users, departments, employees).
+    async fn seeded_rows(pool: &sqlx::PgPool) -> (i64, i64, i64) {
+        sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM users), (SELECT COUNT(*) FROM departments), \
+                    (SELECT COUNT(*) FROM employees)",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_demo_seed_runs_on_boot_only_in_dev(pool: sqlx::PgPool) {
+        let ran = super::seed_on_boot(Environment::Prod, &pool).await.unwrap();
+        assert!(!ran, "prod never seeds");
+        assert_eq!(seeded_rows(&pool).await, (0, 0, 0), "prod writes nothing");
+
+        let ran = super::seed_on_boot(Environment::Dev, &pool).await.unwrap();
+        assert!(ran, "dev seeds");
+        assert_eq!(seeded_rows(&pool).await, (3, 5, 14));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn concurrent_boots_seed_the_demo_org_once(pool: sqlx::PgPool) {
+        // Two processes booting against the same empty database at once:
+        // both boots succeed and the demo data exists exactly once.
+        let (first, second) = tokio::join!(super::seed(&pool), super::seed(&pool));
+        first.expect("first boot");
+        second.expect("second boot");
+        assert_eq!(seeded_rows(&pool).await, (3, 5, 14));
+    }
 
     #[sqlx::test(migrations = "./migrations")]
     async fn seed_writes_the_demo_org_once(pool: sqlx::PgPool) {
