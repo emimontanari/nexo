@@ -18,7 +18,10 @@ wasm-bindgen = { version = "0.2.106", optional = true }
 axum = { version = "0.8", optional = true }
 axum-extra = { version = "0.10", features = ["cookie"], optional = true }
 leptos_axum = { version = "0.8", optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "macros"], optional = true }
+# `sync` (verification semaphore) and `time` (login backoff) are used
+# directly by auth.rs; declared here instead of relying on feature
+# unification through other dependencies.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"], optional = true }
 sqlx = { version = "0.8", default-features = false, features = [
     "runtime-tokio",
     "postgres",

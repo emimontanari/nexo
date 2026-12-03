@@ -97,11 +97,12 @@ pub async fn logout() -> Result<(), ServerFnError> {
 #[cfg(feature = "ssr")]
 pub mod ssr {
     use super::{AuthUser, Role};
+    use crate::config::HttpSettings;
     use argon2::{
         password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
         Argon2,
     };
-    use axum::http::{header::SET_COOKIE, HeaderValue, StatusCode};
+    use axum::http::{header::SET_COOKIE, HeaderMap, HeaderValue, StatusCode};
     use axum_extra::extract::cookie::{Cookie, SameSite};
     use axum_extra::extract::CookieJar;
     use leptos::prelude::*;
@@ -702,9 +703,10 @@ pub mod ssr {
     /// does keep its IP bucket tracked for the window (success allowance), so
     /// that peer is still admitted while the IP pool is full of live keys.
     /// The lock is held only to update counters; the delay is awaited by the
-    /// caller after releasing it. The peer IP comes from the TCP connection,
-    /// never from `X-Forwarded-For` (a trusted-proxy setting belongs to
-    /// deploy config). Memory is bounded by `MAX_TRACKED_KEYS`, whose
+    /// caller after releasing it. The peer IP comes from the TCP connection;
+    /// `X-Forwarded-For` is consulted only when that peer is a configured
+    /// trusted proxy (`NEXO_TRUSTED_PROXIES`, see `client_ip`). Memory is
+    /// bounded by `MAX_TRACKED_KEYS`, whose
     /// eviction never drops a live key.
     ///
     /// The limiter also owns the verification slots: after its delay, an
@@ -1022,13 +1024,36 @@ pub mod ssr {
         }
     }
 
-    /// The TCP peer's IP, when the server provides `ConnectInfo` (it does in
-    /// `main`; in-process tests without it fall back to email-only limiting).
-    async fn peer_ip() -> Option<IpAddr> {
-        extract::<axum::extract::ConnectInfo<SocketAddr>>()
+    /// The request's HTTP settings (`dev` defaults when none are provided).
+    fn http_settings() -> HttpSettings {
+        use_context::<HttpSettings>().unwrap_or_default()
+    }
+
+    /// The client IP the login limiter keys on: the TCP peer's, when the
+    /// server provides `ConnectInfo` (it does in `main`; in-process tests
+    /// without it fall back to email-only limiting). Only when the peer is a
+    /// trusted proxy (`NEXO_TRUSTED_PROXIES`) is `X-Forwarded-For` consulted,
+    /// through `TrustedProxies::client_ip`; otherwise it is ignored.
+    async fn client_ip() -> Option<IpAddr> {
+        let peer = extract::<axum::extract::ConnectInfo<SocketAddr>>()
             .await
             .ok()
-            .map(|axum::extract::ConnectInfo(addr)| addr.ip())
+            .map(|axum::extract::ConnectInfo(addr)| addr.ip())?;
+        let proxies = http_settings().trusted_proxies;
+        if !proxies.contains(peer) {
+            return Some(peer);
+        }
+        let Ok(headers) = extract::<HeaderMap>().await else {
+            return Some(peer);
+        };
+        // Non-UTF-8 bytes become U+FFFD: such an entry is malformed and
+        // stops the walk instead of being skipped.
+        let values: Vec<String> = headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+            .collect();
+        Some(proxies.client_ip(peer, values.iter().map(String::as_str)))
     }
 
     /// SHA-256 of a session token: the only form a token is stored in.
@@ -1069,7 +1094,8 @@ pub mod ssr {
     }
 
     /// Sets (or expires, with `max_age_seconds = 0`) the session cookie
-    /// on the current server-function response.
+    /// on the current server-function response. Both carry the same
+    /// attributes, `Secure` included when configured (`NEXO_COOKIE_SECURE`).
     fn set_cookie_header(token: &str, max_age_seconds: i64) {
         let Some(options) = use_context::<ResponseOptions>() else {
             return;
@@ -1078,6 +1104,7 @@ pub mod ssr {
             .path("/")
             .http_only(true)
             .same_site(SameSite::Lax)
+            .secure(http_settings().cookie_secure)
             .max_age(time::Duration::seconds(max_age_seconds))
             .build();
         if let Ok(value) = HeaderValue::from_str(&cookie.to_string()) {
@@ -1181,9 +1208,10 @@ pub mod ssr {
             return Ok(None);
         };
 
-        let employee_full_name = match employee_id {
+        let (employee_id, employee_full_name) = match employee_id {
             // Only the user's own tenant: a link to another tenant's
-            // employee (no composite FK prevents one) resolves to no name.
+            // employee (no composite FK prevents one) resolves to no
+            // employee at all, neither id nor name.
             Some(employee_id) => sqlx::query_as::<_, (String, String)>(
                 "SELECT first_name, last_name FROM employees WHERE id = $1 AND tenant_id = $2",
             )
@@ -1191,8 +1219,10 @@ pub mod ssr {
             .bind(tenant_id)
             .fetch_optional(pool)
             .await?
-            .map(|(first, last)| format!("{first} {last}")),
-            None => None,
+            .map_or((None, None), |(first, last)| {
+                (Some(employee_id), Some(format!("{first} {last}")))
+            }),
+            None => (None, None),
         };
 
         Ok(Some(AuthUser {
@@ -1247,7 +1277,7 @@ pub mod ssr {
         let pool = pool().await?;
         let limiter = use_context::<LoginRateLimiter>()
             .ok_or_else(|| ServerFnError::new("internal: no LoginRateLimiter in context"))?;
-        let ip = peer_ip().await;
+        let ip = client_ip().await;
         let permit = limiter
             .acquire(email, ip)
             .map_err(|cause| too_many_attempts(&limiter, cause))?;
@@ -2502,7 +2532,8 @@ mod tests {
         .await
         .unwrap();
         // A link to another tenant's employee (only possible via direct SQL:
-        // no composite FK) resolves to no name; the own tenant's does.
+        // no composite FK) resolves to no employee at all (neither id nor
+        // name); the own tenant's resolves to both.
         for (tenant, first_name, expected) in [
             (DEMO_ORG_ID, "Ana", Some("Ana Bravo")),
             (org_b, "Bruno", None),
@@ -2530,6 +2561,11 @@ mod tests {
                 .expect("the session still resolves");
             assert_eq!(user.tenant_id, DEMO_ORG_ID);
             assert_eq!(user.employee_full_name.as_deref(), expected, "{first_name}");
+            assert_eq!(
+                user.employee_id,
+                expected.map(|_| employee_id),
+                "{first_name}: a foreign employee id must not reach AuthUser"
+            );
         }
     }
 
