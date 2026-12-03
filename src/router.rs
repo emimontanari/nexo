@@ -9,13 +9,18 @@ use leptos::prelude::*;
 use leptos_axum::{generate_route_list, LeptosRoutes};
 
 use crate::app::{shell, App};
+use crate::auth::ssr::LoginRateLimiter;
 
 /// Builds the application router: the Leptos routes and server-function
-/// endpoints (each request providing the shared `PgPool` in context), plus
-/// the static-file fallback.
+/// endpoints (each request providing the shared `PgPool` and the login rate
+/// limiter in context), plus the static-file fallback. Serve it with
+/// `into_make_service_with_connect_info::<SocketAddr>()` so the limiter sees
+/// the peer IP.
 pub fn build_router(pool: sqlx::PgPool, leptos_options: LeptosOptions) -> axum::Router {
     // Generate the list of routes in the Leptos App.
     let routes = generate_route_list(App);
+    // One login rate limiter per router (i.e. per process in production).
+    let login_limiter = LoginRateLimiter::default();
 
     axum::Router::new()
         .leptos_routes_with_context(
@@ -23,7 +28,10 @@ pub fn build_router(pool: sqlx::PgPool, leptos_options: LeptosOptions) -> axum::
             routes,
             {
                 let pool = pool.clone();
-                move || provide_context::<sqlx::PgPool>(pool.clone())
+                move || {
+                    provide_context::<sqlx::PgPool>(pool.clone());
+                    provide_context(login_limiter.clone());
+                }
             },
             {
                 let leptos_options = leptos_options.clone();
@@ -43,10 +51,11 @@ pub fn build_router(pool: sqlx::PgPool, leptos_options: LeptosOptions) -> axum::
 mod tests {
     use super::build_router;
     use crate::auth::ssr::hash_password;
-    use crate::auth::{CurrentUser, Login};
+    use crate::auth::{CurrentUser, Login, Logout};
     use crate::employees::{DeactivateEmployee, SaveEmployee};
     use crate::tenant::DEMO_ORG_ID;
     use axum::body::{to_bytes, Body};
+    use axum::extract::ConnectInfo;
     use axum::http::{
         header::{CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE},
         Request, StatusCode,
@@ -54,6 +63,8 @@ mod tests {
     use chrono::NaiveDate;
     use leptos::prelude::*;
     use leptos::server_fn::ServerFn;
+    use sha2::{Digest, Sha256};
+    use std::net::SocketAddr;
     use tower::ServiceExt;
     use uuid::Uuid;
 
@@ -108,6 +119,14 @@ mod tests {
         body: &str,
         session: Option<&str>,
     ) -> axum::http::Response<Body> {
+        app.oneshot(form_request(path, body, session))
+            .await
+            .unwrap()
+    }
+
+    /// The request `form_post` sends, for tests that also need to set the
+    /// peer address (`ConnectInfo`) or extra headers.
+    fn form_request(path: &str, body: &str, session: Option<&str>) -> Request<Body> {
         let mut builder = Request::builder()
             .method("POST")
             .uri(path)
@@ -115,9 +134,74 @@ mod tests {
         if let Some(session) = session {
             builder = builder.header(COOKIE, format!("nexo_session={session}"));
         }
-        let request = builder.body(Body::from(body.to_string())).unwrap();
+        builder.body(Body::from(body.to_string())).unwrap()
+    }
+
+    /// POSTs a login form as if it came from the TCP peer `peer` (what
+    /// `into_make_service_with_connect_info` provides in production), with
+    /// an optional (untrusted) `X-Forwarded-For` header.
+    async fn login_from(
+        app: axum::Router,
+        peer: SocketAddr,
+        email: &str,
+        password: &str,
+        forwarded_for: Option<&str>,
+    ) -> axum::http::Response<Body> {
+        let body = form_body(&[("email", email), ("password", password)]);
+        let mut request = form_request(Login::PATH, &body, None);
+        request.extensions_mut().insert(ConnectInfo(peer));
+        if let Some(forwarded_for) = forwarded_for {
+            request.headers_mut().insert(
+                "x-forwarded-for",
+                axum::http::HeaderValue::from_str(forwarded_for).unwrap(),
+            );
+        }
         app.oneshot(request).await.unwrap()
     }
+
+    /// POSTs a login form without a peer address (plain `oneshot`).
+    async fn login_attempt(
+        app: axum::Router,
+        email: &str,
+        password: &str,
+    ) -> axum::http::Response<Body> {
+        let body = form_body(&[("email", email), ("password", password)]);
+        form_post(app, Login::PATH, &body, None).await
+    }
+
+    /// Rows currently in the sessions table.
+    async fn session_count(pool: &sqlx::PgPool) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    /// The raw `Set-Cookie` header of a response, if any.
+    fn set_cookie(response: &axum::http::Response<Body>) -> Option<String> {
+        response
+            .headers()
+            .get(SET_COOKIE)
+            .map(|value| value.to_str().unwrap().to_string())
+    }
+
+    /// Asserts a rejected login: HTTP 500 carrying exactly `message`, no
+    /// cookie, and returns the body.
+    async fn assert_login_rejected(response: axum::http::Response<Body>, message: &str) -> String {
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            set_cookie(&response),
+            None,
+            "a rejected login sets no cookie"
+        );
+        assert_eq!(response.headers().get(LOCATION), None, "no redirect");
+        let text = body_text(response).await;
+        assert!(text.contains(message), "expected {message:?}, got: {text}");
+        text
+    }
+
+    const INVALID_CREDENTIALS: &str = "Credenciales inválidas.";
+    const TOO_MANY_ATTEMPTS: &str = "Demasiados intentos. Probá de nuevo en unos minutos.";
 
     /// Reads a whole response body as UTF-8 text.
     async fn body_text(response: axum::http::Response<Body>) -> String {
@@ -416,5 +500,231 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(status, "inactive");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn login_logout_flow_with_cookies(pool: sqlx::PgPool) {
+        seed_user(&pool, "flujo@nexo.test", "employee").await;
+        let app = test_router(pool.clone());
+
+        // Login: 200 + Location /panel + an httpOnly 7-day session cookie.
+        let response = login_attempt(app.clone(), "flujo@nexo.test", PASSWORD).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(LOCATION).unwrap(),
+            "/panel",
+            "a successful login redirects to the panel"
+        );
+        let cookie = set_cookie(&response).expect("login must set the session cookie");
+        let token = cookie
+            .strip_prefix("nexo_session=")
+            .and_then(|rest| rest.split(';').next())
+            .unwrap()
+            .to_string();
+        assert!(!token.is_empty(), "the cookie carries the token: {cookie}");
+        for attribute in ["HttpOnly", "SameSite=Lax", "Path=/", "Max-Age=604800"] {
+            assert!(
+                cookie.contains(attribute),
+                "{attribute} missing in {cookie}"
+            );
+        }
+        assert_eq!(session_count(&pool).await, 1, "login opens one session");
+
+        // Authenticated request with the cookie.
+        let response = form_post(app.clone(), CurrentUser::PATH, "", Some(&token)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let text = body_text(response).await;
+        assert!(
+            text.contains("\"email\":\"flujo@nexo.test\""),
+            "the cookie must authenticate, got: {text}"
+        );
+
+        // Logout: 200 + Location /acceso + the cookie expired.
+        let response = form_post(app.clone(), Logout::PATH, "", Some(&token)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers().get(LOCATION).unwrap(), "/acceso");
+        let cleared = set_cookie(&response).expect("logout must clear the cookie");
+        assert!(
+            cleared.starts_with("nexo_session=;") && cleared.contains("Max-Age=0"),
+            "logout must expire the cookie, got: {cleared}"
+        );
+        assert_eq!(session_count(&pool).await, 0, "logout deletes the session");
+
+        // The old token no longer authenticates.
+        let response = form_post(app.clone(), CurrentUser::PATH, "", Some(&token)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_text(response).await, "null", "signed out after logout");
+        let response = form_post(
+            app.clone(),
+            SaveEmployee::PATH,
+            &save_employee_body("", "x@nexo.test", "Cargo"),
+            Some(&token),
+        )
+        .await;
+        let text = body_text(response).await;
+        assert!(
+            text.contains("Necesitás iniciar sesión."),
+            "a guarded call with the old token must be rejected, got: {text}"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn sessions_store_only_the_token_hash(pool: sqlx::PgPool) {
+        seed_user(&pool, "hash@nexo.test", "employee").await;
+        let app = test_router(pool.clone());
+        let token = login(app.clone(), "hash@nexo.test").await;
+
+        // No column of any session row contains the plaintext token.
+        let rows: Vec<String> = sqlx::query_scalar("SELECT row_to_json(s)::text FROM sessions s")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(
+            !rows[0].contains(&token),
+            "the plaintext token must not be stored: {}",
+            rows[0]
+        );
+
+        // What is stored is the SHA-256 of the cookie value.
+        let stored: Vec<u8> = sqlx::query_scalar("SELECT token_hash FROM sessions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, Sha256::digest(token.as_bytes()).to_vec());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn unknown_email_and_wrong_password_fail_identically(pool: sqlx::PgPool) {
+        seed_user(&pool, "existe@nexo.test", "employee").await;
+        let app = test_router(pool.clone());
+
+        let response = login_attempt(app.clone(), "noexiste@nexo.test", PASSWORD).await;
+        let unknown = assert_login_rejected(response, INVALID_CREDENTIALS).await;
+        let response = login_attempt(app.clone(), "existe@nexo.test", "incorrecta").await;
+        let wrong = assert_login_rejected(response, INVALID_CREDENTIALS).await;
+
+        assert_eq!(unknown, wrong, "both failures must be indistinguishable");
+        assert_eq!(session_count(&pool).await, 0, "no session is opened");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn login_rate_limit_per_email(pool: sqlx::PgPool) {
+        seed_user(&pool, "victima@nexo.test", "employee").await;
+        seed_user(&pool, "otra@nexo.test", "employee").await;
+        let app = test_router(pool.clone());
+
+        // A successful login clears the email's failures.
+        for _ in 0..4 {
+            let response = login_attempt(app.clone(), "victima@nexo.test", "incorrecta").await;
+            assert_login_rejected(response, INVALID_CREDENTIALS).await;
+        }
+        login(app.clone(), "victima@nexo.test").await;
+        sqlx::query("DELETE FROM sessions")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // 5 failures (any casing/spacing of the email) exhaust the budget...
+        for email in [
+            "victima@nexo.test",
+            " VICTIMA@nexo.test ",
+            "Victima@Nexo.Test",
+        ]
+        .iter()
+        .cycle()
+        .take(5)
+        {
+            let response = login_attempt(app.clone(), email, "incorrecta").await;
+            assert_login_rejected(response, INVALID_CREDENTIALS).await;
+        }
+
+        // ...so even the right password is refused without verifying it.
+        let response = login_attempt(app.clone(), "victima@nexo.test", PASSWORD).await;
+        assert_login_rejected(response, TOO_MANY_ATTEMPTS).await;
+        assert_eq!(session_count(&pool).await, 0, "the limit opens no session");
+
+        // Another email is not affected by the exhausted key.
+        login(app.clone(), "otra@nexo.test").await;
+        assert_eq!(session_count(&pool).await, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn login_rate_limit_per_peer_ip(pool: sqlx::PgPool) {
+        seed_user(&pool, "valida@nexo.test", "employee").await;
+        let app = test_router(pool.clone());
+        let attacker: SocketAddr = "203.0.113.7:50000".parse().unwrap();
+        let other: SocketAddr = "198.51.100.9:50001".parse().unwrap();
+
+        // 20 failures from one peer, each on a different email (no email key
+        // reaches its own limit).
+        for i in 0..20 {
+            let response = login_from(
+                app.clone(),
+                attacker,
+                &format!("nadie{i}@nexo.test"),
+                "incorrecta",
+                None,
+            )
+            .await;
+            assert_login_rejected(response, INVALID_CREDENTIALS).await;
+        }
+
+        // The peer is now limited, and X-Forwarded-For does not lift it.
+        let response = login_from(
+            app.clone(),
+            attacker,
+            "valida@nexo.test",
+            PASSWORD,
+            Some("198.51.100.9"),
+        )
+        .await;
+        assert_login_rejected(response, TOO_MANY_ATTEMPTS).await;
+        assert_eq!(session_count(&pool).await, 0, "the limit opens no session");
+
+        // The same account from another peer signs in normally.
+        let response = login_from(app.clone(), other, "valida@nexo.test", PASSWORD, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            set_cookie(&response).is_some(),
+            "the other peer gets a session"
+        );
+        assert_eq!(session_count(&pool).await, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn login_purges_expired_sessions(pool: sqlx::PgPool) {
+        seed_user(&pool, "vieja@nexo.test", "employee").await;
+        seed_user(&pool, "vigente@nexo.test", "employee").await;
+        seed_user(&pool, "nueva@nexo.test", "employee").await;
+        let app = test_router(pool.clone());
+        let old = login(app.clone(), "vieja@nexo.test").await;
+        let live = login(app.clone(), "vigente@nexo.test").await;
+        sqlx::query(
+            "UPDATE sessions SET expires_at = now() - interval '1 minute' \
+             WHERE user_id = (SELECT id FROM users WHERE email = 'vieja@nexo.test')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let new = login(app.clone(), "nueva@nexo.test").await;
+
+        let mut emails: Vec<String> =
+            sqlx::query_scalar("SELECT u.email FROM sessions s JOIN users u ON u.id = s.user_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        emails.sort();
+        assert_eq!(
+            emails,
+            ["nueva@nexo.test", "vigente@nexo.test"],
+            "creating a session purges the expired one and keeps the live ones"
+        );
+        for (token, signed_in) in [(old, false), (live, true), (new, true)] {
+            let response = form_post(app.clone(), CurrentUser::PATH, "", Some(&token)).await;
+            let text = body_text(response).await;
+            assert_eq!(text != "null", signed_in, "unexpected current_user: {text}");
+        }
     }
 }

@@ -21,6 +21,11 @@ async fn main() {
         .await
         .expect("failed to apply database migrations");
 
+    // Drop sessions that expired while the server was down.
+    nexo::auth::ssr::purge_expired_sessions(&pool)
+        .await
+        .expect("failed to purge expired sessions");
+
     // Demo accounts on first boot (idempotent; see README).
     nexo::seed::seed(&pool)
         .await
@@ -31,9 +36,13 @@ async fn main() {
     // Run the app with hyper
     log!("listening on http://{}", &addr);
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
-    axum::serve(listener, app.into_make_service())
-        .await
-        .unwrap();
+    // ConnectInfo exposes the TCP peer address to the login rate limiter.
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await
+    .unwrap();
 }
 
 #[cfg(not(feature = "ssr"))]
