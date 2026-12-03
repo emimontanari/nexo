@@ -158,7 +158,7 @@ pub mod ssr {
     use super::{CommentView, PostView};
     use crate::auth::{AuthUser, Role};
     use leptos::prelude::*;
-    use sqlx::PgPool;
+    use sqlx::{PgConnection, PgExecutor, PgPool};
     use std::collections::BTreeMap;
     use uuid::Uuid;
 
@@ -209,19 +209,7 @@ pub mod ssr {
         user: &AuthUser,
         kind: &str,
     ) -> Result<Vec<PostView>, ServerFnError> {
-        // The caller's department: without a legajo or department, only
-        // community-wide posts remain visible.
-        let my_department: Option<Uuid> = match user.employee_id {
-            Some(employee_id) => sqlx::query_as::<_, (Option<Uuid>,)>(
-                "SELECT department_id FROM employees WHERE id = $1 AND tenant_id = $2",
-            )
-            .bind(employee_id)
-            .bind(user.tenant_id)
-            .fetch_optional(pool)
-            .await?
-            .and_then(|(department_id,)| department_id),
-            None => None,
-        };
+        let my_department = my_department(pool, user).await?;
 
         // Admins see every post of the kind in their tenant; everyone else
         // sees the community plus their own department.
@@ -245,6 +233,21 @@ pub mod ssr {
         let mut posts = query.fetch_all(pool).await?;
         attach_comments(pool, user.tenant_id, &mut posts).await?;
         Ok(posts)
+    }
+
+    /// The caller's department: without a legajo or department, only
+    /// community-wide posts are visible to them.
+    async fn my_department(pool: &PgPool, user: &AuthUser) -> Result<Option<Uuid>, ServerFnError> {
+        let Some(employee_id) = user.employee_id else {
+            return Ok(None);
+        };
+        let row: Option<(Option<Uuid>,)> =
+            sqlx::query_as("SELECT department_id FROM employees WHERE id = $1 AND tenant_id = $2")
+                .bind(employee_id)
+                .bind(user.tenant_id)
+                .fetch_optional(pool)
+                .await?;
+        Ok(row.and_then(|(department_id,)| department_id))
     }
 
     /// The departments offered by the composers' audience `<select>`: the
@@ -310,6 +313,21 @@ pub mod ssr {
         department_id: Option<Uuid>,
         pinned: bool,
     ) -> Result<Uuid, ServerFnError> {
+        let mut conn = pool.acquire().await?;
+        create_post_in(&mut conn, actor, kind, body, title, department_id, pinned).await
+    }
+
+    /// [`create_post_for`] on a given connection, so a caller can write the
+    /// post inside its own transaction (a recognition and its wall post).
+    pub async fn create_post_in(
+        conn: &mut PgConnection,
+        actor: &AuthUser,
+        kind: &str,
+        body: &str,
+        title: Option<String>,
+        department_id: Option<Uuid>,
+        pinned: bool,
+    ) -> Result<Uuid, ServerFnError> {
         if !matches!(kind, "post" | "news") {
             return Err(ServerFnError::new("Tipo de publicación inválido."));
         }
@@ -317,7 +335,7 @@ pub mod ssr {
         if kind == "news" && actor.role != Role::Admin {
             return Err(ServerFnError::new("No tenés permisos para esta acción."));
         }
-        let author_id = active_employee_id(pool, actor).await?;
+        let author_id = active_employee_id(&mut *conn, actor).await?;
         let body = validated_body(
             body,
             "La publicación no puede estar vacía.",
@@ -333,7 +351,7 @@ pub mod ssr {
                 sqlx::query_as("SELECT id FROM departments WHERE id = $1 AND tenant_id = $2")
                     .bind(department_id)
                     .bind(actor.tenant_id)
-                    .fetch_optional(pool)
+                    .fetch_optional(&mut *conn)
                     .await?;
             if exists.is_none() {
                 return Err(ServerFnError::new("Esa área no existe."));
@@ -353,16 +371,17 @@ pub mod ssr {
         .bind(&body)
         .bind(department_id)
         .bind(pinned)
-        .fetch_one(pool)
+        .fetch_one(&mut *conn)
         .await?;
         Ok(id)
     }
 
     /// Toggles the caller's reaction on a post: insert when absent,
     /// delete when present (the (post, employee) primary key makes
-    /// duplicates impossible). Another tenant's post is rejected exactly
-    /// like a nonexistent one, so the reaction always carries the post's
-    /// tenant (= the actor's).
+    /// duplicates impossible). A post the actor cannot see (another
+    /// tenant's, or another department's) is rejected exactly like a
+    /// nonexistent one, so the reaction always carries the post's tenant
+    /// (= the actor's).
     pub async fn toggle_reaction_for(
         pool: &PgPool,
         actor: &AuthUser,
@@ -370,7 +389,7 @@ pub mod ssr {
     ) -> Result<(), ServerFnError> {
         // Reactions belong to employees: the column requires the legajo.
         let employee_id = crate::leaves::ssr::linked_employee_id(actor)?;
-        ensure_post_exists(pool, actor.tenant_id, post_id).await?;
+        ensure_post_visible(pool, actor, post_id).await?;
         let insert = sqlx::query(
             "INSERT INTO post_reactions (tenant_id, post_id, employee_id) \
              VALUES ($1, $2, $3) ON CONFLICT (post_id, employee_id) DO NOTHING",
@@ -395,9 +414,10 @@ pub mod ssr {
     }
 
     /// Adds a comment to a post: any authenticated user with an active
-    /// legajo; bodies follow the module-wide non-empty rule. Another
-    /// tenant's post is rejected exactly like a nonexistent one, so the
-    /// comment always carries the post's tenant (= the actor's).
+    /// legajo; bodies follow the module-wide non-empty rule. A post the
+    /// actor cannot see (another tenant's, or another department's) is
+    /// rejected exactly like a nonexistent one, so the comment always
+    /// carries the post's tenant (= the actor's).
     pub async fn add_comment_for(
         pool: &PgPool,
         actor: &AuthUser,
@@ -410,7 +430,7 @@ pub mod ssr {
             "El comentario no puede estar vacío.",
             "El comentario no puede superar 2000 caracteres.",
         )?;
-        ensure_post_exists(pool, actor.tenant_id, post_id).await?;
+        ensure_post_visible(pool, actor, post_id).await?;
         sqlx::query(
             "INSERT INTO post_comments (tenant_id, post_id, author_id, body) \
              VALUES ($1, $2, $3, $4)",
@@ -426,7 +446,10 @@ pub mod ssr {
 
     /// The caller's linked employee id, requiring an ACTIVE legajo
     /// (authors and commenters must be current collaborators).
-    async fn active_employee_id(pool: &PgPool, user: &AuthUser) -> Result<Uuid, ServerFnError> {
+    async fn active_employee_id<'e>(
+        executor: impl PgExecutor<'e>,
+        user: &AuthUser,
+    ) -> Result<Uuid, ServerFnError> {
         let Some(employee_id) = user.employee_id else {
             return Err(ServerFnError::new(
                 "Tu usuario no tiene un legajo asociado.",
@@ -436,7 +459,7 @@ pub mod ssr {
             sqlx::query_scalar("SELECT status FROM employees WHERE id = $1 AND tenant_id = $2")
                 .bind(employee_id)
                 .bind(user.tenant_id)
-                .fetch_optional(pool)
+                .fetch_optional(executor)
                 .await?;
         match status.as_deref() {
             Some("active") => Ok(employee_id),
@@ -447,21 +470,28 @@ pub mod ssr {
         }
     }
 
-    /// Rejects a missing post with a friendly error (the FK would only
-    /// surface a database message). Another tenant's post is missing too:
-    /// same error, so its existence never leaks.
-    async fn ensure_post_exists(
+    /// Rejects a post `actor` cannot see in the feed with a friendly error
+    /// (the FK would only surface a database message): a missing post,
+    /// another tenant's, or, for non-admins, one targeted at another
+    /// department. Same error for all, so a hidden post's existence never
+    /// leaks.
+    async fn ensure_post_visible(
         pool: &PgPool,
-        tenant_id: Uuid,
+        actor: &AuthUser,
         post_id: Uuid,
     ) -> Result<(), ServerFnError> {
-        let exists: Option<(Uuid,)> =
-            sqlx::query_as("SELECT id FROM posts WHERE id = $1 AND tenant_id = $2")
-                .bind(post_id)
-                .bind(tenant_id)
-                .fetch_optional(pool)
-                .await?;
-        if exists.is_none() {
+        let my_department = my_department(pool, actor).await?;
+        let (visible,): (bool,) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM posts p WHERE p.id = $1 AND p.tenant_id = $2 \
+               AND ($3 OR p.department_id IS NULL OR p.department_id = $4))",
+        )
+        .bind(post_id)
+        .bind(actor.tenant_id)
+        .bind(actor.role == Role::Admin)
+        .bind(my_department)
+        .fetch_one(pool)
+        .await?;
+        if !visible {
             return Err(ServerFnError::new("La publicación no existe."));
         }
         Ok(())
@@ -1257,6 +1287,70 @@ mod tests {
         // The admin sees all three.
         let admin_feed = ssr::feed_for(&pool, &admin, "post").await.unwrap();
         assert_eq!(admin_feed.len(), 3, "admins see every wall post");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn reactions_and_comments_need_a_visible_post(pool: sqlx::PgPool) {
+        let ventas = department(&pool, "Ventas").await;
+        let tecnologia = department(&pool, "Tecnología").await;
+        let mut users = Vec::new();
+        for (first, email, area, role) in [
+            ("Ana", "ana@nexo.dev", Some(ventas), Role::Employee),
+            ("Beto", "beto@nexo.dev", Some(tecnologia), Role::Employee),
+            ("Paula", "paula@nexo.dev", None, Role::Admin),
+        ] {
+            let input = employee_input(first, "Prueba", email, area);
+            let id = legajo::save(&pool, DEMO_ORG_ID, None, &input)
+                .await
+                .unwrap();
+            users.push(linked_user(&pool, email, id, role).await);
+        }
+        let [ventas_user, tec_user, admin] = &users[..] else {
+            unreachable!()
+        };
+        let post = ssr::create_post_for(
+            &pool,
+            tec_user,
+            "post",
+            "Deploy",
+            None,
+            Some(tecnologia),
+            false,
+        )
+        .await
+        .unwrap();
+        let count = |sql: &'static str| {
+            let pool = &pool;
+            async move {
+                sqlx::query_scalar::<_, i64>(sql)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap()
+            }
+        };
+
+        // Ventas cannot see a Tecnología post: reacting to or commenting on
+        // it fails exactly like on a nonexistent post, and writes nothing.
+        for post_id in [post, Uuid::new_v4()] {
+            let reaction = ssr::toggle_reaction_for(&pool, ventas_user, post_id).await;
+            let comment = ssr::add_comment_for(&pool, ventas_user, post_id, "Hola").await;
+            for result in [reaction, comment] {
+                let message = result.expect_err("invisible post").to_string();
+                assert!(message.contains("La publicación no existe."), "{message}");
+            }
+        }
+        assert_eq!(count("SELECT COUNT(*) FROM post_reactions").await, 0);
+        assert_eq!(count("SELECT COUNT(*) FROM post_comments").await, 0);
+
+        // Its own department and admins can.
+        for user in [tec_user, admin] {
+            ssr::toggle_reaction_for(&pool, user, post).await.unwrap();
+            ssr::add_comment_for(&pool, user, post, "Bien")
+                .await
+                .unwrap();
+        }
+        assert_eq!(count("SELECT COUNT(*) FROM post_reactions").await, 2);
+        assert_eq!(count("SELECT COUNT(*) FROM post_comments").await, 2);
     }
 
     #[sqlx::test(migrations = "./migrations")]

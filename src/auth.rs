@@ -7,7 +7,8 @@
 //! Login runs an equal-cost Argon2 verification (off the async runtime, at
 //! most a few at once) whether or not the email exists; it is slowed down
 //! per email with a progressive, capped delay and hard-limited only per peer
-//! IP (`ssr::LoginRateLimiter`). Every HTTP 429 is logged with its cause.
+//! IP (`ssr::LoginRateLimiter`). Every HTTP 429 is logged with its cause,
+//! throttled to one line per cause and IP bucket and interval.
 
 use crate::layout::PanelShell;
 use leptos::prelude::*;
@@ -132,7 +133,9 @@ pub mod ssr {
             .ok_or_else(|| ServerFnError::new("Necesitás iniciar sesión."))
     }
 
-    /// Requires one of the given roles; admins always pass.
+    /// Requires one of the given roles; admins always pass. So an empty
+    /// list means admin-only (`&[]` and `&[Role::Admin]` are equivalent),
+    /// never "any role": use [`require_user`] for that.
     pub async fn require_any_role(roles: &[Role]) -> Result<AuthUser, ServerFnError> {
         let user = require_user().await?;
         if user.role == Role::Admin || roles.contains(&user.role) {
@@ -176,9 +179,9 @@ pub mod ssr {
     /// and IPs (separate pools, so a flood of emails cannot evict an IP's
     /// key); the IP half is split again into host buckets and
     /// `MAX_TRACKED_IP_AGGREGATES` aggregates. At the cap a pool evicts only
-    /// cold keys (least recently used first): an email with at most its free
-    /// failures in the window, an IP bucket with no attempt and no success
-    /// in it. Live keys are never evicted, so a flood cannot reset a backoff
+    /// cold keys (least recently used first): an email with fewer than its
+    /// free failures in the window (at exactly that many its next attempt is
+    /// already delayed), an IP bucket with no attempt and no success in it. Live keys are never evicted, so a flood cannot reset a backoff
     /// or reopen an exhausted IP. When a pool holds only live keys, a new
     /// email is not tracked but waits the maximum delay (it is never
     /// refused); a new IP is counted in its aggregate (IPv4 /24, IPv6 /48),
@@ -203,6 +206,14 @@ pub mod ssr {
     /// Longest a login waits for a verification slot (after its backoff
     /// delay). Past it the attempt is given back and answered with HTTP 429.
     pub const VERIFICATION_WAIT: Duration = Duration::from_secs(10);
+    /// The HTTP 429 log writes at most one line per refusal cause and IP
+    /// bucket in this interval; that line reports how many identical
+    /// refusals it stands for, so an attacker cannot flood the log.
+    pub const REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(60);
+    /// Refusal causes (with their bucket) the 429 log throttles at once.
+    /// Past it, refusals of new buckets are only counted, and the count is
+    /// reported with the next line written.
+    pub const MAX_REFUSAL_LOG_KEYS: usize = 1_024;
 
     /// Password verifications allowed at once in production: twice the
     /// available CPU parallelism, within `MIN_VERIFICATION_SLOTS..=
@@ -238,7 +249,7 @@ pub mod ssr {
     }
 
     /// A rate-limited group of peer addresses; displayed as a CIDR prefix.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub enum IpBucket {
         /// One host: an IPv4 (or IPv4-mapped) address, or an IPv6 /64 (one
         /// host usually owns a whole /64).
@@ -262,7 +273,7 @@ pub mod ssr {
 
     /// Why a login attempt was refused with HTTP 429. Its `Display` is the
     /// logged cause: it names the IP bucket, never the email or password.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub enum LoginRefusal {
         /// The bucket already holds `MAX_FAILED_LOGINS_PER_IP` attempts in
         /// the window.
@@ -704,6 +715,90 @@ pub mod ssr {
         state: Arc<Mutex<LimiterState>>,
         backoff: Backoff,
         verifications: VerificationGate,
+        refusals: Arc<RefusalLog>,
+    }
+
+    /// Where the HTTP 429 log lines go: `leptos::logging::warn!` in
+    /// production; tests inject a collector.
+    pub type RefusalSink = Arc<dyn Fn(&str) + Send + Sync>;
+
+    /// The throttled log of HTTP 429 refusals (see `REFUSAL_LOG_INTERVAL`).
+    struct RefusalLog {
+        sink: RefusalSink,
+        state: Mutex<RefusalLogState>,
+    }
+
+    #[derive(Default)]
+    struct RefusalLogState {
+        /// Per refusal (cause and bucket): when its last line was written
+        /// and how many identical refusals were suppressed since.
+        keys: HashMap<LoginRefusal, (Instant, u64)>,
+        /// Refusals not logged because `keys` was full of recent keys;
+        /// reported with the next line written.
+        untracked: u64,
+    }
+
+    impl RefusalLog {
+        fn new(sink: RefusalSink) -> Self {
+            Self {
+                sink,
+                state: Mutex::default(),
+            }
+        }
+
+        /// Counts a refusal at `now` and writes its line unless one for the
+        /// same cause and bucket was written within the interval. At the key
+        /// cap, keys older than the interval are dropped (their suppressed
+        /// count moves to `untracked`); if none is, the refusal is only
+        /// counted. The sink runs outside the lock.
+        fn note(&self, cause: LoginRefusal, now: Instant) {
+            let recent = |at: Instant| now.saturating_duration_since(at) < REFUSAL_LOG_INTERVAL;
+            let line = {
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                let state = &mut *state;
+                if state.keys.len() >= MAX_REFUSAL_LOG_KEYS && !state.keys.contains_key(&cause) {
+                    let mut dropped = 0;
+                    state.keys.retain(|_, (at, suppressed)| {
+                        let keep = recent(*at);
+                        if !keep {
+                            dropped += *suppressed;
+                        }
+                        keep
+                    });
+                    state.untracked += dropped;
+                }
+                let room = state.keys.len() < MAX_REFUSAL_LOG_KEYS;
+                let suppressed = match state.keys.get_mut(&cause) {
+                    Some((at, suppressed)) if recent(*at) => {
+                        *suppressed += 1;
+                        None
+                    }
+                    Some(entry) => Some(std::mem::replace(entry, (now, 0)).1),
+                    None if room => {
+                        state.keys.insert(cause, (now, 0));
+                        Some(0)
+                    }
+                    None => {
+                        state.untracked += 1;
+                        None
+                    }
+                };
+                suppressed.map(|suppressed| {
+                    let mut line = format!("login refused with HTTP 429: {cause}");
+                    if suppressed > 0 {
+                        line += &format!(" ({suppressed} more since the last line)");
+                    }
+                    let untracked = std::mem::take(&mut state.untracked);
+                    if untracked > 0 {
+                        line += &format!(" ({untracked} refusals of untracked buckets not logged)");
+                    }
+                    line
+                })
+            };
+            if let Some(line) = line {
+                (self.sink)(&line);
+            }
+        }
     }
 
     impl Default for LoginRateLimiter {
@@ -727,7 +822,14 @@ pub mod ssr {
             let host_cap = pool_cap - MAX_TRACKED_IP_AGGREGATES;
             Self {
                 state: Arc::new(Mutex::new(LimiterState {
-                    emails: Tracker::new(pool_cap, MAX_ATTEMPTS_PER_EMAIL, free_failures),
+                    // An email with exactly its free failures already has
+                    // an armed backoff (its next attempt waits), so it must
+                    // be live: cold means fewer than the free failures.
+                    emails: Tracker::new(
+                        pool_cap,
+                        MAX_ATTEMPTS_PER_EMAIL,
+                        free_failures.saturating_sub(1),
+                    ),
                     ips: Tracker::new(host_cap, MAX_FAILED_LOGINS_PER_IP, 0),
                     ip_aggregates: Tracker::new(
                         MAX_TRACKED_IP_AGGREGATES,
@@ -744,7 +846,28 @@ pub mod ssr {
                     default_verification_slots(),
                     VERIFICATION_WAIT,
                 ),
+                refusals: Arc::new(RefusalLog::new(Arc::new(|line: &str| {
+                    leptos::logging::warn!("{line}")
+                }))),
             }
+        }
+
+        /// This limiter writing its HTTP 429 log lines to `sink` instead of
+        /// the server log. Call it before cloning the limiter: clones share
+        /// their log. Tests use it to observe the lines.
+        pub fn with_refusal_log(mut self, sink: impl Fn(&str) + Send + Sync + 'static) -> Self {
+            self.refusals = Arc::new(RefusalLog::new(Arc::new(sink)));
+            self
+        }
+
+        /// Logs a refusal answered with HTTP 429 (see `REFUSAL_LOG_INTERVAL`).
+        pub fn log_refusal(&self, cause: LoginRefusal) {
+            self.log_refusal_at(cause, Instant::now());
+        }
+
+        /// `log_refusal` at an explicit instant (lets tests move the clock).
+        pub fn log_refusal_at(&self, cause: LoginRefusal, now: Instant) {
+            self.refusals.note(cause, now);
         }
 
         /// This limiter with `slots` verification slots (at least one) and a
@@ -1059,10 +1182,13 @@ pub mod ssr {
         };
 
         let employee_full_name = match employee_id {
+            // Only the user's own tenant: a link to another tenant's
+            // employee (no composite FK prevents one) resolves to no name.
             Some(employee_id) => sqlx::query_as::<_, (String, String)>(
-                "SELECT first_name, last_name FROM employees WHERE id = $1",
+                "SELECT first_name, last_name FROM employees WHERE id = $1 AND tenant_id = $2",
             )
             .bind(employee_id)
+            .bind(tenant_id)
             .fetch_optional(pool)
             .await?
             .map(|(first, last)| format!("{first} {last}")),
@@ -1098,9 +1224,9 @@ pub mod ssr {
     }
 
     /// The HTTP 429 answer of a refused login attempt; logs its cause (the IP
-    /// bucket at most, never the email or password).
-    fn too_many_attempts(cause: LoginRefusal) -> ServerFnError {
-        leptos::logging::warn!("login refused with HTTP 429: {cause}");
+    /// bucket at most, never the email or password) through the limiter.
+    fn too_many_attempts(limiter: &LoginRateLimiter, cause: LoginRefusal) -> ServerFnError {
+        limiter.log_refusal(cause);
         if let Some(options) = use_context::<ResponseOptions>() {
             options.set_status(StatusCode::TOO_MANY_REQUESTS);
         }
@@ -1122,7 +1248,9 @@ pub mod ssr {
         let limiter = use_context::<LoginRateLimiter>()
             .ok_or_else(|| ServerFnError::new("internal: no LoginRateLimiter in context"))?;
         let ip = peer_ip().await;
-        let permit = limiter.acquire(email, ip).map_err(too_many_attempts)?;
+        let permit = limiter
+            .acquire(email, ip)
+            .map_err(|cause| too_many_attempts(&limiter, cause))?;
         // The limiter lock is already released: the delay runs on the tokio
         // timer and never blocks a worker thread or other logins.
         if !permit.delay().is_zero() {
@@ -1132,7 +1260,10 @@ pub mod ssr {
         // the account lookup.
         let Some(slot) = limiter.verification_slot().await else {
             limiter.give_back(email, permit);
-            return Err(too_many_attempts(LoginRefusal::VerificationTimeout));
+            return Err(too_many_attempts(
+                &limiter,
+                LoginRefusal::VerificationTimeout,
+            ));
         };
         let Some(user_id) = verify_credentials(&pool, email, password, slot).await? else {
             return Err(ServerFnError::new(INVALID_CREDENTIALS));
@@ -1284,6 +1415,113 @@ pub mod ssr {
                     secs += rng.next() % 120;
                 }
             }
+        }
+
+        #[test]
+        fn tracker_never_drops_a_live_key() {
+            // Random operations; a live key (more than `cold_threshold`
+            // attempts, or a success, in the window) must survive each one
+            // except its own refund, and `record` may refuse only when every
+            // tracked key is live.
+            let base = Instant::now();
+            for seed in 1..60u64 {
+                let mut rng = Lcg(seed);
+                let threshold = (seed % 3) as usize;
+                let mut tracker: Tracker<u32> = Tracker::new(6, 8, threshold);
+                let mut recorded: Vec<(u32, Instant)> = Vec::new();
+                let mut secs = 0u64;
+                for step in 0..20_000 {
+                    let now = base + Duration::from_secs(secs);
+                    let in_window =
+                        |at: &Instant| now.saturating_duration_since(*at) < LOGIN_WINDOW;
+                    let live: Vec<u32> = tracker
+                        .entries
+                        .iter()
+                        .filter(|(_, t)| {
+                            t.attempts.iter().filter(|at| in_window(at)).count() > threshold
+                                || t.success.is_some_and(|at| in_window(&at))
+                        })
+                        .map(|(key, _)| *key)
+                        .collect();
+                    let mut refunded = None;
+                    match rng.next() % 6 {
+                        0 | 1 => {
+                            let key = (rng.next() % 16) as u32;
+                            if tracker.record(key, now) {
+                                recorded.push((key, now));
+                            } else {
+                                let context = format!("seed {seed} step {step}");
+                                assert_eq!(live.len(), tracker.len(), "{context}: refused");
+                            }
+                        }
+                        2 if !recorded.is_empty() => {
+                            let index = (rng.next() as usize) % recorded.len();
+                            let (key, at) = recorded.swap_remove(index);
+                            tracker.refund(&key, at);
+                            refunded = Some(key);
+                        }
+                        3 => tracker.expire(now),
+                        4 => tracker.mark_success(&((rng.next() % 16) as u32), now),
+                        _ => {
+                            tracker.count(&((rng.next() % 16) as u32), now);
+                        }
+                    }
+                    for key in live.into_iter().filter(|key| Some(*key) != refunded) {
+                        assert!(tracker.contains(&key), "seed {seed} step {step}: {key}");
+                    }
+                    assert_consistent(&tracker);
+                    secs += rng.next() % 90;
+                }
+            }
+        }
+
+        #[test]
+        fn concurrent_aggregate_admits_exactly_its_limit_even_after_poison() {
+            let limiter = LoginRateLimiter::default();
+            let now = Instant::now();
+            for i in 0..(MAX_TRACKED_KEYS / 2 - MAX_TRACKED_IP_AGGREGATES) as u32 {
+                let ip = IpAddr::from([10, (i >> 16) as u8, (i >> 8) as u8, i as u8]);
+                limiter.try_acquire_at("f@x.test", Some(ip), now).unwrap();
+            }
+            let v6 = |net: u16, subnet: u16| {
+                IpAddr::V6(std::net::Ipv6Addr::new(
+                    0x2001, 0xdb8, net, subnet, 0, 0, 0, 1,
+                ))
+            };
+            // 64 new /64s of one /48 at once, with the host pool full.
+            let granted = Arc::new(AtomicUsize::new(0));
+            let handles: Vec<_> = (0..64u16)
+                .map(|subnet| {
+                    let limiter = limiter.clone();
+                    let granted = granted.clone();
+                    std::thread::spawn(move || {
+                        let email = format!("u{subnet}@x.test");
+                        if limiter
+                            .try_acquire(&email, Some(v6(0x55, subnet)))
+                            .is_some()
+                        {
+                            granted.fetch_add(1, Ordering::SeqCst);
+                        }
+                    })
+                })
+                .collect();
+            for handle in handles {
+                handle.join().unwrap();
+            }
+            assert_eq!(granted.load(Ordering::SeqCst), MAX_FAILED_LOGINS_PER_IP);
+            let poisoner = limiter.clone();
+            let _ = std::thread::spawn(move || {
+                let _guard = poisoner.state.lock().unwrap();
+                panic!("poison the limiter lock");
+            })
+            .join();
+            assert!(limiter.state.is_poisoned());
+            let refusal = limiter.acquire("z@x.test", Some(v6(0x55, 500)));
+            assert!(matches!(
+                refusal,
+                Err(LoginRefusal::IpLimit(IpBucket::Aggregate(_)))
+            ));
+            assert!(limiter.acquire("z@x.test", Some(v6(0x56, 1))).is_ok());
         }
 
         #[test]
@@ -1444,8 +1682,9 @@ mod tests {
         create_session_row, default_verification_slots, delete_session_row, hash_password,
         purge_expired_sessions, session_user_by_token, verify_credentials, IpBucket,
         LoginRateLimiter, LoginRefusal, FREE_FAILED_LOGINS_PER_EMAIL, LOGIN_BACKOFF_BASE,
-        LOGIN_BACKOFF_MAX, LOGIN_WINDOW, MAX_FAILED_LOGINS_PER_IP, MAX_TRACKED_IP_AGGREGATES,
-        MAX_TRACKED_KEYS, MAX_VERIFICATION_SLOTS, MIN_VERIFICATION_SLOTS, VERIFICATION_WAIT,
+        LOGIN_BACKOFF_MAX, LOGIN_WINDOW, MAX_FAILED_LOGINS_PER_IP, MAX_REFUSAL_LOG_KEYS,
+        MAX_TRACKED_IP_AGGREGATES, MAX_TRACKED_KEYS, MAX_VERIFICATION_SLOTS,
+        MIN_VERIFICATION_SLOTS, REFUSAL_LOG_INTERVAL, VERIFICATION_WAIT,
     };
     use super::Role;
     use crate::tenant::DEMO_ORG_ID;
@@ -1453,7 +1692,7 @@ mod tests {
     use std::collections::HashMap;
     use std::net::{IpAddr, Ipv6Addr};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     use uuid::Uuid;
 
@@ -1741,6 +1980,29 @@ mod tests {
     }
 
     #[test]
+    fn email_flood_does_not_reset_a_key_at_the_free_boundary() {
+        // An email with exactly its free failures has an armed backoff (its
+        // next attempt waits), and so does the first key past them: a pool's
+        // worth of junk emails must evict neither.
+        let now = Instant::now();
+        for (failures, next_delay) in [
+            (FREE_FAILED_LOGINS_PER_EMAIL, LOGIN_BACKOFF_BASE),
+            (FREE_FAILED_LOGINS_PER_EMAIL + 1, LOGIN_BACKOFF_BASE * 2),
+        ] {
+            let limiter = LoginRateLimiter::default();
+            for _ in 0..failures {
+                limiter.try_acquire_at("t@x.test", None, now).unwrap();
+            }
+            for i in 0..MAX_TRACKED_KEYS / 2 {
+                let junk = limiter.try_acquire_at(&format!("j{i}@x.test"), None, now);
+                assert!(junk.is_some(), "an email is never refused");
+            }
+            let next = limiter.try_acquire_at("t@x.test", None, now).unwrap();
+            assert_eq!(next.delay(), next_delay, "after {failures} failures");
+        }
+    }
+
+    #[test]
     fn ip_flood_does_not_reopen_an_exhausted_ip() {
         let limiter = LoginRateLimiter::default();
         let now = Instant::now();
@@ -1953,6 +2215,126 @@ mod tests {
     }
 
     #[test]
+    fn aggregate_success_and_full_pool_refusals() {
+        let now = Instant::now();
+        let fill_hosts = |limiter: &LoginRateLimiter| {
+            for i in 0..(MAX_TRACKED_KEYS / 2 - MAX_TRACKED_IP_AGGREGATES) as u32 {
+                let ip = IpAddr::from([10, (i >> 16) as u8, (i >> 8) as u8, i as u8]);
+                limiter.try_acquire_at("f@x.test", Some(ip), now).unwrap();
+            }
+        };
+        let limiter = LoginRateLimiter::default();
+        fill_hosts(&limiter);
+        let acquire = |ip: IpAddr| limiter.acquire_at("a@x.test", Some(ip), now);
+        // An aggregate with 19 failures and then a success: the success
+        // gives back only its own attempt, so exactly one more is admitted.
+        for subnet in 0..19u16 {
+            acquire(v6(0x42, subnet)).unwrap();
+        }
+        let ok = acquire(v6(0x42, 19)).unwrap();
+        let net48 = "2001:db8:42::".parse().unwrap();
+        assert_eq!(ok.charged_bucket(), Some(IpBucket::Aggregate(net48)));
+        limiter.record_success("a@x.test", ok);
+        assert!(acquire(v6(0x42, 20)).is_ok());
+        let refusal = acquire(v6(0x42, 21)).unwrap_err();
+        assert_eq!(refusal, LoginRefusal::IpLimit(IpBucket::Aggregate(net48)));
+
+        // With every aggregate live, a peer of a tracked aggregate is still
+        // admitted; only peers of untracked aggregates get `PoolFull`.
+        acquire(v6(0x43, 1)).unwrap();
+        for net in 0..MAX_TRACKED_IP_AGGREGATES as u16 {
+            let _ = acquire(v6(0x3000 + net, 1));
+        }
+        assert!(acquire(v6(0x43, 2)).is_ok(), "tracked aggregate refused");
+        for ip in [v6(0x9999, 2), IpAddr::from([8, 8, 8, 8])] {
+            let refusal = acquire(ip).unwrap_err();
+            assert!(matches!(refusal, LoginRefusal::PoolFull(_)), "{refusal}");
+        }
+
+        // A host that signed in and then spent its limit stays refused.
+        let fresh = LoginRateLimiter::default();
+        let host = IpAddr::from([192, 0, 2, 1]);
+        let ok = fresh.acquire_at("o@x.test", Some(host), now).unwrap();
+        fresh.record_success("o@x.test", ok);
+        for _ in 0..MAX_FAILED_LOGINS_PER_IP {
+            fresh.acquire_at("o@x.test", Some(host), now).unwrap();
+        }
+        assert!(fresh.acquire_at("o@x.test", Some(host), now).is_err());
+
+        // With the hosts full, a new IPv4 /24 gets exactly the per-IP limit
+        // and the next /24 its own.
+        let fresh = LoginRateLimiter::default();
+        fill_hosts(&fresh);
+        for d in 0..=MAX_FAILED_LOGINS_PER_IP as u8 {
+            let got = fresh.acquire_at("x@x.test", Some(IpAddr::from([198, 18, 0, d])), now);
+            assert_eq!(got.is_ok(), usize::from(d) < MAX_FAILED_LOGINS_PER_IP);
+        }
+        let next_24 = IpAddr::from([198, 18, 1, 1]);
+        assert!(fresh.acquire_at("x@x.test", Some(next_24), now).is_ok());
+    }
+
+    /// A limiter whose HTTP 429 log lines land in the returned vector.
+    fn collecting_limiter() -> (LoginRateLimiter, Arc<Mutex<Vec<String>>>) {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let sink = lines.clone();
+        let limiter = LoginRateLimiter::default()
+            .with_refusal_log(move |line| sink.lock().unwrap().push(line.to_owned()));
+        (limiter, lines)
+    }
+
+    #[test]
+    fn refusal_log_is_throttled_per_cause_and_bucket() {
+        let (limiter, lines) = collecting_limiter();
+        let now = Instant::now();
+        let host = LoginRefusal::IpLimit(IpBucket::Host(IpAddr::from([192, 0, 2, 9])));
+        let other = LoginRefusal::IpLimit(IpBucket::Host(IpAddr::from([192, 0, 2, 10])));
+        // A flood of identical refusals writes one line per interval...
+        for _ in 0..50 {
+            limiter.log_refusal_at(host, now);
+        }
+        // ...while another bucket and another cause get their own line.
+        limiter.log_refusal_at(other, now);
+        limiter.log_refusal_at(LoginRefusal::VerificationTimeout, now);
+        limiter.log_refusal_at(host, now + REFUSAL_LOG_INTERVAL - ms(1));
+        // The next line reports how many it stands for.
+        limiter.log_refusal_at(host, now + REFUSAL_LOG_INTERVAL);
+        limiter.log_refusal_at(host, now + REFUSAL_LOG_INTERVAL * 2);
+        let limit = "login refused with HTTP 429: per-IP limit: 192.0.2";
+        assert_eq!(
+            *lines.lock().unwrap(),
+            [
+                format!("{limit}.9/32 has 20 attempts in the window"),
+                format!("{limit}.10/32 has 20 attempts in the window"),
+                "login refused with HTTP 429: verification slot timeout: no slot freed up in time"
+                    .to_string(),
+                format!("{limit}.9/32 has 20 attempts in the window (50 more since the last line)"),
+                format!("{limit}.9/32 has 20 attempts in the window"),
+            ]
+        );
+
+        // Its memory is bounded: past the cap, new buckets are only counted,
+        // and the count rides along with the next line.
+        let (limiter, lines) = collecting_limiter();
+        let bucket = |i: u32| {
+            let ip = IpAddr::from([10, (i >> 16) as u8, (i >> 8) as u8, i as u8]);
+            LoginRefusal::IpLimit(IpBucket::Host(ip))
+        };
+        for i in 0..=MAX_REFUSAL_LOG_KEYS as u32 {
+            limiter.log_refusal_at(bucket(i), now);
+        }
+        assert_eq!(lines.lock().unwrap().len(), MAX_REFUSAL_LOG_KEYS);
+        limiter.log_refusal_at(
+            LoginRefusal::VerificationTimeout,
+            now + REFUSAL_LOG_INTERVAL,
+        );
+        assert_eq!(
+            lines.lock().unwrap().last().unwrap(),
+            "login refused with HTTP 429: verification slot timeout: no slot freed up in time \
+             (1 refusals of untracked buckets not logged)"
+        );
+    }
+
+    #[test]
     fn every_refusal_names_its_cause_without_the_email() {
         assert_eq!(MAX_TRACKED_IP_AGGREGATES, 1_000);
         let limiter = LoginRateLimiter::default();
@@ -2106,6 +2488,49 @@ mod tests {
         assert_eq!(user.tenant_id, DEMO_ORG_ID);
         assert_eq!(user.email, "test@nexo.dev");
         assert_eq!(user.role, Role::Admin);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn session_name_comes_only_from_the_users_own_tenant(pool: sqlx::PgPool) {
+        let user_id = seed_user(&pool).await;
+        let token = Uuid::new_v4().to_string();
+        create_session_row(&pool, user_id, &token).await.unwrap();
+        let (org_b,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO organizations (name, slug) VALUES ('Org B', 'org-b') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // A link to another tenant's employee (only possible via direct SQL:
+        // no composite FK) resolves to no name; the own tenant's does.
+        for (tenant, first_name, expected) in [
+            (DEMO_ORG_ID, "Ana", Some("Ana Bravo")),
+            (org_b, "Bruno", None),
+        ] {
+            let (employee_id,): (Uuid,) = sqlx::query_as(
+                "INSERT INTO employees \
+                     (tenant_id, first_name, last_name, email, position, hire_date) \
+                 VALUES ($1, $2, 'Bravo', $2 || '@x.test', 'Vendedor', '2023-01-02') \
+                 RETURNING id",
+            )
+            .bind(tenant)
+            .bind(first_name)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            sqlx::query("UPDATE users SET employee_id = $1 WHERE id = $2")
+                .bind(employee_id)
+                .bind(user_id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let user = session_user_by_token(&pool, &token)
+                .await
+                .unwrap()
+                .expect("the session still resolves");
+            assert_eq!(user.tenant_id, DEMO_ORG_ID);
+            assert_eq!(user.employee_full_name.as_deref(), expected, "{first_name}");
+        }
     }
 
     #[sqlx::test(migrations = "./migrations")]

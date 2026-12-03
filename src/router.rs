@@ -63,6 +63,7 @@ mod tests {
     use super::{build_router, build_router_with_limiter};
     use crate::auth::ssr::{hash_password, LoginRateLimiter, MAX_LOGIN_EMAIL_LEN};
     use crate::auth::{CurrentUser, Login, Logout};
+    use crate::culture::PendingRedemptions;
     use crate::employees::{DeactivateEmployee, SaveEmployee};
     use crate::tenant::DEMO_ORG_ID;
     use axum::body::{to_bytes, Body};
@@ -75,7 +76,8 @@ mod tests {
     use leptos::prelude::*;
     use leptos::server_fn::ServerFn;
     use sha2::{Digest, Sha256};
-    use std::net::SocketAddr;
+    use std::net::{IpAddr, SocketAddr};
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     use tower::ServiceExt;
     use uuid::Uuid;
@@ -847,6 +849,142 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         assert!(set_cookie(&response).is_some());
         assert_eq!(session_count(&pool).await, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn every_429_cause_is_logged_without_the_email(pool: sqlx::PgPool) {
+        let email = "secret-user@nexo.test";
+        seed_user(&pool, email, "employee").await;
+        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = lines.clone();
+        let limiter = LoginRateLimiter::default()
+            .with_verification_slots(1, Duration::from_millis(50))
+            .with_refusal_log(move |line| sink.lock().unwrap().push(line.to_owned()));
+        let app = test_router_with(pool.clone(), limiter.clone());
+        let now = Instant::now();
+        let refused = |response: axum::http::Response<Body>| async move {
+            assert_login_rejected_with(response, StatusCode::TOO_MANY_REQUESTS, TOO_MANY_ATTEMPTS)
+                .await;
+        };
+
+        // Per-IP limit: the peer's 20 attempts are spent; two more logins
+        // are refused, and the identical second refusal is throttled.
+        let attacker: SocketAddr = "203.0.113.7:50000".parse().unwrap();
+        for _ in 0..20 {
+            limiter
+                .acquire_at("x@x.test", Some(attacker.ip()), now)
+                .unwrap();
+        }
+        for _ in 0..2 {
+            refused(login_from(app.clone(), attacker, email, PASSWORD, None).await).await;
+        }
+        // Verification slot timeout.
+        let held = limiter.verification_slot().await.expect("the only slot");
+        let peer: SocketAddr = "198.51.100.4:50000".parse().unwrap();
+        refused(login_from(app.clone(), peer, email, PASSWORD, None).await).await;
+        drop(held);
+        // Pool full: live host buckets and aggregates everywhere.
+        for i in 0..10_000u32 {
+            let ip = IpAddr::from([10, (i >> 16) as u8, (i >> 8) as u8, i as u8]);
+            let _ = limiter.acquire_at("fill@x.test", Some(ip), now);
+        }
+        for i in 0..1_000u32 {
+            let ip = IpAddr::from([100, 64 + (i >> 8) as u8, i as u8, 1]);
+            let _ = limiter.acquire_at("fill@x.test", Some(ip), now);
+        }
+        let newcomer: SocketAddr = "192.0.2.99:50000".parse().unwrap();
+        refused(login_from(app.clone(), newcomer, email, PASSWORD, None).await).await;
+
+        let prefix = "login refused with HTTP 429: ";
+        assert_eq!(
+            *lines.lock().unwrap(),
+            [
+                format!("{prefix}per-IP limit: 203.0.113.7/32 has 20 attempts in the window"),
+                format!("{prefix}verification slot timeout: no slot freed up in time"),
+                format!(
+                    "{prefix}IP pool full: every bucket is live, 192.0.2.0/24 cannot be tracked"
+                ),
+            ]
+        );
+        assert_eq!(session_count(&pool).await, 0);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_empty_role_list_admits_only_admins(pool: sqlx::PgPool) {
+        // `pending_redemptions` guards with `require_any_role(&[])`.
+        for (email, role) in [
+            ("colabora@nexo.test", "employee"),
+            ("lider@nexo.test", "leader"),
+            ("admin@nexo.test", "admin"),
+        ] {
+            seed_user(&pool, email, role).await;
+        }
+        let app = test_router(pool.clone());
+        for (email, allowed) in [
+            ("colabora@nexo.test", false),
+            ("lider@nexo.test", false),
+            ("admin@nexo.test", true),
+        ] {
+            let session = login(app.clone(), email).await;
+            let response =
+                form_post(app.clone(), PendingRedemptions::PATH, "", Some(&session)).await;
+            let status = response.status();
+            let text = body_text(response).await;
+            if allowed {
+                assert_eq!((status, text.as_str()), (StatusCode::OK, "[]"), "{email}");
+            } else {
+                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{email}");
+                assert!(
+                    text.contains("No tenés permisos para esta acción."),
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn employee_writes_on_unknown_or_foreign_ids_are_rejected(pool: sqlx::PgPool) {
+        seed_user(&pool, "admin@nexo.test", "admin").await;
+        let org_b = seed_org(&pool, "empresa-b").await;
+        let (foreign,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO employees (tenant_id, first_name, last_name, email, position, hire_date) \
+             VALUES ($1, 'Bruno', 'Bravo', 'bruno@empresa-b.test', 'Ventas', '2023-01-02') \
+             RETURNING id",
+        )
+        .bind(org_b)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let snapshot = || async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT json_agg(e ORDER BY e.id)::text FROM employees e",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let before = snapshot().await;
+        let app = test_router(pool.clone());
+        let session = login(app.clone(), "admin@nexo.test").await;
+
+        for id in [foreign, Uuid::new_v4()].map(|id| id.to_string()) {
+            let save = save_employee_body(&id, "nuevo@nexo.test", "Cargo");
+            let deactivate = form_body(&[("id", id.as_str())]);
+            for (path, body) in [
+                (SaveEmployee::PATH, save),
+                (DeactivateEmployee::PATH, deactivate),
+            ] {
+                let response = form_post(app.clone(), path, &body, Some(&session)).await;
+                assert_eq!(
+                    response.status(),
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "{path}"
+                );
+                let text = body_text(response).await;
+                assert!(text.contains("El legajo no existe."), "{path}: {text}");
+            }
+        }
+        assert_eq!(snapshot().await, before, "no row written");
     }
 
     #[sqlx::test(migrations = "./migrations")]

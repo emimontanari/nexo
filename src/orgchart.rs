@@ -133,14 +133,16 @@ pub mod ssr {
         }
     }
 
-    /// The tenant's employees at once, ordered by name; the tree keeps this
-    /// order.
+    /// The tenant's active employees at once, ordered by name; the tree
+    /// keeps this order. Deactivated legajos are left out: their reports
+    /// become roots (their manager is missing from the set).
     async fn fetch_employees(
         pool: &PgPool,
         tenant_id: Uuid,
     ) -> Result<Vec<Employee>, ServerFnError> {
         let rows = sqlx::query_as::<_, Employee>(&format!(
-            "{EMPLOYEE_SELECT} WHERE e.tenant_id = $1 ORDER BY e.last_name, e.first_name"
+            "{EMPLOYEE_SELECT} WHERE e.tenant_id = $1 AND e.status = 'active' \
+             ORDER BY e.last_name, e.first_name"
         ))
         .bind(tenant_id)
         .fetch_all(pool)
@@ -731,6 +733,40 @@ mod tests {
         assert_eq!(ids, vec![head, seller]);
         assert!(!ids.contains(&b_manager) && !ids.contains(&b_employee));
         assert_eq!(departments.len(), 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn inactive_employees_are_left_out_of_the_chart(pool: sqlx::PgPool) {
+        let (ventas,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO departments (tenant_id, name) VALUES ($1, 'Ventas') RETURNING id",
+        )
+        .bind(DEMO_ORG_ID)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let save = |first, last, email, manager| {
+            let input = input(first, last, email, manager, Some(ventas));
+            let pool = &pool;
+            async move { legajo::save(pool, DEMO_ORG_ID, None, &input).await.unwrap() }
+        };
+        let ceo = save("María", "Fuentes", "ceo@nexo.dev", None).await;
+        let lead = save("Diego", "López", "lead@nexo.dev", Some(ceo)).await;
+        let rios = save("Ana", "Rios", "rios@nexo.dev", Some(lead)).await;
+        legajo::set_status(&pool, DEMO_ORG_ID, lead, "inactive")
+            .await
+            .unwrap();
+        let viewer = linked_user(&pool, "rios@nexo.dev", rios, Role::Employee).await;
+
+        // Admin and department scopes alike: the inactive lead is gone and
+        // their report becomes a root of the forest.
+        for user in [admin(), viewer] {
+            let (tree, _) = ssr::org_chart(&pool, &user).await.unwrap();
+            let roots: Vec<Uuid> = tree.iter().map(|node| node.id).collect();
+            assert_eq!(roots, vec![ceo, rios], "{:?}", user.role);
+            let mut ids = Vec::new();
+            collect_ids(&tree, &mut ids);
+            assert!(!ids.contains(&lead));
+        }
     }
 
     #[test]

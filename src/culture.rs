@@ -364,8 +364,9 @@ pub mod ssr {
     /// Recognizes a peer under the module rules: the actor needs an
     /// ACTIVE legajo, the target must be a different active employee,
     /// the value must exist, the message non-empty (≤500) and the points
-    /// one of 10/25/50. After the insert, a community wall post
-    /// announces the recognition.
+    /// one of 10/25/50. A community wall post announces the recognition;
+    /// both are written in one transaction, so neither lands without the
+    /// other.
     pub async fn recognize(
         pool: &PgPool,
         actor: &AuthUser,
@@ -418,6 +419,7 @@ pub mod ssr {
         .bind(actor.tenant_id)
         .fetch_one(pool)
         .await?;
+        let mut tx = pool.begin().await?;
         let (id,): (Uuid,) = sqlx::query_as(
             "INSERT INTO recognitions \
                  (tenant_id, from_employee_id, to_employee_id, value_id, message, points) \
@@ -429,12 +431,13 @@ pub mod ssr {
         .bind(value_id)
         .bind(&message)
         .bind(points)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await?;
-        // The recognition is public: announce it on the community wall
-        // right after the insert (same actor, so the same tenant).
+        // The recognition is public: announce it on the community wall in
+        // the same transaction (same actor, so the same tenant).
         let body = format!("🏆 {from_name} reconoció a {to_name} por {value_name}: {message}");
-        crate::comms::ssr::create_post_for(pool, actor, "post", &body, None, None, false).await?;
+        crate::comms::ssr::create_post_in(&mut tx, actor, "post", &body, None, None, false).await?;
+        tx.commit().await?;
         Ok(id)
     }
 
@@ -540,7 +543,10 @@ pub mod ssr {
     }
 
     /// Decides a pending redemption; admin-only (leaders never
-    /// intervene — redemptions are an HR/prize matter).
+    /// intervene — redemptions are an HR/prize matter). Only a pending
+    /// redemption can be decided, once: the write is conditional on it
+    /// still being pending, so of two concurrent decisions exactly one
+    /// lands and the other gets the "already decided" error.
     pub async fn decide_redemption_for(
         pool: &PgPool,
         actor: &AuthUser,
@@ -563,18 +569,24 @@ pub mod ssr {
         else {
             return Err(ServerFnError::new("La solicitud de canje no existe."));
         };
+        const ALREADY_DECIDED: &str = "La solicitud de canje ya fue resuelta.";
         if status != "pending" {
-            return Err(ServerFnError::new("La solicitud de canje ya fue resuelta."));
+            return Err(ServerFnError::new(ALREADY_DECIDED));
         }
-        sqlx::query(
+        // Conditional on still pending: a decision that landed since the
+        // read above wins, and this one writes nothing.
+        let decided = sqlx::query(
             "UPDATE redemptions SET status = $1, decided_at = now() \
-             WHERE id = $2 AND tenant_id = $3",
+             WHERE id = $2 AND tenant_id = $3 AND status = 'pending'",
         )
         .bind(if approve { "approved" } else { "rejected" })
         .bind(id)
         .bind(actor.tenant_id)
         .execute(pool)
         .await?;
+        if decided.rows_affected() == 0 {
+            return Err(ServerFnError::new(ALREADY_DECIDED));
+        }
         Ok(())
     }
 
@@ -2213,5 +2225,128 @@ mod tests {
         let b_values = ssr::list_values(&pool, b.tenant_id).await.unwrap();
         let b_ids: Vec<Uuid> = b_values.iter().map(|v| v.id).collect();
         assert_eq!(b_ids, b.value_ids, "B keeps its own catalog");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_redemption_is_resolved_once_even_under_a_race(pool: sqlx::PgPool) {
+        let ana = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Ana", "Ríos", "ana@nexo.dev"),
+        )
+        .await
+        .unwrap();
+        let admin = AuthUser {
+            id: Uuid::new_v4(),
+            tenant_id: DEMO_ORG_ID,
+            email: "admin@nexo.dev".into(),
+            role: Role::Admin,
+            employee_id: None,
+            employee_full_name: None,
+        };
+        let insert = || async {
+            sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO redemptions (tenant_id, employee_id, points, description) \
+                 VALUES ($1, $2, 10, 'Gift card') RETURNING id",
+            )
+            .bind(DEMO_ORG_ID)
+            .bind(ana)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let row = |id: Uuid| {
+            let pool = &pool;
+            async move {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT row_to_json(r)::text FROM redemptions r WHERE r.id = $1",
+                )
+                .bind(id)
+                .fetch_one(pool)
+                .await
+                .unwrap()
+            }
+        };
+        let err = |result: Result<(), leptos::prelude::ServerFnError>| {
+            result.expect_err("must be refused").to_string()
+        };
+
+        // Sequential: a second decision is refused, the row untouched.
+        let id = insert().await;
+        ssr::decide_redemption_for(&pool, &admin, id, false)
+            .await
+            .unwrap();
+        let resolved = row(id).await;
+        let again = err(ssr::decide_redemption_for(&pool, &admin, id, true).await);
+        assert!(
+            again.contains("La solicitud de canje ya fue resuelta."),
+            "{again}"
+        );
+        assert_eq!(row(id).await, resolved);
+
+        // Concurrent: another decision lands between this one's read and
+        // its write; this one is refused instead of overwriting it.
+        let id = insert().await;
+        let decide = ssr::decide_redemption_for(&pool, &admin, id, true);
+        let raced = crate::leaves::tests::decide_racing_a_resolution(
+            &pool,
+            "redemptions",
+            id,
+            "rejected",
+            decide,
+        );
+        let raced = err(raced.await);
+        assert!(
+            raced.contains("La solicitud de canje ya fue resuelta."),
+            "{raced}"
+        );
+        let status = count(
+            &pool,
+            "SELECT COUNT(*) FROM redemptions WHERE status = 'rejected'",
+        );
+        assert_eq!(status.await, 2, "the racing resolution stands");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_recognition_is_never_left_without_its_wall_post(pool: sqlx::PgPool) {
+        let ana = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Ana", "Ríos", "ana@nexo.dev"),
+        )
+        .await
+        .unwrap();
+        let ana_user = linked_user(&pool, "ana@nexo.dev", ana, Role::Employee).await;
+        let beto = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Beto", "Soto", "beto@nexo.dev"),
+        )
+        .await
+        .unwrap();
+        let value = value_id(&pool, "Excelencia").await;
+        // The wall post insert fails.
+        for sql in [
+            "CREATE FUNCTION fail_post_insert() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'wall unavailable'; END $$",
+            "CREATE TRIGGER fail_post_insert BEFORE INSERT ON posts \
+             FOR EACH ROW EXECUTE FUNCTION fail_post_insert()",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+
+        let failed = ssr::recognize(&pool, &ana_user, beto, value, "Gracias", 10).await;
+        let message = failed.expect_err("the failed post fails it").to_string();
+        assert!(message.contains("wall unavailable"), "{message}");
+        // Neither half is written: no recognition, no post, no points.
+        assert_eq!(count(&pool, "SELECT COUNT(*) FROM recognitions").await, 0);
+        assert_eq!(count(&pool, "SELECT COUNT(*) FROM posts").await, 0);
+        let balance = ssr::redemptions_balance(&pool, DEMO_ORG_ID, beto)
+            .await
+            .unwrap();
+        assert_eq!(points(&balance), (0, 0, 0));
     }
 }
