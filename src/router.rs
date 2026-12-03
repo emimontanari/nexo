@@ -820,6 +820,36 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn login_without_a_free_verification_slot_answers_429(pool: sqlx::PgPool) {
+        seed_user(&pool, "ocupada@nexo.test", "employee").await;
+        let limiter =
+            LoginRateLimiter::default().with_verification_slots(1, Duration::from_millis(100));
+        let app = test_router_with(pool.clone(), limiter.clone());
+        let peer: SocketAddr = "203.0.113.20:50000".parse().unwrap();
+
+        // Every verification slot is busy for longer than the wait.
+        let held = limiter.verification_slot().await.expect("the only slot");
+        let started = Instant::now();
+        let response = login_from(app.clone(), peer, "ocupada@nexo.test", PASSWORD, None).await;
+        assert_login_rejected_with(response, StatusCode::TOO_MANY_REQUESTS, TOO_MANY_ATTEMPTS)
+            .await;
+        assert!(started.elapsed() >= Duration::from_millis(100));
+        assert_eq!(session_count(&pool).await, 0, "no session row");
+        assert_eq!(
+            limiter.tracked_keys(),
+            0,
+            "the attempt is given back: no failure counted for the email or the IP"
+        );
+
+        // Once a slot frees up, the same login succeeds.
+        drop(held);
+        let response = login_from(app.clone(), peer, "ocupada@nexo.test", PASSWORD, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(set_cookie(&response).is_some());
+        assert_eq!(session_count(&pool).await, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn login_purges_expired_sessions(pool: sqlx::PgPool) {
         seed_user(&pool, "vieja@nexo.test", "employee").await;
         seed_user(&pool, "vigente@nexo.test", "employee").await;
