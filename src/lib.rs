@@ -13,6 +13,7 @@ pub mod layout;
 pub mod leaves;
 pub mod orgchart;
 pub mod tenant;
+pub mod ui;
 
 #[cfg(feature = "ssr")]
 pub mod router;
