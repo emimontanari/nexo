@@ -17,7 +17,7 @@ S5 — Regla de alcance (decisión del padre, L3): solo se muestran controles qu
 
 ## Tasks
 
-- T1 | S1, S3 | delegado | en curso — Shell: top bar de ancho completo + sidebar con las medidas del artboard + ajuste de tokens (ink-subtle AA). Risk: item 3 (shell compartido por todas las páginas).
+- T1 | S1, S3 | delegado | hecho (ver L4) — Shell: top bar de ancho completo + sidebar con las medidas del artboard + ajuste de tokens (ink-subtle AA). Risk: item 3 (shell compartido por todas las páginas).
 - T2 | S1, S4, S5 | delegado | en curso — Página Muro en dos columnas con datos reales. Risk: none previsto (UI sobre datos existentes; un server fn de lectura nuevo como mucho).
 - T3 | S1-S5 | padre | pendiente — Chequeo en navegador lado a lado con el artboard, handoff "implemented".
 
@@ -26,3 +26,4 @@ S5 — Regla de alcance (decisión del padre, L3): solo se muestran controles qu
 L1 — Pedido del usuario (2026-12-04): implementar `design/muro-humand/01-muro-desktop.html` (texto citado en S1).
 L2 — Pedido previo del usuario (texto citado en S2); diseño hecho con gentle-design: `design/muro-humand/` (01 desktop elegido, 02 mobile y 03 estados como alternativas/estados), `design/system.md` sincronizado desde `style/tailwind.css`.
 L3 — Decisión del padre (S5): no se renderizan controles sin funcionalidad real; quedan como follow-ups (buscador, notificaciones, adjuntos, GIF, encuesta, programación, estadísticas de post).
+L4 — T1 commit 400f3a2: top bar de 72 px a todo el ancho en ambos shells (marca como link al inicio, "Invitar personas" solo admin → /admin/usuarios, conmutador, "Iniciar jornada" → /panel/asistencia solo en la app, menú de avatar <details>; sin buscador/campana/ayuda por S5). Sidebar debajo, sticky en top-topbar, sin bloque de logo: 280 px, 16 px de margen, filas de 48 px, radio 16, 16/600, ícono en x=24 y rótulo en x=56, píldora activa brand-50 con texto slate-900 e ícono brand-600. Contenido sobre canvas. Contraste: títulos de grupo en ink-muted; --color-ink-subtle sin cambios (cambiarlo afectaría deshabilitados y placeholders en todo src/ui). Tests: 1 cambiado, 3 agregados. Spot check padre: el commit solo (worktree aparte) pasa 358 tests. Assess nativo: no due. Pendiente: confirmar en navegador que las clases nuevas de Tailwind generan CSS.
