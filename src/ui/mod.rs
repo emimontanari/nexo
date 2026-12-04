@@ -7,6 +7,7 @@ pub mod feedback;
 pub mod form;
 pub mod icon;
 pub mod page;
+pub mod stat;
 
 pub use avatar::{Avatar, AvatarItem, AvatarSize, AvatarStack, Presence};
 pub use button::{Button, ButtonSize, ButtonType, ButtonVariant, IconButton};
@@ -18,3 +19,4 @@ pub use form::{
 };
 pub use icon::{Icon, IconName};
 pub use page::{use_active_tab, PageActions, PageHeader, Tab, Tabs};
+pub use stat::{DeltaTone, HubCard, StatCard};
