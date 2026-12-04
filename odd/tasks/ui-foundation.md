@@ -15,7 +15,7 @@ S4 — Reglas: no copiar logo, nombre, paleta de marca, íconos propios ni texto
 
 ## Tasks
 
-- T1 | S2-S3 | delegado | en curso — F0-01 #18 Tokens de diseño en Tailwind + Inter autoalojada.
+- T1 | S2-S3 | delegado | hecho (ver L4) — F0-01 #18 Tokens de diseño en Tailwind + Inter autoalojada.
 - T2 | S2-S3 | delegado | en curso — F0-02 #19 Set de íconos Lucide y componente `Icon`.
 - T3 | S2 | delegado | en curso — F0-19 #36 Shell persistente en el router.
 - T4 | S2 | delegado | pendiente — F0-03 #20 `Button` (dep T1).
@@ -27,3 +27,4 @@ S4 — Reglas: no copiar logo, nombre, paleta de marca, íconos propios ni texto
 L1 — Recomendación del padre aprobada por el usuario con "si" (2026-12-04): mergear #15–#17 y #108, arrancar Fase 0 por F0-01 y el shell.
 L2 — Decisiones del usuario (2026-12-04, en humand-benchmark L7): Inter autoalojada, Lucide, home del colaborador = Muro.
 L3 — #15, #16, #17 mergeados a main (merge commit). #108 se mergea al pasar su CI, sin borrar la rama docs/humand-benchmark (los issues enlazan a ella).
+L4 — T1 (F0-01 #18) commit fb2d12a: tokens en style/tailwind.css con `@theme static` (se emiten siempre en :root, la marca se puede pisar en runtime): superficies/bordes/texto (canvas, surface, line, ink…), marca azul de Nexo (brand-50/100/600/700, on-brand), estados (success/warning/danger/info/neutral/done con -subtle y -fg), sidebars (sidebar-collab claro, sidebar-admin oscuro), radios (card 1rem, control .5rem, pill), sombras, layout (topbar 4.5rem, sidebar 17.5rem, rail 4.5rem, drawer 37.5rem, content 62.5rem). Inter 4.1 autoalojada en public/fonts (release oficial rsms/inter v4.1, OFL), font-display swap. README "Sistema de UI". Verificado por el worker: build Docker, CSS con tokens y @font-face, /fonts/InterVariable.woff2 200 font/woff2. Assess nativo: no due. Problema preexistente detectado: Cargo.toml tiene style-file y tailwind-input-file apuntando al mismo archivo → nexo.css arranca con el fuente crudo y un @import que da 404 → follow-up (quitar style-file) cuando termine F0-02, que puede tocar Cargo.toml.
