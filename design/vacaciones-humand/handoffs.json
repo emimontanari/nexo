@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "chosen": "01-mis-vacaciones.html",
+  "handoffs": {
+    "01-mis-vacaciones.html": {
+      "status": "in_progress",
+      "queued": true,
+      "sentAt": "2026-12-04T22:44:32.661Z",
+      "startedAt": "2026-12-04T22:45:02.817Z",
+      "implementedAt": null,
+      "note": "Planning: waits for the leave-balance race fix (same module), then balance cards carousel + requests table + request drawer."
+    }
+  }
+}
