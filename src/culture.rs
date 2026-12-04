@@ -283,10 +283,14 @@ pub mod ssr {
     };
     use crate::attendance::EmployeeOption;
     use crate::auth::{AuthUser, Role};
+    use crate::leaves::ssr::lock_balance;
     use chrono::{Datelike, Days, NaiveDate};
     use leptos::prelude::*;
-    use sqlx::PgPool;
+    use sqlx::{PgExecutor, PgPool};
     use uuid::Uuid;
+
+    /// The error for a redemption that does not fit the available points.
+    const INSUFFICIENT_POINTS: &str = "Puntos insuficientes.";
 
     /// The shared recognition SELECT: a recognition joined with both
     /// employees and its value, all of the recognition's own tenant.
@@ -445,8 +449,8 @@ pub mod ssr {
     /// available (earned minus approved redemptions) and the points
     /// currently locked in pending redemptions. Only rows of `tenant_id`
     /// count, so another tenant's employee has a zero balance.
-    pub async fn redemptions_balance(
-        pool: &PgPool,
+    pub async fn redemptions_balance<'e>(
+        conn: impl PgExecutor<'e>,
         tenant_id: Uuid,
         employee_id: Uuid,
     ) -> Result<PointsSummary, ServerFnError> {
@@ -467,13 +471,14 @@ pub mod ssr {
         )
         .bind(employee_id)
         .bind(tenant_id)
-        .fetch_one(pool)
+        .fetch_one(conn)
         .await?;
         Ok(summary)
     }
 
     /// Creates a PENDING redemption request; the points must fit the
-    /// available balance or nothing is written.
+    /// available balance or nothing is written. The check and the insert
+    /// run under the employee's points lock ([`lock_balance`]).
     pub async fn request_redemption_for(
         pool: &PgPool,
         actor: &AuthUser,
@@ -493,9 +498,12 @@ pub mod ssr {
         )?;
         // The request must fit the available balance; on error nothing
         // is written.
-        let balance = redemptions_balance(pool, actor.tenant_id, employee_id).await?;
+        let mut tx = pool.begin().await?;
+        lock_balance(&mut tx, "points", actor.tenant_id, employee_id).await?;
+        let balance = redemptions_balance(&mut *tx, actor.tenant_id, employee_id).await?;
         if points as i64 > balance.available {
-            return Err(ServerFnError::new("Puntos insuficientes."));
+            tx.rollback().await?;
+            return Err(ServerFnError::new(INSUFFICIENT_POINTS));
         }
         let (id,): (Uuid,) = sqlx::query_as(
             "INSERT INTO redemptions (tenant_id, employee_id, points, description) \
@@ -505,8 +513,9 @@ pub mod ssr {
         .bind(employee_id)
         .bind(points)
         .bind(&description)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(id)
     }
 
@@ -546,7 +555,11 @@ pub mod ssr {
     /// intervene — redemptions are an HR/prize matter). Only a pending
     /// redemption can be decided, once: the write is conditional on it
     /// still being pending, so of two concurrent decisions exactly one
-    /// lands and the other gets the "already decided" error.
+    /// lands and the other gets the "already decided" error. An approval
+    /// consumes points: it runs under the employee's points lock
+    /// ([`lock_balance`]) and re-checks the available balance after its
+    /// write, in the same transaction, so concurrent approvals never drive
+    /// it below zero (the redemption stays pending otherwise).
     pub async fn decide_redemption_for(
         pool: &PgPool,
         actor: &AuthUser,
@@ -560,18 +573,23 @@ pub mod ssr {
         }
         // Another tenant's request is reported exactly like a
         // nonexistent one and never touched.
-        let Some((status,)): Option<(String,)> =
-            sqlx::query_as("SELECT status FROM redemptions WHERE id = $1 AND tenant_id = $2")
-                .bind(id)
-                .bind(actor.tenant_id)
-                .fetch_optional(pool)
-                .await?
+        let Some((status, employee_id)): Option<(String, Uuid)> = sqlx::query_as(
+            "SELECT status, employee_id FROM redemptions WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(id)
+        .bind(actor.tenant_id)
+        .fetch_optional(pool)
+        .await?
         else {
             return Err(ServerFnError::new("La solicitud de canje no existe."));
         };
         const ALREADY_DECIDED: &str = "La solicitud de canje ya fue resuelta.";
         if status != "pending" {
             return Err(ServerFnError::new(ALREADY_DECIDED));
+        }
+        let mut tx = pool.begin().await?;
+        if approve {
+            lock_balance(&mut tx, "points", actor.tenant_id, employee_id).await?;
         }
         // Conditional on still pending: a decision that landed since the
         // read above wins, and this one writes nothing.
@@ -582,11 +600,21 @@ pub mod ssr {
         .bind(if approve { "approved" } else { "rejected" })
         .bind(id)
         .bind(actor.tenant_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
         if decided.rows_affected() == 0 {
             return Err(ServerFnError::new(ALREADY_DECIDED));
         }
+        // The approved redemptions (now including this one) must fit the
+        // earned points; otherwise roll back and keep it pending.
+        if approve {
+            let balance = redemptions_balance(&mut *tx, actor.tenant_id, employee_id).await?;
+            if balance.available < 0 {
+                tx.rollback().await?;
+                return Err(ServerFnError::new(INSUFFICIENT_POINTS));
+            }
+        }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -2319,6 +2347,98 @@ mod tests {
             "SELECT COUNT(*) FROM redemptions WHERE status = 'rejected'",
         );
         assert_eq!(status.await, 2, "the racing resolution stands");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn concurrent_approvals_never_exceed_the_available_points(pool: sqlx::PgPool) {
+        let ana = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Ana", "Ríos", "ana@nexo.dev"),
+        )
+        .await
+        .unwrap();
+        let ana_user = linked_user(&pool, "ana@nexo.dev", ana, Role::Employee).await;
+        let beto = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Beto", "Soto", "beto@nexo.dev"),
+        )
+        .await
+        .unwrap();
+        let admin_legajo = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Paula", "Gómez", "paula@nexo.dev"),
+        )
+        .await
+        .unwrap();
+        let admin = linked_user(&pool, "paula@nexo.dev", admin_legajo, Role::Admin).await;
+        let value = value_id(&pool, "Excelencia").await;
+
+        // Ana earned 50 points and asks for two 30-point prizes: each fits
+        // the available balance (a pending request does not consume it),
+        // both together do not.
+        sqlx::query(
+            "INSERT INTO recognitions \
+                 (tenant_id, from_employee_id, to_employee_id, value_id, message, points) \
+             VALUES ($1, $2, $3, $4, 'Gran soporte', 50)",
+        )
+        .bind(DEMO_ORG_ID)
+        .bind(beto)
+        .bind(ana)
+        .bind(value)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let first = ssr::request_redemption_for(&pool, &ana_user, 30, "Gift card")
+            .await
+            .unwrap();
+        let second = ssr::request_redemption_for(&pool, &ana_user, 30, "Auriculares")
+            .await
+            .unwrap();
+
+        // Both are approved at the same time, after reading the balance.
+        let (a, b) = crate::leaves::tests::race_behind_row_locks(
+            &pool,
+            "redemptions",
+            &[first, second],
+            ssr::decide_redemption_for(&pool, &admin, first, true),
+            ssr::decide_redemption_for(&pool, &admin, second, true),
+        )
+        .await;
+        let text = |result: Result<(), leptos::prelude::ServerFnError>| match result {
+            Ok(()) => "ok".to_string(),
+            Err(e) => e.to_string(),
+        };
+        let insufficient = text(Err(leptos::prelude::ServerFnError::new(
+            "Puntos insuficientes.",
+        )));
+        let mut outcomes = vec![text(a), text(b)];
+        let mut expected = vec!["ok".to_string(), insufficient.clone()];
+        outcomes.sort();
+        expected.sort();
+        assert_eq!(outcomes, expected, "exactly one approval lands");
+
+        // The available points never go below zero; the loser stays
+        // pending, and approving it again later is refused the same way.
+        let balance = ssr::redemptions_balance(&pool, DEMO_ORG_ID, ana)
+            .await
+            .unwrap();
+        assert_eq!(points(&balance), (50, 20, 30));
+        let loser: Uuid = sqlx::query_scalar("SELECT id FROM redemptions WHERE status = 'pending'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let again = text(ssr::decide_redemption_for(&pool, &admin, loser, true).await);
+        assert_eq!(again, insufficient);
+        let balance = ssr::redemptions_balance(&pool, DEMO_ORG_ID, ana)
+            .await
+            .unwrap();
+        assert_eq!(points(&balance), (50, 20, 30));
     }
 
     #[sqlx::test(migrations = "./migrations")]

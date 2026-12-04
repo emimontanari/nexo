@@ -224,7 +224,7 @@ pub mod ssr {
     use crate::auth::{AuthUser, Role};
     use chrono::{Datelike, Local, NaiveDate};
     use leptos::prelude::*;
-    use sqlx::PgPool;
+    use sqlx::{PgConnection, PgExecutor, PgPool};
     use uuid::Uuid;
 
     /// The shared request SELECT: a request joined with its type and requester.
@@ -282,10 +282,29 @@ pub mod ssr {
         Ok(rows)
     }
 
+    /// Serializes every balance-consuming write of one employee's `ledger`
+    /// (e.g. `"leave"`, `"points"`) in `tenant_id` until the caller's
+    /// transaction ends: concurrent approvals or requests queue here, so
+    /// each one re-reads the balance after the previous one committed.
+    /// A transaction-scoped advisory lock, not a row lock on `employees`,
+    /// so legajo edits and FK checks of new rows are never blocked.
+    pub async fn lock_balance(
+        conn: &mut PgConnection,
+        ledger: &str,
+        tenant_id: Uuid,
+        employee_id: Uuid,
+    ) -> Result<(), ServerFnError> {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("balance:{ledger}:{tenant_id}:{employee_id}"))
+            .execute(conn)
+            .await?;
+        Ok(())
+    }
+
     /// The year's entitlement: the tenant's override row or the 15-day
     /// default.
-    pub async fn entitlement(
-        pool: &PgPool,
+    pub async fn entitlement<'e>(
+        conn: impl PgExecutor<'e>,
         tenant_id: Uuid,
         employee_id: Uuid,
         year: i32,
@@ -298,7 +317,7 @@ pub mod ssr {
         .bind(tenant_id)
         .bind(employee_id)
         .bind(year)
-        .fetch_one(pool)
+        .fetch_one(conn)
         .await?;
         Ok(days)
     }
@@ -306,8 +325,8 @@ pub mod ssr {
     /// Days of the tenant's requests with `status` whose type (from the same
     /// tenant's catalog) deducts and whose start falls in `year` (shared core
     /// of used/pending).
-    async fn deducting_days(
-        pool: &PgPool,
+    async fn deducting_days<'e>(
+        conn: impl PgExecutor<'e>,
         tenant_id: Uuid,
         employee_id: Uuid,
         status: &str,
@@ -325,19 +344,19 @@ pub mod ssr {
         .bind(employee_id)
         .bind(status)
         .bind(year)
-        .fetch_one(pool)
+        .fetch_one(conn)
         .await?;
         Ok(days)
     }
 
     /// Days approved this year (only deducting types count).
-    pub async fn used_days(
-        pool: &PgPool,
+    pub async fn used_days<'e>(
+        conn: impl PgExecutor<'e>,
         tenant_id: Uuid,
         employee_id: Uuid,
         year: i32,
     ) -> Result<i64, ServerFnError> {
-        deducting_days(pool, tenant_id, employee_id, "approved", year).await
+        deducting_days(conn, tenant_id, employee_id, "approved", year).await
     }
 
     /// Days pending this year (only deducting types count).
@@ -431,7 +450,10 @@ pub mod ssr {
     /// visible: another tenant's id behaves exactly like a nonexistent one.
     /// Only a pending request can be decided, once: the write is conditional
     /// on it still being pending, so of two concurrent decisions exactly one
-    /// lands and the other gets the "already decided" error. The status is
+    /// lands and the other gets the "already decided" error. Approvals that
+    /// consume balance are serialized per employee ([`lock_balance`]) and
+    /// re-check the balance after their write, in the same transaction, so
+    /// concurrent approvals of different requests never exceed it. The status is
     /// checked only after authorization, so a caller without authority gets
     /// the same permission error for a pending and a resolved request.
     pub async fn decide(
@@ -441,9 +463,9 @@ pub mod ssr {
         approve: bool,
     ) -> Result<(), ServerFnError> {
         let tenant_id = approver.tenant_id;
-        type Row = (NaiveDate, NaiveDate, bool, Uuid, Option<Uuid>, String);
+        type Row = (NaiveDate, bool, Uuid, Option<Uuid>, String);
         let row: Option<Row> = sqlx::query_as(
-            "SELECT lr.start_date, lr.end_date, lt.deducts_balance, \
+            "SELECT lr.start_date, lt.deducts_balance, \
                     e.id, e.manager_id, lr.status \
              FROM leave_requests lr \
              JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
@@ -454,7 +476,7 @@ pub mod ssr {
         .bind(tenant_id)
         .fetch_optional(pool)
         .await?;
-        let Some((start, end, deducts, requester_id, requester_manager, status)) = row else {
+        let Some((start, deducts, requester_id, requester_manager, status)) = row else {
             return Err(ServerFnError::new(REQUEST_NOT_FOUND));
         };
 
@@ -476,17 +498,12 @@ pub mod ssr {
             return Err(ServerFnError::new(REQUEST_ALREADY_DECIDED));
         }
 
-        // Approving a deducting type must fit the year's remaining balance;
-        // the request stays pending otherwise.
-        if approve && deducts {
-            let year = start.year();
-            let used = used_days(pool, tenant_id, requester_id, year).await?;
-            let entitlement = entitlement(pool, tenant_id, requester_id, year).await?;
-            if used + days_between(start, end) > entitlement {
-                return Err(ServerFnError::new(
-                    "Saldo insuficiente: la solicitud supera los días disponibles del año.",
-                ));
-            }
+        // An approval of a deducting type consumes balance: wait for any
+        // other one of the same employee to finish first.
+        let consumes = approve && deducts;
+        let mut tx = pool.begin().await?;
+        if consumes {
+            lock_balance(&mut tx, "leave", tenant_id, requester_id).await?;
         }
 
         // Conditional on still pending: a decision that landed since the
@@ -500,11 +517,27 @@ pub mod ssr {
         .bind(approver.id)
         .bind(id)
         .bind(tenant_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
         if decided.rows_affected() == 0 {
             return Err(ServerFnError::new(REQUEST_ALREADY_DECIDED));
         }
+
+        // The approved days (now including this request) must fit the
+        // year's entitlement; otherwise the transaction rolls back and the
+        // request stays pending.
+        if consumes {
+            let year = start.year();
+            let used = used_days(&mut *tx, tenant_id, requester_id, year).await?;
+            let entitlement = entitlement(&mut *tx, tenant_id, requester_id, year).await?;
+            if used > entitlement {
+                tx.rollback().await?;
+                return Err(ServerFnError::new(
+                    "Saldo insuficiente: la solicitud supera los días disponibles del año.",
+                ));
+            }
+        }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -1909,6 +1942,130 @@ pub(crate) mod tests {
         };
         let (decided, ()) = tokio::join!(decide, resolve);
         decided
+    }
+
+    /// Makes two writers race deterministically: another transaction locks
+    /// rows `ids` of `table`; both writers run concurrently until two
+    /// sessions wait on a lock (each has done its reads and is blocked on a
+    /// write, or one waits for the other to finish); then the other
+    /// transaction commits without changing anything. Returns both results.
+    pub(crate) async fn race_behind_row_locks<A, B>(
+        pool: &sqlx::PgPool,
+        table: &str,
+        ids: &[Uuid],
+        first: A,
+        second: B,
+    ) -> (A::Output, B::Output)
+    where
+        A: std::future::Future,
+        B: std::future::Future,
+    {
+        let mut other = pool.begin().await.unwrap();
+        sqlx::query(&format!(
+            "SELECT 1 FROM {table} WHERE id = ANY($1) FOR UPDATE"
+        ))
+        .bind(ids)
+        .execute(&mut *other)
+        .await
+        .unwrap();
+        let release = async move {
+            let started = std::time::Instant::now();
+            loop {
+                let waiting: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM pg_stat_activity \
+                     WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                )
+                .fetch_one(pool)
+                .await
+                .unwrap();
+                if waiting >= 2 {
+                    break;
+                }
+                assert!(
+                    started.elapsed().as_secs() < 10,
+                    "the racing writers never both reached a lock"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            other.commit().await.unwrap();
+        };
+        let (a, b, ()) = tokio::join!(first, second, release);
+        (a, b)
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn concurrent_approvals_never_exceed_the_vacation_balance(pool: sqlx::PgPool) {
+        let manager = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Diego", "Fuentes", "fuentes@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+        let report = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Ana", "Ríos", "rios@nexo.dev", Some(manager)),
+        )
+        .await
+        .unwrap();
+        let admin_emp = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &employee_input("Clara", "Admin", "clara@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+        let leader = linked_user(&pool, "jefe@nexo.dev", manager, Role::Leader).await;
+        let admin = linked_user(&pool, "admin-a@nexo.dev", admin_emp, Role::Admin).await;
+        let year = today().year();
+        let day = |month, d| NaiveDate::from_ymd_opt(year, month, d).unwrap();
+        let a_type = demo_vacation_type(&pool).await;
+
+        // Two pending 10-day vacations: each fits the default 15 days on
+        // its own, both together do not.
+        let january = (day(1, 2), day(1, 11));
+        let february = (day(2, 2), day(2, 11));
+        let first = insert_request(&pool, DEMO_ORG_ID, report, a_type, january, "pending").await;
+        let second = insert_request(&pool, DEMO_ORG_ID, report, a_type, february, "pending").await;
+
+        // Two approvers decide at the same time, both after reading the
+        // balance with nothing approved yet.
+        let (a, b) = race_behind_row_locks(
+            &pool,
+            "leave_requests",
+            &[first, second],
+            ssr::decide(&pool, &leader, first, true),
+            ssr::decide(&pool, &admin, second, true),
+        )
+        .await;
+        let mut outcomes = vec![outcome(a), outcome(b)];
+        let mut expected = vec![
+            "ok".to_string(),
+            outcome::<()>(Err(leptos::prelude::ServerFnError::new(
+                "Saldo insuficiente: la solicitud supera los días disponibles del año.",
+            ))),
+        ];
+        outcomes.sort();
+        expected.sort();
+        assert_eq!(outcomes, expected, "exactly one approval lands");
+
+        // The balance never goes below zero and the loser stays pending.
+        let summary = ssr::summary(&pool, DEMO_ORG_ID, report, year)
+            .await
+            .unwrap();
+        assert_eq!((summary.used_days, summary.remaining_days), (10, 5));
+        let statuses: Vec<String> = sqlx::query_scalar(
+            "SELECT status FROM leave_requests WHERE id = ANY($1) ORDER BY status",
+        )
+        .bind([first, second])
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(statuses, vec!["approved", "pending"]);
     }
 
     #[sqlx::test(migrations = "./migrations")]
