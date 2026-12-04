@@ -147,7 +147,9 @@ pub fn TopBar(
                     >
                         {org_initial}
                     </span>
-                    <span aria-hidden="true" class="truncate text-lg font-semibold text-ink">
+                    // Below `sm` only the mark shows (artboard 02); the
+                    // link's label still names the organization.
+                    <span aria-hidden="true" class="hidden truncate text-lg font-semibold text-ink sm:block">
                         {org_name.clone()}
                     </span>
                 </a>

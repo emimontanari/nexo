@@ -289,6 +289,19 @@ fn resolved_resources(body: &str) -> Vec<&str> {
         .collect()
 }
 
+/// A Muro card as the artboard draws it: border `line`, radius `card`,
+/// no shadow.
+fn assert_flat_card(tag: &str) {
+    for class in ["rounded-card", "border", "border-line", "bg-surface"] {
+        assert!(has_class(tag, class), "{class} in {tag}");
+    }
+    let classes = attr(tag, "class").unwrap_or_default();
+    assert!(
+        !classes.split_whitespace().any(|c| c.starts_with("shadow")),
+        "no shadow: {tag}"
+    );
+}
+
 /// Suspense boundaries of the page (Leptos' `<!--s-…-o-->` markers).
 fn suspense_boundaries(body: &str) -> usize {
     body.split("<!--s-")
@@ -447,6 +460,17 @@ async fn muro_renders_two_columns_and_an_idle_composer(pool: sqlx::PgPool) {
         );
         let textarea = open_tags(composer, r#"name="body""#)[0];
         assert!(textarea.starts_with("<textarea"), "{textarea}");
+        // One 46 px line that grows with the text, without a resize grip.
+        for class in [
+            "min-h-11.5",
+            "field-sizing-content",
+            "resize-none",
+            "rounded-control",
+        ] {
+            assert!(has_class(textarea, class), "{path}: {class} in {textarea}");
+        }
+        assert!(!has_class(textarea, "resize-y"), "{textarea}");
+        assert_eq!(attr(textarea, "rows"), Some("1"), "{textarea}");
         let publish = open_tags(composer, r#"type="submit""#);
         assert_eq!(publish.len(), 1, "{path}: one submit");
         assert!(publish[0].contains(" disabled"), "{}", publish[0]);
@@ -461,6 +485,29 @@ async fn muro_renders_two_columns_and_an_idle_composer(pool: sqlx::PgPool) {
         // Nothing pinned: neither the banner nor the pinned card.
         assert!(!body.contains("Comunicados importantes"), "{path}");
         assert!(!body.contains("Publicaciones fijadas"), "{path}");
+
+        // Flat cards, as in the artboard: border `line`, radius `card`,
+        // no shadow.
+        for marker in [
+            r#"data-muro="composer""#,
+            r#"data-muro="celebraciones""#,
+            r#"data-muro="accesos""#,
+        ] {
+            assert_flat_card(open_tags(&body, marker)[0]);
+        }
+
+        // Top bar: below `sm` only the "N" mark shows; the link still
+        // names the organization.
+        let brand = open_tags(&body, "data-org-name")[0];
+        assert_eq!(attr(brand, "aria-label"), Some("Nexo, ir al inicio"));
+        let brand_html = region(&body, "data-org-name");
+        let name = open_tags(brand_html, "<span")
+            .into_iter()
+            .find(|tag| has_class(tag, "truncate"))
+            .expect("organization name");
+        assert!(has_class(name, "hidden"), "{name}");
+        assert!(has_class(name, "sm:block"), "{name}");
+        assert!(brand_html.contains(">Nexo</span>"), "{brand_html}");
         assert_eq!(nesting_violations(&body), Vec::<String>::new(), "{path}");
     }
 }
@@ -500,6 +547,8 @@ async fn banner_and_pinned_card_show_only_pinned_content(pool: sqlx::PgPool) {
     let (_, body) = page(&app, "/panel", &session).await;
 
     let banner = region(&body, r#"aria-label="Comunicados importantes""#);
+    assert_flat_card(open_tags(&body, r#"aria-label="Comunicados importantes""#)[0]);
+    assert!(banner.contains(r#"data-icon="megaphone""#), "{banner}");
     let toggle = open_tags(banner, "aria-expanded")[0];
     assert!(toggle.starts_with("<button"), "{toggle}");
     assert_eq!(attr(toggle, "aria-expanded"), Some("false"), "collapsed");
@@ -519,6 +568,8 @@ async fn banner_and_pinned_card_show_only_pinned_content(pool: sqlx::PgPool) {
     );
 
     let pinned = region(&body, r#"data-muro="pinned""#);
+    assert_flat_card(open_tags(&body, r#"data-muro="pinned""#)[0]);
+    assert!(pinned.contains(r#"data-icon="pin""#), "{pinned}");
     assert!(pinned.contains("Publicaciones fijadas"));
     let badge = open_tags(pinned, r#"aria-label="1 fijada""#);
     assert_eq!(badge.len(), 1, "count badge: {pinned}");
@@ -572,6 +623,7 @@ async fn posts_render_reactions_comments_and_ver_mas(pool: sqlx::PgPool) {
 
     let feed = region(&body, r#"data-muro="feed""#);
     let short_card = region(feed, &format!(r#"data-post="{short}""#));
+    assert_flat_card(open_tags(feed, &format!(r#"data-post="{short}""#))[0]);
     assert!(short_card.contains(">Paula Prueba<"), "author");
     assert!(short_card.contains(">Toda la comunidad<"), "audience chip");
     // The reaction toggle: pressed (the viewer reacted), with its count.
@@ -579,10 +631,19 @@ async fn posts_render_reactions_comments_and_ver_mas(pool: sqlx::PgPool) {
     assert!(reaction.starts_with("<button"), "{reaction}");
     assert_eq!(attr(reaction, "aria-pressed"), Some("true"));
     assert_eq!(attr(reaction, "type"), Some("submit"));
-    assert!(
-        attr(reaction, "aria-label").is_some_and(|label| label.contains("Me gusta, 1")),
+    assert_eq!(
+        attr(reaction, "aria-label"),
+        Some("Me gusta, 1. Reaccionaste"),
         "{reaction}"
     );
+    // A chip with the thumbs-up icon and the count, as in the artboard.
+    let reaction_html = region(short_card, "aria-pressed");
+    assert!(
+        reaction_html.contains(r#"data-icon="thumbs-up""#),
+        "{reaction_html}"
+    );
+    assert!(reaction_html.contains(">1</span>"), "{reaction_html}");
+    assert!(!reaction_html.contains(">Me gusta<"), "{reaction_html}");
     // Comments: a collapsed list with its count, and the comment form.
     let toggle = open_tags(short_card, r#"data-muro="comentarios""#)[0];
     assert_eq!(attr(toggle, "aria-expanded"), Some("false"), "{toggle}");
@@ -640,8 +701,39 @@ async fn celebrations_card_has_filters_dates_and_rows(pool: sqlx::PgPool) {
     assert_eq!(chips.len(), 3, "{group}");
     assert_eq!(attr(chips[0], "aria-pressed"), Some("true"));
     assert_eq!(attr(chips[1], "aria-pressed"), Some("false"));
+    assert_eq!(attr(chips[2], "aria-pressed"), Some("false"));
     for label in ["Todas", "Cumpleaños", "Aniversarios"] {
         assert!(group.contains(label), "{label}");
+    }
+    // The artboard's chips: 40 px, radius `control`, 14/600, soft brand
+    // fill; the pressed one has a stronger fill and a check.
+    for chip in &chips {
+        assert!(chip.starts_with("<button"), "{chip}");
+        assert_eq!(attr(chip, "type"), Some("button"), "{chip}");
+        for class in [
+            "h-10",
+            "rounded-control",
+            "text-sm",
+            "font-semibold",
+            "text-brand-700",
+        ] {
+            assert!(has_class(chip, class), "{class} in {chip}");
+        }
+        assert!(!has_class(chip, "rounded-pill"), "{chip}");
+    }
+    assert!(has_class(chips[0], "bg-brand-100"), "{}", chips[0]);
+    assert!(has_class(chips[1], "bg-brand-50"), "{}", chips[1]);
+    let chip_html: Vec<&str> = group
+        .match_indices("<button")
+        .map(|(at, _)| region(&group[at..], "aria-pressed"))
+        .collect();
+    assert!(
+        chip_html[0].contains(r#"data-icon="check""#),
+        "{}",
+        chip_html[0]
+    );
+    for chip in &chip_html[1..] {
+        assert!(!chip.contains(r#"data-icon="check""#), "{chip}");
     }
     // Date tabs: today first and selected, then the anniversary's date.
     let tabs = open_tags(card, r#"role="tab""#);

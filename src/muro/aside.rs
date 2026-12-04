@@ -5,7 +5,7 @@ use leptos::prelude::*;
 
 use crate::auth::Role;
 use crate::culture::CelebrationView;
-use crate::ui::{Avatar, Chip, EmptyState, Icon, IconName};
+use crate::ui::{Avatar, EmptyState, Icon, IconName};
 
 /// Date tabs shown at most (the footer links to the full calendar).
 const MAX_DATE_TABS: usize = 4;
@@ -44,6 +44,36 @@ impl Filter {
             Filter::Birthdays => "No hay cumpleaños este día",
             Filter::Anniversaries => "No hay aniversarios este día",
         }
+    }
+}
+
+/// One filter chip of Celebraciones, after the artboard: 40 px, radius
+/// `control`, 14/600, soft brand fill; the pressed one has a stronger fill,
+/// a brand border and a check. Local to the Muro (`ui::Chip` is the
+/// outlined pill other pages use).
+#[component]
+fn FilterChip(option: Filter, filter: RwSignal<Filter>) -> impl IntoView {
+    let pressed = move || filter.get() == option;
+    view! {
+        <button
+            type="button"
+            data-muro="filtro"
+            aria-pressed=move || if pressed() { "true" } else { "false" }
+            on:click=move |_| filter.set(option)
+            class=move || {
+                let state = if pressed() {
+                    "border-brand-600 bg-brand-100"
+                } else {
+                    "border-brand-100 bg-brand-50 hover:bg-brand-100"
+                };
+                format!(
+                    "inline-flex h-10 items-center gap-1.5 rounded-control border px-3 text-sm font-semibold text-brand-700 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600 {state}"
+                )
+            }
+        >
+            {move || pressed().then(|| view! { <Icon name=IconName::Check size=16 class="shrink-0"/> })}
+            {option.label()}
+        </button>
     }
 }
 
@@ -204,7 +234,7 @@ pub(super) fn CelebrationsCard(
         <section
             data-muro="celebraciones"
             aria-labelledby="muro-celebraciones"
-            class="flex flex-col rounded-card border border-line bg-surface shadow-card"
+            class="flex flex-col rounded-card border border-line bg-surface"
         >
             <div class="px-4 pt-4">
                 <h2 id="muro-celebraciones" class="text-lg font-semibold text-ink">"Celebraciones"</h2>
@@ -215,13 +245,7 @@ pub(super) fn CelebrationsCard(
                 >
                     {Filter::ALL
                         .into_iter()
-                        .map(|option| view! {
-                            <Chip
-                                label=option.label()
-                                selected=Signal::derive(move || filter.get() == option)
-                                on:click=move |_| filter.set(option)
-                            />
-                        })
+                        .map(|option| view! { <FilterChip option filter/> })
                         .collect_view()}
                 </div>
             </div>
@@ -281,7 +305,7 @@ pub(super) fn QuickAccessCard(role: Role) -> impl IntoView {
         <section
             data-muro="accesos"
             aria-labelledby="muro-accesos"
-            class="rounded-card border border-line bg-surface px-4 pt-4 pb-6 shadow-card"
+            class="rounded-card border border-line bg-surface px-4 pt-4 pb-6"
         >
             <h2 id="muro-accesos" class="text-lg font-semibold text-ink">"Accesos rápidos"</h2>
             <ul class="mt-4 grid grid-cols-[repeat(auto-fill,4rem)] justify-between gap-y-3">

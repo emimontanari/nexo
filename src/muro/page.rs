@@ -4,10 +4,7 @@
 //! server streams their values with the HTML so the client hydrates the
 //! same content (L17 of `odd/tasks/ui-foundation.md`).
 
-use std::collections::HashSet;
-
 use leptos::prelude::*;
-use uuid::Uuid;
 
 use super::aside::{CelebrationsCard, QuickAccessCard};
 use super::composer::Composer;
@@ -38,12 +35,9 @@ pub fn MuroPage() -> impl IntoView {
         |department| audience_reach((!department.is_empty()).then_some(department)),
     );
 
-    // Open comment lists and expanded bodies survive the feed re-fetch.
-    let ui = FeedUi {
-        refresh,
-        open_comments: RwSignal::new(HashSet::<Uuid>::new()),
-        expanded: RwSignal::new(HashSet::<Uuid>::new()),
-    };
+    // Open comment lists, expanded bodies and "Ver todas" survive the
+    // feed re-fetch.
+    let ui = FeedUi::new(refresh);
 
     view! {
         <div
@@ -121,7 +115,7 @@ fn NoticeBanner(posts: Vec<PostView>) -> impl IntoView {
     view! {
         <section
             aria-label="Comunicados importantes"
-            class="mb-6 rounded-card border border-line bg-surface shadow-card"
+            class="mb-6 rounded-card border border-line bg-surface"
         >
             <button
                 type="button"
@@ -131,7 +125,7 @@ fn NoticeBanner(posts: Vec<PostView>) -> impl IntoView {
                 class="flex w-full items-center gap-2 rounded-card p-4 text-left transition-colors hover:bg-canvas focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
             >
                 <span class="inline-flex size-10 shrink-0 items-center justify-center rounded-pill border border-brand-100 bg-brand-50 text-brand-700">
-                    <Icon name=IconName::Newspaper/>
+                    <Icon name=IconName::Megaphone/>
                 </span>
                 <span class="flex-1 text-base font-semibold text-ink">"Comunicados importantes"</span>
                 <span class=move || {

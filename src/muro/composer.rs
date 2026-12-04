@@ -52,7 +52,7 @@ pub(super) fn Composer(
         <section
             data-muro="composer"
             aria-label="Nueva publicación"
-            class="mt-6 rounded-card border border-line bg-surface p-4 shadow-card"
+            class="mt-6 rounded-card border border-line bg-surface p-4"
         >
             <ActionForm action=create>
                 // The wall always publishes kind='post'.
@@ -78,9 +78,13 @@ pub(super) fn Composer(
                                 .collect_view()}
                         </select>
                     </div>
-                    <Transition fallback=|| view! { <ReachLine count=None/> }>
+                    <Transition fallback=|| view! { <ReachLine reach=Reach::Loading/> }>
                         {move || Suspend::new(async move {
-                            view! { <ReachLine count=reach.await.ok()/> }
+                            let reach = match reach.await {
+                                Ok(count) => Reach::Count(count),
+                                Err(_) => Reach::Unavailable,
+                            };
+                            view! { <ReachLine reach/> }
                         })}
                     </Transition>
                 </div>
@@ -92,7 +96,7 @@ pub(super) fn Composer(
                     maxlength="2000"
                     bind:value=body
                     placeholder=placeholder
-                    class="mt-2 block min-h-11.5 max-h-60 w-full resize-y rounded-control border border-line-strong bg-surface px-3 py-2.5 text-base text-ink field-sizing-content placeholder:text-ink-subtle focus-visible:border-brand-600 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-brand-600"
+                    class="mt-2 block min-h-11.5 max-h-60 w-full resize-none rounded-control border border-line-strong bg-surface px-3 py-2.5 text-base leading-6 text-ink field-sizing-content placeholder:text-ink-subtle focus-visible:border-brand-600 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-brand-600"
                 >
                     {body.get_untracked()}
                 </textarea>
@@ -113,23 +117,69 @@ pub(super) fn Composer(
     }
 }
 
-/// "Alcance: N" (people the audience reaches); "…" while loading.
+/// State of the audience reach query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    Loading,
+    Count(i64),
+    /// The query failed: say so instead of loading forever.
+    Unavailable,
+}
+
+/// "Alcance: N" (people the audience reaches); "…" while loading;
+/// "Alcance no disponible" when the query failed.
 #[component]
-fn ReachLine(count: Option<i64>) -> impl IntoView {
-    let text = match count {
-        Some(count) => format!("Alcance: {count}"),
-        None => "Alcance: …".to_string(),
+fn ReachLine(reach: Reach) -> impl IntoView {
+    let text = match reach {
+        Reach::Count(count) => format!("Alcance: {count}"),
+        Reach::Loading => "Alcance: …".to_string(),
+        Reach::Unavailable => "Alcance no disponible".to_string(),
     };
     // Screen readers hear the unit the number stands for.
-    let unit = count.map(|count| if count == 1 { " persona" } else { " personas" });
+    let unit = match reach {
+        Reach::Count(1) => Some(" persona"),
+        Reach::Count(_) => Some(" personas"),
+        _ => None,
+    };
+    let (icon, tone) = match reach {
+        Reach::Unavailable => (IconName::TriangleAlert, "text-danger-fg"),
+        _ => (IconName::Users, "text-brand-700"),
+    };
     view! {
         <p
             data-muro="reach"
-            class="inline-flex shrink-0 items-center gap-1.5 pt-1 text-sm font-semibold text-brand-700 tabular-nums"
+            class=format!(
+                "inline-flex shrink-0 items-center gap-1.5 pt-1 text-sm font-semibold tabular-nums {tone}",
+            )
         >
-            <Icon name=IconName::Users size=16/>
+            <Icon name=icon size=16/>
             <span>{text}</span>
             {unit.map(|unit| view! { <span class="sr-only">{unit}</span> })}
         </p>
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use super::*;
+
+    fn render(reach: Reach) -> String {
+        Owner::new().with(|| view! { <ReachLine reach/> }.into_view().to_html())
+    }
+
+    #[test]
+    fn reach_line_tells_loading_count_and_failure_apart() {
+        let loading = render(Reach::Loading);
+        assert!(loading.contains(">Alcance: …<"), "{loading}");
+
+        let count = render(Reach::Count(14));
+        assert!(count.contains(">Alcance: 14<"), "{count}");
+        assert!(count.contains(" personas<"), "{count}");
+
+        // A failed query says so instead of loading forever.
+        let failed = render(Reach::Unavailable);
+        assert!(failed.contains(">Alcance no disponible<"), "{failed}");
+        assert!(!failed.contains("…"), "{failed}");
+        assert!(!failed.contains("personas"), "{failed}");
     }
 }

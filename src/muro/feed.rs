@@ -18,16 +18,28 @@ use crate::ui::{Icon, IconName};
 const LONG_CHARS: usize = 280;
 const LONG_LINES: usize = 5;
 
-/// Page-level feed state: the refresh trigger and which posts have their
-/// comments open or their body expanded (kept across re-fetches).
+/// Page-level feed state: the refresh trigger, which posts have their
+/// comments open or their body expanded, and whether the pinned card
+/// shows every pinned post (all kept across re-fetches).
 #[derive(Clone, Copy)]
 pub(super) struct FeedUi {
     pub refresh: RwSignal<i64>,
     pub open_comments: RwSignal<HashSet<Uuid>>,
     pub expanded: RwSignal<HashSet<Uuid>>,
+    pub show_all_pinned: RwSignal<bool>,
 }
 
 impl FeedUi {
+    /// Everything collapsed; `refresh` re-fetches the feed.
+    pub fn new(refresh: RwSignal<i64>) -> Self {
+        Self {
+            refresh,
+            open_comments: RwSignal::new(HashSet::new()),
+            expanded: RwSignal::new(HashSet::new()),
+            show_all_pinned: RwSignal::new(false),
+        }
+    }
+
     /// Re-fetches the feed.
     fn bump(self) {
         self.refresh.set(self.refresh.get_untracked() + 1);
@@ -68,7 +80,7 @@ pub(super) fn Feed(posts: Vec<PostView>, ui: FeedUi) -> impl IntoView {
         <section data-muro="feed" aria-label="Publicaciones" class="flex flex-col">
             {if empty {
                 view! {
-                    <div class="mt-4 rounded-card border border-line bg-surface shadow-card">
+                    <div class="mt-4 rounded-card border border-line bg-surface">
                         <EmptyState
                             icon=IconName::Newspaper
                             title="Todavía no hay publicaciones"
@@ -88,7 +100,8 @@ pub(super) fn Feed(posts: Vec<PostView>, ui: FeedUi) -> impl IntoView {
 }
 
 /// "Publicaciones fijadas": count badge, the first pinned post and "Ver
-/// todas" to expand the rest (only when there are more).
+/// todas" to expand the rest (only when there are more; the choice lives
+/// in `ui`, so a feed re-fetch keeps it).
 #[component]
 fn PinnedCard(posts: Vec<PostView>, ui: FeedUi) -> impl IntoView {
     let count = posts.len();
@@ -97,7 +110,7 @@ fn PinnedCard(posts: Vec<PostView>, ui: FeedUi) -> impl IntoView {
     } else {
         format!("{count} fijadas")
     };
-    let show_all = RwSignal::new(false);
+    let show_all = ui.show_all_pinned;
     let mut posts = posts.into_iter();
     let first = posts.next();
     let more: Vec<PostView> = posts.collect();
@@ -107,11 +120,11 @@ fn PinnedCard(posts: Vec<PostView>, ui: FeedUi) -> impl IntoView {
         <section
             data-muro="pinned"
             aria-labelledby="muro-fijadas"
-            class="mt-4 rounded-card border border-line bg-surface p-4 shadow-card"
+            class="mt-4 rounded-card border border-line bg-surface p-4"
         >
             <div class="flex min-h-11.5 items-center gap-3">
                 <span class="inline-flex size-10 shrink-0 items-center justify-center rounded-pill border border-line bg-canvas text-ink">
-                    <Icon name=IconName::List/>
+                    <Icon name=IconName::Pin/>
                 </span>
                 <h2 id="muro-fijadas" class="flex items-center gap-2 text-base font-semibold text-ink">
                     "Publicaciones fijadas"
@@ -202,7 +215,7 @@ fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl Int
     view! {
         <article
             data-post=id.to_string()
-            class=format!("overflow-hidden rounded-card border border-line bg-surface shadow-card {class}")
+            class=format!("overflow-hidden rounded-card border border-line bg-surface {class}")
         >
             <div class="flex items-start gap-2 px-4 pt-4">
                 <Avatar name=post.author_name.clone() size=AvatarSize::Md decorative=true/>
@@ -257,7 +270,7 @@ fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl Int
                                 "inline-flex h-8 items-center gap-1.5 rounded-pill border px-2.5 text-sm font-semibold tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600 {reaction_class}",
                             )
                         >
-                            <span aria-hidden="true">"Me gusta"</span>
+                            <Icon name=IconName::ThumbsUp size=16 class="shrink-0"/>
                             <span aria-hidden="true">{post.reaction_count}</span>
                         </button>
                     </ActionForm>
@@ -336,5 +349,62 @@ fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl Int
                 </div>
             </div>
         </article>
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use super::*;
+    use crate::test_support::{attr, open_tags};
+
+    fn pinned_post(body: &str) -> PostView {
+        PostView {
+            id: Uuid::new_v4(),
+            kind: "post".into(),
+            title: None,
+            body: body.into(),
+            author_name: "Paula Prueba".into(),
+            author_department: None,
+            department_name: None,
+            pinned: true,
+            created_label: "hoy".into(),
+            reaction_count: 0,
+            reacted_by_me: false,
+            comments: Vec::new(),
+        }
+    }
+
+    /// `aria-expanded` of "Ver todas" and whether the rest is hidden.
+    fn ver_todas_state(ui: FeedUi, posts: Vec<PostView>) -> (String, bool) {
+        let html = view! { <PinnedCard posts ui/> }.into_view().to_html();
+        let toggle = open_tags(&html, r#"data-muro="ver-todas""#)[0];
+        let rest = open_tags(&html, r#"id="muro-fijadas-resto""#)[0];
+        (
+            attr(toggle, "aria-expanded").unwrap().to_string(),
+            rest.contains(" hidden"),
+        )
+    }
+
+    #[test]
+    fn ver_todas_state_lives_in_feed_ui_and_survives_a_refresh() {
+        Owner::new().with(|| {
+            let ui = FeedUi::new(RwSignal::new(0));
+            let posts = vec![pinned_post("fijada-uno"), pinned_post("fijada-dos")];
+
+            assert_eq!(
+                ver_todas_state(ui, posts.clone()),
+                ("false".to_string(), true),
+                "collapsed by default"
+            );
+            // Expanded, then the feed re-fetches: the card remounts with
+            // the new data and keeps the rest open.
+            ui.show_all_pinned.set(true);
+            ui.bump();
+            assert_eq!(
+                ver_todas_state(ui, posts),
+                ("true".to_string(), false),
+                "still expanded after the refresh"
+            );
+        });
     }
 }
