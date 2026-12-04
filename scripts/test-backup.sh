@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
-# Checks for scripts/backup-loop.sh and scripts/restore.sh without Docker or
-# PostgreSQL: pg_dump, pg_restore, sleep and docker are stubs on PATH, and
-# the backup storage is a temp directory (NEXO_BACKUP_STORAGE).
+# Checks for scripts/backup-loop.sh, scripts/backup.sh and scripts/restore.sh
+# without Docker or PostgreSQL: pg_dump, pg_restore, sleep and docker are
+# stubs on PATH, and the backup storage is a temp directory
+# (NEXO_BACKUP_STORAGE).
 #
 #   bash scripts/test-backup.sh      exit 0 if every check passes, 1 otherwise
 #
 # Covers backup-name and label validation, `list` ordering, retention,
-# startup cleanup of temp files, SIGTERM during a dump and while sleeping,
-# the freshness healthcheck (check-fresh), and restore.sh: plan only (exit 2),
+# startup and per-iteration cleanup of temp files, SIGTERM during a dump and
+# while sleeping, the freshness healthcheck (check-fresh), backup.sh --fetch
+# (private atomic copy: new file, over an existing one, into a directory,
+# failed/empty/interrupted fetch, name validation before any docker call,
+# stdout with DEST '-'), and restore.sh: plan only (exit 2),
 # a failed restore before/after the swap or with the swap state unknown, and
 # interruptions before/after the swap.
 # The real-database path (pg_restore, swap, healthcheck) is covered by the
@@ -18,6 +22,7 @@ set -u
 root="$(cd "$(dirname "$0")/.." && pwd)"
 LOOP="${NEXO_TEST_BACKUP_LOOP:-$root/scripts/backup-loop.sh}"
 RESTORE="${NEXO_TEST_RESTORE:-$root/scripts/restore.sh}"
+BACKUP="${NEXO_TEST_BACKUP:-$root/scripts/backup.sh}"
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/nexo-test-backup.XXXXXX")"
 stubs="$work/stubs"
@@ -65,6 +70,23 @@ any_pid_alive() {
     [ -f "$1" ] || return 1
     while read -r p; do alive "$p" && return 0; done <"$1"
     return 1
+}
+# run_bounded SECONDS COMMAND...: COMMAND in the background, killed (KILL)
+# after SECONDS; $status is its exit status, or "timeout". Keeps a broken
+# script from hanging the suite.
+run_bounded() {
+    rb_secs=$1
+    shift
+    "$@" &
+    rb_pid=$!
+    if wait_for "$rb_secs" eval '! alive '"$rb_pid"; then
+        wait "$rb_pid"
+        status=$?
+    else
+        kill -KILL "$rb_pid" 2>/dev/null
+        wait "$rb_pid" 2>/dev/null
+        status=timeout
+    fi
 }
 
 # --- stubs -----------------------------------------------------------------
@@ -120,6 +142,10 @@ fi
 EOF
 
 # docker: logs every call. `compose run ... check` prints a description,
+# `compose run ... fetch NAME` prints \$STUB_FETCH_STORE/NAME or fails like
+# nexo-backup when there is none (STUB_FETCH_PARTIAL: prints part of an
+# archive, then fails; STUB_FETCH_EMPTY: prints nothing, exit 0;
+# STUB_FETCH_SLEEP: prints part, waits that long, then the rest),
 # `compose run ... restore` hangs (STUB_RESTORE_FAIL: fails at once),
 # `stop NAME` ends the hanging one-off, `compose exec db psql` answers the
 # "was the swap done" query with STUB_SWAPPED (1 or 0; "fail": the query
@@ -155,7 +181,26 @@ case "\$1" in
         exit 0
         ;;
     run)
+        prev=
         for a in "\$@"; do
+            if [ "\$prev" = fetch ]; then
+                echo "\$\$" >>"$state/fetch.pid"
+                [ -n "\${STUB_FETCH_EMPTY:-}" ] && exit 0
+                if [ -n "\${STUB_FETCH_PARTIAL:-}" ]; then
+                    printf 'PGDMP partial'
+                    echo "stub: connection lost" >&2
+                    exit 1
+                fi
+                [ -f "\$STUB_FETCH_STORE/\$a" ] || { echo "nexo-backup: error: no backup named '\$a'" >&2; exit 1; }
+                if [ -n "\${STUB_FETCH_SLEEP:-}" ]; then
+                    printf 'PGDMP partial'
+                    "$real_sleep" "\$STUB_FETCH_SLEEP"
+                    printf ' rest\n'
+                    exit 0
+                fi
+                exec cat "\$STUB_FETCH_STORE/\$a"
+            fi
+            prev="\$a"
             case "\$a" in
                 check) printf 'Archive created at 2026-01-01 00:00:00 UTC\ndbname: nexo\nentries: 1\n'; exit 0 ;;
                 restore)
@@ -173,6 +218,7 @@ EOF
 chmod +x "$stubs"/*
 
 reset_state() { rm -f "$state"/*; }
+dlog_f() { tr '\n' '|' <"$state/docker.log" 2>/dev/null; }
 new_store() {
     store="$work/store-$1"
     mkdir -p "$store"
@@ -322,6 +368,8 @@ touch -t 202601010000 "$store/.nexo-manual-20260101T000000Z-old.dump.tmp" \
     "$store/.nexo-manual-20260101T000000Z-old.dump.tmp.err"
 : >"$store/.keep-me"
 : >"$store/.nexo-notes.tmp"
+echo "not ours" >"$store/notes.txt"
+touch -t 202601010000 "$store/.nexo-notes.tmp" "$store/notes.txt"
 NEXO_BACKUP_STORAGE="$store" PATH="$stubs:$PATH" NEXO_BACKUP_KEEP=2 NEXO_BACKUP_INTERVAL=3600 \
     sh "$LOOP" loop >"$work/out" 2>"$work/err" &
 pid=$!
@@ -331,6 +379,7 @@ if wait_for 5 test -f "$state/sleep.pid"; then
     hidden="$(listing | grep '^\.' | tr '\n' ' ')"
     check "loop: startup removes periodic temp files whatever their age, manual ones only when older than a day, keeps other hidden files" \
         test "$hidden" = ".keep-me .nexo-manual-20991231T000000Z-x.dump.tmp .nexo-manual-20991231T000000Z-x.dump.tmp.err .nexo-notes.tmp "
+    check "loop: startup cleanup leaves unrelated files (notes.txt)" test "$(cat "$store/notes.txt")" = "not ours"
     start="$(date +%s)"
     kill -TERM "$pid"
     if wait_for 3 eval '! alive '"$pid"; then
@@ -343,6 +392,219 @@ if wait_for 5 test -f "$state/sleep.pid"; then
 else
     ko "loop: never reached its sleep" "err: $(cat "$work/err")"
     kill -KILL "$pid" 2>/dev/null
+fi
+
+# --- loop: manual temp files swept before every dump, not only at startup ---
+
+# A `backup.sh` killed in the meantime leaves its temp files; the loop must
+# not need a restart to remove them once they are a day old.
+new_store sweep
+reset_state
+NEXO_BACKUP_STORAGE="$store" PATH="$stubs:$PATH" NEXO_BACKUP_INTERVAL=1 NEXO_BACKUP_RETRY=1 \
+    sh "$LOOP" loop >"$work/out" 2>"$work/err" &
+pid=$!
+if wait_for 5 test -f "$state/sleep.pid"; then
+    for f in .nexo-manual-20260101T000000Z-killed.dump.tmp .nexo-manual-20260101T000000Z-killed.dump.tmp.err \
+        .nexo-manual-20991231T000000Z-running.dump.tmp .old-not-ours.tmp notes.txt; do
+        echo x >"$store/$f"
+    done
+    touch -t 202601010000 "$store/.nexo-manual-20260101T000000Z-killed.dump.tmp" \
+        "$store/.nexo-manual-20260101T000000Z-killed.dump.tmp.err" "$store/.old-not-ours.tmp" "$store/notes.txt"
+    dumps="$(wc -l <"$state/pg_dump.pid" | tr -d ' ')"
+    swept() {
+        [ ! -e "$store/.nexo-manual-20260101T000000Z-killed.dump.tmp" ] &&
+            [ ! -e "$store/.nexo-manual-20260101T000000Z-killed.dump.tmp.err" ] &&
+            [ "$(wc -l <"$state/pg_dump.pid" | tr -d ' ')" -gt "$dumps" ]
+    }
+    check "loop: before a later dump, removes manual temp files older than a day (no restart)" wait_for 6 swept
+    check "loop: the sweep keeps a fresh manual temp file (backup.sh may be running)" \
+        test -f "$store/.nexo-manual-20991231T000000Z-running.dump.tmp"
+    check "loop: the sweep keeps files that are not ours" test -f "$store/.old-not-ours.tmp" -a -f "$store/notes.txt"
+    kill -TERM "$pid"
+    wait_for 3 eval '! alive '"$pid" || kill -KILL "$pid" 2>/dev/null
+else
+    ko "loop (sweep): never reached its sleep" "err: $(cat "$work/err")"
+    kill -KILL "$pid" 2>/dev/null
+fi
+
+# --- backup.sh --fetch NAME [DEST] ------------------------------------------
+
+fname=nexo-manual-20260101T000000Z-before-abc1234.dump
+fetch_store="$work/fetch-store"
+mkdir -p "$fetch_store"
+printf 'PGDMP fetched archive\n' >"$fetch_store/$fname"
+invalid_msg="backup.sh: invalid backup name (expected a name from --list: letters, digits, '.', '_' and '-', not starting with '.' or '-')"
+# backup_sh DIR ARGS...: runs scripts/backup.sh with DIR as working directory,
+# killed after 10 s (status "timeout"); $stub_env (one VAR=value, or empty)
+# goes to the docker stub.
+stub_env=
+backup_sh_exec() {
+    cd "$1" && shift && exec env ${stub_env:+"$stub_env"} NEXO_COMPOSE_FILE="$root/docker-compose.prod.yml" \
+        PATH="$stubs:$PATH" STUB_FETCH_STORE="$fetch_store" sh "$BACKUP" "$@" </dev/null >"$work/out" 2>"$work/err"
+}
+backup_sh() { run_bounded 10 backup_sh_exec "$@"; }
+ls_dir() { (cd "$1" && LC_ALL=C ls -A); }
+# shellcheck disable=SC2012 # for failure messages only
+ls_long() { ls -lAR "$1" | tr '\n' '|'; }
+mode_is() { [ -n "$(find "$2" -prune -perm "$1")" ]; }
+fetch_dir() {
+    d="$work/fetch-$1"
+    mkdir -p "$d"
+}
+
+reset_state
+fetch_dir new
+backup_sh "$d" --fetch "$fname"
+if [ "$status" = 0 ] && [ "$(ls_dir "$d")" = "$fname" ] && cmp -s "$d/$fname" "$fetch_store/$fname" &&
+    mode_is 600 "$d/$fname" && [ ! -s "$work/out" ] &&
+    contains "$state/docker.log" "run --rm --no-deps -T backup fetch $fname"; then
+    ok "backup.sh --fetch NAME: writes ./NAME, mode 600, same bytes, no temp left, nothing on stdout"
+else
+    ko "backup.sh --fetch NAME: writes ./NAME, mode 600, same bytes" "status $status" "dir: $(ls_long "$d")" \
+        "err: $(tr '\n' '|' <"$work/err")"
+fi
+check "backup.sh --fetch NAME: says where it wrote" contains "$work/err" "wrote ./$fname"
+
+reset_state
+fetch_dir existing
+echo "old copy" >"$d/copy.dump"
+chmod 644 "$d/copy.dump"
+backup_sh "$d" --fetch "$fname" copy.dump
+if [ "$status" = 0 ] && [ "$(ls_dir "$d")" = copy.dump ] && cmp -s "$d/copy.dump" "$fetch_store/$fname" &&
+    mode_is 600 "$d/copy.dump"; then
+    ok "backup.sh --fetch NAME DEST over an existing 644 file: replaced, ends 600, no temp left"
+else
+    ko "backup.sh --fetch NAME DEST over an existing 644 file: replaced, ends 600" "status $status" \
+        "dir: $(ls_long "$d")" "err: $(tr '\n' '|' <"$work/err")"
+fi
+
+reset_state
+fetch_dir into
+mkdir -p "$d/offsite"
+backup_sh "$d" --fetch "$fname" offsite
+if [ "$status" = 0 ] && [ "$(ls_dir "$d/offsite")" = "$fname" ] && cmp -s "$d/offsite/$fname" "$fetch_store/$fname" &&
+    mode_is 600 "$d/offsite/$fname"; then
+    ok "backup.sh --fetch NAME DIR: writes DIR/NAME, mode 600"
+else
+    ko "backup.sh --fetch NAME DIR: writes DIR/NAME" "status $status" "dir: $(ls_long "$d")" \
+        "err: $(tr '\n' '|' <"$work/err")"
+fi
+
+# fetch_fails DESC NAME: the fetch fails; an existing DEST (644, old content)
+# is left exactly as it was, a new DEST is not created, no temp file.
+fetch_fails() {
+    reset_state
+    fetch_dir "fail-$(echo "$1" | tr -c 'a-z\n' '-')"
+    echo "old copy" >"$d/copy.dump"
+    chmod 644 "$d/copy.dump"
+    backup_sh "$d" --fetch "$2" copy.dump
+    if [ "$status" != 0 ] && [ "$(ls_dir "$d")" = copy.dump ] && [ "$(cat "$d/copy.dump")" = "old copy" ] &&
+        mode_is 644 "$d/copy.dump" && contains "$work/err" "copy.dump left untouched"; then
+        ok "backup.sh --fetch, $1: exit $status, existing DEST unchanged, no temp left"
+    else
+        ko "backup.sh --fetch, $1: exit ≠0, existing DEST unchanged, no temp left" "status $status" \
+            "dir: $(ls_long "$d")" "err: $(tr '\n' '|' <"$work/err")"
+    fi
+    backup_sh "$d" --fetch "$2" new.dump
+    if [ "$status" != 0 ] && [ "$(ls_dir "$d")" = copy.dump ]; then
+        ok "backup.sh --fetch, $1: no file created for a new DEST (not even an empty one)"
+    else
+        ko "backup.sh --fetch, $1: no file created for a new DEST" "status $status" "dir: $(ls_long "$d")"
+    fi
+}
+fetch_fails "unknown name" nexo-auto-20991231T000000Z.dump
+stub_env=STUB_FETCH_PARTIAL=1
+fetch_fails "fails after partial output" "$fname"
+stub_env=STUB_FETCH_EMPTY=1
+fetch_fails "empty result with exit 0" "$fname"
+stub_env=
+
+reset_state
+fetch_dir term
+echo "old copy" >"$d/copy.dump"
+(cd "$d" && exec env NEXO_COMPOSE_FILE="$root/docker-compose.prod.yml" PATH="$stubs:$PATH" STUB_FETCH_STORE="$fetch_store" \
+    STUB_FETCH_SLEEP=2 sh "$BACKUP" --fetch "$fname" copy.dump </dev/null >"$work/out" 2>"$work/err") &
+pid=$!
+if wait_for 5 test -f "$state/docker.log"; then
+    sleep 0.3
+    kill -TERM "$pid"
+    if wait_for 5 eval '! alive '"$pid"; then
+        wait "$pid"
+        status=$?
+    else
+        status=timeout
+        kill -KILL "$pid" 2>/dev/null
+    fi
+    if [ "$status" = 143 ] && [ "$(ls_dir "$d")" = copy.dump ] && [ "$(cat "$d/copy.dump")" = "old copy" ]; then
+        ok "backup.sh --fetch, SIGTERM mid-fetch: exit 143, existing DEST unchanged, no temp left"
+    else
+        ko "backup.sh --fetch, SIGTERM mid-fetch: exit 143, DEST unchanged, no temp" "status $status" \
+            "dir: $(ls_long "$d")" "err: $(tr '\n' '|' <"$work/err")"
+    fi
+else
+    ko "backup.sh --fetch, SIGTERM mid-fetch: fetch never started" "err: $(cat "$work/err")"
+    kill -KILL "$pid" 2>/dev/null
+fi
+
+# Invalid names are rejected before any docker call, nothing is written and
+# the name is not echoed (it may hold terminal escapes).
+# shellcheck disable=SC2016 # literal '$(id)' on purpose
+for bad in ../x .nexo-auto-20260101T000000Z.dump.tmp a/b /etc/passwd -x '' 'a b' 'x$(id)' \
+    "$(printf 'a\nb')" "$(printf 'a\033[2Jb')"; do
+    reset_state
+    fetch_dir invalid
+    backup_sh "$d" --fetch "$bad"
+    shown="$(printf %s "$bad" | tr -c '[:print:]' '?')"
+    if [ "$status" = 1 ] && [ ! -e "$state/docker.log" ] && [ -z "$(ls_dir "$d")" ] && [ ! -s "$work/out" ] &&
+        [ "$(cat "$work/err")" = "$invalid_msg" ]; then
+        ok "backup.sh --fetch rejects '$shown' before any docker call, without echoing it"
+    else
+        ko "backup.sh --fetch rejects '$shown' before any docker call" "status $status" \
+            "docker: $(dlog_f)" "dir: $(ls_dir "$d" | tr '\n' ' ')" "err: $(tr '\n' '|' <"$work/err")"
+    fi
+done
+
+reset_state
+fetch_dir stdout
+backup_sh "$d" --fetch "$fname" -
+if [ "$status" = 0 ] && cmp -s "$work/out" "$fetch_store/$fname" && [ -z "$(ls_dir "$d")" ]; then
+    ok "backup.sh --fetch NAME -: streams the backup to stdout, writes no file"
+else
+    ko "backup.sh --fetch NAME -: streams to stdout" "status $status" "dir: $(ls_dir "$d" | tr '\n' ' ')" \
+        "err: $(tr '\n' '|' <"$work/err")"
+fi
+
+reset_state
+fetch_dir dash
+backup_sh "$d" --fetch "$fname" -copy.dump
+if [ "$status" = 0 ] && [ "$(ls_dir "$d")" = -copy.dump ] && cmp -s "$d/-copy.dump" "$fetch_store/$fname" &&
+    mode_is 600 "$d/-copy.dump"; then
+    ok "backup.sh --fetch NAME -DEST: a DEST starting with '-' is a file name, not an option"
+else
+    ko "backup.sh --fetch NAME -DEST: written as a file" "status $status" "dir: $(ls_long "$d")" \
+        "err: $(tr '\n' '|' <"$work/err")"
+fi
+
+reset_state
+fetch_dir nodir
+backup_sh "$d" --fetch "$fname" missing/copy.dump
+if [ "$status" = 1 ] && [ -z "$(ls_dir "$d")" ] && [ ! -e "$state/docker.log" ] &&
+    contains "$work/err" "directory 'missing' does not exist; nothing written"; then
+    ok "backup.sh --fetch NAME DEST in a missing directory: exit 1 before any docker call, nothing created"
+else
+    ko "backup.sh --fetch NAME DEST in a missing directory: exit 1, nothing created" "status $status" \
+        "dir: $(ls_long "$d")" "err: $(tr '\n' '|' <"$work/err")"
+fi
+
+reset_state
+fetch_dir usage
+backup_sh "$d" --fetch
+s1=$status
+backup_sh "$d" --fetch "$fname" a b
+if [ "$s1" = 2 ] && [ "$status" = 2 ] && [ ! -e "$state/docker.log" ] && [ -z "$(ls_dir "$d")" ]; then
+    ok "backup.sh --fetch with no NAME or extra arguments: usage, exit 2, no docker call"
+else
+    ko "backup.sh --fetch usage errors: exit 2" "status $s1 / $status" "docker: $(dlog_f)"
 fi
 
 # --- check-fresh (the backup service's healthcheck) -------------------------

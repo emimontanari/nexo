@@ -118,7 +118,7 @@ El servicio `backup` del compose de producción (imagen oficial `postgres:17-alp
 - **Retención**: después de cada backup exitoso se conservan los `NEXO_BACKUP_KEEP` (7) más nuevos de ese tipo y se borran los demás; los manuales se cuentan aparte, así que los diarios nunca desplazan al backup previo a un release. Si los backups fallan, no se borra nada.
 - **Log**: una línea por backup, `nexo-backup: ok nexo-auto-….dump (<bytes> bytes, <s>s, db nexo@db); kept newest 7 auto, pruned 1` o `nexo-backup: FAILED …` con el error (`docker compose -f docker-compose.prod.yml logs backup`).
 - **Salud**: el healthcheck del servicio (`nexo-backup check-fresh`, cada 5 minutos) lo marca `unhealthy` cuando el backup periódico más nuevo tiene más de 2 × `NEXO_BACKUP_INTERVAL` (dos días por defecto), es decir, cuando los backups dejaron de salir (base caída, disco lleno, contraseña cambiada), o cuando no hay ninguno y no se está escribiendo el primero pasados 5 minutos del arranque. Los manuales no cuentan. Vigilalo como el de `app`: `docker compose -f docker-compose.prod.yml ps backup` o `docker inspect --format '{{json .State.Health}}' <contenedor>` (la última línea dice la antigüedad del backup).
-- **Al frenarlo** (`docker stop`, redeploy) termina en el acto: corta el dump en curso y borra su temporal. Al arrancar borra los temporales que hayan quedado de un corte brusco (`SIGKILL`, caída del host): los de backups periódicos sin importar su antigüedad (solo los escribe él), y los de backups manuales solo si tienen más de un día, para no pisar un `scripts/backup.sh` que esté corriendo en ese momento.
+- **Al frenarlo** (`docker stop`, redeploy) termina en el acto: corta el dump en curso y borra su temporal. Al arrancar borra los temporales que hayan quedado de un corte brusco (`SIGKILL`, caída del host) de backups periódicos, sin importar su antigüedad (solo los escribe él). Los de backups manuales los borra al arrancar y antes de cada backup periódico, pero solo si tienen más de un día, para no pisar un `scripts/backup.sh` que esté corriendo en ese momento.
 
 > **Un backup en el mismo host no es recuperación ante desastres**: si se pierde el disco o el servidor, se pierden la base y sus backups juntos. Copiá los backups fuera del host (otro servidor, almacenamiento de objetos) con regularidad y siempre el previo a un release. Son datos personales de RR.HH.: guardalos cifrados y con acceso restringido.
 
@@ -127,11 +127,11 @@ Todos los comandos necesitan el mismo entorno que cualquier comando de compose d
 ```bash
 scripts/backup.sh before-$NEW                     # backup ahora; imprime el nombre (nexo-manual-<UTC>-before-<sha>.dump)
 scripts/backup.sh --list                          # backups guardados, del más nuevo al más viejo, con su tamaño
-(umask 077; rm -f NOMBRE && scripts/backup.sh --fetch NOMBRE > NOMBRE)   # copiar uno al directorio actual, solo legible por vos
-scp NOMBRE backup-host:/ruta/                            # …y sacarlo del host
+scripts/backup.sh --fetch NOMBRE                  # copiarlo a ./NOMBRE, solo legible por vos (600)
+scp NOMBRE backup-host:/ruta/                     # …y sacarlo del host
 ```
 
-El `umask 077` (en un subshell, para no cambiar el de tu sesión) hace que el archivo se cree con permisos `600`, así que ni la copia a medias ni la completa quedan legibles para otros usuarios del host. El `umask` solo actúa al **crear** un archivo: si `NOMBRE` ya existía, `>` lo reescribe conservando sus permisos anteriores; por eso el `rm -f` previo, que garantiza que el archivo sea nuevo y tenga `600` desde el primer byte (y si no se puede borrar, no se escribe nada).
+`--fetch NOMBRE [DESTINO]` valida el nombre (el de `--list`) antes de tocar Docker, escribe la copia en un temporal oculto con permisos `600` en el directorio de `DESTINO` y recién cuando el fetch terminó bien y trajo datos lo renombra sobre `DESTINO` (por defecto `./NOMBRE`; si es un directorio, `DESTINO/NOMBRE`). Así `DESTINO` siempre es una copia completa con `600`, aunque ya existiera con otros permisos; si algo falla, borra el temporal, deja intacto un `DESTINO` existente y sale con error. Con `DESTINO` `-` la escribe en stdout (los permisos de lo que reciba la salida son cosa tuya; a una terminal se niega).
 
 Con `NEXO_BACKUP_DIR` apuntando a una ruta del host, los archivos también se pueden copiar directo desde ahí (son de root, `600`).
 
@@ -143,7 +143,14 @@ scripts/restore.sh --yes NOMBRE      # restaura
 scripts/restore.sh --yes ./x.dump    # también acepta un archivo local (pg_dump -Fc)
 ```
 
-Pasos: valida el dump (si no sirve, no toca nada); frena `app` y `backup`; restaura en una base nueva (`<db>_restore`, `pg_restore --single-transaction --exit-on-error --no-owner --no-privileges`) y la verifica (tiene tablas y `_sqlx_migrations`; muestra la última migración); la cambia por la actual, que **no se borra** sino que queda renombrada como `<db>_pre_restore_<UTC>`; levanta `app` (con la imagen `${NEXO_IMAGE}:${NEXO_TAG}` del entorno) y `backup`, y espera hasta que `app` esté `healthy` (`/healthz` = 200; hasta `NEXO_RESTORE_WAIT`, 180 s). Si el restore falla antes del cambio de bases, la base queda intacta y vuelve a arrancar los mismos contenedores que frenó. Si falla cuando el cambio ya se confirmó (por ejemplo, se pierde el contenedor de restore al terminar), avisa que la base **sí** fue restaurada y que la anterior quedó como `<db>_pre_restore_<UTC>`, y sigue: levanta `app` (con el `NEXO_TAG` del entorno) y `backup` y espera `healthy`; solo sale con error si eso falla. Si no puede saber si el cambio se hizo (la consulta a la base falla), deja `app` y `backup` frenados e imprime cómo comprobarlo (`… exec db psql -U nexo -l`: si existe `<db>_pre_restore_<UTC>`, se restauró) y cómo levantarlos. Si se interrumpe (Ctrl-C, `SIGTERM`, sesión SSH caída): frena y borra su contenedor de restore; si el cambio de bases todavía no se hizo, vuelve a arrancar lo que había frenado sobre la base intacta (puede quedar una `<db>_restore` a medias, que el próximo restore borra); si ya se hizo, no deshace nada y solo informa el estado y el comando para levantar lo que falte (`… up -d --no-deps app backup`). Confirmado el restore, borrá la base anterior con el comando que imprime al final (`… exec db dropdb -U nexo nexo_pre_restore_<UTC>`): ocupa tanto espacio como la base.
+Pasos: valida el dump (si no sirve, no toca nada); frena `app` y `backup`; restaura en una base nueva (`<db>_restore`, `pg_restore --single-transaction --exit-on-error --no-owner --no-privileges`) y la verifica (tiene tablas y `_sqlx_migrations`; muestra la última migración); la cambia por la actual, que **no se borra** sino que queda renombrada como `<db>_pre_restore_<UTC>`; levanta `app` (con la imagen `${NEXO_IMAGE}:${NEXO_TAG}` del entorno) y `backup`, y espera hasta que `app` esté `healthy` (`/healthz` = 200; hasta `NEXO_RESTORE_WAIT`, 180 s). Confirmado el restore, borrá la base anterior con el comando que imprime al final (`… exec db dropdb -U nexo nexo_pre_restore_<UTC>`): ocupa tanto espacio como la base.
+
+Si algo sale mal:
+
+- **Falla antes del cambio de bases**: la base queda intacta y vuelve a arrancar los mismos contenedores que frenó; sale con error.
+- **Falla después del cambio** (ya confirmado; por ejemplo, se pierde el contenedor de restore al terminar): avisa que la base **sí** fue restaurada y que la anterior quedó como `<db>_pre_restore_<UTC>`, y sigue: levanta `app` (con el `NEXO_TAG` del entorno) y `backup` y espera `healthy`; solo sale con error si eso falla.
+- **No puede saber si el cambio se hizo** (la consulta a la base falla): deja `app` y `backup` frenados e imprime cómo comprobarlo (`… exec db psql -U nexo -l`: si existe `<db>_pre_restore_<UTC>`, se restauró) y cómo levantarlos.
+- **Se interrumpe** (Ctrl-C, `SIGTERM`, sesión SSH caída): frena y borra su contenedor de restore. Si el cambio todavía no se hizo, vuelve a arrancar lo que había frenado sobre la base intacta (puede quedar una `<db>_restore` a medias, que el próximo restore borra); si ya se hizo, no deshace nada y solo informa el estado y el comando para levantar lo que falte (`… up -d --no-deps app backup`).
 
 ### Release y rollback
 
@@ -175,7 +182,7 @@ Compose interpola el archivo entero en cualquier comando (también `ps`, `logs` 
 
    ```bash
    DUMP="$(scripts/backup.sh "before-$NEW")"            # nexo-manual-<UTC>-before-<NEW>.dump
-   (umask 077; rm -f "$DUMP" && scripts/backup.sh --fetch "$DUMP" > "$DUMP")   # copialo a otro host
+   scripts/backup.sh --fetch "$DUMP"                     # copia local ./$DUMP (600); llevala a otro host
    ```
 
 4. Deploy: cambiar solo `NEXO_TAG`.

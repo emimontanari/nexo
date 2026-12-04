@@ -126,19 +126,28 @@ backup() {
     echo "$name"
 }
 
+# Temp files of a manual backup (`once`, scripts/backup.sh) killed mid-way.
+# They may belong to a backup running right now in a one-off container, so
+# only those older than a day go. Called on every iteration of the loop
+# (before each dump), not only at startup: a long-running service would
+# otherwise keep them until its next restart. `-mtime +0` means "at least
+# 24 h old": find counts the age in whole days, discarding the remainder,
+# and +0 is "more than 0 whole days".
+sweep_manual_tmp() {
+    find "$DIR" -maxdepth 1 -type f \( -name '.nexo-manual-*.dump.tmp' -o -name '.nexo-manual-*.dump.tmp.err' \) \
+        -mtime +0 -exec rm -f {} +
+}
+
 loop() {
     positive_int NEXO_BACKUP_INTERVAL "$INTERVAL"
     positive_int NEXO_BACKUP_RETRY "$RETRY"
     log "periodic backups every ${INTERVAL}s into $DIR, keeping the newest $KEEP"
-    # Temp files of a dump killed mid-way (SIGKILL, crash). Periodic ones
-    # whatever their age: only this loop writes them, and it is starting.
-    # Manual ones (`once`, scripts/backup.sh) may belong to a backup running
-    # right now in a one-off container: only when older than a day.
+    # Temp files of a periodic dump killed mid-way (SIGKILL, crash), whatever
+    # their age: only this loop writes them, and it is starting.
     find "$DIR" -maxdepth 1 -type f \( -name '.nexo-auto-*.dump.tmp' -o -name '.nexo-auto-*.dump.tmp.err' \) \
         -exec rm -f {} +
-    find "$DIR" -maxdepth 1 -type f \( -name '.nexo-manual-*.dump.tmp' -o -name '.nexo-manual-*.dump.tmp.err' \) \
-        -mtime +0 -exec rm -f {} +
     while :; do
+        sweep_manual_tmp
         # Schedule from the newest periodic backup, so restarts and redeploys
         # neither skip a backup nor take an extra one.
         last="$(names auto | head -n 1)"
