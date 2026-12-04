@@ -12,6 +12,7 @@ pub mod landing;
 pub mod layout;
 pub mod leaves;
 pub mod orgchart;
+pub mod shell;
 pub mod tenant;
 pub mod ui;
 
