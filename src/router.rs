@@ -90,7 +90,9 @@ mod tests {
     use crate::employees::{DeactivateEmployee, SaveEmployee};
     use crate::shell::CheckAdminAccess;
     use crate::tenant::DEMO_ORG_ID;
-    use crate::test_support::{attr, element, has_class, links, open_tags, sidebar, top_bar};
+    use crate::test_support::{
+        attr, element, has_class, links, nesting_violations, open_tags, sidebar, top_bar,
+    };
     use axum::body::{to_bytes, Body};
     use axum::extract::ConnectInfo;
     use axum::http::{
@@ -1861,5 +1863,322 @@ mod tests {
             );
             assert_eq!(session_count(&pool).await, 0, "{path}: session deleted");
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Full page loads on the production runtime
+    // -----------------------------------------------------------------------
+
+    /// Pages whose full load renders a shell (and so the mobile-nav drawer).
+    const STREAMED_PAGES: [&str; 7] = [
+        "/panel",
+        "/panel/noticias",
+        "/panel/vacaciones",
+        "/panel/muro",
+        "/panel/componentes",
+        "/admin",
+        "/admin/usuarios",
+    ];
+
+    /// Decodes a raw HTTP/1.1 response read until the server closed the
+    /// connection: `(status line, body)`, or why it is incomplete (a
+    /// chunked body without its terminating zero-size chunk is truncated).
+    fn decode_http(raw: &[u8]) -> Result<(String, String), String> {
+        let text = String::from_utf8_lossy(raw);
+        let (head, mut rest) = text
+            .split_once("\r\n\r\n")
+            .ok_or_else(|| format!("no header end in {} bytes", raw.len()))?;
+        let status = head.lines().next().unwrap_or_default().to_string();
+        if !head
+            .to_ascii_lowercase()
+            .contains("transfer-encoding: chunked")
+        {
+            return Ok((status, rest.to_string()));
+        }
+        let mut body = String::new();
+        loop {
+            let (size, after) = rest
+                .split_once("\r\n")
+                .ok_or_else(|| format!("{status}: truncated before a chunk size"))?;
+            let size = usize::from_str_radix(size.trim(), 16)
+                .map_err(|_| format!("{status}: bad chunk size {size:?}"))?;
+            if size == 0 {
+                return Ok((status, body));
+            }
+            if after.len() < size + 2 {
+                return Err(format!("{status}: truncated inside a chunk"));
+            }
+            body.push_str(&after[..size]);
+            rest = &after[size + 2..];
+        }
+    }
+
+    /// GETs `path` over a real TCP connection, the way a browser reloads a
+    /// page, and returns the whole raw response.
+    async fn tcp_get(addr: SocketAddr, path: &str, session: &str) -> Result<Vec<u8>, String> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr)
+            .await
+            .map_err(|e| e.to_string())?;
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: {addr}\r\nAccept: text/html\r\n\
+             Cookie: nexo_session={session}\r\nConnection: close\r\n\r\n"
+        );
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut raw = Vec::new();
+        tokio::time::timeout(Duration::from_secs(60), stream.read_to_end(&mut raw))
+            .await
+            .map_err(|_| "timed out".to_string())?
+            .map_err(|e| format!("read failed after {} bytes: {e}", raw.len()))?;
+        Ok(raw)
+    }
+
+    /// Production serves on tokio's multi-thread runtime, where a streamed
+    /// response can finish on another worker than the one that rendered it.
+    /// A browser-only value allocated during the server render (a
+    /// `SendWrapper`, e.g. `StoredValue::new_local`) then panics when its
+    /// owner is cleaned up there, and the browser gets a truncated page.
+    /// Every concurrent full load must come back complete: status 200, the
+    /// chunked body closed by its zero-size chunk, and the document closed
+    /// (`</html>`; the streamed resource scripts may follow it).
+    #[sqlx::test(migrations = "./migrations")]
+    async fn full_page_loads_complete_on_the_multi_thread_runtime(
+        pool_options: sqlx::postgres::PgPoolOptions,
+        connect_options: sqlx::postgres::PgConnectOptions,
+    ) {
+        const ROUNDS: usize = 10;
+        let failures = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(4)
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    let pool = pool_options.connect_with(connect_options).await.unwrap();
+                    seed_user(&pool, "admin@nexo.test", "admin").await;
+                    let app = test_router(pool);
+                    let session = login(app.clone(), "admin@nexo.test").await;
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let addr = listener.local_addr().unwrap();
+                    tokio::spawn(async move {
+                        axum::serve(
+                            listener,
+                            app.into_make_service_with_connect_info::<SocketAddr>(),
+                        )
+                        .await
+                        .unwrap();
+                    });
+
+                    let requests: Vec<_> = (0..ROUNDS)
+                        .flat_map(|_| STREAMED_PAGES)
+                        .map(|path| {
+                            let session = session.clone();
+                            tokio::spawn(async move {
+                                let outcome = tcp_get(addr, path, &session)
+                                    .await
+                                    .and_then(|raw| decode_http(&raw))
+                                    .and_then(|(status, body)| {
+                                        if !status.starts_with("HTTP/1.1 200") {
+                                            Err(status)
+                                        } else if !body.contains("</html>") {
+                                            Err(format!(
+                                                "body of {} bytes without </html>",
+                                                body.len()
+                                            ))
+                                        } else {
+                                            Ok(())
+                                        }
+                                    });
+                                outcome.err().map(|why| format!("{path}: {why}"))
+                            })
+                        })
+                        .collect();
+                    let mut failures = Vec::new();
+                    for request in requests {
+                        failures.extend(request.await.unwrap());
+                    }
+                    failures
+                })
+        })
+        .join()
+        .expect("the multi-thread runtime thread");
+
+        assert!(
+            failures.is_empty(),
+            "{} of {} full page loads failed: {failures:#?}",
+            failures.len(),
+            ROUNDS * STREAMED_PAGES.len()
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Hydration: what the browser builds from the server HTML must be what
+    // the client expects.
+    // -----------------------------------------------------------------------
+
+    /// Every page of both shells an admin can open.
+    fn every_shell_page() -> impl Iterator<Item = &'static str> {
+        PANEL_URLS
+            .into_iter()
+            .chain(["/panel/componentes"])
+            .chain(ADMIN_URLS)
+    }
+
+    /// ASCII markers seeded by [`seed_page_data`], one per data source.
+    const POST_MARKER: &str = "muro-hidratacion";
+    const NEWS_MARKER: &str = "noticia-hidratacion";
+    const LEAVE_MARKER: &str = "vacaciones-hidratacion";
+    const POSITION_MARKER: &str = "puesto-hidratacion";
+
+    /// Signs in an admin with a legajo and gives every list page something
+    /// to render (a wall post, a news item, a pending leave request, the
+    /// legajo itself); returns the admin session.
+    async fn seed_page_data(pool: &sqlx::PgPool, app: axum::Router) -> String {
+        seed_user(pool, "admin@nexo.test", "admin").await;
+        let admin = login(app.clone(), "admin@nexo.test").await;
+        let legajo = save_employee_body("", "admin@nexo.test", POSITION_MARKER);
+        let writes = [
+            (SaveEmployee::PATH, legajo),
+            (
+                crate::comms::CreatePost::PATH,
+                form_body(&[("kind", "post"), ("body", POST_MARKER)]),
+            ),
+            (
+                crate::comms::CreatePost::PATH,
+                form_body(&[("kind", "news"), ("title", NEWS_MARKER), ("body", "Cuerpo")]),
+            ),
+            (
+                crate::leaves::CreateLeaveRequest::PATH,
+                form_body(&[
+                    ("input[leave_type_code]", "permiso"),
+                    ("input[start_date]", "2030-03-04"),
+                    ("input[end_date]", "2030-03-05"),
+                    ("input[reason]", LEAVE_MARKER),
+                ]),
+            ),
+        ];
+        for (index, (path, body)) in writes.into_iter().enumerate() {
+            let response = form_post(app.clone(), path, &body, Some(&admin)).await;
+            let status = response.status();
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "{path}: {}",
+                body_text(response).await
+            );
+            if index == 0 {
+                // Posts and leave requests need the legajo linked.
+                sqlx::query(
+                    "UPDATE users SET employee_id = \
+                     (SELECT id FROM employees WHERE email = 'admin@nexo.test')",
+                )
+                .execute(pool)
+                .await
+                .expect("linking the admin to the legajo");
+            }
+        }
+        admin
+    }
+
+    /// JSON payloads the server streamed for the client's resources
+    /// (`__RESOLVED_RESOURCES[n] = "…";`), still string-escaped.
+    fn resolved_resources(body: &str) -> Vec<&str> {
+        body.split("__RESOLVED_RESOURCES[")
+            .skip(1)
+            .filter_map(|rest| rest.split_once("] = \""))
+            .map(|(_, value)| {
+                let end = ["\";__", "\";</script>"]
+                    .iter()
+                    .filter_map(|close| value.find(close))
+                    .min()
+                    .unwrap_or(value.len());
+                &value[..end]
+            })
+            .collect()
+    }
+
+    /// Suspense boundaries of the page (Leptos' `<!--s-…-o-->` markers).
+    fn suspense_boundaries(body: &str) -> usize {
+        body.split("<!--s-")
+            .skip(1)
+            .filter(|rest| {
+                rest.split("-->")
+                    .next()
+                    .is_some_and(|marker| marker.ends_with("-o"))
+            })
+            .count()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn shell_pages_render_html_the_browser_keeps(pool: sqlx::PgPool) {
+        let app = test_router(pool.clone());
+        let admin = seed_page_data(&pool, app.clone()).await;
+
+        for path in every_shell_page() {
+            let (status, _, body) = page_get(app.clone(), path, Some(&admin)).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert_eq!(
+                nesting_violations(&body),
+                Vec::<String>::new(),
+                "{path}: the browser would rewrite this markup"
+            );
+        }
+    }
+
+    /// The client hydrates a Suspense with the data the server streamed for
+    /// its resources. Data fetched any other way (a server function awaited
+    /// straight inside `Suspend`) is not in the page: the client starts the
+    /// request again, hydrates the boundary as still pending (an empty
+    /// marker) and finds the server-rendered content instead, which panics
+    /// ("tachys hydration.rs:195 unreachable").
+    #[sqlx::test(migrations = "./migrations")]
+    async fn suspense_pages_stream_their_data_for_hydration(pool: sqlx::PgPool) {
+        let app = test_router(pool.clone());
+        let admin = seed_page_data(&pool, app.clone()).await;
+
+        let mut failures = Vec::new();
+        for path in every_shell_page() {
+            let (status, _, body) = page_get(app.clone(), path, Some(&admin)).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            // One resource is the shell's session guard; every boundary
+            // needs at least one more.
+            let boundaries = suspense_boundaries(&body);
+            let resources = resolved_resources(&body).len();
+            if resources <= boundaries {
+                failures.push(format!(
+                    "{path}: {boundaries} Suspense boundaries, {resources} resources \
+                     (including the session guard's)"
+                ));
+            }
+        }
+
+        for (path, marker) in [
+            ("/panel", POST_MARKER),
+            ("/panel/muro", POST_MARKER),
+            ("/panel/noticias", NEWS_MARKER),
+            ("/panel/vacaciones", LEAVE_MARKER),
+            ("/panel/aprobaciones", LEAVE_MARKER),
+            ("/admin/usuarios", POSITION_MARKER),
+        ] {
+            let (_, _, body) = page_get(app.clone(), path, Some(&admin)).await;
+            assert!(
+                body.contains(&format!(">{marker}<")),
+                "{path}: renders {marker}"
+            );
+            if !resolved_resources(&body)
+                .iter()
+                .any(|data| data.contains(marker))
+            {
+                failures.push(format!("{path}: {marker} rendered but not streamed"));
+            }
+        }
+        assert_eq!(
+            failures,
+            Vec::<String>::new(),
+            "data the client cannot hydrate"
+        );
     }
 }

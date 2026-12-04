@@ -316,20 +316,23 @@ fn focus(element: &web_sys::Element) {
 /// While open: page scroll locked and focus moved into the panel (first
 /// control of the body, else the close button). On close: scroll unlocked
 /// and focus back where it was. Effects only run in the browser.
+///
+/// The element to give the focus back to is a browser handle (not `Send`),
+/// so it lives in the effect's own state, which only exists in the browser,
+/// never in reactive storage: a `StoredValue::new_local` made here during
+/// the server render is a `SendWrapper` that panics when its owner is
+/// cleaned up on another tokio worker, truncating the streamed page.
 fn manage_focus_and_scroll(open: Signal<bool>, panel: NodeRef<html::Div>) {
-    let previous = StoredValue::new_local(None::<web_sys::HtmlElement>);
     let locked = Arc::new(AtomicBool::new(false));
     Effect::new({
         let locked = Arc::clone(&locked);
-        move |was_open: Option<bool>| {
+        move |state: Option<(bool, Option<web_sys::HtmlElement>)>| {
             let is_open = open.get();
-            let was_open = was_open.unwrap_or(false);
+            let (was_open, mut previous) = state.unwrap_or((false, None));
             if is_open && !was_open {
-                previous.set_value(
-                    document()
-                        .active_element()
-                        .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok()),
-                );
+                previous = document()
+                    .active_element()
+                    .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok());
                 lock_scroll(true);
                 locked.store(true, Ordering::Relaxed);
                 request_animation_frame(move || {
@@ -340,11 +343,11 @@ fn manage_focus_and_scroll(open: Signal<bool>, panel: NodeRef<html::Div>) {
             } else if !is_open && was_open {
                 lock_scroll(false);
                 locked.store(false, Ordering::Relaxed);
-                if let Some(previous) = previous.try_update_value(Option::take).flatten() {
+                if let Some(previous) = previous.take() {
                     let _ = previous.focus();
                 }
             }
-            is_open
+            (is_open, previous)
         }
     });
     // Unmounted while open: release the page.

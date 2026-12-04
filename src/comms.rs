@@ -520,8 +520,14 @@ pub mod ssr {
 /// department) plus the feed with reactions and comments.
 #[component]
 pub fn MuroPage() -> impl IntoView {
-    // Bumped by every successful write: the branch below re-fetches.
+    // Bumped by every successful write: the resource below re-fetches.
     let refresh = RwSignal::new(0i64);
+    // A resource, not a bare server-fn future: the server streams its value
+    // with the HTML, so the client hydrates the same content it received.
+    let data = Resource::new(
+        move || refresh.get(),
+        |_| async move { (wall_feed().await, community_departments().await) },
+    );
 
     view! {
         <div class="max-w-2xl mx-auto">
@@ -533,11 +539,8 @@ pub fn MuroPage() -> impl IntoView {
                 view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
             }>
                 {move || {
-                    let _version = refresh.get();
                     Suspend::new(async move {
-                        let feed = wall_feed().await;
-                        let departments = community_departments().await;
-                        match (feed, departments) {
+                        match data.await {
                             (Ok(posts), Ok(departments)) => view! {
                                 <div class="space-y-6">
                                     <PostComposer departments refresh/>
@@ -564,8 +567,23 @@ pub fn MuroPage() -> impl IntoView {
 /// composer with title, pinning and audience.
 #[component]
 pub fn NoticiasPage() -> impl IntoView {
-    // Bumped by every successful write: the branch below re-fetches.
+    // Bumped by every successful write: the resource below re-fetches.
     let refresh = RwSignal::new(0i64);
+    // Streamed with the HTML (see MuroPage): `(is_admin, departments, feed)`.
+    let data = Resource::new(
+        move || refresh.get(),
+        |_| async move {
+            // The composer exists only for admins.
+            let me = crate::auth::current_user().await.ok().flatten();
+            let is_admin = me.is_some_and(|user| user.role == crate::auth::Role::Admin);
+            let departments = if is_admin {
+                community_departments().await.ok().unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            (is_admin, departments, news_feed().await)
+        },
+    );
 
     view! {
         <div class="max-w-2xl mx-auto">
@@ -577,18 +595,9 @@ pub fn NoticiasPage() -> impl IntoView {
                 view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
             }>
                 {move || {
-                    let _version = refresh.get();
                     Suspend::new(async move {
-                        // The composer exists only for admins.
-                        let me = crate::auth::current_user().await.ok().flatten();
-                        let is_admin =
-                            me.is_some_and(|user| user.role == crate::auth::Role::Admin);
-                        let departments = if is_admin {
-                            community_departments().await.ok().unwrap_or_default()
-                        } else {
-                            Vec::new()
-                        };
-                        match news_feed().await {
+                        let (is_admin, departments, feed) = data.await;
+                        match feed {
                             Ok(posts) => view! {
                                 <div class="space-y-6">
                                     {if is_admin {

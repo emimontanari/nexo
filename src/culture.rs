@@ -710,8 +710,21 @@ pub mod ssr {
 /// composer and the public feed.
 #[component]
 pub fn ReconocimientosPage() -> impl IntoView {
-    // Bumped by the composer: the branch below re-fetches.
+    // Bumped by the composer: the resource below re-fetches.
     let refresh = RwSignal::new(0i64);
+    // A resource, not a bare server-fn future: the server streams its value
+    // with the HTML, so the client hydrates the same content it received.
+    let data = Resource::new(
+        move || refresh.get(),
+        |_| async move {
+            (
+                my_points().await,
+                company_values().await,
+                recognizable_employees().await,
+                recognitions_feed().await,
+            )
+        },
+    );
 
     view! {
         <div class="max-w-3xl mx-auto">
@@ -723,13 +736,8 @@ pub fn ReconocimientosPage() -> impl IntoView {
                 view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
             }>
                 {move || {
-                    let _version = refresh.get();
                     Suspend::new(async move {
-                        let points = my_points().await;
-                        let values = company_values().await;
-                        let people = recognizable_employees().await;
-                        let feed = recognitions_feed().await;
-                        match (points, values, people, feed) {
+                        match data.await {
                             (Ok(points), Ok(values), Ok(people), Ok(feed)) => view! {
                                 <div class="space-y-6">
                                     <PointsCard points/>
@@ -762,6 +770,24 @@ pub fn ReconocimientosPage() -> impl IntoView {
 pub fn CanjesPage() -> impl IntoView {
     // Bumped by the request form and every queue decision.
     let refresh = RwSignal::new(0i64);
+    // Streamed with the HTML (see ReconocimientosPage):
+    // `(points, history, is_admin, queue)`.
+    let data = Resource::new(
+        move || refresh.get(),
+        |_| async move {
+            let points = my_points().await;
+            let history = my_redemptions().await;
+            // The pending queue section exists only for admins.
+            let me = crate::auth::current_user().await.ok().flatten();
+            let is_admin = me.is_some_and(|user| user.role == crate::auth::Role::Admin);
+            let queue = if is_admin {
+                pending_redemptions().await.ok().unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            (points, history, is_admin, queue)
+        },
+    );
 
     view! {
         <div class="max-w-3xl mx-auto">
@@ -773,19 +799,8 @@ pub fn CanjesPage() -> impl IntoView {
                 view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
             }>
                 {move || {
-                    let _version = refresh.get();
                     Suspend::new(async move {
-                        let points = my_points().await;
-                        let history = my_redemptions().await;
-                        // The pending queue section exists only for admins.
-                        let me = crate::auth::current_user().await.ok().flatten();
-                        let is_admin =
-                            me.is_some_and(|user| user.role == crate::auth::Role::Admin);
-                        let queue = if is_admin {
-                            pending_redemptions().await.ok().unwrap_or_default()
-                        } else {
-                            Vec::new()
-                        };
+                        let (points, history, is_admin, queue) = data.await;
                         match (points, history) {
                             (Ok(points), Ok(history)) => view! {
                                 <div class="space-y-6">
@@ -819,6 +834,10 @@ pub fn CanjesPage() -> impl IntoView {
 /// each row with its one-click wall greeting.
 #[component]
 pub fn CelebracionesPage() -> impl IntoView {
+    // A resource, not a bare server-fn future: the server streams its value
+    // with the HTML, so the client hydrates the same content it received.
+    let celebrations = Resource::new(|| (), |_| upcoming_celebrations());
+
     view! {
         <div class="max-w-2xl mx-auto">
             <h1 class="text-2xl font-bold">"Celebraciones"</h1>
@@ -830,7 +849,7 @@ pub fn CelebracionesPage() -> impl IntoView {
             }>
                 {move || {
                     Suspend::new(async move {
-                        match upcoming_celebrations().await {
+                        match celebrations.await {
                             Ok(celebrations) => {
                                 view! { <CelebrationList celebrations/> }.into_any()
                             }
