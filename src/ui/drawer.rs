@@ -1,0 +1,558 @@
+//! Form drawer (F0-14, issue #31).
+//!
+//! - [`Drawer`]: a panel on the right over a dark overlay (README §2.6
+//!   "Drawer", colaborador.md §11): title and close button in its header, a
+//!   scrolling body and a footer slot ([`DrawerFooter`]) fixed at the
+//!   bottom. It is a modal dialog (`role="dialog"`, `aria-modal`,
+//!   `aria-labelledby` its title). Escape, the close button and a click on
+//!   the overlay call `on_close`. While open, Tab and Shift+Tab stay inside
+//!   the panel, the page behind does not scroll, and the focus moves to the
+//!   first control of the body; on close it returns to the element that
+//!   had it before (usually the button that opened the drawer). Closed, it
+//!   renders nothing.
+//! - [`DrawerSection`]: one question block of the form (grey background,
+//!   the question as its heading, optional help line) (README §2.7
+//!   "Formularios en drawer").
+//! - [`DrawerSubmit`]: the wide submit button for the footer, disabled
+//!   until the caller's `valid` signal is true.
+//!
+//! With `on_submit` the body and footer are one `<form>`: the submit button
+//! (or Enter in a field) calls it; the default submission is prevented.
+//!
+//! Styling only uses the design tokens in `style/tailwind.css`.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use leptos::either::Either;
+use leptos::html;
+use leptos::prelude::*;
+use leptos::wasm_bindgen::JsCast;
+use leptos::web_sys;
+
+use super::button::{Button, ButtonSize, ButtonType, ButtonVariant, IconButton};
+use super::form::field_id;
+use super::icon::IconName;
+
+/// Footer of a [`Drawer`], fixed under its scrolling body:
+/// `<DrawerFooter slot>…</DrawerFooter>`.
+#[slot]
+pub struct DrawerFooter {
+    children: ChildrenFn,
+}
+
+/// Modal side panel for forms.
+#[component]
+pub fn Drawer(
+    /// Whether the drawer is shown.
+    #[prop(into)]
+    open: Signal<bool>,
+    /// Called on Escape, on the close button and on an overlay click.
+    #[prop(into)]
+    on_close: Callback<()>,
+    /// Heading of the panel (`<h2>`); names the dialog.
+    #[prop(into)]
+    title: String,
+    /// Wraps body and footer in a `<form>` whose submission calls this.
+    #[prop(optional, into)]
+    on_submit: Option<Callback<()>>,
+    /// Id of the dialog (its title is `<id>-title`); generated when absent.
+    #[prop(optional, into)]
+    id: Option<String>,
+    /// Accessible name of the close button.
+    #[prop(default = "Cerrar".into(), into)]
+    close_label: String,
+    /// Footer fixed at the bottom (usually a [`DrawerSubmit`]).
+    #[prop(optional)]
+    drawer_footer: Option<DrawerFooter>,
+    /// Body: the question blocks.
+    children: ChildrenFn,
+) -> impl IntoView {
+    let id = field_id(id);
+    let title_id = format!("{id}-title");
+    let panel = NodeRef::<html::Div>::new();
+    manage_focus_and_scroll(open, panel);
+    let footer = drawer_footer.map(|footer| footer.children);
+    let on_keydown = move |ev: leptos::ev::KeyboardEvent| match ev.key().as_str() {
+        "Escape" => {
+            ev.prevent_default();
+            ev.stop_propagation();
+            on_close.run(());
+        }
+        "Tab" => {
+            if let Some(panel) = panel.get_untracked() {
+                trap_tab(&panel, &ev);
+            }
+        }
+        _ => {}
+    };
+    move || {
+        open.get().then(|| {
+            let content = view! {
+                <div data-drawer-body="" class="flex-1 overflow-y-auto px-6 py-5">
+                    <div class="flex flex-col gap-4">{children()}</div>
+                </div>
+                {footer.clone().map(|footer| view! {
+                    <footer class="shrink-0 border-t border-line bg-surface px-6 py-4">
+                        {footer()}
+                    </footer>
+                })}
+            };
+            let content = match on_submit {
+                Some(on_submit) => Either::Left(view! {
+                    <form
+                        class="flex min-h-0 flex-1 flex-col"
+                        on:submit=move |ev| {
+                            ev.prevent_default();
+                            on_submit.run(());
+                        }
+                    >
+                        {content}
+                    </form>
+                }),
+                None => Either::Right(view! {
+                    <div class="flex min-h-0 flex-1 flex-col">{content}</div>
+                }),
+            };
+            view! {
+                <div class="fixed inset-0 z-50 flex justify-end">
+                    <div
+                        class="absolute inset-0 bg-ink/50"
+                        aria-hidden="true"
+                        on:click=move |_| on_close.run(())
+                    ></div>
+                    <div
+                        node_ref=panel
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby=title_id.clone()
+                        id=id.clone()
+                        class="relative flex h-full w-full max-w-drawer flex-col bg-surface shadow-overlay"
+                        on:keydown=on_keydown
+                    >
+                        <header class="flex shrink-0 items-center justify-between gap-3 border-b border-line px-6 py-4">
+                            <h2 id=title_id.clone() class="text-xl font-semibold text-ink">
+                                {title.clone()}
+                            </h2>
+                            <IconButton
+                                icon=IconName::X
+                                label=close_label.clone()
+                                variant=ButtonVariant::Text
+                                on:click=move |_| on_close.run(())
+                            />
+                        </header>
+                        {content}
+                    </div>
+                </div>
+            }
+        })
+    }
+}
+
+/// One question of a drawer form.
+#[component]
+pub fn DrawerSection(
+    /// The question ("¿Desde cuándo?"), as the block heading.
+    #[prop(optional, into)]
+    title: Option<String>,
+    /// Grey help line under the question.
+    #[prop(optional, into)]
+    help: Option<String>,
+    /// Base of the heading id (`<id>-title`); generated when absent.
+    #[prop(optional, into)]
+    id: Option<String>,
+    /// The field(s).
+    children: Children,
+) -> impl IntoView {
+    let heading_id = title.as_ref().map(|_| format!("{}-title", field_id(id)));
+    let heading = title.map(|title| {
+        view! { <h3 id=heading_id.clone() class="text-sm font-semibold text-ink">{title}</h3> }
+    });
+    let help = help
+        .filter(|help| !help.trim().is_empty())
+        .map(|help| view! { <p class="text-sm text-ink-muted">{help}</p> });
+    view! {
+        <section
+            aria-labelledby=heading_id
+            class="flex flex-col gap-3 rounded-card bg-surface-muted p-4"
+        >
+            {heading}
+            {help}
+            {children()}
+        </section>
+    }
+}
+
+/// Wide submit button, disabled until `valid`.
+#[component]
+pub fn DrawerSubmit(
+    /// Whether the form can be sent (its required fields are complete).
+    #[prop(into)]
+    valid: Signal<bool>,
+    /// Id of the `<form>` it submits, when it is not inside it.
+    #[prop(optional, into)]
+    form: Option<String>,
+    /// Label ("Enviar solicitud").
+    children: Children,
+) -> impl IntoView {
+    view! {
+        <Button
+            kind=ButtonType::Submit
+            size=ButtonSize::Lg
+            class="w-full"
+            disabled=Signal::derive(move || !valid.get())
+            attr:form=form
+        >
+            {children()}
+        </Button>
+    }
+}
+
+/// Elements that take part in the Tab order.
+const FOCUSABLE: &str =
+    "a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), \
+    select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
+
+/// Where Tab must send the focus to stay inside the dialog.
+#[derive(Debug, PartialEq, Eq)]
+enum Wrap {
+    First,
+    Last,
+}
+
+/// `None` lets the browser move the focus; otherwise it wraps: from the
+/// last element forward to the first, from the first backward to the last,
+/// and from outside the dialog into it.
+fn tab_wrap(shift: bool, inside: bool, at_first: bool, at_last: bool) -> Option<Wrap> {
+    match (inside, shift) {
+        (false, false) => Some(Wrap::First),
+        (false, true) => Some(Wrap::Last),
+        (true, true) if at_first => Some(Wrap::Last),
+        (true, false) if at_last => Some(Wrap::First),
+        _ => None,
+    }
+}
+
+/// Keeps Tab and Shift+Tab inside `panel`.
+fn trap_tab(panel: &web_sys::Element, ev: &web_sys::KeyboardEvent) {
+    let Some(first) = panel.query_selector(FOCUSABLE).ok().flatten() else {
+        ev.prevent_default();
+        return;
+    };
+    let last = last_focusable(panel).unwrap_or_else(|| first.clone());
+    let active = document().active_element();
+    let inside = active
+        .as_ref()
+        .is_some_and(|active| panel.contains(Some(active)));
+    let at_first = active.as_ref() == Some(&first);
+    let at_last = active.as_ref() == Some(&last);
+    let target = match tab_wrap(ev.shift_key(), inside, at_first, at_last) {
+        Some(Wrap::First) => first,
+        Some(Wrap::Last) => last,
+        None => return,
+    };
+    ev.prevent_default();
+    focus(&target);
+}
+
+/// Last element of `root` (in document order) that takes the focus.
+fn last_focusable(root: &web_sys::Element) -> Option<web_sys::Element> {
+    let mut child = root.last_element_child();
+    while let Some(element) = child {
+        if let Some(found) = last_focusable(&element) {
+            return Some(found);
+        }
+        if element.matches(FOCUSABLE).unwrap_or(false) {
+            return Some(element);
+        }
+        child = element.previous_element_sibling();
+    }
+    None
+}
+
+fn focus(element: &web_sys::Element) {
+    if let Some(element) = element.dyn_ref::<web_sys::HtmlElement>() {
+        let _ = element.focus();
+    }
+}
+
+/// While open: page scroll locked and focus moved into the panel (first
+/// control of the body, else the close button). On close: scroll unlocked
+/// and focus back where it was. Effects only run in the browser.
+fn manage_focus_and_scroll(open: Signal<bool>, panel: NodeRef<html::Div>) {
+    let previous = StoredValue::new_local(None::<web_sys::HtmlElement>);
+    let locked = Arc::new(AtomicBool::new(false));
+    Effect::new({
+        let locked = Arc::clone(&locked);
+        move |was_open: Option<bool>| {
+            let is_open = open.get();
+            let was_open = was_open.unwrap_or(false);
+            if is_open && !was_open {
+                previous.set_value(
+                    document()
+                        .active_element()
+                        .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok()),
+                );
+                lock_scroll(true);
+                locked.store(true, Ordering::Relaxed);
+                request_animation_frame(move || {
+                    if let Some(panel) = panel.get_untracked() {
+                        focus_initial(&panel);
+                    }
+                });
+            } else if !is_open && was_open {
+                lock_scroll(false);
+                locked.store(false, Ordering::Relaxed);
+                if let Some(previous) = previous.try_update_value(Option::take).flatten() {
+                    let _ = previous.focus();
+                }
+            }
+            is_open
+        }
+    });
+    // Unmounted while open: release the page.
+    on_cleanup(move || {
+        if locked.swap(false, Ordering::Relaxed) {
+            lock_scroll(false);
+        }
+    });
+}
+
+fn focus_initial(panel: &web_sys::Element) {
+    let in_body = panel
+        .query_selector("[data-drawer-body]")
+        .ok()
+        .flatten()
+        .and_then(|body| body.query_selector(FOCUSABLE).ok().flatten());
+    if let Some(target) = in_body.or_else(|| panel.query_selector(FOCUSABLE).ok().flatten()) {
+        focus(&target);
+    }
+}
+
+fn lock_scroll(lock: bool) {
+    if let Some(body) = document().body() {
+        let style = body.style();
+        let _ = if lock {
+            style.set_property("overflow", "hidden")
+        } else {
+            style.remove_property("overflow").map(|_| ())
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn render<V: IntoView>(view: impl FnOnce() -> V) -> String {
+        Owner::new().with(|| view().into_view().to_html())
+    }
+
+    fn tags_with<'a>(html: &'a str, marker: &str) -> Vec<&'a str> {
+        html.match_indices('<')
+            .map(|(at, _)| &html[at..=at + html[at..].find('>').unwrap()])
+            .filter(|tag| tag.contains(marker))
+            .collect()
+    }
+
+    fn attr<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
+        let needle = format!(r#" {attr}=""#);
+        let start = tag.find(&needle)? + needle.len();
+        let len = tag[start..].find('"').unwrap();
+        Some(&tag[start..start + len])
+    }
+
+    fn has_flag(tag: &str, name: &str) -> bool {
+        tag.split(|c: char| c.is_whitespace() || c == '>')
+            .any(|part| part == name || part.starts_with(&format!("{name}=")))
+    }
+
+    fn assert_has_classes(class: &str, expected: &str) {
+        let classes: Vec<&str> = class.split_whitespace().collect();
+        for c in expected.split_whitespace() {
+            assert!(classes.contains(&c), "missing class {c} in {class:?}");
+        }
+    }
+
+    /// The leave-request drawer of colaborador.md §11, open or closed, with
+    /// the submit enabled when `valid`.
+    fn pedido(open: bool, valid: bool) -> String {
+        render(move || {
+            view! {
+                <Drawer
+                    open=open
+                    on_close=|()| {}
+                    title="Solicitar vacaciones o permisos"
+                    id="pedido"
+                    on_submit=|()| {}
+                >
+                    <DrawerSection title="¿Qué tipo de solicitud querés hacer?" id="tipo">
+                        <select aria-label="tipo"></select>
+                    </DrawerSection>
+                    <DrawerFooter slot>
+                        <DrawerSubmit valid=valid>"Enviar solicitud"</DrawerSubmit>
+                    </DrawerFooter>
+                </Drawer>
+            }
+        })
+    }
+
+    #[test]
+    fn closed_drawer_renders_nothing() {
+        let html = pedido(false, true);
+
+        assert!(!html.contains("dialog"), "{html}");
+        assert!(!html.contains("Solicitar vacaciones"), "{html}");
+        assert!(!html.contains("Enviar solicitud"), "{html}");
+        assert!(!html.contains("<div"), "{html}");
+    }
+
+    #[test]
+    fn open_drawer_is_a_modal_dialog_labelled_by_its_title() {
+        let html = pedido(true, true);
+
+        let dialogs = tags_with(&html, r#"role="dialog""#);
+        assert_eq!(dialogs.len(), 1, "{html}");
+        let dialog = dialogs[0];
+        assert_eq!(attr(dialog, "aria-modal"), Some("true"));
+        assert_eq!(attr(dialog, "aria-labelledby"), Some("pedido-title"));
+        assert_eq!(attr(dialog, "id"), Some("pedido"));
+        assert_has_classes(
+            attr(dialog, "class").unwrap(),
+            "flex h-full w-full max-w-drawer flex-col bg-surface shadow-overlay",
+        );
+        let title = tags_with(&html, "<h2");
+        assert_eq!(attr(title[0], "id"), Some("pedido-title"));
+        assert!(
+            html.contains(">Solicitar vacaciones o permisos</h2>"),
+            "{html}"
+        );
+        let root = tags_with(&html, "<div")[0];
+        assert_has_classes(
+            attr(root, "class").unwrap(),
+            "fixed inset-0 z-50 flex justify-end",
+        );
+    }
+
+    #[test]
+    fn open_drawer_has_overlay_close_button_scrolling_body_and_footer() {
+        let html = pedido(true, true);
+
+        let overlay = tags_with(&html, "bg-ink/50");
+        assert_eq!(overlay.len(), 1, "{html}");
+        assert_eq!(attr(overlay[0], "aria-hidden"), Some("true"));
+        assert_has_classes(attr(overlay[0], "class").unwrap(), "absolute inset-0");
+        let close = tags_with(&html, r#"aria-label="Cerrar""#);
+        assert_eq!(close.len(), 1, "{html}");
+        assert!(close[0].starts_with(r#"<button type="button""#), "{html}");
+        assert!(html.contains(r#"data-icon="x""#), "{html}");
+        let body = tags_with(&html, "data-drawer-body");
+        assert_eq!(body.len(), 1, "{html}");
+        assert_has_classes(attr(body[0], "class").unwrap(), "flex-1 overflow-y-auto");
+        let footer = tags_with(&html, "<footer");
+        assert_eq!(footer.len(), 1, "{html}");
+        assert_has_classes(
+            attr(footer[0], "class").unwrap(),
+            "shrink-0 border-t border-line bg-surface",
+        );
+        let at = |needle: &str| {
+            html.find(needle)
+                .unwrap_or_else(|| panic!("{needle}: {html}"))
+        };
+        assert!(at("<h2") < at("data-drawer-body"));
+        assert!(at("data-drawer-body") < at("¿Qué tipo"));
+        assert!(at("¿Qué tipo") < at("<footer"));
+        assert!(at("<footer") < at("Enviar solicitud"));
+        // With on_submit, body and footer live in one form.
+        assert!(at("<form") < at("data-drawer-body"));
+        assert!(at("Enviar solicitud") < at("</form>"));
+    }
+
+    #[test]
+    fn submit_stays_disabled_until_valid() {
+        let invalid = pedido(true, false);
+        let submit = tags_with(&invalid, r#"type="submit""#);
+        assert_eq!(submit.len(), 1, "{invalid}");
+        assert!(has_flag(submit[0], "disabled"), "{invalid}");
+        assert_has_classes(attr(submit[0], "class").unwrap(), "w-full bg-surface-muted");
+
+        let valid = pedido(true, true);
+        let submit = tags_with(&valid, r#"type="submit""#);
+        assert!(!has_flag(submit[0], "disabled"), "{valid}");
+        assert_has_classes(attr(submit[0], "class").unwrap(), "w-full bg-brand-600");
+    }
+
+    #[test]
+    fn submit_follows_the_valid_signal() {
+        let html = render(|| {
+            let valid = RwSignal::new(false);
+            valid.set(true);
+            view! { <DrawerSubmit valid=valid form="pedido-form">"Enviar"</DrawerSubmit> }
+        });
+
+        let submit = tags_with(&html, "<button")[0];
+        assert!(!has_flag(submit, "disabled"), "{html}");
+        assert_eq!(attr(submit, "form"), Some("pedido-form"));
+    }
+
+    #[test]
+    fn drawer_without_on_submit_has_no_form() {
+        let html = render(|| {
+            view! {
+                <Drawer open=true on_close=|()| {} title="Detalle">
+                    <p>"Contenido"</p>
+                </Drawer>
+            }
+        });
+
+        assert!(!html.contains("<form"), "{html}");
+        assert!(
+            !html.contains("<footer"),
+            "no footer without the slot: {html}"
+        );
+        assert!(html.contains(">Contenido</p>"), "{html}");
+        let dialog = tags_with(&html, r#"role="dialog""#)[0];
+        let title_id = attr(dialog, "aria-labelledby").unwrap();
+        assert!(!title_id.is_empty());
+        assert_eq!(attr(tags_with(&html, "<h2")[0], "id"), Some(title_id));
+    }
+
+    #[test]
+    fn section_is_a_grey_question_block() {
+        let html = render(|| {
+            view! {
+                <DrawerSection title="¿Desde cuándo?" help="Primer día de la licencia" id="desde">
+                    <input aria-label="desde"/>
+                </DrawerSection>
+            }
+        });
+
+        let section = tags_with(&html, "<section")[0];
+        assert_eq!(attr(section, "aria-labelledby"), Some("desde-title"));
+        assert_has_classes(
+            attr(section, "class").unwrap(),
+            "rounded-card bg-surface-muted p-4",
+        );
+        assert!(html.contains(r#"<h3 id="desde-title""#), "{html}");
+        assert!(html.contains(">¿Desde cuándo?</h3>"), "{html}");
+        assert!(html.contains(">Primer día de la licencia</p>"), "{html}");
+        assert!(html.find("</h3>").unwrap() < html.find("<input").unwrap());
+    }
+
+    #[test]
+    fn untitled_section_has_no_heading() {
+        let html = render(|| view! { <DrawerSection>"campo"</DrawerSection> });
+        assert!(!html.contains("<h3"), "{html}");
+        assert!(!html.contains("aria-labelledby"), "{html}");
+    }
+
+    #[test]
+    fn tab_wraps_at_the_edges_of_the_dialog() {
+        assert_eq!(tab_wrap(false, true, false, true), Some(Wrap::First));
+        assert_eq!(tab_wrap(true, true, true, false), Some(Wrap::Last));
+        assert_eq!(tab_wrap(false, true, true, false), None);
+        assert_eq!(tab_wrap(true, true, false, true), None);
+        assert_eq!(tab_wrap(false, false, false, false), Some(Wrap::First));
+        assert_eq!(tab_wrap(true, false, false, false), Some(Wrap::Last));
+    }
+}
