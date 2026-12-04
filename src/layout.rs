@@ -28,7 +28,9 @@ fn nav_items(role: Role) -> Vec<(&'static str, &'static str)> {
     items
 }
 
-/// Sidebar + topbar shell for the authenticated panel.
+/// Sidebar + topbar shell for the authenticated panel. Rendered once by
+/// the `/panel` parent route (see `crate::app`), so it persists across page
+/// navigation; `data-shell="panel"` marks its root.
 #[component]
 pub fn PanelShell(user: AuthUser, children: Children) -> impl IntoView {
     let logout_action = ServerAction::<Logout>::new();
@@ -38,7 +40,7 @@ pub fn PanelShell(user: AuthUser, children: Children) -> impl IntoView {
         .unwrap_or_else(|| user.email.clone());
 
     view! {
-        <div class="min-h-screen bg-slate-50 text-slate-900">
+        <div data-shell="panel" class="min-h-screen bg-slate-50 text-slate-900">
             <div class="flex">
                 // Sidebar (desktop)
                 <aside class="hidden md:flex md:flex-col w-60 shrink-0 min-h-screen bg-slate-900 text-slate-100">

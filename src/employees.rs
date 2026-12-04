@@ -510,130 +510,128 @@ pub fn LegajosPage() -> impl IntoView {
     let editing_id = RwSignal::new(None::<Uuid>);
 
     view! {
-        <crate::auth::WithAuth>
-            <div class="max-w-6xl mx-auto">
-                <h1 class="text-2xl font-bold">"Legajos"</h1>
-                <p class="mt-1 mb-4 text-sm text-slate-500">
-                    "Altas, ediciones y desactivaciones del personal. Nunca se borra un legajo."
-                </p>
+        <div class="max-w-6xl mx-auto">
+            <h1 class="text-2xl font-bold">"Legajos"</h1>
+            <p class="mt-1 mb-4 text-sm text-slate-500">
+                "Altas, ediciones y desactivaciones del personal. Nunca se borra un legajo."
+            </p>
 
-                <div class="flex flex-col sm:flex-row sm:items-center gap-3 mb-4">
-                    <input
-                        type="search"
-                        bind:value=search
-                        placeholder="Buscar por nombre, email o puesto…"
-                        class="w-full sm:max-w-xs rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                    <button
-                        on:click=move |_| creating.set(true)
-                        class="rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 transition-colors"
-                    >
-                        "+ Nuevo legajo"
-                    </button>
-                </div>
-
-                <Suspense fallback=move || {
-                    view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-                }>
-                    {move || {
-                    let creating_now = creating.get();
-                    let editing_now = editing_id.get();
-                    if creating_now || editing_now.is_some() {
-                        view! {
-                            <EmployeeForm creating editing_id/>
-                        }
-                        .into_any()
-                    } else {
-                        Suspend::new(async move {
-                            match list_employees().await {
-                                Ok(employees) => view! {
-                                    <div class="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-                                        <table class="w-full text-sm">
-                                            <thead class="bg-slate-50 text-left text-slate-500">
-                                                <tr>
-                                                    <th class="px-4 py-3 font-medium">"Colaborador"</th>
-                                                    <th class="px-4 py-3 font-medium">"Puesto"</th>
-                                                    <th class="px-4 py-3 font-medium">"Área"</th>
-                                                    <th class="px-4 py-3 font-medium">"Manager"</th>
-                                                    <th class="px-4 py-3 font-medium">"Ingreso"</th>
-                                                    <th class="px-4 py-3 font-medium">"Estado"</th>
-                                                    <th class="px-4 py-3"></th>
-                                                </tr>
-                                            </thead>
-                                            <tbody class="divide-y divide-slate-100">
-                                                <For
-                                                    each=move || {
-                                                        let q = search.get().to_lowercase();
-                                                        employees
-                                                            .iter()
-                                                            .filter(|e| {
-                                                                q.is_empty()
-                                                                    || e.first_name.to_lowercase().contains(&q)
-                                                                    || e.last_name.to_lowercase().contains(&q)
-                                                                    || e.email.to_lowercase().contains(&q)
-                                                                    || e.position.to_lowercase().contains(&q)
-                                                            })
-                                                            .cloned()
-                                                            .collect::<Vec<_>>()
-                                                    }
-                                                    key=|e| e.id
-                                                    let:employee
-                                                >
-                                                    <tr class="hover:bg-slate-50">
-                                                        <td class="px-4 py-3">
-                                                            <div class="font-medium">
-                                                                {employee.first_name.clone()} " " {employee.last_name.clone()}
-                                                            </div>
-                                                            <div class="text-slate-500">{employee.email.clone()}</div>
-                                                        </td>
-                                                        <td class="px-4 py-3">{employee.position.clone()}</td>
-                                                        <td class="px-4 py-3">
-                                                            {employee.department.clone().unwrap_or_else(|| "—".into())}
-                                                        </td>
-                                                        <td class="px-4 py-3">
-                                                            {employee.manager_name.clone().unwrap_or_else(|| "—".into())}
-                                                        </td>
-                                                        <td class="px-4 py-3">
-                                                            {employee.hire_date.format("%d/%m/%Y").to_string()}
-                                                        </td>
-                                                        <td class="px-4 py-3">
-                                                            <span class=if employee.status == "active" {
-                                                                "rounded-full px-2 py-0.5 text-xs font-medium bg-green-100 text-green-700"
-                                                            } else {
-                                                                "rounded-full px-2 py-0.5 text-xs font-medium bg-slate-100 text-slate-500"
-                                                            }>
-                                                                {if employee.status == "active" { "Activo" } else { "Inactivo" }}
-                                                            </span>
-                                                        </td>
-                                                        <td class="px-4 py-3 text-right">
-                                                            <button
-                                                                on:click=move |_| editing_id.set(Some(employee.id))
-                                                                class="text-blue-600 hover:underline text-sm font-medium"
-                                                            >
-                                                                "Editar"
-                                                            </button>
-                                                        </td>
-                                                    </tr>
-                                                </For>
-                                            </tbody>
-                                        </table>
-                                    </div>
-                                }
-                                .into_any(),
-                                Err(e) => view! {
-                                    <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                        {e.to_string()}
-                                    </p>
-                                }
-                                .into_any(),
-                            }
-                        })
-                        .into_any()
-                    }
-                }}
-                </Suspense>
+            <div class="flex flex-col sm:flex-row sm:items-center gap-3 mb-4">
+                <input
+                    type="search"
+                    bind:value=search
+                    placeholder="Buscar por nombre, email o puesto…"
+                    class="w-full sm:max-w-xs rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+                <button
+                    on:click=move |_| creating.set(true)
+                    class="rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 transition-colors"
+                >
+                    "+ Nuevo legajo"
+                </button>
             </div>
-        </crate::auth::WithAuth>
+
+            <Suspense fallback=move || {
+                view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
+            }>
+                {move || {
+                let creating_now = creating.get();
+                let editing_now = editing_id.get();
+                if creating_now || editing_now.is_some() {
+                    view! {
+                        <EmployeeForm creating editing_id/>
+                    }
+                    .into_any()
+                } else {
+                    Suspend::new(async move {
+                        match list_employees().await {
+                            Ok(employees) => view! {
+                                <div class="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+                                    <table class="w-full text-sm">
+                                        <thead class="bg-slate-50 text-left text-slate-500">
+                                            <tr>
+                                                <th class="px-4 py-3 font-medium">"Colaborador"</th>
+                                                <th class="px-4 py-3 font-medium">"Puesto"</th>
+                                                <th class="px-4 py-3 font-medium">"Área"</th>
+                                                <th class="px-4 py-3 font-medium">"Manager"</th>
+                                                <th class="px-4 py-3 font-medium">"Ingreso"</th>
+                                                <th class="px-4 py-3 font-medium">"Estado"</th>
+                                                <th class="px-4 py-3"></th>
+                                            </tr>
+                                        </thead>
+                                        <tbody class="divide-y divide-slate-100">
+                                            <For
+                                                each=move || {
+                                                    let q = search.get().to_lowercase();
+                                                    employees
+                                                        .iter()
+                                                        .filter(|e| {
+                                                            q.is_empty()
+                                                                || e.first_name.to_lowercase().contains(&q)
+                                                                || e.last_name.to_lowercase().contains(&q)
+                                                                || e.email.to_lowercase().contains(&q)
+                                                                || e.position.to_lowercase().contains(&q)
+                                                        })
+                                                        .cloned()
+                                                        .collect::<Vec<_>>()
+                                                }
+                                                key=|e| e.id
+                                                let:employee
+                                            >
+                                                <tr class="hover:bg-slate-50">
+                                                    <td class="px-4 py-3">
+                                                        <div class="font-medium">
+                                                            {employee.first_name.clone()} " " {employee.last_name.clone()}
+                                                        </div>
+                                                        <div class="text-slate-500">{employee.email.clone()}</div>
+                                                    </td>
+                                                    <td class="px-4 py-3">{employee.position.clone()}</td>
+                                                    <td class="px-4 py-3">
+                                                        {employee.department.clone().unwrap_or_else(|| "—".into())}
+                                                    </td>
+                                                    <td class="px-4 py-3">
+                                                        {employee.manager_name.clone().unwrap_or_else(|| "—".into())}
+                                                    </td>
+                                                    <td class="px-4 py-3">
+                                                        {employee.hire_date.format("%d/%m/%Y").to_string()}
+                                                    </td>
+                                                    <td class="px-4 py-3">
+                                                        <span class=if employee.status == "active" {
+                                                            "rounded-full px-2 py-0.5 text-xs font-medium bg-green-100 text-green-700"
+                                                        } else {
+                                                            "rounded-full px-2 py-0.5 text-xs font-medium bg-slate-100 text-slate-500"
+                                                        }>
+                                                            {if employee.status == "active" { "Activo" } else { "Inactivo" }}
+                                                        </span>
+                                                    </td>
+                                                    <td class="px-4 py-3 text-right">
+                                                        <button
+                                                            on:click=move |_| editing_id.set(Some(employee.id))
+                                                            class="text-blue-600 hover:underline text-sm font-medium"
+                                                        >
+                                                            "Editar"
+                                                        </button>
+                                                    </td>
+                                                </tr>
+                                            </For>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            }
+                            .into_any(),
+                            Err(e) => view! {
+                                <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
+                                    {e.to_string()}
+                                </p>
+                            }
+                            .into_any(),
+                        }
+                    })
+                    .into_any()
+                }
+            }}
+            </Suspense>
+        </div>
     }
 }
 
@@ -806,60 +804,58 @@ fn EmployeeForm(creating: RwSignal<bool>, editing_id: RwSignal<Option<Uuid>>) ->
 #[component]
 pub fn MiLegajoPage() -> impl IntoView {
     view! {
-        <crate::auth::WithAuth>
-            <div class="max-w-2xl mx-auto">
-                <h1 class="text-2xl font-bold">"Mi legajo"</h1>
-                <p class="mt-1 mb-4 text-sm text-slate-500">
-                    "Tus datos registrados. Para corregir algo, escribile a Recursos Humanos."
-                </p>
-                <Await future=my_employee() let:employee>
-                    {match employee.clone() {
-                        Ok(None) => view! {
-                            <p class="rounded-lg bg-amber-50 text-amber-700 px-4 py-3 text-sm">
-                                "Tu usuario todavía no tiene un legajo asociado."
-                            </p>
-                        }
-                        .into_any(),
-                        Err(err) => view! {
-                            <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                {err.to_string()}
-                            </p>
-                        }
-                        .into_any(),
-                        Ok(Some(e)) => view! {
-                            <div class="rounded-xl border border-slate-200 bg-white divide-y divide-slate-100">
-                                <div class="px-5 py-4 flex items-center justify-between">
-                                    <div>
-                                        <div class="text-lg font-semibold">
-                                            {e.first_name.clone()} " " {e.last_name.clone()}
-                                        </div>
-                                        <div class="text-sm text-slate-500">{e.position.clone()}</div>
+        <div class="max-w-2xl mx-auto">
+            <h1 class="text-2xl font-bold">"Mi legajo"</h1>
+            <p class="mt-1 mb-4 text-sm text-slate-500">
+                "Tus datos registrados. Para corregir algo, escribile a Recursos Humanos."
+            </p>
+            <Await future=my_employee() let:employee>
+                {match employee.clone() {
+                    Ok(None) => view! {
+                        <p class="rounded-lg bg-amber-50 text-amber-700 px-4 py-3 text-sm">
+                            "Tu usuario todavía no tiene un legajo asociado."
+                        </p>
+                    }
+                    .into_any(),
+                    Err(err) => view! {
+                        <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
+                            {err.to_string()}
+                        </p>
+                    }
+                    .into_any(),
+                    Ok(Some(e)) => view! {
+                        <div class="rounded-xl border border-slate-200 bg-white divide-y divide-slate-100">
+                            <div class="px-5 py-4 flex items-center justify-between">
+                                <div>
+                                    <div class="text-lg font-semibold">
+                                        {e.first_name.clone()} " " {e.last_name.clone()}
                                     </div>
-                                    <span class="rounded-full bg-green-100 text-green-700 px-3 py-1 text-xs font-medium">
-                                        {if e.status == "active" { "Activo" } else { "Inactivo" }}
-                                    </span>
+                                    <div class="text-sm text-slate-500">{e.position.clone()}</div>
                                 </div>
-                                <dl class="px-5 py-2 text-sm grid grid-cols-[auto_1fr] gap-x-6 gap-y-2">
-                                    <dt class="text-slate-500">"Email"</dt>
-                                    <dd>{e.email.clone()}</dd>
-                                    <dt class="text-slate-500">"Área"</dt>
-                                    <dd>{e.department.clone().unwrap_or_else(|| "—".into())}</dd>
-                                    <dt class="text-slate-500">"Manager"</dt>
-                                    <dd>{e.manager_name.clone().unwrap_or_else(|| "—".into())}</dd>
-                                    <dt class="text-slate-500">"Sede"</dt>
-                                    <dd>{e.location.clone().unwrap_or_else(|| "—".into())}</dd>
-                                    <dt class="text-slate-500">"Teléfono"</dt>
-                                    <dd>{e.phone.clone().unwrap_or_else(|| "—".into())}</dd>
-                                    <dt class="text-slate-500">"Fecha de ingreso"</dt>
-                                    <dd>{e.hire_date.format("%d/%m/%Y").to_string()}</dd>
-                                </dl>
+                                <span class="rounded-full bg-green-100 text-green-700 px-3 py-1 text-xs font-medium">
+                                    {if e.status == "active" { "Activo" } else { "Inactivo" }}
+                                </span>
                             </div>
-                        }
-                        .into_any(),
-                    }}
-                </Await>
-            </div>
-        </crate::auth::WithAuth>
+                            <dl class="px-5 py-2 text-sm grid grid-cols-[auto_1fr] gap-x-6 gap-y-2">
+                                <dt class="text-slate-500">"Email"</dt>
+                                <dd>{e.email.clone()}</dd>
+                                <dt class="text-slate-500">"Área"</dt>
+                                <dd>{e.department.clone().unwrap_or_else(|| "—".into())}</dd>
+                                <dt class="text-slate-500">"Manager"</dt>
+                                <dd>{e.manager_name.clone().unwrap_or_else(|| "—".into())}</dd>
+                                <dt class="text-slate-500">"Sede"</dt>
+                                <dd>{e.location.clone().unwrap_or_else(|| "—".into())}</dd>
+                                <dt class="text-slate-500">"Teléfono"</dt>
+                                <dd>{e.phone.clone().unwrap_or_else(|| "—".into())}</dd>
+                                <dt class="text-slate-500">"Fecha de ingreso"</dt>
+                                <dd>{e.hire_date.format("%d/%m/%Y").to_string()}</dd>
+                            </dl>
+                        </div>
+                    }
+                    .into_any(),
+                }}
+            </Await>
+        </div>
     }
 }
 

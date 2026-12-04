@@ -612,87 +612,85 @@ pub fn AsistenciaPage() -> impl IntoView {
     let employee = RwSignal::new(String::new());
 
     view! {
-        <crate::auth::WithAuth>
-            <div class="max-w-3xl mx-auto space-y-8">
-                <div>
-                    <h1 class="text-2xl font-bold">"Asistencia"</h1>
-                    <p class="mt-1 text-sm text-slate-500">
-                        "Fichá tu entrada y salida del día y revisá el historial del mes."
-                    </p>
-                </div>
-
-                // Day status + the single clock button that applies.
-                <Suspense fallback=move || {
-                    view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-                }>
-                    {move || {
-                        let _version = refresh.get();
-                        Suspend::new(async move {
-                            match my_clock_state().await {
-                                Ok(state) => view! { <ClockCard state refresh/> }.into_any(),
-                                Err(err) => view! {
-                                    <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                        {err.to_string()}
-                                    </p>
-                                }
-                                .into_any(),
-                            }
-                        })
-                        .into_any()
-                    }}
-                </Suspense>
-
-                // Monthly history; admins additionally pick an employee.
-                <Suspense fallback=move || {
-                    view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-                }>
-                    {move || {
-                        let _version = refresh.get();
-                        let month_req = month.get();
-                        let employee_req = employee.get();
-                        Suspend::new(async move {
-                            // The employee picker only exists for admins.
-                            let me = crate::auth::current_user().await.ok().flatten();
-                            let is_admin =
-                                me.is_some_and(|user| user.role == crate::auth::Role::Admin);
-                            let options = if is_admin {
-                                crate::employees::list_employees().await.ok().unwrap_or_default()
-                            } else {
-                                Vec::new()
-                            };
-                            // The admin's selected employee switches the
-                            // history to that legajo; everyone sees their own.
-                            let history = if is_admin && !employee_req.is_empty() {
-                                employee_attendance(employee_req.clone(), month_req.clone()).await
-                            } else {
-                                my_attendance(month_req.clone()).await
-                            };
-                            match history {
-                                Ok((months, events)) => view! {
-                                    <HistoryCard
-                                        month
-                                        requested=month_req
-                                        months
-                                        events
-                                        employee
-                                        options
-                                        selected=employee_req
-                                    />
-                                }
-                                .into_any(),
-                                Err(err) => view! {
-                                    <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                        {err.to_string()}
-                                    </p>
-                                }
-                                .into_any(),
-                            }
-                        })
-                        .into_any()
-                    }}
-                </Suspense>
+        <div class="max-w-3xl mx-auto space-y-8">
+            <div>
+                <h1 class="text-2xl font-bold">"Asistencia"</h1>
+                <p class="mt-1 text-sm text-slate-500">
+                    "Fichá tu entrada y salida del día y revisá el historial del mes."
+                </p>
             </div>
-        </crate::auth::WithAuth>
+
+            // Day status + the single clock button that applies.
+            <Suspense fallback=move || {
+                view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
+            }>
+                {move || {
+                    let _version = refresh.get();
+                    Suspend::new(async move {
+                        match my_clock_state().await {
+                            Ok(state) => view! { <ClockCard state refresh/> }.into_any(),
+                            Err(err) => view! {
+                                <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
+                                    {err.to_string()}
+                                </p>
+                            }
+                            .into_any(),
+                        }
+                    })
+                    .into_any()
+                }}
+            </Suspense>
+
+            // Monthly history; admins additionally pick an employee.
+            <Suspense fallback=move || {
+                view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
+            }>
+                {move || {
+                    let _version = refresh.get();
+                    let month_req = month.get();
+                    let employee_req = employee.get();
+                    Suspend::new(async move {
+                        // The employee picker only exists for admins.
+                        let me = crate::auth::current_user().await.ok().flatten();
+                        let is_admin =
+                            me.is_some_and(|user| user.role == crate::auth::Role::Admin);
+                        let options = if is_admin {
+                            crate::employees::list_employees().await.ok().unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        };
+                        // The admin's selected employee switches the
+                        // history to that legajo; everyone sees their own.
+                        let history = if is_admin && !employee_req.is_empty() {
+                            employee_attendance(employee_req.clone(), month_req.clone()).await
+                        } else {
+                            my_attendance(month_req.clone()).await
+                        };
+                        match history {
+                            Ok((months, events)) => view! {
+                                <HistoryCard
+                                    month
+                                    requested=month_req
+                                    months
+                                    events
+                                    employee
+                                    options
+                                    selected=employee_req
+                                />
+                            }
+                            .into_any(),
+                            Err(err) => view! {
+                                <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
+                                    {err.to_string()}
+                                </p>
+                            }
+                            .into_any(),
+                        }
+                    })
+                    .into_any()
+                }}
+            </Suspense>
+        </div>
     }
 }
 
@@ -892,61 +890,59 @@ pub fn TurnosPage() -> impl IntoView {
     let week = RwSignal::new(String::new());
 
     view! {
-        <crate::auth::WithAuth>
-            <div class="max-w-4xl mx-auto space-y-8">
-                <div>
-                    <h1 class="text-2xl font-bold">"Turnos"</h1>
-                    <p class="mt-1 text-sm text-slate-500">
-                        "La semana del equipo: quién cubre cada turno, día por día."
-                    </p>
-                </div>
-
-                <Suspense fallback=move || {
-                    view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-                }>
-                    {move || {
-                        let _version = refresh.get();
-                        let week_req = week.get();
-                        Suspend::new(async move {
-                            // The assign form exists only for admins/leaders.
-                            let me = crate::auth::current_user().await.ok().flatten();
-                            let can_assign = me.is_some_and(|user| {
-                                user.role == crate::auth::Role::Admin
-                                    || user.role == crate::auth::Role::Leader
-                            });
-                            let (assignable, templates) = if can_assign {
-                                let people = assignable_employees().await.ok().unwrap_or_default();
-                                let shifts = shift_templates().await.ok().unwrap_or_default();
-                                (people, shifts)
-                            } else {
-                                (Vec::new(), Vec::new())
-                            };
-                            match team_week(week_req.clone()).await {
-                                Ok((start, end, assignments)) => view! {
-                                    <div class="space-y-8">
-                                        <WeekView week start end assignments/>
-                                        {if can_assign {
-                                            view! { <AssignForm assignable templates start refresh/> }
-                                                .into_any()
-                                        } else {
-                                            ().into_any()
-                                        }}
-                                    </div>
-                                }
-                                .into_any(),
-                                Err(err) => view! {
-                                    <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                        {err.to_string()}
-                                    </p>
-                                }
-                                .into_any(),
-                            }
-                        })
-                        .into_any()
-                    }}
-                </Suspense>
+        <div class="max-w-4xl mx-auto space-y-8">
+            <div>
+                <h1 class="text-2xl font-bold">"Turnos"</h1>
+                <p class="mt-1 text-sm text-slate-500">
+                    "La semana del equipo: quién cubre cada turno, día por día."
+                </p>
             </div>
-        </crate::auth::WithAuth>
+
+            <Suspense fallback=move || {
+                view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
+            }>
+                {move || {
+                    let _version = refresh.get();
+                    let week_req = week.get();
+                    Suspend::new(async move {
+                        // The assign form exists only for admins/leaders.
+                        let me = crate::auth::current_user().await.ok().flatten();
+                        let can_assign = me.is_some_and(|user| {
+                            user.role == crate::auth::Role::Admin
+                                || user.role == crate::auth::Role::Leader
+                        });
+                        let (assignable, templates) = if can_assign {
+                            let people = assignable_employees().await.ok().unwrap_or_default();
+                            let shifts = shift_templates().await.ok().unwrap_or_default();
+                            (people, shifts)
+                        } else {
+                            (Vec::new(), Vec::new())
+                        };
+                        match team_week(week_req.clone()).await {
+                            Ok((start, end, assignments)) => view! {
+                                <div class="space-y-8">
+                                    <WeekView week start end assignments/>
+                                    {if can_assign {
+                                        view! { <AssignForm assignable templates start refresh/> }
+                                            .into_any()
+                                    } else {
+                                        ().into_any()
+                                    }}
+                                </div>
+                            }
+                            .into_any(),
+                            Err(err) => view! {
+                                <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
+                                    {err.to_string()}
+                                </p>
+                            }
+                            .into_any(),
+                        }
+                    })
+                    .into_any()
+                }}
+            </Suspense>
+        </div>
     }
 }
 

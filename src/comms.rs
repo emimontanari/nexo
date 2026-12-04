@@ -524,41 +524,39 @@ pub fn MuroPage() -> impl IntoView {
     let refresh = RwSignal::new(0i64);
 
     view! {
-        <crate::auth::WithAuth>
-            <div class="max-w-2xl mx-auto">
-                <h1 class="text-2xl font-bold">"Muro"</h1>
-                <p class="mt-1 mb-4 text-sm text-slate-500">
-                    "Compartí con la comunidad: publicaciones, reacciones y comentarios."
-                </p>
-                <Suspense fallback=move || {
-                    view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-                }>
-                    {move || {
-                        let _version = refresh.get();
-                        Suspend::new(async move {
-                            let feed = wall_feed().await;
-                            let departments = community_departments().await;
-                            match (feed, departments) {
-                                (Ok(posts), Ok(departments)) => view! {
-                                    <div class="space-y-6">
-                                        <PostComposer departments refresh/>
-                                        <PostFeed posts refresh news=false/>
-                                    </div>
-                                }
-                                .into_any(),
-                                (Err(err), _) | (_, Err(err)) => view! {
-                                    <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                        {err.to_string()}
-                                    </p>
-                                }
-                                .into_any(),
+        <div class="max-w-2xl mx-auto">
+            <h1 class="text-2xl font-bold">"Muro"</h1>
+            <p class="mt-1 mb-4 text-sm text-slate-500">
+                "Compartí con la comunidad: publicaciones, reacciones y comentarios."
+            </p>
+            <Suspense fallback=move || {
+                view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
+            }>
+                {move || {
+                    let _version = refresh.get();
+                    Suspend::new(async move {
+                        let feed = wall_feed().await;
+                        let departments = community_departments().await;
+                        match (feed, departments) {
+                            (Ok(posts), Ok(departments)) => view! {
+                                <div class="space-y-6">
+                                    <PostComposer departments refresh/>
+                                    <PostFeed posts refresh news=false/>
+                                </div>
                             }
-                        })
-                        .into_any()
-                    }}
-                </Suspense>
-            </div>
-        </crate::auth::WithAuth>
+                            .into_any(),
+                            (Err(err), _) | (_, Err(err)) => view! {
+                                <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
+                                    {err.to_string()}
+                                </p>
+                            }
+                            .into_any(),
+                        }
+                    })
+                    .into_any()
+                }}
+            </Suspense>
+        </div>
     }
 }
 
@@ -570,52 +568,50 @@ pub fn NoticiasPage() -> impl IntoView {
     let refresh = RwSignal::new(0i64);
 
     view! {
-        <crate::auth::WithAuth>
-            <div class="max-w-2xl mx-auto">
-                <h1 class="text-2xl font-bold">"Noticias"</h1>
-                <p class="mt-1 mb-4 text-sm text-slate-500">
-                    "Comunicación institucional: novedades y anuncios de la organización."
-                </p>
-                <Suspense fallback=move || {
-                    view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-                }>
-                    {move || {
-                        let _version = refresh.get();
-                        Suspend::new(async move {
-                            // The composer exists only for admins.
-                            let me = crate::auth::current_user().await.ok().flatten();
-                            let is_admin =
-                                me.is_some_and(|user| user.role == crate::auth::Role::Admin);
-                            let departments = if is_admin {
-                                community_departments().await.ok().unwrap_or_default()
-                            } else {
-                                Vec::new()
-                            };
-                            match news_feed().await {
-                                Ok(posts) => view! {
-                                    <div class="space-y-6">
-                                        {if is_admin {
-                                            view! { <NewsComposer departments refresh/> }.into_any()
-                                        } else {
-                                            ().into_any()
-                                        }}
-                                        <PostFeed posts refresh news=true/>
-                                    </div>
-                                }
-                                .into_any(),
-                                Err(err) => view! {
-                                    <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                        {err.to_string()}
-                                    </p>
-                                }
-                                .into_any(),
+        <div class="max-w-2xl mx-auto">
+            <h1 class="text-2xl font-bold">"Noticias"</h1>
+            <p class="mt-1 mb-4 text-sm text-slate-500">
+                "Comunicación institucional: novedades y anuncios de la organización."
+            </p>
+            <Suspense fallback=move || {
+                view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
+            }>
+                {move || {
+                    let _version = refresh.get();
+                    Suspend::new(async move {
+                        // The composer exists only for admins.
+                        let me = crate::auth::current_user().await.ok().flatten();
+                        let is_admin =
+                            me.is_some_and(|user| user.role == crate::auth::Role::Admin);
+                        let departments = if is_admin {
+                            community_departments().await.ok().unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        };
+                        match news_feed().await {
+                            Ok(posts) => view! {
+                                <div class="space-y-6">
+                                    {if is_admin {
+                                        view! { <NewsComposer departments refresh/> }.into_any()
+                                    } else {
+                                        ().into_any()
+                                    }}
+                                    <PostFeed posts refresh news=true/>
+                                </div>
                             }
-                        })
-                        .into_any()
-                    }}
-                </Suspense>
-            </div>
-        </crate::auth::WithAuth>
+                            .into_any(),
+                            Err(err) => view! {
+                                <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
+                                    {err.to_string()}
+                                </p>
+                            }
+                            .into_any(),
+                        }
+                    })
+                    .into_any()
+                }}
+            </Suspense>
+        </div>
     }
 }
 

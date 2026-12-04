@@ -1163,4 +1163,110 @@ mod tests {
             assert_eq!(text != "null", signed_in, "unexpected current_user: {text}");
         }
     }
+
+    /// Every `/panel` URL the app serves (the parent route's index plus
+    /// each child page).
+    const PANEL_URLS: [&str; 13] = [
+        "/panel",
+        "/panel/colaboradores",
+        "/panel/legajo",
+        "/panel/asistencia",
+        "/panel/turnos",
+        "/panel/organigrama",
+        "/panel/vacaciones",
+        "/panel/aprobaciones",
+        "/panel/muro",
+        "/panel/noticias",
+        "/panel/reconocimientos",
+        "/panel/canjes",
+        "/panel/celebraciones",
+    ];
+
+    /// Stable marker on the root element of the panel shell.
+    const SHELL_MARKER: &str = r#"data-shell="panel""#;
+
+    /// GETs a page the way a browser does, optionally with a session cookie;
+    /// returns the status, the `Location` header and the body.
+    async fn page_get(
+        app: axum::Router,
+        path: &str,
+        session: Option<&str>,
+    ) -> (StatusCode, Option<String>, String) {
+        let mut builder = Request::builder()
+            .method("GET")
+            .uri(path)
+            .header(axum::http::header::ACCEPT, "text/html");
+        if let Some(session) = session {
+            builder = builder.header(COOKIE, format!("nexo_session={session}"));
+        }
+        let response = app
+            .oneshot(builder.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let location = response
+            .headers()
+            .get(LOCATION)
+            .map(|value| value.to_str().unwrap().to_string());
+        (status, location, body_text(response).await)
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn panel_urls_keep_their_auth_guard_and_role_navigation(pool: sqlx::PgPool) {
+        seed_user(&pool, "admin@nexo.test", "admin").await;
+        seed_user(&pool, "colabora@nexo.test", "employee").await;
+        let app = test_router(pool.clone());
+        let admin = login(app.clone(), "admin@nexo.test").await;
+        let employee = login(app.clone(), "colabora@nexo.test").await;
+        let admin_only_link = r#"href="/panel/colaboradores""#;
+
+        for path in PANEL_URLS {
+            // Anonymous: redirected to the sign-in page, no shell rendered.
+            let (status, location, body) = page_get(app.clone(), path, None).await;
+            assert_eq!(status, StatusCode::FOUND, "{path} anonymous");
+            assert_eq!(location.as_deref(), Some("/acceso"), "{path} anonymous");
+            assert!(!body.contains(">Salir<"), "{path}: no shell for anonymous");
+
+            // Signed in: the page renders, and the nav follows the role.
+            for (who, session, sees_admin_link) in
+                [("admin", &admin, true), ("employee", &employee, false)]
+            {
+                let (status, location, body) = page_get(app.clone(), path, Some(session)).await;
+                assert_eq!(status, StatusCode::OK, "{path} as {who}");
+                assert_eq!(location, None, "{path} as {who}");
+                assert!(body.contains(">Salir<"), "{path} as {who}: shell rendered");
+                assert_eq!(
+                    body.contains(admin_only_link),
+                    sees_admin_link,
+                    "{path} as {who}: admin-only nav entry"
+                );
+            }
+        }
+
+        // An unknown /panel URL is still a 404, signed in or not.
+        for session in [None, Some(admin.as_str())] {
+            let (status, location, _) = page_get(app.clone(), "/panel/no-existe", session).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "session: {session:?}");
+            assert_eq!(location, None);
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn panel_children_render_the_shell_exactly_once(pool: sqlx::PgPool) {
+        seed_user(&pool, "colabora@nexo.test", "employee").await;
+        let app = test_router(pool.clone());
+        let session = login(app.clone(), "colabora@nexo.test").await;
+
+        for (path, heading) in [
+            ("/panel", ">Escritorio</h1>"),
+            ("/panel/muro", ">Muro</h1>"),
+        ] {
+            let (status, _, body) = page_get(app.clone(), path, Some(&session)).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert_eq!(body.matches(SHELL_MARKER).count(), 1, "{path}: one shell");
+            assert_eq!(body.matches("<aside").count(), 1, "{path}: one sidebar");
+            assert_eq!(body.matches(">Salir<").count(), 1, "{path}: one top bar");
+            assert!(body.contains(heading), "{path}: the child page is rendered");
+        }
+    }
 }

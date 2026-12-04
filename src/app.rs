@@ -9,7 +9,7 @@ use crate::orgchart::OrgChartPage;
 use leptos::prelude::*;
 use leptos_meta::{provide_meta_context, MetaTags, Stylesheet, Title};
 use leptos_router::{
-    components::{Route, Router, Routes},
+    components::{Outlet, ParentRoute, Route, Router, Routes},
     StaticSegment,
 };
 
@@ -46,58 +46,39 @@ pub fn App() -> impl IntoView {
                 <Routes fallback=|| "Página no encontrada.".into_view()>
                     <Route path=StaticSegment("") view=LandingPage/>
                     <Route path=StaticSegment("acceso") view=LoginPage/>
-                    <Route path=StaticSegment("panel") view=PanelPage/>
-                    <Route
-                        path=(StaticSegment("panel"), StaticSegment("colaboradores"))
-                        view=LegajosPage
-                    />
-                    <Route
-                        path=(StaticSegment("panel"), StaticSegment("legajo"))
-                        view=MiLegajoPage
-                    />
-                    <Route
-                        path=(StaticSegment("panel"), StaticSegment("asistencia"))
-                        view=AsistenciaPage
-                    />
-                    <Route
-                        path=(StaticSegment("panel"), StaticSegment("turnos"))
-                        view=TurnosPage
-                    />
-                    <Route
-                        path=(StaticSegment("panel"), StaticSegment("organigrama"))
-                        view=OrgChartPage
-                    />
-                    <Route
-                        path=(StaticSegment("panel"), StaticSegment("vacaciones"))
-                        view=VacacionesPage
-                    />
-                    <Route
-                        path=(StaticSegment("panel"), StaticSegment("aprobaciones"))
-                        view=AprobacionesPage
-                    />
-                    <Route
-                        path=(StaticSegment("panel"), StaticSegment("muro"))
-                        view=MuroPage
-                    />
-                    <Route
-                        path=(StaticSegment("panel"), StaticSegment("noticias"))
-                        view=NoticiasPage
-                    />
-                    <Route
-                        path=(StaticSegment("panel"), StaticSegment("reconocimientos"))
-                        view=ReconocimientosPage
-                    />
-                    <Route
-                        path=(StaticSegment("panel"), StaticSegment("canjes"))
-                        view=CanjesPage
-                    />
-                    <Route
-                        path=(StaticSegment("panel"), StaticSegment("celebraciones"))
-                        view=CelebracionesPage
-                    />
+                    // Authenticated area: one parent route renders the guard and
+                    // the persistent shell; each page is a child in its <Outlet/>,
+                    // so navigating between pages does not re-render the shell.
+                    <ParentRoute path=StaticSegment("panel") view=PanelLayout>
+                        <Route path=StaticSegment("") view=PanelPage/>
+                        <Route path=StaticSegment("colaboradores") view=LegajosPage/>
+                        <Route path=StaticSegment("legajo") view=MiLegajoPage/>
+                        <Route path=StaticSegment("asistencia") view=AsistenciaPage/>
+                        <Route path=StaticSegment("turnos") view=TurnosPage/>
+                        <Route path=StaticSegment("organigrama") view=OrgChartPage/>
+                        <Route path=StaticSegment("vacaciones") view=VacacionesPage/>
+                        <Route path=StaticSegment("aprobaciones") view=AprobacionesPage/>
+                        <Route path=StaticSegment("muro") view=MuroPage/>
+                        <Route path=StaticSegment("noticias") view=NoticiasPage/>
+                        <Route path=StaticSegment("reconocimientos") view=ReconocimientosPage/>
+                        <Route path=StaticSegment("canjes") view=CanjesPage/>
+                        <Route path=StaticSegment("celebraciones") view=CelebracionesPage/>
+                    </ParentRoute>
                 </Routes>
             </main>
         </Router>
+    }
+}
+
+/// Parent of every `/panel` page: resolves the session (signed out →
+/// `/acceso`, also server-side) and renders the persistent panel shell
+/// once, with the matched child page in its outlet.
+#[component]
+fn PanelLayout() -> impl IntoView {
+    view! {
+        <WithAuth>
+            <Outlet/>
+        </WithAuth>
     }
 }
 
@@ -105,13 +86,11 @@ pub fn App() -> impl IntoView {
 #[component]
 fn PanelPage() -> impl IntoView {
     view! {
-        <WithAuth>
-            <div class="max-w-5xl mx-auto">
-                <h1 class="text-2xl font-bold">"Escritorio"</h1>
-                <p class="mt-2 text-slate-600">
-                    "Bienvenido a Nexo. Los módulos del núcleo llegan en las próximas unidades de trabajo."
-                </p>
-            </div>
-        </WithAuth>
+        <div class="max-w-5xl mx-auto">
+            <h1 class="text-2xl font-bold">"Escritorio"</h1>
+            <p class="mt-2 text-slate-600">
+                "Bienvenido a Nexo. Los módulos del núcleo llegan en las próximas unidades de trabajo."
+            </p>
+        </div>
     }
 }

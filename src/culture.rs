@@ -714,47 +714,45 @@ pub fn ReconocimientosPage() -> impl IntoView {
     let refresh = RwSignal::new(0i64);
 
     view! {
-        <crate::auth::WithAuth>
-            <div class="max-w-3xl mx-auto">
-                <h1 class="text-2xl font-bold">"Reconocimientos"</h1>
-                <p class="mt-1 mb-4 text-sm text-slate-500">
-                    "Reconocé a tus compañeros por los valores de Nexo y sumales puntos canjeables."
-                </p>
-                <Suspense fallback=move || {
-                    view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-                }>
-                    {move || {
-                        let _version = refresh.get();
-                        Suspend::new(async move {
-                            let points = my_points().await;
-                            let values = company_values().await;
-                            let people = recognizable_employees().await;
-                            let feed = recognitions_feed().await;
-                            match (points, values, people, feed) {
-                                (Ok(points), Ok(values), Ok(people), Ok(feed)) => view! {
-                                    <div class="space-y-6">
-                                        <PointsCard points/>
-                                        <RecognitionComposer values people refresh/>
-                                        <RecognitionFeed feed/>
-                                    </div>
-                                }
-                                .into_any(),
-                                (Err(err), _, _, _)
-                                | (_, Err(err), _, _)
-                                | (_, _, Err(err), _)
-                                | (_, _, _, Err(err)) => view! {
-                                    <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                        {err.to_string()}
-                                    </p>
-                                }
-                                .into_any(),
+        <div class="max-w-3xl mx-auto">
+            <h1 class="text-2xl font-bold">"Reconocimientos"</h1>
+            <p class="mt-1 mb-4 text-sm text-slate-500">
+                "Reconocé a tus compañeros por los valores de Nexo y sumales puntos canjeables."
+            </p>
+            <Suspense fallback=move || {
+                view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
+            }>
+                {move || {
+                    let _version = refresh.get();
+                    Suspend::new(async move {
+                        let points = my_points().await;
+                        let values = company_values().await;
+                        let people = recognizable_employees().await;
+                        let feed = recognitions_feed().await;
+                        match (points, values, people, feed) {
+                            (Ok(points), Ok(values), Ok(people), Ok(feed)) => view! {
+                                <div class="space-y-6">
+                                    <PointsCard points/>
+                                    <RecognitionComposer values people refresh/>
+                                    <RecognitionFeed feed/>
+                                </div>
                             }
-                        })
-                        .into_any()
-                    }}
-                </Suspense>
-            </div>
-        </crate::auth::WithAuth>
+                            .into_any(),
+                            (Err(err), _, _, _)
+                            | (_, Err(err), _, _)
+                            | (_, _, Err(err), _)
+                            | (_, _, _, Err(err)) => view! {
+                                <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
+                                    {err.to_string()}
+                                </p>
+                            }
+                            .into_any(),
+                        }
+                    })
+                    .into_any()
+                }}
+            </Suspense>
+        </div>
     }
 }
 
@@ -766,56 +764,54 @@ pub fn CanjesPage() -> impl IntoView {
     let refresh = RwSignal::new(0i64);
 
     view! {
-        <crate::auth::WithAuth>
-            <div class="max-w-3xl mx-auto">
-                <h1 class="text-2xl font-bold">"Canjes"</h1>
-                <p class="mt-1 mb-4 text-sm text-slate-500">
-                    "Canjeá tus puntos por premios: Recursos Humanos aprueba cada solicitud."
-                </p>
-                <Suspense fallback=move || {
-                    view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-                }>
-                    {move || {
-                        let _version = refresh.get();
-                        Suspend::new(async move {
-                            let points = my_points().await;
-                            let history = my_redemptions().await;
-                            // The pending queue section exists only for admins.
-                            let me = crate::auth::current_user().await.ok().flatten();
-                            let is_admin =
-                                me.is_some_and(|user| user.role == crate::auth::Role::Admin);
-                            let queue = if is_admin {
-                                pending_redemptions().await.ok().unwrap_or_default()
-                            } else {
-                                Vec::new()
-                            };
-                            match (points, history) {
-                                (Ok(points), Ok(history)) => view! {
-                                    <div class="space-y-6">
-                                        <PointsCard points/>
-                                        {if is_admin {
-                                            view! { <RedemptionQueue queue refresh/> }.into_any()
-                                        } else {
-                                            ().into_any()
-                                        }}
-                                        <RedemptionForm refresh/>
-                                        <MyRedemptions history/>
-                                    </div>
-                                }
-                                .into_any(),
-                                (Err(err), _) | (_, Err(err)) => view! {
-                                    <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                        {err.to_string()}
-                                    </p>
-                                }
-                                .into_any(),
+        <div class="max-w-3xl mx-auto">
+            <h1 class="text-2xl font-bold">"Canjes"</h1>
+            <p class="mt-1 mb-4 text-sm text-slate-500">
+                "Canjeá tus puntos por premios: Recursos Humanos aprueba cada solicitud."
+            </p>
+            <Suspense fallback=move || {
+                view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
+            }>
+                {move || {
+                    let _version = refresh.get();
+                    Suspend::new(async move {
+                        let points = my_points().await;
+                        let history = my_redemptions().await;
+                        // The pending queue section exists only for admins.
+                        let me = crate::auth::current_user().await.ok().flatten();
+                        let is_admin =
+                            me.is_some_and(|user| user.role == crate::auth::Role::Admin);
+                        let queue = if is_admin {
+                            pending_redemptions().await.ok().unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        };
+                        match (points, history) {
+                            (Ok(points), Ok(history)) => view! {
+                                <div class="space-y-6">
+                                    <PointsCard points/>
+                                    {if is_admin {
+                                        view! { <RedemptionQueue queue refresh/> }.into_any()
+                                    } else {
+                                        ().into_any()
+                                    }}
+                                    <RedemptionForm refresh/>
+                                    <MyRedemptions history/>
+                                </div>
                             }
-                        })
-                        .into_any()
-                    }}
-                </Suspense>
-            </div>
-        </crate::auth::WithAuth>
+                            .into_any(),
+                            (Err(err), _) | (_, Err(err)) => view! {
+                                <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
+                                    {err.to_string()}
+                                </p>
+                            }
+                            .into_any(),
+                        }
+                    })
+                    .into_any()
+                }}
+            </Suspense>
+        </div>
     }
 }
 
@@ -824,34 +820,32 @@ pub fn CanjesPage() -> impl IntoView {
 #[component]
 pub fn CelebracionesPage() -> impl IntoView {
     view! {
-        <crate::auth::WithAuth>
-            <div class="max-w-2xl mx-auto">
-                <h1 class="text-2xl font-bold">"Celebraciones"</h1>
-                <p class="mt-1 mb-4 text-sm text-slate-500">
-                    "Cumpleaños y aniversarios de los próximos 30 días."
-                </p>
-                <Suspense fallback=move || {
-                    view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-                }>
-                    {move || {
-                        Suspend::new(async move {
-                            match upcoming_celebrations().await {
-                                Ok(celebrations) => {
-                                    view! { <CelebrationList celebrations/> }.into_any()
-                                }
-                                Err(err) => view! {
-                                    <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                        {err.to_string()}
-                                    </p>
-                                }
-                                .into_any(),
+        <div class="max-w-2xl mx-auto">
+            <h1 class="text-2xl font-bold">"Celebraciones"</h1>
+            <p class="mt-1 mb-4 text-sm text-slate-500">
+                "Cumpleaños y aniversarios de los próximos 30 días."
+            </p>
+            <Suspense fallback=move || {
+                view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
+            }>
+                {move || {
+                    Suspend::new(async move {
+                        match upcoming_celebrations().await {
+                            Ok(celebrations) => {
+                                view! { <CelebrationList celebrations/> }.into_any()
                             }
-                        })
-                        .into_any()
-                    }}
-                </Suspense>
-            </div>
-        </crate::auth::WithAuth>
+                            Err(err) => view! {
+                                <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
+                                    {err.to_string()}
+                                </p>
+                            }
+                            .into_any(),
+                        }
+                    })
+                    .into_any()
+                }}
+            </Suspense>
+        </div>
     }
 }
 
