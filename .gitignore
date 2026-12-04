@@ -6,3 +6,7 @@ target/
 
 # Local environment (never commit secrets; see .env.example)
 .env
+
+# Humand benchmark screenshots: they contain personal data of a real tenant
+# and third-party UI. Local reference only; never commit.
+research/humand/screens/
