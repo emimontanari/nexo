@@ -1,0 +1,654 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Muro — Nexo (escritorio, compositor completo y menú abierto)</title>
+<style>
+/* Tokens de Nexo (design/system.md, style/tailwind.css), valores resueltos de Tailwind v4. */
+:root{
+  --font-sans:"Inter",ui-sans-serif,system-ui,sans-serif,"Apple Color Emoji","Segoe UI Emoji","Segoe UI Symbol","Noto Color Emoji";
+  --color-canvas:oklch(98.4% 0.003 247.858);
+  --color-surface:#fff;
+  --color-surface-muted:oklch(96.8% 0.007 247.896);
+  --color-line:oklch(92.9% 0.013 255.508);
+  --color-line-strong:oklch(86.9% 0.022 252.894);
+  --color-ink:oklch(20.8% 0.042 265.755);
+  --color-ink-muted:oklch(44.6% 0.043 257.281);
+  --color-neutral:oklch(55.4% 0.046 257.417);
+  --color-brand-50:oklch(97% 0.014 254.604);
+  --color-brand-100:oklch(93.2% 0.032 255.585);
+  --color-brand-600:oklch(54.6% 0.245 262.881);
+  --color-brand-700:oklch(48.8% 0.243 264.376);
+  --color-on-brand:#fff;
+  --color-success-fg:oklch(50.8% 0.118 165.612);
+  --color-warning:oklch(66.6% 0.179 58.318);
+  --color-danger:oklch(57.7% 0.245 27.325);
+  --color-danger-subtle:oklch(97.1% 0.013 17.38);
+  --color-danger-fg:oklch(50.5% 0.213 27.518);
+  --color-sidebar-collab:#fff;
+  --color-sidebar-collab-active:oklch(97% 0.014 254.604);
+  --color-sidebar-collab-ink-active:oklch(20.8% 0.042 265.755);
+  --radius-card:1rem;--radius-control:.5rem;--radius-pill:9999px;
+  --shadow-overlay:0 12px 32px -4px rgb(15 23 42 / .16),0 2px 6px -2px rgb(15 23 42 / .08);
+  --spacing-topbar:72px;--spacing-sidebar:280px;--spacing-aside:400px;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font-family:var(--font-sans);font-size:16px;line-height:1.5;color:var(--color-ink);background:var(--color-canvas);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+a{color:inherit;text-decoration:none}
+p{margin:0}
+ul{list-style:none;margin:0;padding:0}
+.i{width:24px;height:24px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.i16{width:16px;height:16px}.i20{width:20px;height:20px}.i28{width:28px;height:28px}
+.sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+:focus-visible{outline:2px solid var(--color-brand-600);outline-offset:2px}
+@media (prefers-reduced-motion:no-preference){
+  .tr{transition:background-color .15s ease,color .15s ease,border-color .15s ease}
+  .chev{transition:transform .15s ease}
+}
+
+/* ---------- Top bar: 72 px, blanca, borde inferior ---------- */
+.topbar{position:sticky;top:0;z-index:30;height:var(--spacing-topbar);display:flex;align-items:center;gap:10px;padding:0 16px;background:var(--color-surface);border-bottom:1px solid var(--color-line)}
+.icon-btn{width:40px;height:40px;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-pill);color:var(--color-ink)}
+.icon-btn:hover{background:var(--color-surface-muted)}
+.icon-btn.sq{border-radius:var(--radius-control)}
+.brand{display:flex;align-items:center;gap:12px;min-width:0}
+.brand-mark{width:36px;height:36px;border-radius:var(--radius-control);background:var(--color-brand-600);color:var(--color-on-brand);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:18px}
+.brand-name{font-size:18px;line-height:28px;font-weight:600;white-space:nowrap}
+.top-right{margin-left:auto;display:flex;align-items:center;gap:8px}
+.search{position:relative;width:310px}
+.search .i{position:absolute;left:12px;top:8px;width:20px;height:20px;color:var(--color-ink-muted);pointer-events:none}
+.search input{width:100%;height:36px;border:1px solid var(--color-line-strong);border-radius:var(--radius-control);background:var(--color-canvas);padding:0 12px 0 40px;font:400 16px/24px var(--font-sans);color:var(--color-ink)}
+.search input::placeholder{color:var(--color-neutral)}
+.vdiv{width:1px;height:40px;background:var(--color-line);margin:0 8px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;border-radius:var(--radius-control);font:600 14px/20px var(--font-sans);border:1px solid transparent}
+.btn-top{height:40px;min-width:104px;padding:0 12px}
+.btn-outline{background:var(--color-surface);border-color:var(--color-brand-600);color:var(--color-brand-600)}
+.btn-outline:hover{background:var(--color-brand-50)}
+.btn-primary{background:var(--color-brand-600);color:var(--color-on-brand)}
+.btn-primary:hover{background:var(--color-brand-700)}
+.btn-text{color:var(--color-brand-600)}
+.btn-text:hover{background:var(--color-brand-50)}
+.btn[aria-disabled=true]{background:var(--color-line);color:var(--color-ink-muted);cursor:not-allowed;border-color:transparent}
+.bell{position:relative}
+.bell .count{position:absolute;top:3px;right:3px;min-width:18px;height:18px;padding:0 5px;border-radius:var(--radius-pill);background:var(--color-danger);color:#fff;font:600 12px/18px var(--font-sans);text-align:center;box-shadow:0 0 0 2px var(--color-surface)}
+.avatar{display:inline-flex;align-items:center;justify-content:center;flex:none;border-radius:var(--radius-pill);background:var(--color-brand-100);color:var(--color-brand-700);font-weight:600;width:40px;height:40px;font-size:14px;line-height:1}
+.avatar.sm{width:32px;height:32px;font-size:12px}
+.avatar.org{background:var(--color-brand-600);color:var(--color-on-brand);font-size:18px;font-weight:700}
+.avatar-btn{border-radius:var(--radius-pill)}
+.avatar-btn:hover .avatar{background:var(--color-brand-50)}
+
+/* ---------- Shell ---------- */
+.shell{display:flex;align-items:flex-start}
+.sidebar{position:sticky;top:var(--spacing-topbar);width:var(--spacing-sidebar);flex:none;height:calc(100vh - var(--spacing-topbar));overflow-y:auto;background:var(--color-sidebar-collab);border-right:1px solid var(--color-line);padding:12px 16px 24px}
+.group + .group{margin-top:16px}
+.group-toggle{width:100%;height:32px;display:flex;align-items:center;justify-content:space-between;padding:0 10px;border-radius:var(--radius-control);font:600 12px/16px var(--font-sans);letter-spacing:.025em;text-transform:uppercase;color:var(--color-ink-muted)}
+.group-toggle:hover{color:var(--color-ink)}
+.group-toggle[aria-expanded=false] .chev{transform:rotate(-90deg)}
+.nav-list{display:flex;flex-direction:column;gap:13px;margin-top:4px}
+.nav-item{height:48px;display:flex;align-items:center;gap:8px;padding:0 8px;border-radius:var(--radius-card);font:600 16px/24px var(--font-sans);color:var(--color-ink-muted)}
+.nav-item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nav-item:hover{background:var(--color-surface-muted);color:var(--color-ink)}
+.nav-item[aria-current=page]{background:var(--color-sidebar-collab-active);color:var(--color-sidebar-collab-ink-active)}
+.nav-item[aria-current=page] .i{color:var(--color-brand-600)}
+
+/* ---------- Contenido: 600 + 24 + 400, centrado a la derecha del sidebar ---------- */
+.main{flex:1;min-width:0;padding:48px 24px 64px}
+.columns{display:flex;gap:24px;justify-content:center;align-items:flex-start}
+.col-main{width:600px;flex:none;display:flex;flex-direction:column}
+.col-aside{width:var(--spacing-aside);flex:none;display:flex;flex-direction:column;gap:16px}
+.card{background:var(--color-surface);border:1px solid var(--color-line);border-radius:var(--radius-card)}
+
+.banner-btn{width:100%;display:flex;align-items:center;gap:8px;padding:16px;border-radius:var(--radius-card);text-align:left}
+.banner-btn:hover{background:var(--color-canvas)}
+.banner-ic{width:40px;height:40px;flex:none;border-radius:var(--radius-pill);background:var(--color-brand-50);border:1px solid var(--color-brand-100);color:var(--color-brand-700);display:flex;align-items:center;justify-content:center}
+.banner-title{flex:1;font-weight:600;font-size:16px;line-height:24px}
+.banner-btn[aria-expanded=true] .chev{transform:rotate(180deg)}
+.banner-body{border-top:1px solid var(--color-line);padding:8px 16px 16px}
+.notice{display:flex;gap:12px;padding:12px 0;border-bottom:1px solid var(--color-line)}
+.notice:last-child{border-bottom:0}
+
+.title-row{display:flex;align-items:center;justify-content:space-between;margin-top:24px}
+h1{margin:0;font-size:32px;line-height:41.6px;font-weight:600}
+.gear{position:relative;width:40px;height:40px;border-radius:var(--radius-control);border:1px solid var(--color-brand-600);background:var(--color-surface);color:var(--color-brand-600);display:inline-flex;align-items:center;justify-content:center}
+.gear:hover{background:var(--color-brand-50)}
+.gear .dot{position:absolute;top:-4px;right:-4px;width:10px;height:10px;border-radius:var(--radius-pill);background:var(--color-warning);box-shadow:0 0 0 2px var(--color-canvas)}
+
+/* Compositor */
+.composer{margin-top:24px;padding:16px}
+.comp-head{display:flex;align-items:flex-start;gap:8px;min-height:57px}
+.who{flex:1;min-width:0}
+.who-name{font-weight:600;font-size:16px;line-height:24px}
+.audience{display:inline-flex;align-items:center;height:22px;margin-top:2px;padding:0 8px;border-radius:var(--radius-pill);background:var(--color-brand-50);border:1px solid var(--color-brand-100);color:var(--color-brand-700);font:600 12px/16px var(--font-sans)}
+.audience:hover{background:var(--color-brand-100)}
+.reach{text-align:right}
+.reach-btn{display:inline-flex;align-items:center;gap:6px;font-weight:600;color:var(--color-brand-700);border-radius:var(--radius-control);padding:4px 0 0}
+.quota{margin-top:6px;font-size:14px;line-height:20px;color:var(--color-ink-muted);font-variant-numeric:tabular-nums}
+.comp-input{display:block;width:100%;margin-top:8px;height:46px;resize:none;border:1px solid var(--color-line-strong);border-radius:var(--radius-control);padding:10px 12px;font:400 16px/24px var(--font-sans);color:var(--color-ink);background:var(--color-surface)}
+.comp-input::placeholder{color:var(--color-neutral)}
+.comp-input:focus-visible{outline:2px solid var(--color-brand-600);outline-offset:0;border-color:var(--color-brand-600)}
+.toolbar{display:flex;align-items:center;margin-top:12px}
+.tools{display:flex}
+.tool{width:40px;height:46px;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-control);color:var(--color-ink)}
+.tool:hover{background:var(--color-surface-muted)}
+.toolbar .end{margin-left:auto;display:flex;gap:12px}
+.sched{width:50px;height:46px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--color-line-strong);border-radius:var(--radius-control);color:var(--color-ink-muted);background:var(--color-surface)}
+.sched:hover{background:var(--color-surface-muted)}
+.publish{height:46px;min-width:104px;padding:12px 16px}
+
+/* Fijadas */
+.pinned{margin-top:16px;padding:16px}
+.sec-head{display:flex;align-items:center;gap:12px;height:46px}
+.circle-ic{width:40px;height:40px;flex:none;border-radius:var(--radius-pill);background:var(--color-canvas);border:1px solid var(--color-line);display:flex;align-items:center;justify-content:center;color:var(--color-ink)}
+.sec-title{font-weight:600;font-size:16px;line-height:24px;display:flex;align-items:center;gap:8px}
+.badge{display:inline-flex;justify-content:center;min-width:20px;height:20px;padding:0 6px;border-radius:var(--radius-pill);background:var(--color-brand-600);color:var(--color-on-brand);font:600 12px/20px var(--font-sans);font-variant-numeric:tabular-nums}
+.see-all{margin-left:auto;height:46px;padding:0 16px;font-size:16px;line-height:24px}
+
+/* Publicación */
+.post{overflow:hidden}
+.pinned .post{margin-top:16px}
+.feed .post{margin-top:16px}
+.post-head{display:flex;align-items:flex-start;gap:9px;padding:16px 16px 0}
+.post-meta{flex:1;min-width:0}
+.post-author{font-weight:600;font-size:16px;line-height:20px}
+.post-date{margin-top:2px;font-size:14px;line-height:20px;color:var(--color-ink-muted)}
+.post-actions{display:flex;margin:-8px -8px 0 0}
+.post-actions .icon-btn{border-radius:var(--radius-control)}
+.post-body{padding:20px 16px 0;font-size:16px;line-height:24px}
+.post-body p + p,.post-body p + ul,.post-body ul + p{margin-top:16px}
+.post-body li{display:flex;gap:6px;align-items:flex-start}
+.post-body li .i{color:var(--color-success-fg);margin-top:2px}
+.more{display:flex;justify-content:flex-end;padding:4px 8px 0}
+.more .btn{height:32px;padding:0 8px}
+.media{margin-top:12px;height:236px;position:relative;overflow:hidden;border-top:1px solid var(--color-line);border-bottom:1px solid var(--color-line)}
+.post-foot{padding:12px 16px 16px}
+.react-row{display:flex;align-items:center;gap:8px}
+.react{height:32px;display:inline-flex;align-items:center;gap:6px;padding:0 10px;border-radius:var(--radius-pill);border:1px solid var(--color-line-strong);background:var(--color-surface);color:var(--color-ink-muted);font:600 14px/20px var(--font-sans);font-variant-numeric:tabular-nums}
+.react:hover{background:var(--color-surface-muted)}
+.react[aria-pressed=true]{background:var(--color-brand-50);border-color:var(--color-brand-600);color:var(--color-brand-700)}
+.react-add{width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-pill);border:1px dashed var(--color-line-strong);color:var(--color-ink-muted)}
+.react-add:hover{background:var(--color-surface-muted)}
+.seen{margin-left:auto;display:inline-flex;align-items:center;gap:6px;font-size:14px;line-height:20px;color:var(--color-ink-muted);border-radius:var(--radius-control);padding:6px 4px}
+.seen:hover{color:var(--color-ink)}
+.act-row{display:flex;align-items:center;gap:8px;margin-top:12px;padding-top:8px;border-top:1px solid var(--color-line)}
+.act{height:40px;display:inline-flex;align-items:center;gap:8px;padding:0 12px;border-radius:var(--radius-control);font:600 14px/20px var(--font-sans);color:var(--color-ink-muted)}
+.act:hover{background:var(--color-surface-muted);color:var(--color-ink)}
+.act.end{margin-left:auto;font-weight:500}
+.comments{margin-top:8px;display:flex;flex-direction:column;gap:12px}
+.comment{display:flex;gap:8px}
+.bubble{background:var(--color-surface-muted);border-radius:12px;padding:8px 12px;font-size:14px;line-height:20px}
+.bubble b{font-weight:600}
+.bubble time{color:var(--color-ink-muted);font-size:12px;margin-left:6px}
+.c-acts{display:flex;gap:12px;margin:4px 0 0 12px;font:600 12px/16px var(--font-sans);color:var(--color-ink-muted)}
+.c-acts button:hover{color:var(--color-ink)}
+.show-more{align-self:flex-start;margin-left:40px;font:600 14px/20px var(--font-sans);color:var(--color-brand-600);padding:2px 4px;border-radius:var(--radius-control)}
+.reply{display:flex;gap:8px;align-items:center}
+.reply input{flex:1;height:40px;border:1px solid var(--color-line-strong);border-radius:var(--radius-pill);padding:0 16px;font:400 14px/20px var(--font-sans);background:var(--color-surface);color:var(--color-ink)}
+.reply input::placeholder{color:var(--color-neutral)}
+
+/* ---------- Columna derecha ---------- */
+.celeb{height:510px;display:flex;flex-direction:column}
+.card-title{margin:0;font-size:18px;line-height:25.2px;font-weight:600}
+.celeb-top{padding:16px 16px 0}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+.chip{height:40px;display:inline-flex;align-items:center;gap:6px;padding:0 12px;border-radius:var(--radius-control);border:1px solid var(--color-brand-100);background:var(--color-brand-50);color:var(--color-brand-700);font:600 14px/20px var(--font-sans)}
+.chip:hover{background:var(--color-brand-100)}
+.chip[aria-pressed=true]{background:var(--color-brand-100);border-color:var(--color-brand-600)}
+.chip[aria-pressed=false] .i{display:none}
+.tabs{display:flex;gap:4px;margin-top:24px;padding:0 16px;border-bottom:1px solid var(--color-line)}
+.tab{margin-bottom:-1px;height:40px;min-width:76px;padding:0 8px;border-bottom:2px solid transparent;border-radius:var(--radius-control) var(--radius-control) 0 0;font:600 14px/20px var(--font-sans);color:var(--color-ink-muted);white-space:nowrap}
+.tab:hover{background:var(--color-surface-muted);color:var(--color-ink)}
+.tab[aria-selected=true]{border-color:var(--color-brand-600);background:var(--color-brand-50);color:var(--color-brand-700)}
+.tabpanel{flex:1;overflow:auto}
+.person{display:flex;align-items:center;gap:8px;padding:23px 16px;border-bottom:1px solid var(--color-line)}
+.person b{display:block;font-weight:600;font-size:16px;line-height:20px}
+.person div span{display:block;font-size:14px;line-height:20px;color:var(--color-ink-muted)}
+.celeb-foot{border-top:1px solid var(--color-line);height:59px;display:flex;align-items:center;justify-content:center}
+.celeb-foot a{display:inline-flex;align-items:center;gap:6px;font:600 14px/20px var(--font-sans);color:var(--color-brand-600);padding:6px 8px;border-radius:var(--radius-control)}
+.celeb-foot a:hover{background:var(--color-brand-50)}
+.quick{padding:16px 16px 24px;height:214px}
+.tiles{display:grid;grid-template-columns:repeat(5,64px);column-gap:11px;row-gap:12px;margin-top:16px}
+.tile{position:relative;width:64px;height:64px;border-radius:var(--radius-pill);background:var(--color-surface-muted);color:var(--color-brand-600);display:flex;align-items:center;justify-content:center}
+.tile:hover{background:var(--color-brand-50)}
+.tile .tip{position:absolute;bottom:calc(100% + 6px);left:50%;transform:translateX(-50%);white-space:nowrap;background:var(--color-ink);color:#fff;font:500 12px/16px var(--font-sans);padding:4px 8px;border-radius:6px;opacity:0;pointer-events:none}
+.tile:hover .tip,.tile:focus-visible .tip{opacity:1}
+
+/* Menú contextual */
+.menu-wrap{position:relative}
+.menu{position:absolute;top:calc(100% + 4px);right:0;z-index:40;min-width:224px;background:var(--color-surface);border:1px solid var(--color-line);border-radius:var(--radius-control);box-shadow:var(--shadow-overlay);padding:4px 0}
+.menu button{width:100%;display:flex;align-items:center;gap:8px;padding:8px 12px;font:500 14px/20px var(--font-sans);text-align:left;color:var(--color-ink)}
+.menu button:hover,.menu button:focus-visible{background:var(--color-surface-muted);outline:none}
+.menu .danger{color:var(--color-danger-fg)}
+.menu .danger:hover,.menu .danger:focus-visible{background:var(--color-danger-subtle)}
+.menu hr{border:0;border-top:1px solid var(--color-line);margin:4px 0}
+.c-acts button{min-height:24px}
+/* Pantallas medianas: el sidebar pasa a riel de 72 px (modo riel de Humand y de Nexo) para que entren 600 + 24 + 400. */
+@media (max-width:1351px){
+  .sidebar{width:72px;padding:12px}
+  .group-toggle{display:none}
+  .group + .group{margin-top:12px;padding-top:12px;border-top:1px solid var(--color-line)}
+  .nav-item{justify-content:center;padding:0}
+  .nav-item span{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
+}
+.attachments{display:flex;gap:8px;margin-top:12px}
+.thumb{position:relative;width:80px;height:80px;border-radius:var(--radius-control);overflow:hidden;border:1px solid var(--color-line)}
+.thumb .rm{position:absolute;top:4px;right:4px;width:24px;height:24px;border-radius:var(--radius-pill);background:var(--color-ink);color:#fff;display:flex;align-items:center;justify-content:center}
+.comp-input.filled{height:72px}
+.menu .is-focus{background:var(--color-surface-muted);outline:2px solid var(--color-brand-600);outline-offset:-2px}
+.post-actions .icon-btn[aria-expanded=true]{background:var(--color-surface-muted)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></symbol>
+  <symbol id="i-user-plus" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" x2="19" y1="8" y2="14"/><line x1="22" x2="16" y1="11" y2="11"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M6 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L7.5 3.64A1 1 0 0 0 6 4.5z"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5"/><path d="M12 17h.01"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></symbol>
+  <symbol id="i-house" viewBox="0 0 24 24"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-newspaper" viewBox="0 0 24 24"><path d="M15 18h-5"/><path d="M18 14h-8"/><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-4 0v-9a2 2 0 0 1 2-2h2"/><rect width="8" height="4" x="10" y="6" rx="1"/></symbol>
+  <symbol id="i-award" viewBox="0 0 24 24"><path d="m15.477 12.89 1.515 8.526a.5.5 0 0 1-.81.47l-3.58-2.687a1 1 0 0 0-1.197 0l-3.586 2.686a.5.5 0 0 1-.81-.469l1.514-8.526"/><circle cx="12" cy="8" r="6"/></symbol>
+  <symbol id="i-calendar-days" viewBox="0 0 24 24"><path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M8 13h.01"/><path d="M12 13h.01"/><path d="M16 13h.01"/><path d="M8 17h.01"/><path d="M12 17h.01"/><path d="M16 17h.01"/></symbol>
+  <symbol id="i-gift" viewBox="0 0 24 24"><path d="M12 7v14"/><path d="M20 11v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8"/><path d="M7.5 7a1 1 0 0 1 0-5A4.8 8 0 0 1 12 7a4.8 8 0 0 1 4.5-5 1 1 0 0 1 0 5"/><rect x="3" y="7" width="18" height="4" rx="1"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+  <symbol id="i-calendar-clock" viewBox="0 0 24 24"><path d="M16 2v3"/><path d="M17 15.5v1.7l1 .625"/><path d="M21 8.936V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.935"/><path d="M3 9h9.873"/><path d="M8 2v3"/><circle cx="17" cy="17" r="5"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></symbol>
+  <symbol id="i-network" viewBox="0 0 24 24"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-megaphone" viewBox="0 0 24 24"><path d="M11 6a13 13 0 0 0 8.4-2.8A1 1 0 0 1 21 4v12a1 1 0 0 1-1.6.8A13 13 0 0 0 11 14H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><path d="M6 14a12 12 0 0 0 2.4 7.2 2 2 0 0 0 3.2-2.4A8 8 0 0 1 10 14"/><path d="M8 6v8"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></symbol>
+  <symbol id="i-gif" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M9.6 10.2A1.8 1.8 0 0 0 8.1 9.5C7 9.5 6.3 10.5 6.3 12s.7 2.5 1.8 2.5c1 0 1.6-.7 1.6-1.9H8.2"/><path d="M12.6 9.5v5"/><path d="M15.6 14.5v-5h2.6"/><path d="M15.6 12h2"/></symbol>
+  <symbol id="i-file-up" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M12 12v6"/><path d="m15 15-3-3-3 3"/></symbol>
+  <symbol id="i-poll" viewBox="0 0 24 24"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><rect x="15" y="5" width="4" height="12" rx="1"/><rect x="7" y="8" width="4" height="9" rx="1"/></symbol>
+  <symbol id="i-stats" viewBox="0 0 24 24"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></symbol>
+  <symbol id="i-ellipsis" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-message" viewBox="0 0 24 24"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></symbol>
+  <symbol id="i-smile-plus" viewBox="0 0 24 24"><path d="M22 11v1a10 10 0 1 1-9-10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" x2="9.01" y1="9" y2="9"/><line x1="15" x2="15.01" y1="9" y2="9"/><path d="M16 5h6"/><path d="M19 2v6"/></symbol>
+  <symbol id="i-thumbs-up" viewBox="0 0 24 24"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></symbol>
+  <symbol id="i-circle-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-file-text" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/></symbol>
+  <symbol id="i-cap" viewBox="0 0 24 24"><path d="M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0z"/><path d="M22 10v6"/><path d="M6 12.5V16a6 3 0 0 0 12 0v-3.5"/></symbol>
+  <symbol id="i-lifebuoy" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m4.93 4.93 4.24 4.24"/><path d="m14.83 9.17 4.24-4.24"/><path d="m14.83 14.83 4.24 4.24"/><path d="m9.17 14.83-4.24 4.24"/><circle cx="12" cy="12" r="4"/></symbol>
+  <symbol id="i-wallet" viewBox="0 0 24 24"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
+  <symbol id="i-bell-off" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M17 17H4a1 1 0 0 1-.74-1.673C4.59 13.956 6 12.499 6 8a6 6 0 0 1 .258-1.742"/><path d="m2 2 20 20"/><path d="M8.668 3.01A6 6 0 0 1 18 8c0 2.687.77 4.653 1.707 6.05"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 24 24"><path d="M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 7.333 2q2 0 3.067-.8A1 1 0 0 1 20 4v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.528"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+</svg>
+
+<header class="topbar">
+  <button class="icon-btn sq" type="button" aria-label="Menú lateral" aria-controls="menu-lateral" aria-expanded="true"><svg class="i"><use href="#i-menu"/></svg></button>
+  <a class="brand" href="#" aria-label="Nexo Demo, ir al inicio">
+    <span class="brand-mark" aria-hidden="true">N</span>
+    <span class="brand-name" aria-hidden="true">Nexo Demo</span>
+  </a>
+  <div class="top-right">
+    <form class="search" role="search" onsubmit="return false">
+      <svg class="i" aria-hidden="true"><use href="#i-search"/></svg>
+      <label class="sr" for="buscar">Buscar en Nexo</label>
+      <input id="buscar" type="search" placeholder="Buscar en Nexo" autocomplete="off">
+    </form>
+    <span class="vdiv" aria-hidden="true"></span>
+    <a class="btn btn-top btn-outline tr" href="#"><svg class="i i16" aria-hidden="true"><use href="#i-user-plus"/></svg>Invitar personas</a>
+    <a class="btn btn-top btn-outline tr" href="#"><svg class="i i16" aria-hidden="true"><use href="#i-shield"/></svg>Consola admin</a>
+    <button class="btn btn-top btn-outline tr" type="button"><svg class="i i16" aria-hidden="true"><use href="#i-play"/></svg>Iniciar jornada</button>
+    <button class="icon-btn tr" type="button" aria-label="Ayuda" title="Ayuda"><svg class="i"><use href="#i-help"/></svg></button>
+    <button class="icon-btn bell tr" type="button" aria-label="Notificaciones, 3 sin leer" title="Notificaciones"><svg class="i"><use href="#i-bell"/></svg><span class="count" aria-hidden="true">3</span></button>
+    <button class="avatar-btn" type="button" aria-label="Menú de Paula Herrera" aria-haspopup="menu" aria-expanded="false" title="Paula Herrera"><span class="avatar tr" aria-hidden="true">PH</span></button>
+  </div>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" id="menu-lateral">
+    <nav aria-label="Navegación principal">
+      <div class="group">
+        <button class="group-toggle" type="button" id="g-com" aria-expanded="true" aria-controls="g-com-lista">Comunicación<svg class="i i16 chev" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+        <ul class="nav-list" id="g-com-lista" aria-labelledby="g-com">
+          <li><a class="nav-item tr" href="#" aria-current="page"><svg class="i" aria-hidden="true"><use href="#i-house"/></svg><span>Muro</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-newspaper"/></svg><span>Noticias</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-award"/></svg><span>Reconocimientos</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-calendar-days"/></svg><span>Celebraciones</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-gift"/></svg><span>Canjes</span></a></li>
+        </ul>
+      </div>
+      <div class="group">
+        <button class="group-toggle" type="button" id="g-tra" aria-expanded="true" aria-controls="g-tra-lista">Mi trabajo<svg class="i i16 chev" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+        <ul class="nav-list" id="g-tra-lista" aria-labelledby="g-tra">
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-calendar"/></svg><span>Vacaciones</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>Aprobaciones</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg><span>Asistencia</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-calendar-clock"/></svg><span>Turnos</span></a></li>
+        </ul>
+      </div>
+      <div class="group">
+        <button class="group-toggle" type="button" id="g-per" aria-expanded="true" aria-controls="g-per-lista">Personas<svg class="i i16 chev" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+        <ul class="nav-list" id="g-per-lista" aria-labelledby="g-per">
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-user"/></svg><span>Mi legajo</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-network"/></svg><span>Organigrama</span></a></li>
+        </ul>
+      </div>
+    </nav>
+  </aside>
+
+  <main class="main" id="contenido">
+    <div class="columns">
+      <div class="col-main">
+        <!-- Comunicados importantes: tarjeta colapsable -->
+        <section class="card" aria-label="Comunicados importantes">
+          <button class="banner-btn tr" type="button" id="banner-btn" aria-expanded="false" aria-controls="banner-body">
+            <span class="banner-ic" aria-hidden="true"><svg class="i i20"><use href="#i-megaphone"/></svg></span>
+            <span class="banner-title">Comunicados importantes</span>
+            <svg class="i chev" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+          </button>
+          <div class="banner-body" id="banner-body" hidden>
+            <article class="notice">
+              <span class="circle-ic" aria-hidden="true"><svg class="i i20"><use href="#i-calendar"/></svg></span>
+              <div><p style="font-weight:600">Cargá tus vacaciones de verano antes del 15/12</p><p style="font-size:14px;line-height:20px;color:var(--color-ink-muted)">Recursos Humanos · 1 de diciembre</p></div>
+            </article>
+            <article class="notice">
+              <span class="circle-ic" aria-hidden="true"><svg class="i i20"><use href="#i-file-text"/></svg></span>
+              <div><p style="font-weight:600">Nuevo reglamento de trabajo remoto 2027</p><p style="font-size:14px;line-height:20px;color:var(--color-ink-muted)">Dirección · 28 de noviembre</p></div>
+            </article>
+          </div>
+        </section>
+
+        <div class="title-row">
+          <h1>Muro</h1>
+          <button class="gear tr" type="button" aria-label="Preferencias del muro (hay opciones nuevas)" title="Preferencias del muro"><svg class="i"><use href="#i-settings"/></svg><span class="dot" aria-hidden="true"></span></button>
+        </div>
+
+        <!-- Compositor (vacío: Publicar deshabilitado) -->
+        <section class="card composer" aria-label="Nueva publicación">
+          <div class="comp-head">
+            <span class="avatar" aria-hidden="true">PH</span>
+            <div class="who">
+              <p class="who-name">Paula Herrera</p>
+              <button class="audience tr" type="button" aria-haspopup="dialog" aria-label="Audiencia: Operaciones. Cambiar">Operaciones</button>
+            </div>
+            <div class="reach">
+              <button class="reach-btn" type="button" aria-label="Alcance: 38 personas. Ver quiénes"><svg class="i" aria-hidden="true"><use href="#i-users"/></svg>Alcance: 38</button>
+              <p class="quota"><span class="sr">Adjuntos usados: </span>2,4 / 100 MB</p>
+            </div>
+          </div>
+          <label class="sr" for="post-text">Escribí tu publicación</label>
+          <textarea class="comp-input filled" id="post-text" rows="2" placeholder="¿Qué querés compartir, Paula?">Equipo de Operaciones: el martes 9 a las 15 h hacemos la capacitación de evacuación en planta. Les dejo el plano con los puntos de encuentro.</textarea>
+          <div class="attachments" aria-label="Adjuntos">
+            <div class="thumb" role="img" aria-label="plano-evacuacion.png, 2,4 MB">
+              <svg width="80" height="80" viewBox="0 0 80 80" aria-hidden="true" style="display:block"><rect width="80" height="80" fill="var(--color-brand-50)"/><g fill="none" stroke="var(--color-brand-600)" stroke-width="2"><rect x="10" y="14" width="60" height="52" rx="2"/><path d="M10 40h28M38 14v26M52 40v26"/></g><circle cx="62" cy="24" r="5" fill="var(--color-success-fg)"/></svg>
+              <button class="rm" type="button" aria-label="Quitar plano-evacuacion.png"><svg class="i i16"><use href="#i-x"/></svg></button>
+            </div>
+          </div>
+          <div class="toolbar">
+            <div class="tools" role="group" aria-label="Adjuntar">
+              <button class="tool tr" type="button" aria-label="Agregar foto" title="Foto"><svg class="i"><use href="#i-camera"/></svg></button>
+              <button class="tool tr" type="button" aria-label="Agregar GIF" title="GIF"><svg class="i"><use href="#i-gif"/></svg></button>
+              <button class="tool tr" type="button" aria-label="Adjuntar archivo" title="Archivo"><svg class="i"><use href="#i-file-up"/></svg></button>
+              <button class="tool tr" type="button" aria-label="Crear encuesta" title="Encuesta"><svg class="i"><use href="#i-poll"/></svg></button>
+            </div>
+            <div class="end">
+              <button class="sched tr" type="button" aria-label="Programar publicación" title="Programar"><svg class="i i20"><use href="#i-calendar-clock"/></svg></button>
+              <button class="btn btn-primary publish tr" id="publish" type="button" aria-disabled="false" aria-describedby="publish-hint">Publicar</button>
+              <span class="sr" id="publish-hint">Escribí algo o adjuntá un archivo para publicar.</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Publicaciones fijadas -->
+        <section class="card pinned" aria-labelledby="pinned-title">
+          <div class="sec-head">
+            <span class="circle-ic" aria-hidden="true"><svg class="i i20"><use href="#i-pin"/></svg></span>
+            <h2 class="sec-title" id="pinned-title" style="margin:0">Publicaciones fijadas <span class="badge" aria-label="2 fijadas">2</span></h2>
+            <a class="btn btn-text see-all tr" href="#">Ver todas</a>
+          </div>
+
+          <article class="card post" aria-labelledby="p1-author">
+            <div class="post-head">
+              <span class="avatar org" aria-hidden="true">N</span>
+              <div class="post-meta">
+                <p class="post-author" id="p1-author">Recursos Humanos</p>
+                <p class="post-date"><time datetime="2026-12-01T10:00">1 de diciembre de 2026, 10:00</time></p>
+              </div>
+              <div class="post-actions">
+                <button class="icon-btn tr" type="button" aria-label="Estadísticas de la publicación" title="Estadísticas"><svg class="i"><use href="#i-stats"/></svg></button>
+                <div class="menu-wrap">
+                  <button class="icon-btn tr" type="button" aria-label="Más acciones" aria-haspopup="menu" aria-expanded="true" aria-controls="menu-p1" data-menu><svg class="i"><use href="#i-ellipsis"/></svg></button>
+                  <div class="menu" role="menu" id="menu-p1" aria-label="Acciones de la publicación">
+                    <button role="menuitem" type="button" class="is-focus"><svg class="i i16" aria-hidden="true"><use href="#i-pin"/></svg>Desfijar del muro</button>
+                    <button role="menuitem" type="button"><svg class="i i16" aria-hidden="true"><use href="#i-file-text"/></svg>Editar publicación</button>
+                    <button role="menuitem" type="button"><svg class="i i16" aria-hidden="true"><use href="#i-link"/></svg>Copiar enlace</button>
+                    <button role="menuitem" type="button"><svg class="i i16" aria-hidden="true"><use href="#i-bell-off"/></svg>Silenciar notificaciones</button>
+                    <hr>
+                    <button role="menuitem" type="button" class="danger"><svg class="i i16" aria-hidden="true"><use href="#i-trash"/></svg>Eliminar publicación</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="post-body">
+              <p>Se viene el cierre de año y queremos que planifiques tu descanso con tiempo.</p>
+              <p>Cargá tus vacaciones de verano en <strong>Nexo › Vacaciones</strong> antes del 15 de diciembre: tu líder las aprueba dentro de las 48 horas hábiles.</p>
+              <ul aria-label="Fechas clave">
+                <li><svg class="i i20" aria-hidden="true"><use href="#i-circle-check"/></svg>Lunes 8 de diciembre: feriado nacional</li>
+                <li><svg class="i i20" aria-hidden="true"><use href="#i-circle-check"/></svg>24 y 31 de diciembre: jornada hasta las 13 h</li>
+              </ul>
+            </div>
+            <div class="more"><button class="btn btn-text tr" type="button" aria-label="Ver más de la publicación de Recursos Humanos">Ver más</button></div>
+            <div class="media" role="img" aria-label="Placa: calendario de verano 2027 con las fechas para cargar vacaciones" style="background:var(--color-brand-50)">
+              <svg width="566" height="236" viewBox="0 0 566 236" aria-hidden="true" style="display:block;width:100%;height:100%">
+                <circle cx="470" cy="40" r="90" fill="var(--color-brand-100)"/>
+                <circle cx="70" cy="230" r="70" fill="var(--color-brand-100)"/>
+                <text x="40" y="92" font-family="Inter,ui-sans-serif,system-ui,sans-serif" font-size="30" font-weight="700" fill="var(--color-brand-700)">Verano 2027</text>
+                <text x="40" y="124" font-family="Inter,ui-sans-serif,system-ui,sans-serif" font-size="16" fill="var(--color-ink)">Planificá tu descanso en Nexo</text>
+                <rect x="40" y="146" width="168" height="40" rx="8" fill="var(--color-brand-600)"/>
+                <text x="124" y="171" text-anchor="middle" font-family="Inter,ui-sans-serif,system-ui,sans-serif" font-size="14" font-weight="600" fill="#fff">Hasta el 15/12</text>
+                <g transform="translate(352 54)">
+                  <rect width="168" height="140" rx="16" fill="#fff" stroke="var(--color-line)"/>
+                  <rect width="168" height="36" rx="16" fill="var(--color-brand-600)"/><rect y="20" width="168" height="16" fill="var(--color-brand-600)"/>
+                  <text x="84" y="24" text-anchor="middle" font-family="Inter,ui-sans-serif,system-ui,sans-serif" font-size="13" font-weight="600" fill="#fff">Diciembre</text>
+                  <g fill="var(--color-line)"><rect x="14" y="50" width="20" height="16" rx="4"/><rect x="44" y="50" width="20" height="16" rx="4"/><rect x="74" y="50" width="20" height="16" rx="4"/><rect x="104" y="50" width="20" height="16" rx="4"/><rect x="134" y="50" width="20" height="16" rx="4"/><rect x="14" y="76" width="20" height="16" rx="4"/><rect x="74" y="76" width="20" height="16" rx="4"/><rect x="104" y="76" width="20" height="16" rx="4"/><rect x="134" y="76" width="20" height="16" rx="4"/><rect x="14" y="102" width="20" height="16" rx="4"/><rect x="44" y="102" width="20" height="16" rx="4"/><rect x="74" y="102" width="20" height="16" rx="4"/></g>
+                  <rect x="44" y="76" width="20" height="16" rx="4" fill="var(--color-brand-600)"/>
+                  <rect x="104" y="102" width="50" height="16" rx="4" fill="var(--color-brand-100)" stroke="var(--color-brand-600)"/>
+                </g>
+              </svg>
+            </div>
+            <div class="post-foot">
+              <div class="react-row">
+                <button class="react tr" type="button" aria-pressed="true" aria-label="Me gusta, 38. Reaccionaste"><svg class="i i16" aria-hidden="true"><use href="#i-thumbs-up"/></svg>38</button>
+                <button class="react tr" type="button" aria-pressed="false" aria-label="Me encanta, 12"><svg class="i i16" aria-hidden="true"><use href="#i-heart"/></svg>12</button>
+                <button class="react-add tr" type="button" aria-label="Agregar reacción" title="Agregar reacción"><svg class="i i16"><use href="#i-smile-plus"/></svg></button>
+                <button class="seen tr" type="button"><svg class="i i16" aria-hidden="true"><use href="#i-eye"/></svg>Visto por 198</button>
+              </div>
+              <div class="act-row">
+                <button class="act tr" type="button"><svg class="i i20" aria-hidden="true"><use href="#i-message"/></svg>Comentar</button>
+                <button class="act end tr" type="button">4 comentarios</button>
+              </div>
+            </div>
+          </article>
+        </section>
+
+        <!-- Feed -->
+        <section class="feed" aria-label="Publicaciones">
+          <article class="card post" aria-labelledby="p2-author">
+            <div class="post-head">
+              <span class="avatar" aria-hidden="true">DF</span>
+              <div class="post-meta">
+                <p class="post-author" id="p2-author">Diego Fuentes</p>
+                <p class="post-date"><time datetime="2026-12-04T09:12">Hoy, 09:12</time> · Operaciones</p>
+              </div>
+              <div class="post-actions">
+                <button class="icon-btn tr" type="button" aria-label="Estadísticas de la publicación" title="Estadísticas"><svg class="i"><use href="#i-stats"/></svg></button>
+                <div class="menu-wrap">
+                  <button class="icon-btn tr" type="button" aria-label="Más acciones" aria-haspopup="menu" aria-expanded="false" data-menu><svg class="i"><use href="#i-ellipsis"/></svg></button>
+                  <div class="menu" role="menu" hidden>
+                    <button role="menuitem" type="button"><svg class="i i16" aria-hidden="true"><use href="#i-pin"/></svg>Fijar en el muro</button>
+                    <button role="menuitem" type="button"><svg class="i i16" aria-hidden="true"><use href="#i-link"/></svg>Copiar enlace</button>
+                    <button role="menuitem" type="button"><svg class="i i16" aria-hidden="true"><use href="#i-bell-off"/></svg>Silenciar notificaciones</button>
+                    <button role="menuitem" type="button"><svg class="i i16" aria-hidden="true"><use href="#i-flag"/></svg>Reportar</button>
+                    <hr>
+                    <button role="menuitem" type="button" class="danger"><svg class="i i16" aria-hidden="true"><use href="#i-trash"/></svg>Eliminar publicación</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="post-body">
+              <p>¡Cerramos noviembre con 120 días sin accidentes en la planta de Pilar!</p>
+              <p>Gracias a todo el equipo por sostener los controles de seguridad turno a turno. El viernes 12 los espero a las 9 h en el comedor para el desayuno de reconocimiento.</p>
+            </div>
+            <div class="post-foot" style="padding-top:16px">
+              <div class="react-row">
+                <button class="react tr" type="button" aria-pressed="true" aria-label="Me gusta, 24. Reaccionaste"><svg class="i i16" aria-hidden="true"><use href="#i-thumbs-up"/></svg>24</button>
+                <button class="react tr" type="button" aria-pressed="false" aria-label="Me encanta, 9"><svg class="i i16" aria-hidden="true"><use href="#i-heart"/></svg>9</button>
+                <button class="react tr" type="button" aria-pressed="false" aria-label="Reconocimiento, 5"><svg class="i i16" aria-hidden="true"><use href="#i-award"/></svg>5</button>
+                <button class="react-add tr" type="button" aria-label="Agregar reacción" title="Agregar reacción"><svg class="i i16"><use href="#i-smile-plus"/></svg></button>
+                <button class="seen tr" type="button"><svg class="i i16" aria-hidden="true"><use href="#i-eye"/></svg>Visto por 142</button>
+              </div>
+              <div class="act-row">
+                <button class="act tr" type="button"><svg class="i i20" aria-hidden="true"><use href="#i-message"/></svg>Comentar</button>
+                <button class="act end tr" type="button">6 comentarios</button>
+              </div>
+              <div class="comments">
+                <div class="comment">
+                  <span class="avatar sm" aria-hidden="true">CO</span>
+                  <div>
+                    <div class="bubble"><b>Camila Ortega</b><time datetime="2026-12-04T10:05">hace 1 h</time><p>¡Orgullosa de este equipo! Gracias también a Logística por tener los EPP a tiempo.</p></div>
+                    <div class="c-acts"><button type="button">Responder</button><button type="button">Me gusta · 3</button></div>
+                  </div>
+                </div>
+                <button class="show-more tr" type="button">Mostrar 5 comentarios más</button>
+                <div class="reply">
+                  <span class="avatar sm" aria-hidden="true">PH</span>
+                  <label class="sr" for="reply-2">Escribí un comentario para Diego Fuentes</label>
+                  <input id="reply-2" placeholder="Escribí un comentario…">
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article class="card post" aria-labelledby="p3-author">
+            <div class="post-head">
+              <span class="avatar" aria-hidden="true">SM</span>
+              <div class="post-meta">
+                <p class="post-author" id="p3-author">Sofía Márquez</p>
+                <p class="post-date"><time datetime="2026-12-03T18:40">Ayer, 18:40</time> · Tecnología</p>
+              </div>
+              <div class="post-actions">
+                <button class="icon-btn tr" type="button" aria-label="Estadísticas de la publicación" title="Estadísticas"><svg class="i"><use href="#i-stats"/></svg></button>
+                <button class="icon-btn tr" type="button" aria-label="Más acciones" aria-haspopup="menu" aria-expanded="false"><svg class="i"><use href="#i-ellipsis"/></svg></button>
+              </div>
+            </div>
+            <div class="post-body">
+              <p>Abrimos la inscripción a la Hackatón interna 2026. Equipos de 3 a 5 personas, de cualquier área: no hace falta saber programar.</p>
+              <p>Tenés tiempo hasta el 12 de diciembre para anotarte. Las ideas ganadoras se suman al plan del primer trimestre.</p>
+            </div>
+            <div class="media" role="img" aria-label="Placa de la Hackatón interna 2026" style="background:var(--color-ink)">
+              <svg width="600" height="236" viewBox="0 0 600 236" aria-hidden="true" style="display:block;width:100%;height:100%">
+                <g font-family="Inter,ui-sans-serif,system-ui,sans-serif" font-size="14" fill="var(--color-line-strong)" opacity=".5">
+                  <text x="360" y="54">fn idea(equipo: &amp;Equipo) {</text><text x="380" y="78">equipo.prototipar();</text><text x="380" y="102">equipo.presentar();</text><text x="360" y="126">}</text>
+                </g>
+                <text x="40" y="104" font-family="Inter,ui-sans-serif,system-ui,sans-serif" font-size="34" font-weight="700" fill="#fff">Hackatón</text>
+                <text x="40" y="142" font-family="Inter,ui-sans-serif,system-ui,sans-serif" font-size="34" font-weight="700" fill="var(--color-brand-100)">interna 2026</text>
+                <rect x="40" y="164" width="200" height="32" rx="16" fill="var(--color-brand-600)"/>
+                <text x="140" y="185" text-anchor="middle" font-family="Inter,ui-sans-serif,system-ui,sans-serif" font-size="13" font-weight="600" fill="#fff">Inscripción hasta el 12/12</text>
+              </svg>
+            </div>
+            <div class="post-foot">
+              <div class="react-row">
+                <button class="react tr" type="button" aria-pressed="false" aria-label="Me gusta, 31"><svg class="i i16" aria-hidden="true"><use href="#i-thumbs-up"/></svg>31</button>
+                <button class="react tr" type="button" aria-pressed="false" aria-label="Me encanta, 7"><svg class="i i16" aria-hidden="true"><use href="#i-heart"/></svg>7</button>
+                <button class="react-add tr" type="button" aria-label="Agregar reacción" title="Agregar reacción"><svg class="i i16"><use href="#i-smile-plus"/></svg></button>
+                <button class="seen tr" type="button"><svg class="i i16" aria-hidden="true"><use href="#i-eye"/></svg>Visto por 176</button>
+              </div>
+              <div class="act-row">
+                <button class="act tr" type="button"><svg class="i i20" aria-hidden="true"><use href="#i-message"/></svg>Comentar</button>
+                <button class="act end tr" type="button">11 comentarios</button>
+              </div>
+            </div>
+          </article>
+        </section>
+      </div>
+
+      <aside class="col-aside" aria-label="Celebraciones y accesos rápidos">
+        <section class="card celeb" aria-labelledby="celeb-title">
+          <div class="celeb-top">
+            <h2 class="card-title" id="celeb-title">Celebraciones</h2>
+            <div class="chips" role="group" aria-label="Filtrar celebraciones">
+              <button class="chip tr" type="button" aria-pressed="true"><svg class="i i16" aria-hidden="true"><use href="#i-check"/></svg>Todas</button>
+              <button class="chip tr" type="button" aria-pressed="false"><svg class="i i16" aria-hidden="true"><use href="#i-check"/></svg>Cumpleaños</button>
+              <button class="chip tr" type="button" aria-pressed="false"><svg class="i i16" aria-hidden="true"><use href="#i-check"/></svg>Aniversarios</button>
+            </div>
+          </div>
+          <div class="tabs" role="tablist" aria-label="Fecha">
+            <button class="tab tr" role="tab" type="button" id="t-hoy" aria-selected="true" aria-controls="tp-celeb">4 dic (hoy)</button>
+            <button class="tab tr" role="tab" type="button" aria-selected="false" aria-controls="tp-celeb" tabindex="-1">7 dic</button>
+            <button class="tab tr" role="tab" type="button" aria-selected="false" aria-controls="tp-celeb" tabindex="-1">9 dic</button>
+            <button class="tab tr" role="tab" type="button" aria-selected="false" aria-controls="tp-celeb" tabindex="-1">11 dic</button>
+          </div>
+          <div class="tabpanel" role="tabpanel" id="tp-celeb" aria-labelledby="t-hoy">
+            <ul>
+              <li class="person"><span class="avatar" aria-hidden="true">CO</span><div><b>Camila Ortega</b><span>Cumpleaños</span></div></li>
+              <li class="person"><span class="avatar" aria-hidden="true">KÁ</span><div><b>Kevin Álvarez</b><span>Cumpleaños</span></div></li>
+            </ul>
+          </div>
+          <div class="celeb-foot"><a href="#" class="tr"><svg class="i i16" aria-hidden="true"><use href="#i-calendar-days"/></svg>Ver calendario de celebraciones</a></div>
+        </section>
+
+        <section class="card quick" aria-labelledby="quick-title">
+          <h2 class="card-title" id="quick-title">Accesos rápidos</h2>
+          <ul class="tiles">
+            <li><a class="tile tr" href="#" aria-label="Recibos de sueldo"><svg class="i i28" aria-hidden="true"><use href="#i-file-text"/></svg><span class="tip" aria-hidden="true">Recibos de sueldo</span></a></li>
+            <li><a class="tile tr" href="#" aria-label="Beneficios"><svg class="i i28" aria-hidden="true"><use href="#i-wallet"/></svg><span class="tip" aria-hidden="true">Beneficios</span></a></li>
+            <li><a class="tile tr" href="#" aria-label="Mesa de ayuda IT"><svg class="i i28" aria-hidden="true"><use href="#i-lifebuoy"/></svg><span class="tip" aria-hidden="true">Mesa de ayuda IT</span></a></li>
+            <li><a class="tile tr" href="#" aria-label="Manual del colaborador"><svg class="i i28" aria-hidden="true"><use href="#i-book"/></svg><span class="tip" aria-hidden="true">Manual del colaborador</span></a></li>
+            <li><a class="tile tr" href="#" aria-label="Capacitaciones"><svg class="i i28" aria-hidden="true"><use href="#i-cap"/></svg><span class="tip" aria-hidden="true">Capacitaciones</span></a></li>
+            <li><a class="tile tr" href="#" aria-label="Organigrama"><svg class="i i28" aria-hidden="true"><use href="#i-network"/></svg><span class="tip" aria-hidden="true">Organigrama</span></a></li>
+          </ul>
+        </section>
+      </aside>
+    </div>
+  </main>
+</div>
+
+<script>
+(function(){
+  // Publicar se habilita cuando hay texto.
+  var ta=document.getElementById('post-text'),pub=document.getElementById('publish');
+  if(ta&&pub){var sync=function(){var empty=!ta.value.trim();pub.setAttribute('aria-disabled',empty?'true':'false');pub.classList.toggle('btn-primary',!empty);};ta.addEventListener('input',sync);sync();}
+  // Disclosures: banner y grupos del sidebar.
+  document.querySelectorAll('[aria-controls][aria-expanded]').forEach(function(b){
+    if(b.hasAttribute('data-menu')||b.getAttribute('aria-controls')==='menu-lateral')return;
+    var t=document.getElementById(b.getAttribute('aria-controls'));if(!t||t.getAttribute('role')==='tabpanel')return;
+    b.addEventListener('click',function(){var open=b.getAttribute('aria-expanded')==='true';b.setAttribute('aria-expanded',open?'false':'true');t.hidden=open;});
+  });
+  // Chips: selección única.
+  document.querySelectorAll('.chips').forEach(function(g){g.addEventListener('click',function(e){var c=e.target.closest('.chip');if(!c)return;g.querySelectorAll('.chip').forEach(function(x){x.setAttribute('aria-pressed',x===c?'true':'false');});});});
+  // Pestañas con flechas.
+  document.querySelectorAll('[role=tablist]').forEach(function(l){var tabs=[].slice.call(l.querySelectorAll('[role=tab]'));function sel(t){tabs.forEach(function(x){x.setAttribute('aria-selected',x===t?'true':'false');x.tabIndex=x===t?0:-1;});t.focus();}
+    l.addEventListener('click',function(e){var t=e.target.closest('[role=tab]');if(t)sel(t);});
+    l.addEventListener('keydown',function(e){var i=tabs.indexOf(document.activeElement);if(i<0)return;if(e.key==='ArrowRight'){e.preventDefault();sel(tabs[(i+1)%tabs.length]);}if(e.key==='ArrowLeft'){e.preventDefault();sel(tabs[(i-1+tabs.length)%tabs.length]);}});});
+  // Reacciones.
+  document.querySelectorAll('.react').forEach(function(r){r.addEventListener('click',function(){var on=r.getAttribute('aria-pressed')==='true';var n=parseInt(r.textContent,10)+(on?-1:1);r.setAttribute('aria-pressed',on?'false':'true');r.lastChild.nodeValue=n;});});
+  document.addEventListener('pointerdown',function(){var f=document.querySelector('.is-focus');if(f)f.classList.remove('is-focus');},{once:true});
+  // Menús de publicación: Escape cierra y devuelve el foco.
+  document.querySelectorAll('[data-menu]').forEach(function(b){var m=b.nextElementSibling;
+    function close(f){m.hidden=true;b.setAttribute('aria-expanded','false');if(f)b.focus();}
+    b.addEventListener('click',function(){var open=b.getAttribute('aria-expanded')==='true';if(open){close();}else{m.hidden=false;b.setAttribute('aria-expanded','true');m.querySelector('[role=menuitem]').focus();}});
+    m.addEventListener('keydown',function(e){var it=[].slice.call(m.querySelectorAll('[role=menuitem]')),i=it.indexOf(document.activeElement);if(e.key==='Escape'){e.preventDefault();close(true);}if(e.key==='ArrowDown'){e.preventDefault();it[(i+1)%it.length].focus();}if(e.key==='ArrowUp'){e.preventDefault();it[(i-1+it.length)%it.length].focus();}});
+    document.addEventListener('pointerdown',function(e){if(!m.hidden&&!b.parentNode.contains(e.target))close();});
+  });
+})();
+</script>
+</body>
+</html>

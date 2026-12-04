@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "chosen": "01-muro-desktop.html",
+  "handoffs": {
+    "01-muro-desktop.html": {
+      "status": "sent",
+      "queued": false,
+      "sentAt": "2026-12-04T18:07:53.990Z",
+      "startedAt": null,
+      "implementedAt": null
+    }
+  }
+}

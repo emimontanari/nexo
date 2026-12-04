@@ -1,12 +1,21 @@
 //! Chrome of the authenticated area: the collaborator shell (`/panel`) and
-//! the admin console shell (`/admin`, F0-24), each a sidebar + top bar. The
-//! navigation itself is data in [`crate::shell::nav`].
+//! the admin console shell (`/admin`, F0-24). Both follow the artboard
+//! `design/muro-humand/01-muro-desktop.html` (muro-humand S3): a full-width
+//! top bar on top, and below it the sidebar (sticky under the top bar) next
+//! to the content, on the `canvas` background. The navigation itself is
+//! data in [`crate::shell::nav`].
 
 use crate::auth::AuthUser;
 use crate::shell::{ShellKind, ShellPrefs, Sidebar, TopBar};
 use leptos::prelude::*;
 
-/// Sidebar + topbar shell for the authenticated panel. Rendered once by
+/// Classes of the shell root: the page canvas and the primary ink.
+const ROOT: &str = "min-h-screen bg-canvas text-ink";
+
+/// Classes of the content column, to the right of the sidebar.
+const MAIN: &str = "flex-1 min-w-0 px-4 md:px-6 py-6";
+
+/// Top bar + sidebar shell for the authenticated panel. Rendered once by
 /// the `/panel` parent route (see `crate::app`), so it persists across page
 /// navigation; `data-shell="panel"` marks its root.
 #[component]
@@ -16,23 +25,19 @@ pub fn PanelShell(user: AuthUser, children: Children) -> impl IntoView {
     let role = user.role;
 
     view! {
-        <div data-shell="panel" class="min-h-screen bg-slate-50 text-slate-900">
-            <div class="flex">
+        <div data-shell="panel" class=ROOT>
+            // Top bar (F0-23), full width: hamburger, brand, actions, avatar menu.
+            <TopBar user/>
+            <div class="flex items-start">
                 // Sidebar (desktop): light, icons, active pill (F0-20).
                 <Sidebar role/>
-
-                // Main column
-                <div class="flex-1 flex flex-col min-h-screen">
-                    // Top bar (F0-23): hamburger, organization, help, avatar menu.
-                    <TopBar user/>
-                    <main class="flex-1 px-4 md:px-6 py-6">{children()}</main>
-                </div>
+                <main class=MAIN>{children()}</main>
             </div>
         </div>
     }
 }
 
-/// Sidebar + top bar shell of the admin console (F0-24), for admins only:
+/// Top bar + sidebar shell of the admin console (F0-24), for admins only:
 /// rendered once by the `/admin` parent route after the server-side gate
 /// ([`crate::shell::check_admin_access`]), so it persists across console
 /// pages; `data-shell="admin"` marks its root. Dark grouped sidebar
@@ -45,13 +50,11 @@ pub fn AdminShell(user: AuthUser, children: Children) -> impl IntoView {
     let role = user.role;
 
     view! {
-        <div data-shell="admin" class="min-h-screen bg-slate-50 text-slate-900">
-            <div class="flex">
+        <div data-shell="admin" class=ROOT>
+            <TopBar user kind=ShellKind::Admin/>
+            <div class="flex items-start">
                 <Sidebar role kind=ShellKind::Admin/>
-                <div class="flex-1 flex flex-col min-h-screen min-w-0">
-                    <TopBar user kind=ShellKind::Admin/>
-                    <main class="flex-1 px-4 md:px-6 py-6">{children()}</main>
-                </div>
+                <main class=MAIN>{children()}</main>
             </div>
         </div>
     }

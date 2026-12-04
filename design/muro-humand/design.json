@@ -1,0 +1,27 @@
+{
+  "title": "Muro estilo Humand con identidad Nexo",
+  "brief": "Reproducir 1:1 el layout, las medidas, el espaciado, los radios, la densidad, las formas de los componentes y los patrones de interacción del Muro de Humand (app.humand.co/feed) con la identidad de Nexo: tokens azules de style/tailwind.css, Inter e íconos de línea estilo Lucide.",
+  "artboards": [
+    {
+      "file": "01-muro-desktop.html",
+      "title": "Muro — escritorio (compositor vacío)",
+      "tradeoff": "Calco fiel del layout de Humand con identidad Nexo: top bar de 72 px de ancho completo, sidebar de 280 px con píldora de 48 px, columnas de 600 y 400 px. Mantiene los títulos de grupo de Nexo, que agregan unos 110 px de alto al sidebar.",
+      "width": 1440,
+      "height": 1000
+    },
+    {
+      "file": "02-muro-mobile.html",
+      "title": "Muro — móvil",
+      "tradeoff": "Una sola columna: Celebraciones y Accesos rápidos pasan a tiras horizontales bajo el compositor. Lo social queda a la vista y el feed baja: arranca debajo del pliegue. Sin chips de tipo de celebración.",
+      "width": 390,
+      "height": 844
+    },
+    {
+      "file": "03-muro-estados.html",
+      "title": "Muro — compositor completo y menú abierto",
+      "tradeoff": "Muestra los estados de interacción: audiencia segmentada con el alcance recalculado, adjunto, Publicar habilitado y el menú de la publicación con foco. Un artboard extra para mantener sin cambios el estado por defecto.",
+      "width": 1440,
+      "height": 1000
+    }
+  ]
+}
