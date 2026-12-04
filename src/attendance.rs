@@ -610,6 +610,34 @@ pub fn AsistenciaPage() -> impl IntoView {
     let month = RwSignal::new(String::new());
     // Admin-only: the employee whose history is shown ("" = own).
     let employee = RwSignal::new(String::new());
+    // Resources, not bare server-fn futures: the server streams their
+    // values with the HTML, so the client hydrates the same content.
+    let clock = Resource::new(move || refresh.get(), |_| my_clock_state());
+    // `(requested month, requested employee, picker options, history)`.
+    let history = Resource::new(
+        move || (refresh.get(), month.get(), employee.get()),
+        |(_, month_req, employee_req)| async move {
+            // The employee picker only exists for admins.
+            let me = crate::auth::current_user().await.ok().flatten();
+            let is_admin = me.is_some_and(|user| user.role == crate::auth::Role::Admin);
+            let options = if is_admin {
+                crate::employees::list_employees()
+                    .await
+                    .ok()
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            // The admin's selected employee switches the history to that
+            // legajo; everyone sees their own.
+            let history = if is_admin && !employee_req.is_empty() {
+                employee_attendance(employee_req.clone(), month_req.clone()).await
+            } else {
+                my_attendance(month_req.clone()).await
+            };
+            (month_req, employee_req, options, history)
+        },
+    );
 
     view! {
         <div class="max-w-3xl mx-auto space-y-8">
@@ -625,9 +653,8 @@ pub fn AsistenciaPage() -> impl IntoView {
                 view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
             }>
                 {move || {
-                    let _version = refresh.get();
                     Suspend::new(async move {
-                        match my_clock_state().await {
+                        match clock.await {
                             Ok(state) => view! { <ClockCard state refresh/> }.into_any(),
                             Err(err) => view! {
                                 <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
@@ -646,26 +673,8 @@ pub fn AsistenciaPage() -> impl IntoView {
                 view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
             }>
                 {move || {
-                    let _version = refresh.get();
-                    let month_req = month.get();
-                    let employee_req = employee.get();
                     Suspend::new(async move {
-                        // The employee picker only exists for admins.
-                        let me = crate::auth::current_user().await.ok().flatten();
-                        let is_admin =
-                            me.is_some_and(|user| user.role == crate::auth::Role::Admin);
-                        let options = if is_admin {
-                            crate::employees::list_employees().await.ok().unwrap_or_default()
-                        } else {
-                            Vec::new()
-                        };
-                        // The admin's selected employee switches the
-                        // history to that legajo; everyone sees their own.
-                        let history = if is_admin && !employee_req.is_empty() {
-                            employee_attendance(employee_req.clone(), month_req.clone()).await
-                        } else {
-                            my_attendance(month_req.clone()).await
-                        };
+                        let (month_req, employee_req, options, history) = history.await;
                         match history {
                             Ok((months, events)) => view! {
                                 <HistoryCard
@@ -884,10 +893,31 @@ fn HistoryCard(
 /// read their own week.
 #[component]
 pub fn TurnosPage() -> impl IntoView {
-    // Bumped by the assign form: the week branch below re-fetches.
+    // Bumped by the assign form: the week resource below re-fetches.
     let refresh = RwSignal::new(0i64);
     // "" means "the current week" until the server answers with boundaries.
     let week = RwSignal::new(String::new());
+    // A resource, not a bare server-fn future: the server streams its value
+    // with the HTML, so the client hydrates the same content it received.
+    // `(can_assign, assignable, templates, week)`.
+    let data = Resource::new(
+        move || (refresh.get(), week.get()),
+        |(_, week_req)| async move {
+            // The assign form exists only for admins/leaders.
+            let me = crate::auth::current_user().await.ok().flatten();
+            let can_assign = me.is_some_and(|user| {
+                user.role == crate::auth::Role::Admin || user.role == crate::auth::Role::Leader
+            });
+            let (assignable, templates) = if can_assign {
+                let people = assignable_employees().await.ok().unwrap_or_default();
+                let shifts = shift_templates().await.ok().unwrap_or_default();
+                (people, shifts)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            (can_assign, assignable, templates, team_week(week_req).await)
+        },
+    );
 
     view! {
         <div class="max-w-4xl mx-auto space-y-8">
@@ -902,23 +932,9 @@ pub fn TurnosPage() -> impl IntoView {
                 view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
             }>
                 {move || {
-                    let _version = refresh.get();
-                    let week_req = week.get();
                     Suspend::new(async move {
-                        // The assign form exists only for admins/leaders.
-                        let me = crate::auth::current_user().await.ok().flatten();
-                        let can_assign = me.is_some_and(|user| {
-                            user.role == crate::auth::Role::Admin
-                                || user.role == crate::auth::Role::Leader
-                        });
-                        let (assignable, templates) = if can_assign {
-                            let people = assignable_employees().await.ok().unwrap_or_default();
-                            let shifts = shift_templates().await.ok().unwrap_or_default();
-                            (people, shifts)
-                        } else {
-                            (Vec::new(), Vec::new())
-                        };
-                        match team_week(week_req.clone()).await {
+                        let (can_assign, assignable, templates, week_data) = data.await;
+                        match week_data {
                             Ok((start, end, assignments)) => view! {
                                 <div class="space-y-8">
                                     <WeekView week start end assignments/>

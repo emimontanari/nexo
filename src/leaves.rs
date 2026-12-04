@@ -628,9 +628,21 @@ pub mod ssr {
 /// Time-off page for every role: balance card, request form, own history.
 #[component]
 pub fn VacacionesPage() -> impl IntoView {
-    // Bumped by the form after a successful create: the branch below
+    // Bumped by the form after a successful create: the resource below
     // re-fetches the summary and history, and the form remounts cleared.
     let refresh = RwSignal::new(0i64);
+    // A resource, not a bare server-fn future: the server streams its value
+    // with the HTML, so the client hydrates the same content it received.
+    let data = Resource::new(
+        move || refresh.get(),
+        |_| async move {
+            (
+                my_leave_summary().await,
+                leave_types().await,
+                my_leave_requests().await,
+            )
+        },
+    );
 
     view! {
         <div class="max-w-3xl mx-auto">
@@ -642,12 +654,8 @@ pub fn VacacionesPage() -> impl IntoView {
                 view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
             }>
                 {move || {
-                    let _version = refresh.get();
                     Suspend::new(async move {
-                        let summary = my_leave_summary().await;
-                        let types = leave_types().await;
-                        let requests = my_leave_requests().await;
-                        match (summary, types, requests) {
+                        match data.await {
                             (Ok(summary), Ok(types), Ok(requests)) => view! {
                                 <div class="space-y-6">
                                     <SummaryCard summary/>
@@ -831,10 +839,21 @@ fn HistoryTable(requests: Vec<LeaveRequestView>) -> impl IntoView {
 /// absences by design.
 #[component]
 pub fn AprobacionesPage() -> impl IntoView {
-    // Bumped by every row's decision: both sections re-fetch.
+    // Bumped by every row's decision: both resources re-fetch.
     let refresh = RwSignal::new(0i64);
     // "" means "the current month" until the server answers with options.
     let month = RwSignal::new(String::new());
+    // Resources, not bare server-fn futures: the server streams their
+    // values with the HTML, so the client hydrates the same content.
+    let queue = Resource::new(move || refresh.get(), |_| pending_approvals());
+    // `(requested month, (options, absences))`.
+    let absences = Resource::new(
+        move || (refresh.get(), month.get()),
+        |(_, requested)| async move {
+            let result = team_absences(requested.clone()).await;
+            (requested, result)
+        },
+    );
 
     view! {
         <div class="max-w-4xl mx-auto space-y-8">
@@ -850,9 +869,8 @@ pub fn AprobacionesPage() -> impl IntoView {
                 view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
             }>
                 {move || {
-                    let _version = refresh.get();
                     Suspend::new(async move {
-                        match pending_approvals().await {
+                        match queue.await {
                             Ok(queue) => view! { <ApprovalQueue queue refresh/> }.into_any(),
                             Err(err) => view! {
                                 <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
@@ -871,10 +889,9 @@ pub fn AprobacionesPage() -> impl IntoView {
                 view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
             }>
                 {move || {
-                    let _version = refresh.get();
-                    let requested = month.get();
                     Suspend::new(async move {
-                        match team_absences(requested.clone()).await {
+                        let (requested, result) = absences.await;
+                        match result {
                             Ok((months, absences)) => view! {
                                 <TeamMonthView month months absences requested/>
                             }

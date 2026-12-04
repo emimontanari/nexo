@@ -543,8 +543,13 @@ pub fn LegajosPage() -> impl IntoView {
                     }
                     .into_any()
                 } else {
+                    // A resource, not a bare server-fn future: the server
+                    // streams its value with the HTML, so the client
+                    // hydrates the same list it received. Created each time
+                    // the list is shown, so closing the form re-fetches.
+                    let employees = Resource::new(|| (), |_| list_employees());
                     Suspend::new(async move {
-                        match list_employees().await {
+                        match employees.await {
                             Ok(employees) => view! {
                                 <div class="overflow-x-auto rounded-xl border border-slate-200 bg-white">
                                     <table class="w-full text-sm">
