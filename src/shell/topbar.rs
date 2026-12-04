@@ -1,13 +1,17 @@
 //! Top bar of both shells (F0-23, colaborador.md §0, admin.md §Shell,
-//! README §2.1): 72 px (`h-topbar`), white with a thin bottom border. On the
+//! README §2.1): 72 px (`h-topbar`), white with a thin bottom border, as
+//! wide as the shell with the sidebar below it (muro-humand S3). On the
 //! left the hamburger (drawer below `lg`, rail toggle from `lg`) and the
-//! organization, with an "Admin" badge in the admin console (F0-24); on the
-//! right, for admins only, the switcher to the other shell, and the avatar
-//! menu ("Mi perfil", "Salir"). There is no help button until help has a
-//! target (removed, L13 advisory).
+//! brand (the organization's mark and name, a link to the shell's home),
+//! with an "Admin" badge in the admin console (F0-24); on the right the
+//! actions that work today, as outline buttons ("Invitar personas" for
+//! admins, the switcher to the other shell for admins, "Iniciar jornada"
+//! in the app, a link to Asistencia), and the avatar menu ("Mi perfil",
+//! "Salir"). Only working controls are rendered (muro-humand S5): no
+//! search, notifications or help until they have a target.
 
 use super::mobile_nav::MobileNav;
-use super::nav::ShellKind;
+use super::nav::{ShellKind, ADMIN_HOME, ADMIN_USERS_ROUTE, PANEL_HOME};
 use super::sidebar::RailToggle;
 use crate::auth::{AuthUser, Logout};
 use crate::ui::{Avatar, AvatarSize, Icon, IconName};
@@ -28,10 +32,40 @@ pub const USER_MENU_ID: &str = "menu-usuario";
 /// Id of the avatar menu trigger (its `<summary>`).
 pub const USER_MENU_TRIGGER_ID: &str = "menu-usuario-trigger";
 
-/// Classes of the switcher link (outline button).
-const SWITCHER: &str = "inline-flex h-9 items-center gap-2 rounded-control border border-line \
-    bg-surface px-3 text-sm font-medium text-ink hover:bg-surface-muted \
+/// Route of "Iniciar jornada": the attendance page, where the day starts.
+pub const ATTENDANCE_ROUTE: &str = "/panel/asistencia";
+
+/// Classes of a top bar action link (the artboard's outline button: 40 px,
+/// 14/600, brand border and ink; at least 104 px wide when labelled).
+const ACTION: &str = "inline-flex h-10 shrink-0 items-center justify-center gap-1.5 \
+    whitespace-nowrap rounded-control border border-brand-600 bg-surface px-3 text-sm \
+    font-semibold text-brand-600 transition-colors hover:bg-brand-50 lg:min-w-26 \
     focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600";
+
+/// One action of the top bar: an outline link with an icon; its label is
+/// visible from `lg` (icon only, with the label as tooltip and accessible
+/// name, below).
+#[component]
+fn TopBarAction(
+    href: &'static str,
+    label: &'static str,
+    icon: IconName,
+    /// Marks the shell switcher (`data-shell-switch`).
+    #[prop(optional)]
+    switcher: bool,
+) -> impl IntoView {
+    view! {
+        <a
+            href=href
+            title=label
+            data-shell-switch=switcher.then_some("")
+            class=ACTION
+        >
+            <Icon name=icon size=16 class="shrink-0"/>
+            <span class="sr-only lg:not-sr-only">{label}</span>
+        </a>
+    }
+}
 
 /// The top bar of the `kind` shell for `user`. `org_name` is the
 /// organization shown on the left; [`DEFAULT_ORG_NAME`] when absent or
@@ -71,33 +105,58 @@ pub fn TopBar(
             </span>
         }
     });
-    let switcher = kind.switcher(user.role).map(|(href, label, icon)| {
+    let is_admin = user.role == crate::auth::Role::Admin;
+    let home = match kind {
+        ShellKind::Collab => PANEL_HOME,
+        ShellKind::Admin => ADMIN_HOME,
+    };
+    // Admins only: Usuarios is where people are added.
+    let invite = is_admin.then(|| {
         view! {
-            <a href=href data-shell-switch="" title=label class=SWITCHER>
-                <Icon name=icon size=16 class="shrink-0"/>
-                <span class="sr-only sm:not-sr-only">{label}</span>
-            </a>
+            <TopBarAction
+                href=ADMIN_USERS_ROUTE
+                label="Invitar personas"
+                icon=IconName::UserPlus
+            />
+        }
+    });
+    let switcher = kind.switcher(user.role).map(|(href, label, icon)| {
+        view! { <TopBarAction href label icon switcher=true/> }
+    });
+    // The collaborator's day starts on the attendance page.
+    let jornada = (kind == ShellKind::Collab).then(|| {
+        view! {
+            <TopBarAction href=ATTENDANCE_ROUTE label="Iniciar jornada" icon=IconName::Clock/>
         }
     });
 
     view! {
-        <header class="sticky top-0 z-30 flex h-topbar shrink-0 items-center justify-between gap-4 border-b border-line bg-surface px-4 lg:px-6">
-            <div class="flex min-w-0 items-center gap-2">
+        <header class="sticky top-0 z-30 flex h-topbar w-full shrink-0 items-center justify-between gap-4 border-b border-line bg-surface px-4">
+            <div class="flex min-w-0 items-center gap-2.5">
                 <MobileNav items=kind.items_for(user.role)/>
                 <RailToggle/>
-                <div data-org-name="" class="flex min-w-0 items-center gap-3">
+                <a
+                    href=home
+                    data-org-name=""
+                    aria-label=format!("{org_name}, ir al inicio")
+                    class="flex min-w-0 items-center gap-3 rounded-control focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
+                >
                     <span
                         aria-hidden="true"
-                        class="flex size-9 shrink-0 items-center justify-center rounded-control bg-brand-600 font-bold text-on-brand"
+                        class="flex size-9 shrink-0 items-center justify-center rounded-control bg-brand-600 text-lg font-bold text-on-brand"
                     >
                         {org_initial}
                     </span>
-                    <span class="truncate text-lg font-semibold text-ink">{org_name}</span>
-                    {badge}
-                </div>
+                    <span aria-hidden="true" class="truncate text-lg font-semibold text-ink">
+                        {org_name.clone()}
+                    </span>
+                </a>
+                {badge}
             </div>
             <div class="flex shrink-0 items-center gap-2">
+                {invite}
                 {switcher}
+                {jornada}
                 <AvatarMenu name=display_name role_label=user.role.label()/>
             </div>
         </header>

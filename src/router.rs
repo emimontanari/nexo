@@ -1522,10 +1522,16 @@ mod tests {
                 .any(|class| class == "h-topbar"),
             "72 px top bar: {root}"
         );
-        // The sidebar logo block lines up with it.
+        // The top bar spans the whole shell: it comes before the sidebar,
+        // which sits below it with no logo block of its own (muro-humand
+        // S3; before, a 72 px logo block lined up with the top bar).
         let aside = sidebar(&body);
-        let logo = open_tags(aside, "border-b")[0];
-        assert!(logo.contains("h-topbar"), "{logo}");
+        assert!(
+            body.find("<header").unwrap() < body.find("<aside").unwrap(),
+            "top bar above the sidebar"
+        );
+        assert!(!aside.contains("h-topbar"), "no logo block: {aside}");
+        assert!(has_class(open_tags(aside, "<aside")[0], "lg:top-topbar"));
 
         // Organization on the left (the session carries no organization
         // name yet, so the product name stands in).
@@ -1595,6 +1601,82 @@ mod tests {
         let response = form_post(app.clone(), action, "", Some(&session)).await;
         assert_eq!(response.headers().get(LOCATION).unwrap(), "/acceso");
         assert_eq!(session_count(&pool).await, 0, "logout deletes the session");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn top_bar_spans_the_shell_with_the_brand_and_working_actions(pool: sqlx::PgPool) {
+        let [admin, leader, employee] = seed_roles(&pool).await;
+        let app = test_router(pool.clone());
+
+        for (email, path, home, shows_jornada, shows_invite) in [
+            (admin, "/panel/noticias", "/panel", true, true),
+            (leader, "/panel/noticias", "/panel", true, false),
+            (employee, "/panel/noticias", "/panel", true, false),
+            (admin, "/admin", "/admin", false, true),
+            (admin, "/admin/usuarios", "/admin", false, true),
+        ] {
+            let session = login(app.clone(), email).await;
+            let (status, _, body) = page_get(app.clone(), path, Some(&session)).await;
+            assert_eq!(status, StatusCode::OK, "{path} as {email}");
+            let bar = top_bar(&body);
+
+            // Full width: the header is a direct child of the shell root,
+            // before the row that holds the sidebar and the content.
+            let header_at = body.find("<header").unwrap();
+            assert!(header_at < body.find("<aside").unwrap(), "{path}");
+            let content_at = body.find(r#"<main class="flex-1"#).expect("shell main");
+            assert!(header_at < content_at, "{path}");
+            let root = open_tags(bar, "<header")[0];
+            for class in ["h-topbar", "border-b", "border-line", "sticky", "top-0"] {
+                assert!(has_class(root, class), "{path}: {class} in {root}");
+            }
+
+            // Brand: the "N" mark and the organization name, a link home.
+            let brand = open_tags(bar, "data-org-name");
+            assert_eq!(brand.len(), 1, "{path}: {bar}");
+            assert!(brand[0].starts_with("<a "), "{}", brand[0]);
+            assert_eq!(attr(brand[0], "href"), Some(home), "{path}");
+            let brand_html = element(bar, "a");
+            assert!(brand_html.contains(">N</span>"), "{path}: {brand_html}");
+            assert!(brand_html.contains(">Nexo</span>"), "{path}: {brand_html}");
+
+            // Only working controls (S5): no search, bell or help.
+            for absent in [
+                r#"role="search""#,
+                r#"type="search""#,
+                r#"data-icon="search""#,
+                r#"data-icon="bell""#,
+                r#"data-icon="circle-question-mark""#,
+                "Notificaciones",
+                "Ayuda",
+                "Buscar",
+            ] {
+                assert!(!bar.contains(absent), "{path} as {email}: {absent}");
+            }
+
+            // "Iniciar jornada" is a link to the attendance page.
+            let jornada = open_tags(bar, r#"href="/panel/asistencia""#);
+            assert_eq!(
+                jornada.len(),
+                usize::from(shows_jornada),
+                "{path} as {email}"
+            );
+            assert_eq!(bar.contains(">Iniciar jornada<"), shows_jornada, "{path}");
+            // "Invitar personas" (admins only) opens Usuarios.
+            let invite = open_tags(bar, r#"href="/admin/usuarios""#);
+            assert_eq!(invite.len(), usize::from(shows_invite), "{path} as {email}");
+            assert_eq!(bar.contains(">Invitar personas<"), shows_invite, "{path}");
+
+            // Brand left, actions, then the avatar menu on the right.
+            let brand_at = bar.find(brand[0]).unwrap();
+            let avatar_at = bar.find("<details").unwrap();
+            for action in jornada.iter().chain(&invite) {
+                assert!(action.starts_with("<a "), "{action}");
+                assert!(has_class(action, "border-brand-600"), "outline: {action}");
+                let at = bar.find(action).unwrap();
+                assert!(brand_at < at && at < avatar_at, "{path}: {action}");
+            }
+        }
     }
 
     // -----------------------------------------------------------------------

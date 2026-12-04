@@ -1,6 +1,9 @@
 //! Sidebar of both shells: light in the collaborator app (F0-20), dark in
 //! the admin console (F0-24), with collapsible groups and a rail mode
-//! (F0-21).
+//! (F0-21). It sits below the full-width top bar (muro-humand S3, artboard
+//! `design/muro-humand/01-muro-desktop.html`): 280 px, 16 px inset, 48 px
+//! rows with radius 16 and 16/600 text, the 24 px icon at x = 24 and the
+//! label at x = 56.
 
 use super::nav::{active_route, NavGroup, NavItem, ShellKind};
 use super::prefs::ShellPrefs;
@@ -12,12 +15,17 @@ use leptos_router::hooks::use_location;
 /// Id of the desktop sidebar (`<aside>`), controlled by [`RailToggle`].
 pub const SIDEBAR_ID: &str = "menu-lateral";
 
-/// Classes shared by every entry.
-const ENTRY: &str = "flex items-center gap-3 h-11 rounded-xl px-3 text-sm transition-colors";
-/// Header of a group: its title plus the collapse chevron.
-const GROUP_TOGGLE: &str =
-    "flex w-full items-center justify-between gap-2 rounded-control px-3 py-1 \
-    text-xs font-semibold uppercase tracking-wide \
+/// Size of the entry icons (px).
+const ENTRY_ICON: u32 = 24;
+/// Classes shared by every entry: 48 px row, radius 16 (`rounded-card`),
+/// 16/600 text; with the nav's 16 px inset, `px-2` puts the 24 px icon at
+/// x = 24 and `gap-2` the label at x = 56.
+const ENTRY: &str = "flex h-12 items-center gap-2 rounded-card px-2 text-base font-semibold \
+    transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 \
+    focus-visible:outline-brand-600";
+/// Header of a group: its title plus the collapse chevron (32 px tall).
+const GROUP_TOGGLE: &str = "flex h-8 w-full items-center justify-between gap-2 rounded-control \
+    px-2.5 text-xs font-semibold uppercase tracking-wide \
     focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600";
 
 /// Colors of one sidebar tone (the `sidebar-collab` / `sidebar-admin`
@@ -25,9 +33,7 @@ const GROUP_TOGGLE: &str =
 struct Tone {
     /// The `<aside>`: surface, ink and its right border.
     aside: &'static str,
-    /// The logo block: bottom border and ink.
-    logo: &'static str,
-    /// The current entry: full-width soft pill, no side bar or colored text.
+    /// The current entry: soft pill, dark ink and (light tone) a brand icon.
     current: &'static str,
     /// Any other entry.
     idle: &'static str,
@@ -38,18 +44,18 @@ struct Tone {
 /// Light tone of the collaborator app.
 const COLLAB_TONE: Tone = Tone {
     aside: "bg-sidebar-collab text-sidebar-collab-ink border-r border-line",
-    logo: "border-b border-line text-ink",
-    current: "bg-sidebar-collab-active text-sidebar-collab-ink-active font-semibold",
-    idle: "font-medium hover:bg-surface-muted hover:text-ink",
-    group: "text-ink-subtle hover:text-ink",
+    current: "bg-sidebar-collab-active text-sidebar-collab-ink-active [&>svg]:text-brand-600",
+    idle: "text-ink-muted hover:bg-surface-muted hover:text-ink",
+    // `ink-muted` (slate-600, ~7.6:1 on white) instead of `ink-subtle`
+    // (slate-400, ~2.5:1): the titles must pass AA.
+    group: "text-ink-muted hover:text-ink",
 };
 
 /// Dark tone of the admin console.
 const ADMIN_TONE: Tone = Tone {
     aside: "bg-sidebar-admin text-sidebar-admin-ink border-r border-sidebar-admin-active",
-    logo: "border-b border-sidebar-admin-active text-sidebar-admin-ink",
-    current: "bg-sidebar-admin-active text-white font-semibold",
-    idle: "font-medium text-sidebar-admin-ink-muted hover:bg-sidebar-admin-active hover:text-sidebar-admin-ink",
+    current: "bg-sidebar-admin-active text-white",
+    idle: "text-sidebar-admin-ink-muted hover:bg-sidebar-admin-active hover:text-sidebar-admin-ink",
     group: "text-sidebar-admin-ink-muted hover:text-sidebar-admin-ink",
 };
 
@@ -67,7 +73,9 @@ pub(crate) fn use_active_entry(items: Vec<NavItem>) -> Memo<Option<&'static str>
     Memo::new(move |_| active_route(&items, &pathname.get()))
 }
 
-/// Desktop sidebar of a shell: 280 px (`w-sidebar`), the entries of the
+/// Desktop sidebar of a shell, below the top bar (sticky at
+/// `top-topbar`, as tall as the viewport minus the top bar, its own
+/// scroll): 280 px (`w-sidebar`), the entries of the
 /// `kind` shell that `role` sees grouped under collapsible headers, each an
 /// icon + label row; light in the collaborator app, dark in the admin
 /// console. The entry of the current URL wears the pill and
@@ -94,26 +102,13 @@ pub fn Sidebar(
             id=SIDEBAR_ID
             class=move || {
                 format!(
-                    "hidden lg:flex lg:flex-col lg:sticky lg:top-0 {} shrink-0 h-screen {} transition-[width]",
+                    "hidden lg:flex lg:flex-col lg:sticky lg:top-topbar {} shrink-0 \
+                    h-[calc(100vh_-_var(--spacing-topbar))] {} transition-[width]",
                     if rail.get() { "w-rail" } else { "w-sidebar" },
                     colors.aside,
                 )
             }
         >
-            <div class=move || {
-                format!(
-                    "flex items-center h-topbar shrink-0 {} {}",
-                    colors.logo,
-                    if rail.get() { "justify-center" } else { "px-6" },
-                )
-            }>
-                <span class="text-xl font-bold">
-                    <span aria-hidden="true" class=move || if rail.get() { "" } else { "hidden" }>
-                        "N"
-                    </span>
-                    <span class=move || if rail.get() { "sr-only" } else { "" }>"Nexo"</span>
-                </span>
-            </div>
             <SidebarNav items active rail id_prefix="nav" tone=kind/>
         </aside>
     }
@@ -162,7 +157,7 @@ pub(crate) fn SidebarNav(
                         if rail.get() {
                             "mt-3 first:mt-0 border-t border-line pt-3 first:border-t-0 first:pt-0"
                         } else {
-                            "mt-5 first:mt-0"
+                            "mt-4 first:mt-0"
                         }
                     }>
                         <button
@@ -194,7 +189,7 @@ pub(crate) fn SidebarNav(
                             id=list_id
                             aria-labelledby=header_id
                             hidden=move || collapsed() && !rail.get()
-                            class="mt-1 space-y-1"
+                            class="mt-1 space-y-3.25"
                         >
                             {entries
                                 .into_iter()
@@ -209,8 +204,18 @@ pub(crate) fn SidebarNav(
         })
         .collect_view();
 
+    // 16 px inset (12 px in the 72 px rail, so the 48 px rows stay centered).
     view! {
-        <nav aria-label="Navegación principal" class="flex-1 overflow-y-auto px-3 py-4">
+        <nav
+            aria-label="Navegación principal"
+            class=move || {
+                if rail.get() {
+                    "flex-1 overflow-y-auto px-3 pt-3 pb-6"
+                } else {
+                    "flex-1 overflow-y-auto px-4 pt-3 pb-6"
+                }
+            }
+        >
             {groups}
         </nav>
     }
@@ -249,7 +254,7 @@ fn SidebarEntry(
                     }
                 }
             >
-                <Icon name=icon class="shrink-0"/>
+                <Icon name=icon size=ENTRY_ICON class="shrink-0"/>
                 <span class=move || if rail.get() { "sr-only" } else { "truncate" }>{label}</span>
             </a>
         </li>
@@ -421,6 +426,81 @@ mod tests {
             has_class(header, "text-sidebar-admin-ink-muted"),
             "{header}"
         );
+    }
+
+    #[test]
+    fn entries_and_group_titles_follow_the_artboard_measurements() {
+        let html = render_nav(false, Vec::new(), "nav");
+
+        // 16 px inset (the pill's margin), 48 px rows, radius 16, 16/600,
+        // a 24 px icon at x = 16 + 8 and its label at x = 24 + 24 + 8.
+        let nav = tags_with(&html, "<nav")[0];
+        assert!(has_class(nav, "px-4"), "{nav}");
+        for link in tags_with(&html, "<a ") {
+            for class in [
+                "h-12",
+                "rounded-card",
+                "px-2",
+                "gap-2",
+                "text-base",
+                "font-semibold",
+            ] {
+                assert!(has_class(link, class), "{class}: {link}");
+            }
+        }
+        assert_eq!(
+            html.matches(r#"width="24" height="24""#).count(),
+            COLLAB_NAV.len(),
+            "24 px entry icons: {html}"
+        );
+        // Group titles: AA-contrast ink (ink-muted, not ink-subtle).
+        for group in NavGroup::ALL {
+            let header = tags_with(&html, &format!(r#"id="nav-grupo-{}""#, group.slug()))[0];
+            assert!(has_class(header, "text-ink-muted"), "{header}");
+            assert!(!has_class(header, "text-ink-subtle"), "{header}");
+            assert!(has_class(header, "h-8"), "{header}");
+        }
+        // The current entry: pill, dark ink, brand-colored icon.
+        let current = tags_with(&html, r#"aria-current="page""#)[0];
+        assert!(
+            has_class(current, "text-sidebar-collab-ink-active"),
+            "{current}"
+        );
+        // `[&>svg]:text-brand-600`, escaped in the attribute.
+        assert!(
+            has_class(current, "[&amp;&gt;svg]:text-brand-600"),
+            "{current}"
+        );
+
+        // Rail: 72 px wide, 12 px inset, so the 48 px rows stay centered.
+        let rail = render_nav(true, Vec::new(), "nav");
+        let nav = tags_with(&rail, "<nav")[0];
+        assert!(has_class(nav, "px-3"), "{nav}");
+        assert!(!has_class(nav, "px-4"), "{nav}");
+    }
+
+    #[test]
+    fn sidebar_sits_below_the_top_bar_without_a_logo_block() {
+        use leptos_router::components::Router;
+        use leptos_router::location::RequestUrl;
+
+        let html = Owner::new().with(|| {
+            provide_context(RequestUrl::new("/panel/noticias"));
+            provide_context(ShellPrefs::new(false, Vec::new()));
+            view! {
+                <Router>
+                    <Sidebar role=Role::Employee/>
+                </Router>
+            }
+            .to_html()
+        });
+
+        let aside = tags_with(&html, "<aside")[0];
+        for class in ["lg:sticky", "lg:top-topbar", "w-sidebar"] {
+            assert!(has_class(aside, class), "{class}: {aside}");
+        }
+        assert!(!html.contains("h-topbar"), "no logo block: {html}");
+        assert!(!html.contains(">Nexo<"), "no product name: {html}");
     }
 
     #[test]
