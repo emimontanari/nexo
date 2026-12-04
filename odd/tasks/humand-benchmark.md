@@ -18,9 +18,9 @@ Out of scope: implementar las mejoras; acciones de escritura en Humand (navegaci
 ## Tasks
 
 - T1 | S1-S3 | padre | hecho (ver L4) — Captura: 29 rutas colaborador + 47 rutas admin (screenshot + estructura).
-- T2 | S1-S3 | delegado | en curso — Documento del lado colaborador `research/humand/colaborador.md` + screenshots locales ignorados.
-- T3 | S1-S3 | delegado | en curso — Documento del lado admin `research/humand/admin.md`.
-- T4 | S1-S3 | delegado | pendiente — Índice, sistema de UI observado (layout, navegación, componentes, patrones) y gap contra Nexo `research/humand/README.md`.
+- T2 | S1-S3 | delegado | hecho (ver L5) — Documento del lado colaborador `research/humand/colaborador.md` + screenshots locales ignorados.
+- T3 | S1-S3 | delegado | hecho (ver L5) — Documento del lado admin `research/humand/admin.md`.
+- T4 | S1-S3 | delegado | en curso — Índice, sistema de UI observado (layout, navegación, componentes, patrones) y gap contra Nexo `research/humand/README.md`.
 - T5 | S4 | padre | pendiente — Issues por mejora en GitHub.
 
 ## Log
@@ -29,3 +29,4 @@ L1 — Pedido inicial (2026-12-04, verbatim): "Yo te voy a brindar los accesos a
 L2 — Segundo mensaje (verbatim): "Vos vas a ver dos diferencias. La principal es que https://app.humand.co/feed es del colaborardor y en otra pestana esta https://admin.humand.co/discover-humand es de admin, Yo lo que quiero es que obtengas análisis funcionalidad por funcionalidad, pantalla por pantalla e imitemos lo máximo posible la UI y las funcionalidades, las documentemos y también una vez todo documentado que empiezas a crear los issues correspondientes a cada mejora para tener una organización. Pero a mí lo que más me importa es la UI y las funcionalidades de la plataforma."
 L3 — El padre planteó el criterio de S3 (estructura y funcionalidad sí, identidad de marca no; revisar términos de la demo; screenshots fuera del repo público por datos personales). El usuario no lo objetó y siguió con "listo".
 L4 — Captura (padre, Browse sobre la sesión del usuario, solo lectura): colaborador 29 rutas (/feed, /groups, /news, /library, /events, /service-portal, /acknowledgements, /shifts, /clock, /time-tracking/collaborators, /vacations, /vacations/manager, /performance, /goals, /people, /org-chart, /files, /courses, /paths, /sessions, /recruiting/offers, /jobs, /employee-lifecycle/onboardings, /employee-lifecycle/tasks, /people-experience/surveys, /people-experience/manager/surveys, /surveys, /documents, /marketplace, /profile/<id>); admin 47 rutas (ver /private/tmp/humand/admin/batch1-4.json). Primera pasada = vistas de listado; los formularios y modales de los módulos clave van en una segunda pasada.
+L5 — Documentos commiteados: research/humand/colaborador.md (31 secciones: shell + 30 rutas; Nexo: parcial 12, falta 19) y research/humand/admin.md (shell + 47 rutas; Nexo: parcial 8, falta 39; prioridades 11 alta, 18 media, 5 baja). Screenshots en research/humand/screens/ (ignorado por git; 39 colaborador + 63 admin). Segunda y tercera pasada de captura (deep_*, recapturas con networkidle) integradas. Sin capturar: detalle/alta de usuario en admin, columnas de canjes (tenant sin datos), formulario de envío de reconocimiento, detalles de post/noticia/curso/evento/solicitud. Chequeo padre: sin '@' de emails, sin nombre del tenant ni personas.
