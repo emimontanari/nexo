@@ -13,6 +13,7 @@ pub mod menu;
 pub mod page;
 pub mod stat;
 pub mod table;
+pub mod table_select;
 
 pub use avatar::{Avatar, AvatarItem, AvatarSize, AvatarStack, Presence};
 pub use button::{Button, ButtonSize, ButtonType, ButtonVariant, IconButton};
@@ -33,3 +34,4 @@ pub use table::{
     Align, Column, DataTable, PersonCell, RowActions, SortDirection, SortState, TableEmpty,
     TableLoading,
 };
+pub use table_select::{BulkActionBar, SelectAllState, Selection};
