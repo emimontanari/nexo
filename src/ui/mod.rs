@@ -2,6 +2,7 @@
 
 pub mod avatar;
 pub mod button;
+pub mod calendar;
 pub mod card;
 pub mod drawer;
 pub mod feedback;
@@ -18,6 +19,7 @@ pub mod table_select;
 
 pub use avatar::{Avatar, AvatarItem, AvatarSize, AvatarStack, Presence};
 pub use button::{Button, ButtonSize, ButtonType, ButtonVariant, IconButton};
+pub use calendar::{CalendarCell, CalendarGrid, CalendarPeriod, CalendarPerson, LegendItem};
 pub use card::{Card, CardActions, Chip, StatusPill, StatusTone};
 pub use drawer::{Drawer, DrawerFooter, DrawerSection, DrawerSubmit};
 pub use feedback::{EmptyState, Skeleton, SkeletonKind};
