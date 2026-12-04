@@ -78,10 +78,10 @@ site-root = "target/site"
 # The site-root relative folder where all compiled output (JS, WASM and CSS) is written
 site-pkg-dir = "pkg"
 
-# The source CSS file (Tailwind v4 CSS-first configuration).
-style-file = "style/tailwind.css"
-
-# Activates the Tailwind build step in cargo-leptos.
+# Tailwind v4 CSS-first input (tokens, @font-face): cargo-leptos compiles it
+# into pkg/nexo.css. No `style-file`: pointing it at the same file made
+# cargo-leptos prepend the raw source (an unresolvable `@import "tailwindcss"`
+# and duplicated @font-face rules) to the compiled CSS.
 tailwind-input-file = "style/tailwind.css"
 
 # Assets source dir. All files found here will be copied and synchronized to site-root.
