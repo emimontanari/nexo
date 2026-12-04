@@ -1,7 +1,8 @@
-//! Light sidebar of the collaborator app (F0-20) with collapsible groups
-//! and a rail mode (F0-21).
+//! Sidebar of both shells: light in the collaborator app (F0-20), dark in
+//! the admin console (F0-24), with collapsible groups and a rail mode
+//! (F0-21).
 
-use super::nav::{active_route, items_for, NavGroup, NavItem};
+use super::nav::{active_route, NavGroup, NavItem, ShellKind};
 use super::prefs::ShellPrefs;
 use crate::auth::Role;
 use crate::ui::{ButtonVariant, Icon, IconButton, IconName};
@@ -13,15 +14,51 @@ pub const SIDEBAR_ID: &str = "menu-lateral";
 
 /// Classes shared by every entry.
 const ENTRY: &str = "flex items-center gap-3 h-11 rounded-xl px-3 text-sm transition-colors";
-/// The current entry: full-width soft pill, no side bar or colored text.
-const ENTRY_CURRENT: &str = "bg-sidebar-collab-active text-sidebar-collab-ink-active font-semibold";
-/// Any other entry.
-const ENTRY_IDLE: &str = "font-medium hover:bg-surface-muted hover:text-ink";
 /// Header of a group: its title plus the collapse chevron.
 const GROUP_TOGGLE: &str =
     "flex w-full items-center justify-between gap-2 rounded-control px-3 py-1 \
-    text-xs font-semibold uppercase tracking-wide text-ink-subtle hover:text-ink \
+    text-xs font-semibold uppercase tracking-wide \
     focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600";
+
+/// Colors of one sidebar tone (the `sidebar-collab` / `sidebar-admin`
+/// tokens), written as whole class names so Tailwind finds them.
+struct Tone {
+    /// The `<aside>`: surface, ink and its right border.
+    aside: &'static str,
+    /// The logo block: bottom border and ink.
+    logo: &'static str,
+    /// The current entry: full-width soft pill, no side bar or colored text.
+    current: &'static str,
+    /// Any other entry.
+    idle: &'static str,
+    /// The group headers.
+    group: &'static str,
+}
+
+/// Light tone of the collaborator app.
+const COLLAB_TONE: Tone = Tone {
+    aside: "bg-sidebar-collab text-sidebar-collab-ink border-r border-line",
+    logo: "border-b border-line text-ink",
+    current: "bg-sidebar-collab-active text-sidebar-collab-ink-active font-semibold",
+    idle: "font-medium hover:bg-surface-muted hover:text-ink",
+    group: "text-ink-subtle hover:text-ink",
+};
+
+/// Dark tone of the admin console.
+const ADMIN_TONE: Tone = Tone {
+    aside: "bg-sidebar-admin text-sidebar-admin-ink border-r border-sidebar-admin-active",
+    logo: "border-b border-sidebar-admin-active text-sidebar-admin-ink",
+    current: "bg-sidebar-admin-active text-white font-semibold",
+    idle: "font-medium text-sidebar-admin-ink-muted hover:bg-sidebar-admin-active hover:text-sidebar-admin-ink",
+    group: "text-sidebar-admin-ink-muted hover:text-sidebar-admin-ink",
+};
+
+fn tone(kind: ShellKind) -> &'static Tone {
+    match kind {
+        ShellKind::Collab => &COLLAB_TONE,
+        ShellKind::Admin => &ADMIN_TONE,
+    }
+}
 
 /// Route of the entry the current URL belongs to, among `items`; follows
 /// client-side navigation.
@@ -30,44 +67,54 @@ pub(crate) fn use_active_entry(items: Vec<NavItem>) -> Memo<Option<&'static str>
     Memo::new(move |_| active_route(&items, &pathname.get()))
 }
 
-/// Desktop sidebar of the collaborator app: 280 px (`w-sidebar`), light
-/// surface, the entries `role` sees grouped under collapsible headers, each
-/// an icon + label row. The entry of the current URL wears the pill and
+/// Desktop sidebar of a shell: 280 px (`w-sidebar`), the entries of the
+/// `kind` shell that `role` sees grouped under collapsible headers, each an
+/// icon + label row; light in the collaborator app, dark in the admin
+/// console. The entry of the current URL wears the pill and
 /// `aria-current="page"`; it follows client-side navigation, since the shell
 /// persists across pages. In rail mode ([`ShellPrefs`]) it narrows to 72 px
 /// (`w-rail`) and shows only the icons, each entry keeping its label for
 /// assistive technology and as a tooltip.
 #[component]
-pub fn Sidebar(role: Role) -> impl IntoView {
+pub fn Sidebar(
+    /// Role of the signed-in user.
+    role: Role,
+    /// The shell (collaborator app by default).
+    #[prop(optional)]
+    kind: ShellKind,
+) -> impl IntoView {
     let prefs = ShellPrefs::get();
-    let items = items_for(role);
+    let items = kind.items_for(role);
     let active = use_active_entry(items.clone());
     let rail = Signal::derive(move || prefs.rail());
+    let colors = tone(kind);
 
     view! {
         <aside
             id=SIDEBAR_ID
             class=move || {
                 format!(
-                    "hidden lg:flex lg:flex-col lg:sticky lg:top-0 {} shrink-0 h-screen bg-sidebar-collab text-sidebar-collab-ink border-r border-line transition-[width]",
+                    "hidden lg:flex lg:flex-col lg:sticky lg:top-0 {} shrink-0 h-screen {} transition-[width]",
                     if rail.get() { "w-rail" } else { "w-sidebar" },
+                    colors.aside,
                 )
             }
         >
             <div class=move || {
                 format!(
-                    "flex items-center h-topbar shrink-0 border-b border-line {}",
+                    "flex items-center h-topbar shrink-0 {} {}",
+                    colors.logo,
                     if rail.get() { "justify-center" } else { "px-6" },
                 )
             }>
-                <span class="text-xl font-bold text-ink">
+                <span class="text-xl font-bold">
                     <span aria-hidden="true" class=move || if rail.get() { "" } else { "hidden" }>
                         "N"
                     </span>
                     <span class=move || if rail.get() { "sr-only" } else { "" }>"Nexo"</span>
                 </span>
             </div>
-            <SidebarNav items active rail id_prefix="nav"/>
+            <SidebarNav items active rail id_prefix="nav" tone=kind/>
         </aside>
     }
 }
@@ -76,7 +123,8 @@ pub fn Sidebar(role: Role) -> impl IntoView {
 /// drawer. Each group header is a disclosure button (`aria-expanded`,
 /// `aria-controls` its list) whose state lives in [`ShellPrefs`]. In rail
 /// mode the headers are hidden and every list is shown. `id_prefix` keeps
-/// the ids unique when both copies are in the page.
+/// the ids unique when both copies are in the page; `tone` picks the light
+/// (default, also used in the mobile drawer) or the dark colors.
 #[component]
 pub(crate) fn SidebarNav(
     /// The entries, in display order.
@@ -91,8 +139,12 @@ pub(crate) fn SidebarNav(
     /// Called when an entry is followed (closes the mobile drawer).
     #[prop(optional, into)]
     on_navigate: Option<Callback<()>>,
+    /// Colors: the shell whose sidebar tone to use.
+    #[prop(optional)]
+    tone: ShellKind,
 ) -> impl IntoView {
     let prefs = ShellPrefs::get();
+    let colors = self::tone(tone);
     let groups = NavGroup::ALL
         .into_iter()
         .filter_map(|group| {
@@ -119,7 +171,11 @@ pub(crate) fn SidebarNav(
                             aria-expanded=move || if collapsed() { "false" } else { "true" }
                             aria-controls=list_id.clone()
                             class=move || {
-                                format!("{GROUP_TOGGLE}{}", if rail.get() { " hidden" } else { "" })
+                                format!(
+                                    "{GROUP_TOGGLE} {}{}",
+                                    colors.group,
+                                    if rail.get() { " hidden" } else { "" },
+                                )
                             }
                             on:click=move |_| prefs.toggle_group(group)
                         >
@@ -142,7 +198,9 @@ pub(crate) fn SidebarNav(
                         >
                             {entries
                                 .into_iter()
-                                .map(|item| view! { <SidebarEntry item active rail on_navigate/> })
+                                .map(|item| {
+                                    view! { <SidebarEntry item active rail on_navigate colors/> }
+                                })
                                 .collect_view()}
                         </ul>
                     </div>
@@ -166,6 +224,7 @@ fn SidebarEntry(
     active: Memo<Option<&'static str>>,
     rail: Signal<bool>,
     on_navigate: Option<Callback<()>>,
+    colors: &'static Tone,
 ) -> impl IntoView {
     let route = item.route;
     let label = item.label;
@@ -180,7 +239,7 @@ fn SidebarEntry(
                 class=move || {
                     format!(
                         "{ENTRY} {}{}",
-                        if current() { ENTRY_CURRENT } else { ENTRY_IDLE },
+                        if current() { colors.current } else { colors.idle },
                         if rail.get() { " justify-center" } else { "" },
                     )
                 }
@@ -219,7 +278,8 @@ pub fn RailToggle() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::nav::COLLAB_NAV;
+    use crate::shell::nav::{items_for, ADMIN_NAV, COLLAB_NAV};
+    use crate::test_support::{attr, has_class, open_tags as tags_with};
 
     /// Renders the admin navigation (every entry) with the given
     /// preferences, on `/panel/noticias`.
@@ -231,25 +291,6 @@ mod tests {
                 .into_view()
                 .to_html()
         })
-    }
-
-    /// Opening tags that contain `marker`, in document order.
-    fn tags_with<'a>(html: &'a str, marker: &str) -> Vec<&'a str> {
-        html.match_indices('<')
-            .map(|(at, _)| &html[at..=at + html[at..].find('>').unwrap()])
-            .filter(|tag| tag.contains(marker))
-            .collect()
-    }
-
-    fn attr<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
-        let needle = format!(r#" {attr}=""#);
-        let start = tag.find(&needle)? + needle.len();
-        let len = tag[start..].find('"').unwrap();
-        Some(&tag[start..start + len])
-    }
-
-    fn has_class(tag: &str, class: &str) -> bool {
-        attr(tag, "class").is_some_and(|c| c.split_whitespace().any(|c| c == class))
     }
 
     #[test]
@@ -350,6 +391,36 @@ mod tests {
         assert_eq!(current.len(), 1, "{html}");
         assert_eq!(attr(current[0], "href"), Some("/panel/noticias"));
         assert!(has_class(current[0], "bg-sidebar-collab-active"));
+    }
+
+    #[test]
+    fn admin_tone_is_dark_and_keeps_the_pill() {
+        let html = Owner::new().with(|| {
+            provide_context(ShellPrefs::new(false, Vec::new()));
+            let active = Memo::new(|_| Some(ADMIN_NAV[0].route));
+            view! {
+                <SidebarNav
+                    items=ShellKind::Admin.items_for(Role::Admin)
+                    active
+                    rail=false
+                    id_prefix="nav"
+                    tone=ShellKind::Admin
+                />
+            }
+            .into_view()
+            .to_html()
+        });
+
+        let current = tags_with(&html, r#"aria-current="page""#);
+        assert_eq!(current.len(), 1, "{html}");
+        assert_eq!(attr(current[0], "href"), Some(ADMIN_NAV[0].route));
+        assert!(has_class(current[0], "bg-sidebar-admin-active"), "{html}");
+        assert!(!html.contains("sidebar-collab"), "{html}");
+        let header = tags_with(&html, r#"id="nav-grupo-personas""#)[0];
+        assert!(
+            has_class(header, "text-sidebar-admin-ink-muted"),
+            "{header}"
+        );
     }
 
     #[test]

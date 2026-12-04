@@ -20,6 +20,8 @@ pub mod orgchart;
 pub mod shell;
 pub mod showcase;
 pub mod tenant;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod ui;
 
 #[cfg(feature = "ssr")]

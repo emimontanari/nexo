@@ -88,7 +88,9 @@ mod tests {
     use crate::config::{HttpSettings, TrustedProxies};
     use crate::culture::PendingRedemptions;
     use crate::employees::{DeactivateEmployee, SaveEmployee};
+    use crate::shell::CheckAdminAccess;
     use crate::tenant::DEMO_ORG_ID;
+    use crate::test_support::{attr, element, has_class, links, open_tags, sidebar, top_bar};
     use axum::body::{to_bytes, Body};
     use axum::extract::ConnectInfo;
     use axum::http::{
@@ -1165,10 +1167,11 @@ mod tests {
     }
 
     /// Every `/panel` URL the app serves (the parent route's index plus
-    /// each child page).
-    const PANEL_URLS: [&str; 13] = [
+    /// each child page). `/panel/colaboradores` is not here since Legajos
+    /// moved to the admin console (F0-24): see
+    /// `legacy_legajos_url_sends_admins_to_the_console`.
+    const PANEL_URLS: [&str; 12] = [
         "/panel",
-        "/panel/colaboradores",
         "/panel/legajo",
         "/panel/asistencia",
         "/panel/turnos",
@@ -1218,7 +1221,9 @@ mod tests {
         let app = test_router(pool.clone());
         let admin = login(app.clone(), "admin@nexo.test").await;
         let employee = login(app.clone(), "colabora@nexo.test").await;
-        let admin_only_link = r#"href="/panel/colaboradores""#;
+        // Admin-only control of the collaborator shell: since F0-24 it is
+        // the switcher to the admin console (Legajos left the panel nav).
+        let admin_only_link = r#"href="/admin""#;
 
         for path in PANEL_URLS {
             // Anonymous: redirected to the sign-in page, no shell rendered.
@@ -1310,53 +1315,6 @@ mod tests {
         }
     }
 
-    /// The desktop sidebar of a rendered panel page (`<aside …>…</aside>`).
-    fn sidebar(body: &str) -> &str {
-        let start = body.find("<aside").expect("the page renders a sidebar");
-        let end = start + body[start..].find("</aside>").expect("the sidebar closes");
-        &body[start..end]
-    }
-
-    /// The top bar of a rendered panel page (first `<header …>…</header>`).
-    fn top_bar(body: &str) -> &str {
-        let start = body.find("<header").expect("the page renders a top bar");
-        let end = start + body[start..].find("</header>").expect("the top bar closes");
-        &body[start..end]
-    }
-
-    /// Opening tags of `html` that contain `marker`, in document order.
-    fn open_tags<'a>(html: &'a str, marker: &str) -> Vec<&'a str> {
-        html.match_indices('<')
-            .map(|(at, _)| &html[at..=at + html[at..].find('>').unwrap()])
-            .filter(|tag| tag.contains(marker))
-            .collect()
-    }
-
-    /// Value of attribute `name` in the opening tag `tag`.
-    fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-        let needle = format!(r#" {name}=""#);
-        let start = tag.find(&needle)? + needle.len();
-        let len = tag[start..].find('"').unwrap();
-        Some(&tag[start..start + len])
-    }
-
-    /// `(href, is_current_page)` of every link in `html`, in document order.
-    fn links(html: &str) -> Vec<(String, bool)> {
-        html.split("<a ")
-            .skip(1)
-            .map(|rest| {
-                let tag = &rest[..rest.find('>').unwrap_or(rest.len())];
-                let href = tag
-                    .split("href=\"")
-                    .nth(1)
-                    .and_then(|value| value.split('"').next())
-                    .unwrap_or_default()
-                    .to_string();
-                (href, tag.contains(r#"aria-current="page""#))
-            })
-            .collect()
-    }
-
     /// Sidebar destinations per role before F0-20, captured from the flat
     /// `nav_items` list it replaced. The old "Escritorio" entry (`/panel`)
     /// is left out: the panel home is now the Muro (S3), which keeps its
@@ -1382,10 +1340,9 @@ mod tests {
         let app = test_router(pool.clone());
 
         for (email, extra) in [
-            (
-                "admin@nexo.test",
-                &["/panel/colaboradores", "/panel/aprobaciones"][..],
-            ),
+            // Legajos (`/panel/colaboradores`) moved to the admin console
+            // (F0-24): admins reach it through the shell switcher.
+            ("admin@nexo.test", &["/panel/aprobaciones"][..]),
             ("lider@nexo.test", &["/panel/aprobaciones"][..]),
             ("colabora@nexo.test", &[][..]),
         ] {
@@ -1420,7 +1377,6 @@ mod tests {
             ("/panel/vacaciones", "/panel/vacaciones"),
             ("/panel/aprobaciones", "/panel/aprobaciones"),
             ("/panel/legajo", "/panel/legajo"),
-            ("/panel/colaboradores", "/panel/colaboradores"),
         ] {
             let (status, _, body) = page_get(app.clone(), path, Some(&session)).await;
             assert_eq!(status, StatusCode::OK, "{path}");
@@ -1548,7 +1504,7 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
-    async fn top_bar_shows_the_organization_help_and_the_avatar_menu(pool: sqlx::PgPool) {
+    async fn top_bar_shows_the_organization_and_the_avatar_menu(pool: sqlx::PgPool) {
         seed_user(&pool, "colabora@nexo.test", "employee").await;
         let app = test_router(pool.clone());
         let session = login(app.clone(), "colabora@nexo.test").await;
@@ -1576,42 +1532,53 @@ mod tests {
         assert!(header.contains(">Nexo</span>"), "{header}");
         let org_at = header.find(org[0]).unwrap();
 
-        // Help button.
-        let help = open_tags(header, r#"aria-label="Ayuda""#);
-        assert_eq!(help.len(), 1, "{header}");
-        assert!(help[0].starts_with("<button"), "{}", help[0]);
-        let help_at = header.find(help[0]).unwrap();
-        assert!(org_at < help_at, "organization left, actions right");
-        assert!(header[help_at..].contains(r#"data-icon="circle-question-mark""#));
+        // No help button until help has a target (L13 advisory): removed,
+        // not disabled.
+        assert!(
+            open_tags(header, r#"aria-label="Ayuda""#).is_empty(),
+            "{header}"
+        );
+        assert!(!header.contains(r#"data-icon="circle-question-mark""#));
 
-        // Avatar menu: a closed menu button with the user's initials.
-        let triggers = open_tags(header, r#"aria-haspopup="menu""#);
+        // Avatar menu: a native disclosure (`<details>`), closed in the
+        // server HTML, whose summary carries the user's initials.
+        let menus = open_tags(header, "<details");
+        assert_eq!(menus.len(), 1, "{header}");
+        assert_eq!(attr(menus[0], "open"), None, "closed: {}", menus[0]);
+        assert!(!menus[0].contains(" open"), "closed: {}", menus[0]);
+        let triggers = open_tags(header, "<summary");
         assert_eq!(triggers.len(), 1, "{header}");
         let trigger = triggers[0];
-        assert!(trigger.starts_with(r#"<button type="button""#), "{trigger}");
-        assert_eq!(attr(trigger, "aria-expanded"), Some("false"), "{trigger}");
+        assert_eq!(attr(trigger, "id"), Some("menu-usuario-trigger"));
         assert_eq!(attr(trigger, "aria-controls"), Some("menu-usuario"));
         assert_eq!(
             attr(trigger, "aria-label"),
             Some("Menú de colabora@nexo.test"),
             "{trigger}"
         );
+        assert_eq!(
+            body.matches(r#"id="menu-usuario-trigger""#).count(),
+            1,
+            "one trigger id"
+        );
         let trigger_at = header.find(trigger).unwrap();
-        assert!(help_at < trigger_at, "the avatar is the last action");
-        let menus = open_tags(header, r#"role="menu""#);
-        assert_eq!(menus.len(), 1, "{header}");
-        let menu = menus[0];
-        assert_eq!(attr(menu, "id"), Some("menu-usuario"));
-        assert_eq!(attr(menu, "aria-labelledby"), attr(trigger, "id"));
-        assert!(menu.contains(" hidden"), "closed menu is hidden: {menu}");
+        assert!(org_at < trigger_at, "organization left, avatar right");
+        let panels = open_tags(header, r#"id="menu-usuario""#);
+        assert_eq!(panels.len(), 1, "{header}");
+        assert_eq!(attr(panels[0], "aria-labelledby"), attr(trigger, "id"));
+        assert!(
+            !panels[0].contains(" hidden"),
+            "the disclosure hides it, not an attribute: {}",
+            panels[0]
+        );
 
-        // Its items: "Mi perfil", then "Salir" (the logout form).
-        let items = open_tags(header, r#"role="menuitem""#);
-        assert_eq!(items.len(), 2, "{header}");
-        assert!(items[0].starts_with("<a "), "{}", items[0]);
-        assert_eq!(attr(items[0], "href"), Some("/panel/legajo"));
-        assert!(items[1].starts_with("<button"), "{}", items[1]);
-        assert_eq!(attr(items[1], "type"), Some("submit"));
+        // Its items, in tab order: "Mi perfil", then "Salir" (the logout
+        // form).
+        let menu = element(header, "details");
+        assert!(!menu.contains(r#"tabindex="-1""#), "{menu}");
+        let profile = open_tags(menu, r#"href="/panel/legajo""#);
+        assert_eq!(profile.len(), 1, "{menu}");
+        assert!(profile[0].starts_with("<a "), "{}", profile[0]);
         let profile_at = header.find(">Mi perfil<").expect("Mi perfil");
         let logout_at = header.find(">Salir<").expect("Salir");
         assert!(trigger_at < profile_at && profile_at < logout_at);
@@ -1626,5 +1593,273 @@ mod tests {
         let response = form_post(app.clone(), action, "", Some(&session)).await;
         assert_eq!(response.headers().get(LOCATION).unwrap(), "/acceso");
         assert_eq!(session_count(&pool).await, 0, "logout deletes the session");
+    }
+
+    // -----------------------------------------------------------------------
+    // Admin console (F0-24)
+    // -----------------------------------------------------------------------
+
+    /// Marker on the root element of the admin console shell.
+    const ADMIN_SHELL_MARKER: &str = r#"data-shell="admin""#;
+    /// Notice every admin-only page shows to a leader or an employee.
+    const DENIED: &str = "No tenés permisos para esta acción.";
+    /// Every `/admin` URL the console serves.
+    const ADMIN_URLS: [&str; 2] = ["/admin", "/admin/usuarios"];
+
+    /// The element (`<p …>…</p>`) that carries the denied notice.
+    fn denied_notice(body: &str) -> Option<&str> {
+        let at = body.find(DENIED)?;
+        let start = body[..at].rfind("<p")?;
+        let end = at + body[at..].find("</p>")? + "</p>".len();
+        Some(&body[start..end])
+    }
+
+    /// Seeds one user per role; returns their emails (admin, leader,
+    /// employee).
+    async fn seed_roles(pool: &sqlx::PgPool) -> [&'static str; 3] {
+        let users = ["admin@nexo.test", "lider@nexo.test", "colabora@nexo.test"];
+        for (email, role) in users.iter().zip(["admin", "leader", "employee"]) {
+            seed_user(pool, email, role).await;
+        }
+        users
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn admin_console_renders_its_own_shell_for_admins(pool: sqlx::PgPool) {
+        seed_user(&pool, "admin@nexo.test", "admin").await;
+        let app = test_router(pool.clone());
+        let admin = login(app.clone(), "admin@nexo.test").await;
+
+        for path in ADMIN_URLS {
+            let (status, location, body) = page_get(app.clone(), path, Some(&admin)).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert_eq!(location, None, "{path}");
+            assert_eq!(body.matches(ADMIN_SHELL_MARKER).count(), 1, "{path}");
+            assert!(!body.contains(r#"data-shell="panel""#), "{path}: one shell");
+            assert!(denied_notice(&body).is_none(), "{path}: not denied");
+
+            // Dark grouped sidebar driven by the admin navigation.
+            assert_eq!(body.matches("<aside").count(), 1, "{path}");
+            let aside = sidebar(&body);
+            let root = open_tags(aside, "<aside")[0];
+            assert!(has_class(root, "bg-sidebar-admin"), "{path}: {root}");
+            assert!(!aside.contains("bg-sidebar-collab"), "{path}: {aside}");
+            assert!(has_class(root, "w-sidebar"), "{path}: {root}");
+            let hrefs: Vec<String> = links(aside).into_iter().map(|(href, _)| href).collect();
+            assert_eq!(hrefs, ["/admin/usuarios"], "{path}: admin entries");
+            let header = open_tags(aside, r#"id="nav-grupo-personas""#);
+            assert_eq!(header.len(), 1, "{path}: grouped under Personas");
+            assert_eq!(attr(header[0], "aria-expanded"), Some("true"));
+            assert!(aside.contains(">Usuarios</span>"), "{path}: {aside}");
+
+            // Top bar: organization + "Admin" badge, one logout control.
+            let bar = top_bar(&body);
+            let badges = open_tags(bar, "data-admin-badge");
+            assert_eq!(badges.len(), 1, "{path}: {bar}");
+            let org_at = bar.find(open_tags(bar, "data-org-name")[0]).unwrap();
+            let badge_at = bar.find(badges[0]).unwrap();
+            assert!(org_at < badge_at, "{path}: badge next to the org name");
+            assert!(bar[badge_at..].contains(">Admin</span>"), "{path}: {bar}");
+            assert_eq!(body.matches(">Salir<").count(), 1, "{path}");
+        }
+
+        // Usuarios is the Legajos page; the index links to every section.
+        let (_, _, body) = page_get(app.clone(), "/admin/usuarios", Some(&admin)).await;
+        assert!(body.contains(">Legajos</h1>"), "the Legajos page");
+        let current: Vec<String> = links(sidebar(&body))
+            .into_iter()
+            .filter(|(_, current)| *current)
+            .map(|(href, _)| href)
+            .collect();
+        assert_eq!(current, ["/admin/usuarios"], "current entry");
+        assert_eq!(sidebar(&body).matches("bg-sidebar-admin-active").count(), 1);
+
+        let (_, _, body) = page_get(app.clone(), "/admin", Some(&admin)).await;
+        assert!(
+            body.contains(">Consola de administración</h1>"),
+            "landing title"
+        );
+        assert!(
+            links(sidebar(&body)).iter().all(|(_, current)| !current),
+            "no entry is current on the landing"
+        );
+        let main = &body[body.find("<main class=\"flex-1").expect("shell main")..];
+        let hub: Vec<&str> = open_tags(main, "<a ")
+            .into_iter()
+            .filter(|tag| has_class(tag, "rounded-card"))
+            .collect();
+        assert_eq!(hub.len(), 1, "one hub card per admin section");
+        assert_eq!(attr(hub[0], "href"), Some("/admin/usuarios"));
+        assert!(main.contains(">Usuarios</span>"), "hub card title");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn admin_console_denies_other_roles_and_signs_in_anonymous(pool: sqlx::PgPool) {
+        let [_, leader, employee] = seed_roles(&pool).await;
+        let app = test_router(pool.clone());
+
+        for path in ADMIN_URLS {
+            let (status, location, body) = page_get(app.clone(), path, None).await;
+            assert_eq!(status, StatusCode::FOUND, "{path} anonymous");
+            assert_eq!(location.as_deref(), Some("/acceso"), "{path} anonymous");
+            assert!(!body.contains(ADMIN_SHELL_MARKER), "{path} anonymous");
+            assert!(!body.contains(">Salir<"), "{path}: no shell for anonymous");
+        }
+
+        for email in [leader, employee] {
+            let session = login(app.clone(), email).await;
+            // The notice an admin-only page (Legajos) already shows them.
+            let (_, _, legajos) =
+                page_get(app.clone(), "/panel/colaboradores", Some(&session)).await;
+            let legajos_notice = denied_notice(&legajos).expect("Legajos denies them");
+
+            for path in ADMIN_URLS {
+                let (status, location, body) = page_get(app.clone(), path, Some(&session)).await;
+                assert_eq!(status, StatusCode::OK, "{path} as {email}");
+                assert_eq!(location, None, "{path} as {email}");
+                assert_eq!(
+                    denied_notice(&body),
+                    Some(legajos_notice),
+                    "{path} as {email}: same notice as Legajos"
+                );
+                // No admin chrome: the collaborator shell around the notice.
+                assert!(!body.contains(ADMIN_SHELL_MARKER), "{path} as {email}");
+                assert!(!body.contains("bg-sidebar-admin"), "{path} as {email}");
+                assert!(!body.contains("data-admin-badge"), "{path} as {email}");
+                assert!(!body.contains(">Legajos</h1>"), "{path} as {email}");
+                assert!(
+                    !body.contains(">Consola de administración</h1>"),
+                    "{path} as {email}"
+                );
+                assert!(!body.contains(r#"href="/admin"#), "{path} as {email}");
+                assert_eq!(body.matches(SHELL_MARKER).count(), 1, "{path} as {email}");
+                assert_eq!(body.matches(">Salir<").count(), 1, "{path} as {email}");
+            }
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn admin_access_is_decided_on_the_server(pool: sqlx::PgPool) {
+        let [admin, leader, employee] = seed_roles(&pool).await;
+        let app = test_router(pool.clone());
+
+        let response = form_post(app.clone(), CheckAdminAccess::PATH, "", None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_text(response).await, r#""SignedOut""#);
+        for (email, verdict) in [
+            (admin, r#"{"Admin":"#),
+            (leader, r#"{"Denied":"#),
+            (employee, r#"{"Denied":"#),
+        ] {
+            let session = login(app.clone(), email).await;
+            let response = form_post(app.clone(), CheckAdminAccess::PATH, "", Some(&session)).await;
+            assert_eq!(response.status(), StatusCode::OK, "{email}");
+            let text = body_text(response).await;
+            assert!(text.starts_with(verdict), "{email}: {text}");
+            assert!(text.contains(email), "{email}: {text}");
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn legacy_legajos_url_sends_admins_to_the_console(pool: sqlx::PgPool) {
+        let [admin, leader, employee] = seed_roles(&pool).await;
+        let app = test_router(pool.clone());
+        let legacy = "/panel/colaboradores";
+
+        // Anonymous: the panel guard, as before.
+        let (status, location, body) = page_get(app.clone(), legacy, None).await;
+        assert_eq!(status, StatusCode::FOUND);
+        assert_eq!(location.as_deref(), Some("/acceso"));
+        assert!(!body.contains(">Salir<"));
+
+        // Admin: old links and bookmarks land on the console.
+        let session = login(app.clone(), admin).await;
+        let (status, location, body) = page_get(app.clone(), legacy, Some(&session)).await;
+        assert_eq!(status, StatusCode::FOUND, "{body}");
+        assert_eq!(location.as_deref(), Some("/admin/usuarios"));
+
+        // Leader and employee: denied in the panel, as before.
+        for email in [leader, employee] {
+            let session = login(app.clone(), email).await;
+            let (status, location, body) = page_get(app.clone(), legacy, Some(&session)).await;
+            assert_eq!(status, StatusCode::OK, "{email}");
+            assert_eq!(location, None, "{email}");
+            assert!(denied_notice(&body).is_some(), "{email}: denied");
+            assert_eq!(body.matches(SHELL_MARKER).count(), 1, "{email}");
+            assert!(!body.contains(ADMIN_SHELL_MARKER), "{email}");
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn shell_switcher_is_shown_to_admins_only(pool: sqlx::PgPool) {
+        let [admin, leader, employee] = seed_roles(&pool).await;
+        let app = test_router(pool.clone());
+
+        let session = login(app.clone(), admin).await;
+        for (path, target, label) in [
+            ("/panel/noticias", "/admin", ">Consola admin<"),
+            ("/admin", "/panel", ">Ir a la app<"),
+            ("/admin/usuarios", "/panel", ">Ir a la app<"),
+        ] {
+            let (status, _, body) = page_get(app.clone(), path, Some(&session)).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            let bar = top_bar(&body);
+            let switches = open_tags(bar, "data-shell-switch");
+            assert_eq!(switches.len(), 1, "{path}: {bar}");
+            assert!(switches[0].starts_with("<a "), "{}", switches[0]);
+            assert_eq!(attr(switches[0], "href"), Some(target), "{path}");
+            let at = bar.find(switches[0]).unwrap();
+            assert!(bar[at..].contains(label), "{path}: {label}");
+            assert_eq!(body.matches("data-shell-switch").count(), 1, "{path}");
+        }
+
+        for email in [leader, employee] {
+            let session = login(app.clone(), email).await;
+            let (status, _, body) = page_get(app.clone(), "/panel/noticias", Some(&session)).await;
+            assert_eq!(status, StatusCode::OK, "{email}");
+            assert!(!body.contains("data-shell-switch"), "{email}");
+            assert!(!body.contains(r#"href="/admin"#), "{email}");
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn logout_works_without_hydration_in_both_shells(pool: sqlx::PgPool) {
+        seed_user(&pool, "admin@nexo.test", "admin").await;
+        let app = test_router(pool.clone());
+
+        for path in ["/panel/noticias", "/admin", "/admin/usuarios"] {
+            let session = login(app.clone(), "admin@nexo.test").await;
+            let (status, _, body) = page_get(app.clone(), path, Some(&session)).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+
+            // The form is plain server HTML inside the native disclosure:
+            // opening it and submitting it needs no script.
+            let menu = element(top_bar(&body), "details");
+            assert!(menu.contains("<summary"), "{path}: {menu}");
+            assert!(!menu.contains(" hidden"), "{path}: {menu}");
+            let form = element(menu, "form");
+            let form_tag = open_tags(form, "<form")[0];
+            assert_eq!(attr(form_tag, "action"), Some(Logout::PATH), "{path}");
+            assert_eq!(attr(form_tag, "method"), Some("post"), "{path}");
+            let submit = open_tags(form, "<button")[0];
+            assert_eq!(attr(submit, "type"), Some("submit"), "{path}");
+            assert!(!submit.contains("disabled"), "{path}: {submit}");
+            assert!(form.contains(">Salir<"), "{path}: {form}");
+
+            // Submitted the way a browser without JS does.
+            let mut request = form_request(Logout::PATH, "", Some(&session));
+            request.headers_mut().insert(
+                axum::http::header::ACCEPT,
+                axum::http::HeaderValue::from_static("text/html,application/xhtml+xml"),
+            );
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::FOUND, "{path}");
+            assert_eq!(
+                response.headers().get(LOCATION).unwrap(),
+                "/acceso",
+                "{path}"
+            );
+            assert_eq!(session_count(&pool).await, 0, "{path}: session deleted");
+        }
     }
 }

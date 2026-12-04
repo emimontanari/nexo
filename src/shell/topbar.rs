@@ -1,13 +1,16 @@
-//! Top bar of the collaborator app (F0-23, colaborador.md §0, README §2.1):
-//! 72 px (`h-topbar`), white with a thin bottom border. On the left the
-//! hamburger (drawer below `lg`, rail toggle from `lg`) and the
-//! organization; on the right the help button and the avatar menu ("Mi
-//! perfil", "Salir").
+//! Top bar of both shells (F0-23, colaborador.md §0, admin.md §Shell,
+//! README §2.1): 72 px (`h-topbar`), white with a thin bottom border. On the
+//! left the hamburger (drawer below `lg`, rail toggle from `lg`) and the
+//! organization, with an "Admin" badge in the admin console (F0-24); on the
+//! right, for admins only, the switcher to the other shell, and the avatar
+//! menu ("Mi perfil", "Salir"). There is no help button until help has a
+//! target (removed, L13 advisory).
 
 use super::mobile_nav::MobileNav;
+use super::nav::ShellKind;
 use super::sidebar::RailToggle;
 use crate::auth::{AuthUser, Logout};
-use crate::ui::{Avatar, AvatarSize, ButtonVariant, Icon, IconButton, IconName};
+use crate::ui::{Avatar, AvatarSize, Icon, IconName};
 use leptos::html;
 use leptos::prelude::*;
 use leptos::wasm_bindgen::JsCast;
@@ -19,16 +22,27 @@ pub const DEFAULT_ORG_NAME: &str = "Nexo";
 /// Route of "Mi perfil" in the avatar menu.
 pub const PROFILE_ROUTE: &str = "/panel/legajo";
 
-/// Id of the avatar menu (its trigger is `<id>-trigger`).
+/// Id of the avatar menu panel.
 pub const USER_MENU_ID: &str = "menu-usuario";
 
-/// The top bar of the panel for `user`. `org_name` is the organization
-/// shown on the left; [`DEFAULT_ORG_NAME`] when absent or blank (the
-/// session does not carry the organization name yet).
+/// Id of the avatar menu trigger (its `<summary>`).
+pub const USER_MENU_TRIGGER_ID: &str = "menu-usuario-trigger";
+
+/// Classes of the switcher link (outline button).
+const SWITCHER: &str = "inline-flex h-9 items-center gap-2 rounded-control border border-line \
+    bg-surface px-3 text-sm font-medium text-ink hover:bg-surface-muted \
+    focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600";
+
+/// The top bar of the `kind` shell for `user`. `org_name` is the
+/// organization shown on the left; [`DEFAULT_ORG_NAME`] when absent or
+/// blank (the session does not carry the organization name yet).
 #[component]
 pub fn TopBar(
     /// The signed-in user (name, role, navigation).
     user: AuthUser,
+    /// The shell (collaborator app by default).
+    #[prop(optional)]
+    kind: ShellKind,
     /// Name of the user's organization.
     #[prop(optional, into)]
     org_name: Option<String>,
@@ -47,11 +61,29 @@ pub fn TopBar(
         .clone()
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| user.email.clone());
+    let badge = (kind == ShellKind::Admin).then(|| {
+        view! {
+            <span
+                data-admin-badge=""
+                class="shrink-0 rounded-pill bg-sidebar-admin px-2 py-0.5 text-xs font-semibold text-sidebar-admin-ink"
+            >
+                "Admin"
+            </span>
+        }
+    });
+    let switcher = kind.switcher(user.role).map(|(href, label, icon)| {
+        view! {
+            <a href=href data-shell-switch="" title=label class=SWITCHER>
+                <Icon name=icon size=16 class="shrink-0"/>
+                <span class="sr-only sm:not-sr-only">{label}</span>
+            </a>
+        }
+    });
 
     view! {
         <header class="sticky top-0 z-30 flex h-topbar shrink-0 items-center justify-between gap-4 border-b border-line bg-surface px-4 lg:px-6">
             <div class="flex min-w-0 items-center gap-2">
-                <MobileNav role=user.role/>
+                <MobileNav items=kind.items_for(user.role)/>
                 <RailToggle/>
                 <div data-org-name="" class="flex min-w-0 items-center gap-3">
                     <span
@@ -61,10 +93,11 @@ pub fn TopBar(
                         {org_initial}
                     </span>
                     <span class="truncate text-lg font-semibold text-ink">{org_name}</span>
+                    {badge}
                 </div>
             </div>
             <div class="flex shrink-0 items-center gap-2">
-                <IconButton icon=IconName::CircleHelp label="Ayuda" variant=ButtonVariant::Text/>
+                {switcher}
                 <AvatarMenu name=display_name role_label=user.role.label()/>
             </div>
         </header>
@@ -79,23 +112,42 @@ const MENU: &str = "absolute top-full right-0 z-40 mt-1 flex min-w-48 flex-col \
 const ITEM: &str = "flex w-full items-center gap-2 px-3 py-2 text-left text-sm font-medium \
     whitespace-nowrap text-ink outline-none hover:bg-surface-muted focus-visible:bg-surface-muted";
 
-/// Avatar button that opens the user menu: "Mi perfil" (link to the
-/// employee file) and "Salir" (the same logout action form as before).
-/// Follows the menu button pattern of `KebabMenu`: `aria-haspopup`,
-/// `aria-expanded`, `aria-controls`; the menu is labelled by the trigger,
-/// its items are `menuitem`s with roving focus (arrows, Home/End), Escape
-/// closes it and returns the focus, Tab or a click outside closes it. The
-/// menu is always in the page and `hidden` while closed, so the logout form
-/// exists in the server HTML.
+/// Classes of the trigger (`<summary>`, without its default marker).
+const TRIGGER: &str = "flex cursor-pointer list-none items-center gap-2 rounded-pill p-1 pr-2 \
+    text-ink hover:bg-surface-muted [&::-webkit-details-marker]:hidden \
+    focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600";
+
+/// The key a keyboard event reports (`"ArrowDown"`, `"Escape"`, …).
+fn pressed(event: &leptos::ev::KeyboardEvent) -> String {
+    web_sys::KeyboardEvent::key(event)
+}
+
+/// Avatar menu of the user: "Mi perfil" (link to the employee file) and
+/// "Salir" (the same logout `ActionForm` as before).
+///
+/// It is a native disclosure (`<details>`/`<summary>`), so it opens, and
+/// "Salir" submits its form, without JavaScript: before hydration or if the
+/// WASM bundle fails, a plain `POST` signs the user out (L13 advisory). The
+/// browser exposes the open state of the summary (`aria-expanded`) itself,
+/// and the items stay in the tab order. Once hydrated it adds the keyboard
+/// of the former menu button: ArrowDown/ArrowUp on the trigger open it on
+/// the first/last item, the arrows and Home/End move between the items,
+/// Escape closes it and returns the focus to the trigger, and moving the
+/// focus or pressing the pointer outside closes it.
 #[component]
 fn AvatarMenu(name: String, role_label: &'static str) -> impl IntoView {
-    let open = RwSignal::new(false);
-    let root = NodeRef::<html::Div>::new();
+    let root = NodeRef::<html::Details>::new();
+    let trigger = NodeRef::<html::Summary>::new();
     let profile = NodeRef::<html::A>::new();
     let logout = NodeRef::<html::Button>::new();
     let logout_action = ServerAction::<Logout>::new();
-    let trigger_id = format!("{USER_MENU_ID}-trigger");
 
+    let is_open = move || root.get_untracked().is_some_and(|menu| menu.open());
+    let set_open = move |open: bool| {
+        if let Some(menu) = root.get_untracked() {
+            menu.set_open(open);
+        }
+    };
     // 0 = "Mi perfil", 1 = "Salir".
     let focus_item = move |index: usize| {
         let element: Option<web_sys::HtmlElement> = if index == 0 {
@@ -108,16 +160,13 @@ fn AvatarMenu(name: String, role_label: &'static str) -> impl IntoView {
         }
     };
     let open_at = move |index: usize| {
-        open.set(true);
+        set_open(true);
         request_animation_frame(move || focus_item(index));
     };
     let close = move |restore_focus: bool| {
-        open.set(false);
+        set_open(false);
         if restore_focus {
-            let trigger = document()
-                .get_element_by_id(&format!("{USER_MENU_ID}-trigger"))
-                .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok());
-            if let Some(trigger) = trigger {
+            if let Some(trigger) = trigger.get_untracked() {
                 let _ = trigger.focus();
             }
         }
@@ -129,40 +178,42 @@ fn AvatarMenu(name: String, role_label: &'static str) -> impl IntoView {
             .is_some_and(|b| active.as_ref() == Some(b.unchecked_ref::<web_sys::Element>()));
         usize::from(on_logout)
     };
+    let contains = move |node: Option<web_sys::Node>| {
+        root.get_untracked()
+            .is_some_and(|menu| menu.contains(node.as_ref()))
+    };
 
     // Close on a pointer press outside (browser only).
     Effect::new(move |_| {
         let handle = window_event_listener(leptos::ev::pointerdown, move |ev| {
-            if !open.get_untracked() {
-                return;
-            }
-            let Some(root) = root.get_untracked() else {
-                return;
-            };
-            let target = ev.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());
-            if !root.contains(target.as_ref()) {
-                open.set(false);
+            if is_open() && !contains(ev.target().and_then(|t| t.dyn_into().ok())) {
+                set_open(false);
             }
         });
         on_cleanup(move || handle.remove());
     });
 
-    let on_trigger_keydown = move |ev: leptos::ev::KeyboardEvent| {
-        let index = match ev.key().as_str() {
-            "ArrowDown" => 0,
-            "ArrowUp" => 1,
-            _ => return,
-        };
-        ev.prevent_default();
-        open_at(index);
+    let on_trigger_keydown = move |ev: leptos::ev::KeyboardEvent| match pressed(&ev).as_str() {
+        "ArrowDown" => {
+            ev.prevent_default();
+            open_at(0);
+        }
+        "ArrowUp" => {
+            ev.prevent_default();
+            open_at(1);
+        }
+        "Escape" if is_open() => {
+            ev.prevent_default();
+            close(true);
+        }
+        _ => {}
     };
-    let on_menu_keydown = move |ev: leptos::ev::KeyboardEvent| match ev.key().as_str() {
+    let on_menu_keydown = move |ev: leptos::ev::KeyboardEvent| match pressed(&ev).as_str() {
         "Escape" => {
             ev.prevent_default();
             ev.stop_propagation();
             close(true);
         }
-        "Tab" => close(false),
         // Two items: either arrow moves to the other one.
         "ArrowDown" | "ArrowUp" => {
             ev.prevent_default();
@@ -178,25 +229,23 @@ fn AvatarMenu(name: String, role_label: &'static str) -> impl IntoView {
         }
         _ => {}
     };
+    // Tab (or any focus move) out of the menu closes it.
+    let on_focusout = move |ev: leptos::ev::FocusEvent| {
+        let next = ev.related_target().and_then(|t| t.dyn_into().ok());
+        if next.is_some() && !contains(next) {
+            set_open(false);
+        }
+    };
 
     view! {
-        <div node_ref=root class="relative inline-flex">
-            <button
-                type="button"
-                id=trigger_id.clone()
-                aria-haspopup="menu"
-                aria-expanded=move || if open.get() { "true" } else { "false" }
+        <details node_ref=root class="relative" on:focusout=on_focusout>
+            <summary
+                node_ref=trigger
+                id=USER_MENU_TRIGGER_ID
                 aria-controls=USER_MENU_ID
                 aria-label=format!("Menú de {name}")
                 title=name.clone()
-                class="flex items-center gap-2 rounded-pill p-1 pr-2 text-ink hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
-                on:click=move |_| {
-                    if open.get_untracked() {
-                        close(false);
-                    } else {
-                        open_at(0);
-                    }
-                }
+                class=TRIGGER
                 on:keydown=on_trigger_keydown
             >
                 <Avatar name=name.clone() size=AvatarSize::Sm decorative=true/>
@@ -205,40 +254,24 @@ fn AvatarMenu(name: String, role_label: &'static str) -> impl IntoView {
                     <span class="block text-xs text-ink-muted">{role_label}</span>
                 </span>
                 <Icon name=IconName::ChevronDown size=16 class="shrink-0 text-ink-muted"/>
-            </button>
+            </summary>
             <div
-                role="menu"
                 id=USER_MENU_ID
-                aria-labelledby=trigger_id
-                aria-orientation="vertical"
-                hidden=move || !open.get()
+                aria-labelledby=USER_MENU_TRIGGER_ID
                 class=MENU
                 on:keydown=on_menu_keydown
             >
-                <a
-                    role="menuitem"
-                    tabindex="-1"
-                    href=PROFILE_ROUTE
-                    node_ref=profile
-                    class=ITEM
-                    on:click=move |_| open.set(false)
-                >
+                <a href=PROFILE_ROUTE node_ref=profile class=ITEM on:click=move |_| set_open(false)>
                     <Icon name=IconName::User size=16 class="shrink-0"/>
                     "Mi perfil"
                 </a>
                 <ActionForm action=logout_action>
-                    <button
-                        type="submit"
-                        role="menuitem"
-                        tabindex="-1"
-                        node_ref=logout
-                        class=ITEM
-                    >
+                    <button type="submit" node_ref=logout class=ITEM>
                         <Icon name=IconName::LogOut size=16 class="shrink-0"/>
                         "Salir"
                     </button>
                 </ActionForm>
             </div>
-        </div>
+        </details>
     }
 }
