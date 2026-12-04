@@ -16,10 +16,10 @@ S4 — Reglas: no copiar logo, nombre, paleta de marca, íconos propios ni texto
 ## Tasks
 
 - T1 | S2-S3 | delegado | hecho (ver L4) — F0-01 #18 Tokens de diseño en Tailwind + Inter autoalojada.
-- T2 | S2-S3 | delegado | en curso — F0-02 #19 Set de íconos Lucide y componente `Icon`.
-- T3 | S2 | delegado | en curso — F0-19 #36 Shell persistente en el router.
-- T4 | S2 | delegado | pendiente — F0-03 #20 `Button` (dep T1).
-- T5 | S2 | delegado | pendiente — F0-05 #22, F0-12 #29, F0-13 #30 (dep T1).
+- T2 | S2-S3 | delegado | hecho (ver L6) — F0-02 #19 Set de íconos Lucide y componente `Icon`.
+- T3 | S2 | delegado | hecho (ver L5) — F0-19 #36 Shell persistente en el router.
+- T4 | S2 | delegado | en curso — F0-03 #20 `Button`, F0-05 #22 `Card`/`StatusPill`/`Chip`, F0-12 #29 `Avatar`/`AvatarStack` + fix de style-file en Cargo.toml.
+- T5 | S2 | delegado | pendiente — F0-13 #30 controles de formulario (después de T4: comparten src/ui/mod.rs).
 - T6 | S2 | delegado | pendiente — resto de la Fase 0 según dependencias (#21, #23–#28, #31–#35, #37–#41).
 
 ## Log
@@ -28,3 +28,5 @@ L1 — Recomendación del padre aprobada por el usuario con "si" (2026-12-04): m
 L2 — Decisiones del usuario (2026-12-04, en humand-benchmark L7): Inter autoalojada, Lucide, home del colaborador = Muro.
 L3 — #15, #16, #17 mergeados a main (merge commit). #108 se mergea al pasar su CI, sin borrar la rama docs/humand-benchmark (los issues enlazan a ella).
 L4 — T1 (F0-01 #18) commit fb2d12a: tokens en style/tailwind.css con `@theme static` (se emiten siempre en :root, la marca se puede pisar en runtime): superficies/bordes/texto (canvas, surface, line, ink…), marca azul de Nexo (brand-50/100/600/700, on-brand), estados (success/warning/danger/info/neutral/done con -subtle y -fg), sidebars (sidebar-collab claro, sidebar-admin oscuro), radios (card 1rem, control .5rem, pill), sombras, layout (topbar 4.5rem, sidebar 17.5rem, rail 4.5rem, drawer 37.5rem, content 62.5rem). Inter 4.1 autoalojada en public/fonts (release oficial rsms/inter v4.1, OFL), font-display swap. README "Sistema de UI". Verificado por el worker: build Docker, CSS con tokens y @font-face, /fonts/InterVariable.woff2 200 font/woff2. Assess nativo: no due. Problema preexistente detectado: Cargo.toml tiene style-file y tailwind-input-file apuntando al mismo archivo → nexo.css arranca con el fuente crudo y un @import que da 404 → follow-up (quitar style-file) cuando termine F0-02, que puede tocar Cargo.toml.
+L5 — T3 (F0-19 #36) commit 0c3ff5f: ParentRoute "/panel" con PanelLayout = WithAuth + Outlet y las 13 páginas como hijas; se quitaron los envoltorios WithAuth de 12 páginas en 6 módulos (opción A aprobada por el padre; `git diff -w` = 24 líneas borradas, el resto es reindentación); marcador data-shell="panel". Test de preservación (13 URLs: anónimo → 302 /acceso, logueado → 200 con shell, Legajos solo admin, desconocida → 404) verde antes y después; test de un solo shell RED (0) → GREEN (1). Revisión nativa (risk+reliability, escalada item 2) aprobada, lineage review-30a2aba9360994e2. Advisory: el guard corre una vez por sesión de navegación; si la sesión expira mientras se navega del lado del cliente, no redirige a /acceso hasta que falle un server fn → follow-up (redirigir a /acceso ante un error de sesión en cualquier server fn). Pendiente: chequeo manual en navegador de que el shell persiste y la hidratación no tira warnings.
+L6 — T2 (F0-02 #19) commit bd287b7: src/ui/{mod.rs,icon.rs,LUCIDE_LICENSE}; componente Icon + enum IconName generado por macro (43 íconos de lucide-static 1.87.0, integridad del tarball verificada, guardados como consts de Rust, sin crate nuevo); decorativo = aria-hidden, con título = role="img" + <title> escapado. RED 0/6 → GREEN 6/6. Spot check padre con los tres cambios: suite 173+5 verde, fmt OK. Assess nativo: no due. Nota: correr suites en paralelo contra 5435 hace chocar las bases de prueba de sqlx → de ahora en más una suite por vez.
