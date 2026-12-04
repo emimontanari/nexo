@@ -1,3 +1,8 @@
+// Type-erasing a `DataTable` view (`into_any`, as every routed page does
+// through its parent views) needs a query depth of ~130, over the default
+// 128 (first hit by the component page, F0-18).
+#![recursion_limit = "256"]
+
 pub mod app;
 pub mod attendance;
 pub mod auth;
@@ -13,6 +18,7 @@ pub mod layout;
 pub mod leaves;
 pub mod orgchart;
 pub mod shell;
+pub mod showcase;
 pub mod tenant;
 pub mod ui;
 

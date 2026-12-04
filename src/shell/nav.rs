@@ -1,19 +1,33 @@
 //! Navigation of the collaborator app (`/panel/*`) as data.
 //!
 //! Each entry carries its label, route, Lucide icon, sidebar group and the
-//! roles that see it. The sidebar (see [`super::Sidebar`]) and the mobile
-//! scroller render from [`items_for`], and the current entry comes from
-//! [`active_route`], so a new module only adds one [`NavItem`] here.
+//! roles that see it. The desktop sidebar (see [`super::Sidebar`]) and the
+//! mobile navigation drawer (see [`super::MobileNav`]) render from
+//! [`items_for`], and the current entry comes from [`active_route`], so a
+//! new module only adds one [`NavItem`] here.
 
 use crate::auth::Role;
 use crate::ui::IconName;
 
-/// URL of the panel home. It renders the Muro (user decision, S3), so the
-/// Muro entry is the current one there too.
-pub const PANEL_HOME: &str = "/panel";
+/// Absolute path under the panel, built from one literal so every panel
+/// route shares the same prefix: `panel_path!()` is the panel home,
+/// `panel_path!("muro")` is `/panel/muro`.
+macro_rules! panel_path {
+    () => {
+        "/panel"
+    };
+    ($child:literal) => {
+        concat!(panel_path!(), "/", $child)
+    };
+}
 
-/// Route of the entry the panel home stands for.
-pub const HOME_ROUTE: &str = "/panel/muro";
+/// URL of the panel home. It renders the Muro (user decision, S3), so the
+/// Muro entry ([`HOME_ROUTE`]) is the current one there too.
+pub const PANEL_HOME: &str = panel_path!();
+
+/// Route of the entry the panel home stands for: the Muro, a direct child
+/// of [`PANEL_HOME`] (both come from [`panel_path!`]).
+pub const HOME_ROUTE: &str = panel_path!("muro");
 
 /// Section of the collaborator sidebar, in display order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,17 +234,45 @@ mod tests {
     }
 
     #[test]
+    fn home_route_is_a_direct_child_of_the_panel_home() {
+        let child = HOME_ROUTE
+            .strip_prefix(PANEL_HOME)
+            .and_then(|rest| rest.strip_prefix('/'));
+        assert_eq!(child, Some("muro"));
+        let home_entries = COLLAB_NAV
+            .iter()
+            .filter(|item| item.route == HOME_ROUTE)
+            .count();
+        assert_eq!(home_entries, 1, "the home stands for exactly one entry");
+    }
+
+    #[test]
     fn role_only_entries_follow_the_role() {
         let employee = routes(Role::Employee);
         let leader = routes(Role::Leader);
         let admin = routes(Role::Admin);
-        assert_eq!(employee.len(), 10);
+        // Sizes derived from the data: entries for everyone, plus the
+        // leader-and-admin ones, plus the admin-only ones.
+        let with_roles =
+            |roles: &[Role]| COLLAB_NAV.iter().filter(|item| item.roles == roles).count();
+        let (everyone, leaders, admins) = (
+            with_roles(EVERYONE),
+            with_roles(LEADERS),
+            with_roles(ADMINS),
+        );
+        assert_eq!(
+            everyone + leaders + admins,
+            COLLAB_NAV.len(),
+            "no other role set"
+        );
+        assert!(leaders > 0 && admins > 0, "role-only entries exist");
+        assert_eq!(employee.len(), everyone);
         assert!(!employee.contains(&"/panel/aprobaciones"));
         assert!(!employee.contains(&"/panel/colaboradores"));
-        assert_eq!(leader.len(), 11);
+        assert_eq!(leader.len(), everyone + leaders);
         assert!(leader.contains(&"/panel/aprobaciones"));
         assert!(!leader.contains(&"/panel/colaboradores"));
-        assert_eq!(admin.len(), 12);
+        assert_eq!(admin.len(), COLLAB_NAV.len());
         assert!(admin.contains(&"/panel/aprobaciones"));
         assert!(admin.contains(&"/panel/colaboradores"));
     }

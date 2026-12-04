@@ -19,6 +19,9 @@
 //! With `on_submit` the body and footer are one `<form>`: the submit button
 //! (or Enter in a field) calls it; the default submission is prevented.
 //!
+//! [`DrawerSide::Left`] slides a sidebar-wide panel from the left instead:
+//! the mobile navigation of the shell (F0-22, README §3.3).
+//!
 //! Styling only uses the design tokens in `style/tailwind.css`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,6 +42,34 @@ use super::icon::IconName;
 #[slot]
 pub struct DrawerFooter {
     children: ChildrenFn,
+}
+
+/// Edge a [`Drawer`] is attached to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DrawerSide {
+    /// Form drawer: right edge, up to 600 px (`max-w-drawer`).
+    #[default]
+    Right,
+    /// Navigation drawer: left edge, sidebar width (`max-w-sidebar`).
+    Left,
+}
+
+impl DrawerSide {
+    /// Alignment of the panel in the overlay (Tailwind scans these literals).
+    const fn justify(self) -> &'static str {
+        match self {
+            DrawerSide::Right => "justify-end",
+            DrawerSide::Left => "justify-start",
+        }
+    }
+
+    /// Maximum width of the panel.
+    const fn max_width(self) -> &'static str {
+        match self {
+            DrawerSide::Right => "max-w-drawer",
+            DrawerSide::Left => "max-w-sidebar",
+        }
+    }
 }
 
 /// Modal side panel for forms.
@@ -65,6 +96,9 @@ pub fn Drawer(
     /// Footer fixed at the bottom (usually a [`DrawerSubmit`]).
     #[prop(optional)]
     drawer_footer: Option<DrawerFooter>,
+    /// Edge the panel is attached to (right by default).
+    #[prop(optional)]
+    side: DrawerSide,
     /// Body: the question blocks.
     children: ChildrenFn,
 ) -> impl IntoView {
@@ -115,7 +149,7 @@ pub fn Drawer(
                 }),
             };
             view! {
-                <div class="fixed inset-0 z-50 flex justify-end">
+                <div class=format!("fixed inset-0 z-50 flex {}", side.justify())>
                     <div
                         class="absolute inset-0 bg-ink/50"
                         aria-hidden="true"
@@ -127,7 +161,10 @@ pub fn Drawer(
                         aria-modal="true"
                         aria-labelledby=title_id.clone()
                         id=id.clone()
-                        class="relative flex h-full w-full max-w-drawer flex-col bg-surface shadow-overlay"
+                        class=format!(
+                            "relative flex h-full w-full {} flex-col bg-surface shadow-overlay",
+                            side.max_width(),
+                        )
                         on:keydown=on_keydown
                     >
                         <header class="flex shrink-0 items-center justify-between gap-3 border-b border-line px-6 py-4">
@@ -493,6 +530,38 @@ mod tests {
         let submit = tags_with(&html, "<button")[0];
         assert!(!has_flag(submit, "disabled"), "{html}");
         assert_eq!(attr(submit, "form"), Some("pedido-form"));
+    }
+
+    #[test]
+    fn left_drawer_is_a_sidebar_wide_panel_on_the_left() {
+        let html = render(|| {
+            view! {
+                <Drawer open=true on_close=|()| {} title="Menú" id="menu-movil" side=DrawerSide::Left>
+                    <nav aria-label="Navegación principal"></nav>
+                </Drawer>
+            }
+        });
+
+        let root = tags_with(&html, "<div")[0];
+        assert_has_classes(
+            attr(root, "class").unwrap(),
+            "fixed inset-0 z-50 flex justify-start",
+        );
+        assert!(!attr(root, "class").unwrap().contains("justify-end"));
+        let dialog = tags_with(&html, r#"role="dialog""#)[0];
+        assert_eq!(attr(dialog, "aria-modal"), Some("true"));
+        assert_eq!(attr(dialog, "aria-labelledby"), Some("menu-movil-title"));
+        let class = attr(dialog, "class").unwrap();
+        assert_has_classes(
+            class,
+            "flex h-full w-full max-w-sidebar flex-col bg-surface",
+        );
+        assert!(!class.contains("max-w-drawer"), "{class}");
+        assert_eq!(
+            tags_with(&html, r#"aria-label="Cerrar""#).len(),
+            1,
+            "{html}"
+        );
     }
 
     #[test]

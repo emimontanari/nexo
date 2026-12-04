@@ -1267,11 +1267,77 @@ mod tests {
         }
     }
 
+    #[sqlx::test(migrations = "./migrations")]
+    async fn mobile_navigation_opens_the_sidebar_in_a_drawer(pool: sqlx::PgPool) {
+        seed_user(&pool, "colabora@nexo.test", "employee").await;
+        let app = test_router(pool.clone());
+        let session = login(app.clone(), "colabora@nexo.test").await;
+
+        for path in ["/panel", "/panel/noticias"] {
+            let (status, _, body) = page_get(app.clone(), path, Some(&session)).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+
+            // The hamburger of the top bar opens the navigation drawer.
+            let triggers = open_tags(&body, r#"aria-haspopup="dialog""#);
+            assert_eq!(triggers.len(), 1, "{path}: one drawer trigger");
+            let trigger = triggers[0];
+            assert!(trigger.starts_with("<button"), "{trigger}");
+            assert_eq!(attr(trigger, "aria-label"), Some("Menú"), "{trigger}");
+            assert_eq!(attr(trigger, "aria-expanded"), Some("false"), "{trigger}");
+            assert!(top_bar(&body).contains(trigger), "{path}: in the top bar");
+            // Closed, the drawer renders nothing: one sidebar, one nav.
+            assert!(!body.contains(r#"role="dialog""#), "{path}: drawer closed");
+            assert_eq!(body.matches("<aside").count(), 1, "{path}");
+            assert_eq!(
+                body.matches(r#"<nav aria-label="Navegación principal""#)
+                    .count(),
+                1,
+                "{path}: one navigation landmark"
+            );
+
+            // The horizontal scroller is gone; the sidebar is desktop-only.
+            let header = top_bar(&body);
+            assert!(!header.contains("<nav"), "{path}: no nav in the top bar");
+            assert!(!header.contains("overflow-x-auto"), "{path}: no scroller");
+            let aside = open_tags(&body, "<aside")[0];
+            assert!(
+                attr(aside, "class")
+                    .unwrap()
+                    .split_whitespace()
+                    .any(|class| class == "lg:flex"),
+                "{aside}"
+            );
+        }
+    }
+
     /// The desktop sidebar of a rendered panel page (`<aside …>…</aside>`).
     fn sidebar(body: &str) -> &str {
         let start = body.find("<aside").expect("the page renders a sidebar");
         let end = start + body[start..].find("</aside>").expect("the sidebar closes");
         &body[start..end]
+    }
+
+    /// The top bar of a rendered panel page (first `<header …>…</header>`).
+    fn top_bar(body: &str) -> &str {
+        let start = body.find("<header").expect("the page renders a top bar");
+        let end = start + body[start..].find("</header>").expect("the top bar closes");
+        &body[start..end]
+    }
+
+    /// Opening tags of `html` that contain `marker`, in document order.
+    fn open_tags<'a>(html: &'a str, marker: &str) -> Vec<&'a str> {
+        html.match_indices('<')
+            .map(|(at, _)| &html[at..=at + html[at..].find('>').unwrap()])
+            .filter(|tag| tag.contains(marker))
+            .collect()
+    }
+
+    /// Value of attribute `name` in the opening tag `tag`.
+    fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+        let needle = format!(r#" {name}=""#);
+        let start = tag.find(&needle)? + needle.len();
+        let len = tag[start..].find('"').unwrap();
+        Some(&tag[start..start + len])
     }
 
     /// `(href, is_current_page)` of every link in `html`, in document order.
@@ -1373,17 +1439,90 @@ mod tests {
                 .map(|(href, _)| href.as_str())
                 .collect();
             assert_eq!(current, [active], "{path}: exactly one current entry");
-            assert_eq!(
-                aside.matches("data-icon=").count(),
-                links.len(),
-                "{path}: one icon per entry"
-            );
+            for entry in aside.split("<a ").skip(1) {
+                let entry = &entry[..entry.find("</a>").expect("the entry closes")];
+                assert_eq!(
+                    entry.matches("data-icon=").count(),
+                    1,
+                    "{path}: one icon per entry: {entry}"
+                );
+            }
             assert_eq!(
                 aside.matches("bg-sidebar-collab-active").count(),
                 1,
                 "{path}: only the current entry wears the pill"
             );
         }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn sidebar_groups_collapse_and_the_rail_toggle_render_with_aria(pool: sqlx::PgPool) {
+        seed_user(&pool, "admin@nexo.test", "admin").await;
+        let app = test_router(pool.clone());
+        let session = login(app.clone(), "admin@nexo.test").await;
+
+        let (status, _, body) = page_get(app.clone(), "/panel/noticias", Some(&session)).await;
+        assert_eq!(status, StatusCode::OK);
+        let aside = sidebar(&body);
+
+        // The server always renders the expanded sidebar (no stored
+        // preference is known there): every group open, full width.
+        let root = open_tags(aside, "<aside")[0];
+        assert_eq!(attr(root, "id"), Some("menu-lateral"), "{root}");
+        assert!(
+            attr(root, "class")
+                .unwrap()
+                .split_whitespace()
+                .any(|class| class == "w-sidebar"),
+            "{root}"
+        );
+        for group in crate::shell::NavGroup::ALL {
+            let header_id = format!("nav-grupo-{}", group.slug());
+            let list_id = format!("{header_id}-lista");
+            let headers = open_tags(aside, &format!(r#"id="{header_id}""#));
+            assert_eq!(headers.len(), 1, "{header_id}: {aside}");
+            let header = headers[0];
+            assert!(header.starts_with(r#"<button type="button""#), "{header}");
+            assert_eq!(attr(header, "aria-expanded"), Some("true"), "{header}");
+            assert_eq!(attr(header, "aria-controls"), Some(list_id.as_str()));
+            let after = &aside[aside.find(header).unwrap()..];
+            let label_at = after.find(group.label()).expect("group label");
+            let chevron_at = after
+                .find(r#"data-icon="chevron-down""#)
+                .expect("group chevron");
+            assert!(label_at < chevron_at, "{header_id}: label, then chevron");
+            assert!(
+                chevron_at < after.find("</button>").unwrap(),
+                "{header_id}: the chevron is inside the toggle"
+            );
+            let lists = open_tags(aside, &format!(r#"id="{list_id}""#));
+            assert_eq!(lists.len(), 1, "{list_id}: {aside}");
+            assert!(lists[0].starts_with("<ul"), "{}", lists[0]);
+            assert_eq!(attr(lists[0], "aria-labelledby"), Some(header_id.as_str()));
+            assert!(
+                !lists[0].contains(" hidden"),
+                "{list_id} open: {}",
+                lists[0]
+            );
+        }
+
+        // The hamburger of the top bar toggles the rail; it controls the
+        // sidebar and reports it expanded.
+        let toggles = open_tags(&body, r#"aria-controls="menu-lateral""#);
+        assert_eq!(toggles.len(), 1, "one rail toggle");
+        let toggle = toggles[0];
+        assert!(toggle.starts_with(r#"<button type="button""#), "{toggle}");
+        assert_eq!(attr(toggle, "aria-label"), Some("Menú lateral"), "{toggle}");
+        assert_eq!(attr(toggle, "aria-expanded"), Some("true"), "{toggle}");
+        let after = &body[body.find(toggle).unwrap()..];
+        assert!(
+            after.find(r#"data-icon="menu""#).unwrap() < after.find("</button>").unwrap(),
+            "hamburger icon"
+        );
+        assert!(
+            top_bar(&body).contains(toggle),
+            "the toggle is in the top bar"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1406,5 +1545,86 @@ mod tests {
             Some("/panel/muro"),
             "Muro is the first entry"
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn top_bar_shows_the_organization_help_and_the_avatar_menu(pool: sqlx::PgPool) {
+        seed_user(&pool, "colabora@nexo.test", "employee").await;
+        let app = test_router(pool.clone());
+        let session = login(app.clone(), "colabora@nexo.test").await;
+
+        let (status, _, body) = page_get(app.clone(), "/panel/noticias", Some(&session)).await;
+        assert_eq!(status, StatusCode::OK);
+        let header = top_bar(&body);
+        let root = open_tags(header, "<header")[0];
+        assert!(
+            attr(root, "class")
+                .unwrap()
+                .split_whitespace()
+                .any(|class| class == "h-topbar"),
+            "72 px top bar: {root}"
+        );
+        // The sidebar logo block lines up with it.
+        let aside = sidebar(&body);
+        let logo = open_tags(aside, "border-b")[0];
+        assert!(logo.contains("h-topbar"), "{logo}");
+
+        // Organization on the left (the session carries no organization
+        // name yet, so the product name stands in).
+        let org = open_tags(header, "data-org-name");
+        assert_eq!(org.len(), 1, "{header}");
+        assert!(header.contains(">Nexo</span>"), "{header}");
+        let org_at = header.find(org[0]).unwrap();
+
+        // Help button.
+        let help = open_tags(header, r#"aria-label="Ayuda""#);
+        assert_eq!(help.len(), 1, "{header}");
+        assert!(help[0].starts_with("<button"), "{}", help[0]);
+        let help_at = header.find(help[0]).unwrap();
+        assert!(org_at < help_at, "organization left, actions right");
+        assert!(header[help_at..].contains(r#"data-icon="circle-question-mark""#));
+
+        // Avatar menu: a closed menu button with the user's initials.
+        let triggers = open_tags(header, r#"aria-haspopup="menu""#);
+        assert_eq!(triggers.len(), 1, "{header}");
+        let trigger = triggers[0];
+        assert!(trigger.starts_with(r#"<button type="button""#), "{trigger}");
+        assert_eq!(attr(trigger, "aria-expanded"), Some("false"), "{trigger}");
+        assert_eq!(attr(trigger, "aria-controls"), Some("menu-usuario"));
+        assert_eq!(
+            attr(trigger, "aria-label"),
+            Some("Menú de colabora@nexo.test"),
+            "{trigger}"
+        );
+        let trigger_at = header.find(trigger).unwrap();
+        assert!(help_at < trigger_at, "the avatar is the last action");
+        let menus = open_tags(header, r#"role="menu""#);
+        assert_eq!(menus.len(), 1, "{header}");
+        let menu = menus[0];
+        assert_eq!(attr(menu, "id"), Some("menu-usuario"));
+        assert_eq!(attr(menu, "aria-labelledby"), attr(trigger, "id"));
+        assert!(menu.contains(" hidden"), "closed menu is hidden: {menu}");
+
+        // Its items: "Mi perfil", then "Salir" (the logout form).
+        let items = open_tags(header, r#"role="menuitem""#);
+        assert_eq!(items.len(), 2, "{header}");
+        assert!(items[0].starts_with("<a "), "{}", items[0]);
+        assert_eq!(attr(items[0], "href"), Some("/panel/legajo"));
+        assert!(items[1].starts_with("<button"), "{}", items[1]);
+        assert_eq!(attr(items[1], "type"), Some("submit"));
+        let profile_at = header.find(">Mi perfil<").expect("Mi perfil");
+        let logout_at = header.find(">Salir<").expect("Salir");
+        assert!(trigger_at < profile_at && profile_at < logout_at);
+        assert_eq!(body.matches(">Salir<").count(), 1, "one logout control");
+        let form = open_tags(header, "<form");
+        assert_eq!(form.len(), 1, "{header}");
+        let action = attr(form[0], "action").expect("the form posts somewhere");
+        assert_eq!(action, Logout::PATH, "{}", form[0]);
+        assert_eq!(attr(form[0], "method"), Some("post"), "{}", form[0]);
+
+        // Submitting that form still signs the user out.
+        let response = form_post(app.clone(), action, "", Some(&session)).await;
+        assert_eq!(response.headers().get(LOCATION).unwrap(), "/acceso");
+        assert_eq!(session_count(&pool).await, 0, "logout deletes the session");
     }
 }
