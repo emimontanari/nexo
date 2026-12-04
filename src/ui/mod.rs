@@ -12,6 +12,7 @@ pub mod list_footer;
 pub mod menu;
 pub mod page;
 pub mod stat;
+pub mod table;
 
 pub use avatar::{Avatar, AvatarItem, AvatarSize, AvatarStack, Presence};
 pub use button::{Button, ButtonSize, ButtonType, ButtonVariant, IconButton};
@@ -28,3 +29,7 @@ pub use list_footer::{LoadMoreFooter, Pagination};
 pub use menu::{KebabMenu, MenuItem, SplitButton};
 pub use page::{use_active_tab, PageActions, PageHeader, Tab, Tabs};
 pub use stat::{DeltaTone, HubCard, StatCard};
+pub use table::{
+    Align, Column, DataTable, PersonCell, RowActions, SortDirection, SortState, TableEmpty,
+    TableLoading,
+};
