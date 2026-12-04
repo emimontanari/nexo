@@ -3,6 +3,7 @@
 pub mod avatar;
 pub mod button;
 pub mod card;
+pub mod feedback;
 pub mod form;
 pub mod icon;
 pub mod page;
@@ -10,6 +11,7 @@ pub mod page;
 pub use avatar::{Avatar, AvatarItem, AvatarSize, AvatarStack, Presence};
 pub use button::{Button, ButtonSize, ButtonType, ButtonVariant, IconButton};
 pub use card::{Card, CardActions, Chip, StatusPill, StatusTone};
+pub use feedback::{EmptyState, Skeleton, SkeletonKind};
 pub use form::{
     field_id, DateField, InputKind, RadioCardGroup, RadioCardOption, SelectField, SelectOption,
     TextAreaField, TextField, Toggle,
