@@ -5,6 +5,23 @@ async fn main() {
     use leptos::prelude::*;
     use nexo::config::{Config, Environment};
 
+    // `nexo healthcheck`: the container healthcheck (the runtime image has
+    // no curl). GETs /healthz on the address the server binds and exits 0
+    // only on HTTP 200, i.e. only when the server can query PostgreSQL.
+    if std::env::args().nth(1).as_deref() == Some("healthcheck") {
+        let result = get_configuration(None)
+            .map_err(|error| format!("cannot read the Leptos configuration: {error}"))
+            .and_then(|conf| {
+                let target = nexo::health::probe_target(conf.leptos_options.site_addr);
+                nexo::health::probe(target, nexo::health::PROBE_TIMEOUT)
+            });
+        if let Err(reason) = result {
+            eprintln!("nexo healthcheck: {reason}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
+
     // Environment variables (NEXO_ENV, DATABASE_URL, …; see README),
     // validated before anything else: an invalid value stops the process
     // with the message and exit code of `Config::for_startup` (tested there).

@@ -80,8 +80,18 @@ docker build --build-arg CARGO_BUILD_JOBS=1 -t nexo:local .
 export POSTGRES_PASSWORD="$(openssl rand -hex 32)"   # guardala en tu gestor de secretos
 docker compose -f docker-compose.prod.yml up -d
 docker compose -f docker-compose.prod.yml ps      # app y db "healthy"
-curl -sf http://127.0.0.1:8080/acceso >/dev/null && echo ok
+curl -s http://127.0.0.1:8080/healthz              # "ok"
 docker compose -f docker-compose.prod.yml logs app  # "demo seed skipped (NEXO_ENV=prod)"
+```
+
+### Healthcheck
+
+`GET /healthz` responde `200` con el cuerpo `ok` solo si el servidor puede consultar PostgreSQL (`SELECT 1`, incluida la toma de una conexión del pool, con un límite de 2 s); si la base no responde, falla o tarda más, responde `503` con el cuerpo `unavailable`, sin detalles del error ni la URL de la base. Va fuera de las rutas de Leptos: no lee la sesión, no pasa por el rate-limit de login, no escribe en el log y lleva `Cache-Control: no-store`. Si exponés la app a internet, podés bloquear `/healthz` en el proxy: solo lo necesita el healthcheck.
+
+La imagen no trae curl, así que el chequeo lo hace el propio binario: `nexo healthcheck` pide `/healthz` a la dirección en la que escucha el servidor (`LEPTOS_SITE_ADDR`; `0.0.0.0` se cambia por `127.0.0.1`) y termina con código 0 solo ante un `200` (con 1 y el motivo en stderr si no hay conexión, si no hay respuesta en 3 s o si el estado no es `200`). El `HEALTHCHECK` del `Dockerfile` y el de `docker-compose.prod.yml` lo corren cada 10 s (timeout 5 s, 3 reintentos, 30 s de gracia al arrancar para las migraciones): con la base caída la app pasa a `unhealthy` en unos 30 s, aunque el proceso siga vivo y el puerto abierto.
+
+```bash
+docker compose -f docker-compose.prod.yml exec app /app/nexo healthcheck && echo sano
 ```
 
 En producción no hay usuarios demo: la base arranca solo con la organización demo vacía de la migración 0010. El deploy real (dokploy u otro) queda **fuera de este repositorio** y requiere autorización aparte; no publiques la imagen ni la expongas sin TLS y sin revisar la configuración anterior.
@@ -123,6 +133,7 @@ Los tests de integración (`#[sqlx::test]`) crean bases aisladas por test.
 - `src/attendance.rs` — asistencia (fichaje web) + turnos semanales
 - `src/config.rs` — configuración por entorno (variables validadas al arrancar, proxies de confianza)
 - `src/router.rs` — ensamblado del router de Axum (compartido con los tests HTTP)
+- `src/health.rs` — `GET /healthz` (ping a PostgreSQL) y la sonda de `nexo healthcheck`
 - `src/tenant.rs` — base multi-tenant (`organizations`; id fijo de la organización demo)
 - `src/seed.rs` — seed idempotente (transaccional, serializado entre arranques concurrentes, solo en dev) de usuarios y datos dentro de la organización demo
 - `migrations/` — SQL de PostgreSQL (SQLx), 0001–0010 (0010: `organizations` + `tenant_id` en cada tabla de datos)

@@ -54,12 +54,15 @@ services:
       # Loopback by default: put a TLS reverse proxy in front.
       - "${NEXO_HTTP_BIND:-127.0.0.1}:${NEXO_HTTP_PORT:-8080}:8080"
     healthcheck:
-      # The runtime image has no curl: a bare TCP connect via bash.
-      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      # GET /healthz through the binary itself (the runtime image has no
+      # curl): healthy only while the app answers 200, i.e. while it can run
+      # `SELECT 1` on PostgreSQL (503 after 2 s otherwise). Same check as the
+      # image's HEALTHCHECK. start_period covers the migrations at boot.
+      test: ["CMD", "/app/nexo", "healthcheck"]
       interval: 10s
-      timeout: 3s
-      retries: 5
-      start_period: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
 
 volumes:
   nexo_prod_pgdata:

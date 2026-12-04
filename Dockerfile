@@ -103,4 +103,9 @@ ENV LEPTOS_OUTPUT_NAME=nexo \
 
 USER nexo:nexo
 EXPOSE 8080
+# `nexo healthcheck` GETs /healthz on LEPTOS_SITE_ADDR (no curl in this
+# image) and fails unless the app answers 200, i.e. can query PostgreSQL.
+# docker-compose.prod.yml repeats the same check.
+HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["/app/nexo", "healthcheck"]
 CMD ["/app/nexo"]
