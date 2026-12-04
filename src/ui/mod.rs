@@ -5,6 +5,7 @@ pub mod button;
 pub mod card;
 pub mod form;
 pub mod icon;
+pub mod page;
 
 pub use avatar::{Avatar, AvatarItem, AvatarSize, AvatarStack, Presence};
 pub use button::{Button, ButtonSize, ButtonType, ButtonVariant, IconButton};
@@ -14,3 +15,4 @@ pub use form::{
     TextAreaField, TextField, Toggle,
 };
 pub use icon::{Icon, IconName};
+pub use page::{use_active_tab, PageActions, PageHeader, Tab, Tabs};
