@@ -1,0 +1,340 @@
+//! Spanish date and duration texts of the page, and the request drawer's
+//! validation. Pure: they run on the server and in the browser alike.
+
+use chrono::{Datelike, NaiveDate, Weekday};
+
+use super::data::LeaveBalance;
+
+const MONTHS: [&str; 12] = [
+    "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
+];
+
+const MONTHS_LONG: [&str; 12] = [
+    "enero",
+    "febrero",
+    "marzo",
+    "abril",
+    "mayo",
+    "junio",
+    "julio",
+    "agosto",
+    "septiembre",
+    "octubre",
+    "noviembre",
+    "diciembre",
+];
+
+fn month(date: NaiveDate) -> &'static str {
+    MONTHS[date.month0() as usize]
+}
+
+/// "2 dic 2026".
+pub fn short_date(date: NaiveDate) -> String {
+    format!("{} {} {}", date.day(), month(date), date.year())
+}
+
+/// "20 ene 2027", "11–12 ene 2027", "28 nov – 3 dic 2026" or
+/// "28 dic 2026 – 3 ene 2027".
+pub fn date_range(start: NaiveDate, end: NaiveDate) -> String {
+    if start == end {
+        short_date(start)
+    } else if start.year() != end.year() {
+        format!("{} – {}", short_date(start), short_date(end))
+    } else if start.month() != end.month() {
+        format!("{} {} – {}", start.day(), month(start), short_date(end))
+    } else {
+        format!("{}–{}", start.day(), short_date(end))
+    }
+}
+
+/// "1 día", "7 días".
+pub fn days(count: i64) -> String {
+    format!("{count} {}", day_word(count))
+}
+
+/// "día" or "días".
+pub fn day_word(count: i64) -> &'static str {
+    if count == 1 {
+        "día"
+    } else {
+        "días"
+    }
+}
+
+/// "dd/mm/aaaa" of an ISO date the browser's date input gives.
+fn dmy(date: NaiveDate) -> String {
+    date.format("%d/%m/%Y").to_string()
+}
+
+fn weekday(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Mon => "lunes",
+        Weekday::Tue => "martes",
+        Weekday::Wed => "miércoles",
+        Weekday::Thu => "jueves",
+        Weekday::Fri => "viernes",
+        Weekday::Sat => "sábado",
+        Weekday::Sun => "domingo",
+    }
+}
+
+/// The first weekday after `end` (holidays are not known).
+fn back_on(end: NaiveDate) -> Option<NaiveDate> {
+    let mut day = end.succ_opt()?;
+    while matches!(day.weekday(), Weekday::Sat | Weekday::Sun) {
+        day = day.succ_opt()?;
+    }
+    Some(day)
+}
+
+/// The rules of a leave type that exist in the data, for its info button.
+pub fn rules(balance: &LeaveBalance, year: i32) -> String {
+    let head = if balance.capped {
+        format!(
+            "Descuenta de tu saldo anual de {}.",
+            days(balance.entitlement_days)
+        )
+    } else {
+        "Sin tope de días.".to_owned()
+    };
+    format!(
+        "{head} En {year} usaste {} y tenés {} en trámite.",
+        days(balance.used_days),
+        days(balance.pending_days)
+    )
+}
+
+/// The choice of a type in the drawer: "Vacaciones · 9 días disponibles",
+/// "Enfermedad · sin tope".
+pub fn type_option(balance: &LeaveBalance) -> String {
+    match balance.available_days {
+        Some(1) => format!("{} · 1 día disponible", balance.name),
+        Some(available) => format!("{} · {available} días disponibles", balance.name),
+        None => format!("{} · sin tope", balance.name),
+    }
+}
+
+/// Help line of the chosen type.
+pub fn type_help(balance: Option<&LeaveBalance>, year: i32) -> String {
+    match balance {
+        None => "Ves el saldo de cada tipo en la lista.".to_owned(),
+        Some(balance) if balance.capped => {
+            format!("Se descuentan días corridos de tu saldo {year}.")
+        }
+        Some(_) => "No descuenta de tu saldo anual.".to_owned(),
+    }
+}
+
+/// What the drawer's fields say right now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Check {
+    /// Error under "¿Qué día empezás?".
+    pub start_error: Option<String>,
+    /// Error under "¿Qué día terminás?".
+    pub end_error: Option<String>,
+    /// Whether "Enviar solicitud" is enabled.
+    pub valid: bool,
+    /// The line above the submit button.
+    pub note: String,
+}
+
+fn parse(value: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d").ok()
+}
+
+/// Validates the drawer: a type, a start and an end (ISO, as the date
+/// inputs give them), the end not before the start.
+pub fn check(leave_type: &str, start: &str, end: &str) -> Check {
+    let bad_format = "Elegí una fecha válida.".to_owned();
+    let start_date = parse(start);
+    let end_date = parse(end);
+    let start_error =
+        (!start.trim().is_empty() && start_date.is_none()).then(|| bad_format.clone());
+    let end_error = if !end.trim().is_empty() && end_date.is_none() {
+        Some(bad_format)
+    } else {
+        match (start_date, end_date) {
+            (Some(from), Some(to)) if to < from => Some(format!(
+                "La fecha de fin no puede ser anterior al {}.",
+                dmy(from)
+            )),
+            _ => None,
+        }
+    };
+    let complete = !leave_type.trim().is_empty() && start_date.is_some() && end_date.is_some();
+    let valid = complete && start_error.is_none() && end_error.is_none();
+    let note = match (valid, start_date, end_date) {
+        (true, Some(from), Some(to)) => {
+            let count = (to - from).num_days() + 1;
+            let corridos = if count == 1 {
+                "día corrido"
+            } else {
+                "días corridos"
+            };
+            match back_on(to) {
+                Some(back) => format!(
+                    "Pedís {count} {corridos}. Volvés el {} {} de {}.",
+                    weekday(back.weekday()),
+                    back.day(),
+                    MONTHS_LONG[back.month0() as usize]
+                ),
+                None => format!("Pedís {count} {corridos}."),
+            }
+        }
+        _ if end_error.is_some() => "Corregí la fecha de fin para enviar la solicitud.".to_owned(),
+        _ if start_error.is_some() => {
+            "Corregí la fecha de inicio para enviar la solicitud.".to_owned()
+        }
+        _ => "Completá el tipo y las fechas para enviar la solicitud.".to_owned(),
+    };
+    Check {
+        start_error,
+        end_error,
+        valid,
+        note,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn date(y: i32, m: u32, d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    }
+
+    #[test]
+    fn dates_and_ranges_read_like_the_artboard() {
+        assert_eq!(short_date(date(2026, 12, 2)), "2 dic 2026");
+        assert_eq!(
+            date_range(date(2026, 11, 20), date(2026, 11, 20)),
+            "20 nov 2026"
+        );
+        assert_eq!(
+            date_range(date(2026, 11, 11), date(2026, 11, 12)),
+            "11–12 nov 2026"
+        );
+        assert_eq!(
+            date_range(date(2026, 11, 28), date(2026, 12, 3)),
+            "28 nov – 3 dic 2026"
+        );
+        assert_eq!(
+            date_range(date(2026, 12, 28), date(2027, 1, 3)),
+            "28 dic 2026 – 3 ene 2027"
+        );
+        assert_eq!(days(1), "1 día");
+        assert_eq!(days(7), "7 días");
+        assert_eq!(days(0), "0 días");
+    }
+
+    fn balance(capped: bool) -> LeaveBalance {
+        LeaveBalance {
+            code: "vacaciones".into(),
+            name: "Vacaciones".into(),
+            capped,
+            entitlement_days: 15,
+            available_days: capped.then_some(9),
+            used_days: 6,
+            pending_days: 1,
+        }
+    }
+
+    #[test]
+    fn rules_options_and_help_come_from_the_data() {
+        assert_eq!(
+            rules(&balance(true), 2026),
+            "Descuenta de tu saldo anual de 15 días. En 2026 usaste 6 días y tenés 1 día \
+             en trámite."
+        );
+        assert_eq!(
+            rules(&balance(false), 2026),
+            "Sin tope de días. En 2026 usaste 6 días y tenés 1 día en trámite."
+        );
+        assert_eq!(
+            type_option(&balance(true)),
+            "Vacaciones · 9 días disponibles"
+        );
+        assert_eq!(type_option(&balance(false)), "Vacaciones · sin tope");
+        let mut one = balance(true);
+        one.available_days = Some(1);
+        assert_eq!(type_option(&one), "Vacaciones · 1 día disponible");
+        assert_eq!(
+            type_help(None, 2026),
+            "Ves el saldo de cada tipo en la lista."
+        );
+        assert_eq!(
+            type_help(Some(&balance(true)), 2026),
+            "Se descuentan días corridos de tu saldo 2026."
+        );
+        assert_eq!(
+            type_help(Some(&balance(false)), 2026),
+            "No descuenta de tu saldo anual."
+        );
+    }
+
+    #[test]
+    fn incomplete_form_cannot_be_sent() {
+        for (kind, start, end) in [
+            ("", "", ""),
+            ("", "2026-12-28", "2026-12-30"),
+            ("vacaciones", "", "2026-12-30"),
+            ("vacaciones", "2026-12-28", ""),
+        ] {
+            let state = check(kind, start, end);
+            assert!(!state.valid, "{kind} {start} {end}");
+            assert_eq!(state.start_error, None);
+            assert_eq!(state.end_error, None);
+            assert_eq!(
+                state.note,
+                "Completá el tipo y las fechas para enviar la solicitud."
+            );
+        }
+    }
+
+    #[test]
+    fn end_before_start_is_an_error_on_the_end() {
+        let state = check("vacaciones", "2026-12-28", "2026-12-23");
+        assert!(!state.valid);
+        assert_eq!(state.start_error, None);
+        assert_eq!(
+            state.end_error.as_deref(),
+            Some("La fecha de fin no puede ser anterior al 28/12/2026.")
+        );
+        assert_eq!(
+            state.note,
+            "Corregí la fecha de fin para enviar la solicitud."
+        );
+    }
+
+    #[test]
+    fn malformed_dates_are_errors() {
+        let state = check("vacaciones", "28/12/2026", "2026-12-30");
+        assert!(!state.valid);
+        assert_eq!(
+            state.start_error.as_deref(),
+            Some("Elegí una fecha válida.")
+        );
+        assert_eq!(
+            state.note,
+            "Corregí la fecha de inicio para enviar la solicitud."
+        );
+    }
+
+    #[test]
+    fn valid_form_counts_days_and_the_way_back() {
+        // Mon 28 Dec – Sun 3 Jan: back on Monday 4 January.
+        let state = check("vacaciones", "2026-12-28", "2027-01-03");
+        assert!(state.valid);
+        assert_eq!(
+            state.note,
+            "Pedís 7 días corridos. Volvés el lunes 4 de enero."
+        );
+        // Friday → back on Monday.
+        let state = check("permiso", "2026-12-04", "2026-12-04");
+        assert!(state.valid);
+        assert_eq!(
+            state.note,
+            "Pedís 1 día corrido. Volvés el lunes 7 de diciembre."
+        );
+    }
+}

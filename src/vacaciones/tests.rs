@@ -1,0 +1,776 @@
+//! "Mis vacaciones" tests: the balances query and its endpoint, and the
+//! page rendered through the real router (session cookie, shell, Suspense
+//! streaming).
+
+use super::data::{ssr, LeaveBalance, MyBalances};
+use crate::auth::Role;
+use crate::employees::ssr as legajo;
+use crate::employees::EmployeeInput;
+use crate::tenant::DEMO_ORG_ID;
+use crate::test_support::{attr, has_class, nesting_violations, open_tags};
+use axum::body::{to_bytes, Body};
+use axum::http::{
+    header::{ACCEPT, CONTENT_TYPE, COOKIE, SET_COOKIE},
+    Request, StatusCode,
+};
+use chrono::{Datelike, Local, NaiveDate};
+use leptos::prelude::*;
+use leptos::server_fn::ServerFn;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+/// Password shared by every seeded user.
+const PASSWORD: &str = "vacaciones-pass-123";
+
+// ---------------------------------------------------------------------------
+// Seeding
+// ---------------------------------------------------------------------------
+
+fn employee_input(first: &str, email: &str) -> EmployeeInput {
+    EmployeeInput {
+        first_name: first.into(),
+        last_name: "Prueba".into(),
+        email: email.into(),
+        position: "Analista".into(),
+        department_id: None,
+        manager_id: None,
+        location: None,
+        phone: None,
+        hire_date: "2024-03-01".into(),
+        birth_date: None,
+    }
+}
+
+/// A demo-organization user with a legajo of its own; returns the legajo.
+async fn user_with_legajo(pool: &sqlx::PgPool, email: &str, first: &str, role: Role) -> Uuid {
+    let employee_id = legajo::save(pool, DEMO_ORG_ID, None, &employee_input(first, email))
+        .await
+        .unwrap();
+    let hash = crate::auth::ssr::hash_password(PASSWORD).unwrap();
+    sqlx::query(
+        "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(email)
+    .bind(&hash)
+    .bind(role.as_str())
+    .bind(employee_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    employee_id
+}
+
+/// The id of `code` in the catalog of `tenant_id`.
+async fn type_id(pool: &sqlx::PgPool, tenant_id: Uuid, code: &str) -> Uuid {
+    sqlx::query_scalar("SELECT id FROM leave_types WHERE tenant_id = $1 AND code = $2")
+        .bind(tenant_id)
+        .bind(code)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// Adds a leave type to the catalog of `tenant_id`; returns its id.
+async fn add_type(
+    pool: &sqlx::PgPool,
+    tenant_id: Uuid,
+    code: &str,
+    name: &str,
+    deducts: bool,
+) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO leave_types (tenant_id, code, name, deducts_balance) \
+         VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(code)
+    .bind(name)
+    .bind(deducts)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Inserts a request row directly (any tenant, any status).
+async fn insert_request(
+    pool: &sqlx::PgPool,
+    tenant_id: Uuid,
+    employee_id: Uuid,
+    leave_type_id: Uuid,
+    (start, end): (NaiveDate, NaiveDate),
+    status: &str,
+    reason: Option<&str>,
+) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO leave_requests \
+             (tenant_id, employee_id, leave_type_id, start_date, end_date, status, reason) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(employee_id)
+    .bind(leave_type_id)
+    .bind(start)
+    .bind(end)
+    .bind(status)
+    .bind(reason)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// A day of the server's current year.
+fn day(month: u32, day: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(year(), month, day).unwrap()
+}
+
+fn year() -> i32 {
+    Local::now().date_naive().year()
+}
+
+/// Another organization with its own catalog; returns `(tenant, vacation
+/// type, extra type)`.
+async fn org_b(pool: &sqlx::PgPool) -> (Uuid, Uuid, Uuid) {
+    let tenant_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO organizations (name, slug) VALUES ('Org B', 'org-b') RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let vacation = add_type(pool, tenant_id, "vacaciones", "Vacaciones B", true).await;
+    let extra = add_type(pool, tenant_id, "sabatico", "Sabático B", false).await;
+    (tenant_id, vacation, extra)
+}
+
+/// `(name, capped, available, used, pending)` of each balance, in order.
+fn summary(data: &MyBalances) -> Vec<(&str, bool, Option<i64>, i64, i64)> {
+    data.balances
+        .iter()
+        .map(|b: &LeaveBalance| {
+            (
+                b.name.as_str(),
+                b.capped,
+                b.available_days,
+                b.used_days,
+                b.pending_days,
+            )
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// HTTP helpers
+// ---------------------------------------------------------------------------
+
+fn app(pool: sqlx::PgPool) -> axum::Router {
+    crate::router::build_router(pool, get_configuration(None).unwrap().leptos_options)
+}
+
+fn form_body(pairs: &[(&str, &str)]) -> String {
+    pairs
+        .iter()
+        .map(|(key, value)| {
+            let encode = |text: &str| -> String {
+                text.bytes()
+                    .map(|b| match b {
+                        b'*' | b'-' | b'.' | b'_' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => {
+                            char::from(b).to_string()
+                        }
+                        b' ' => "+".to_string(),
+                        _ => format!("%{b:02X}"),
+                    })
+                    .collect()
+            };
+            format!("{}={}", encode(key), encode(value))
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+async fn text(response: axum::http::Response<Body>) -> String {
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+/// POSTs a form to a server-function endpoint; returns the status, the
+/// `Set-Cookie` header and the body.
+async fn post(
+    app: &axum::Router,
+    path: &str,
+    body: &str,
+    session: Option<&str>,
+) -> (StatusCode, Option<String>, String) {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header(CONTENT_TYPE, "application/x-www-form-urlencoded");
+    if let Some(session) = session {
+        builder = builder.header(COOKIE, format!("nexo_session={session}"));
+    }
+    let response = app
+        .clone()
+        .oneshot(builder.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let session_cookie = response
+        .headers()
+        .get(SET_COOKIE)
+        .map(|value| value.to_str().unwrap().to_string());
+    (status, session_cookie, text(response).await)
+}
+
+/// Signs `email` in through the login server fn; returns the session token.
+async fn login(app: &axum::Router, email: &str) -> String {
+    let body = form_body(&[("email", email), ("password", PASSWORD)]);
+    let (status, cookie, text) = post(app, crate::auth::Login::PATH, &body, None).await;
+    assert_eq!(status, StatusCode::OK, "login for {email}: {text}");
+    let cookie = cookie.expect("login sets the session cookie");
+    cookie
+        .strip_prefix("nexo_session=")
+        .and_then(|rest| rest.split(';').next())
+        .unwrap_or_else(|| panic!("no session cookie: {cookie}"))
+        .to_string()
+}
+
+/// GETs a page as a browser does; returns status and body.
+async fn page(app: &axum::Router, path: &str, session: &str) -> (StatusCode, String) {
+    let request = Request::builder()
+        .method("GET")
+        .uri(path)
+        .header(ACCEPT, "text/html")
+        .header(COOKIE, format!("nexo_session={session}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    (status, text(response).await)
+}
+
+/// The element that opens with the first tag containing `marker`, up to
+/// its matching close (nesting-aware for the same tag name).
+fn region<'a>(html: &'a str, marker: &str) -> &'a str {
+    let tag = open_tags(html, marker)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("no tag with {marker}"));
+    let start = html.find(tag).unwrap();
+    let name: String = tag[1..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect();
+    let (open, close) = (format!("<{name}"), format!("</{name}>"));
+    let find_open = |from: usize| {
+        html[from..]
+            .match_indices(&open)
+            .map(|(i, _)| i + from)
+            .find(|&i| {
+                html[i + open.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_whitespace() || c == '>' || c == '/')
+            })
+    };
+    let mut depth = 0usize;
+    let mut at = start;
+    loop {
+        let next_open = find_open(at + 1);
+        let next_close = html[at..].find(&close).map(|i| i + at).expect("closes");
+        match next_open {
+            Some(o) if o < next_close => {
+                depth += 1;
+                at = o;
+            }
+            _ => {
+                if depth == 0 {
+                    return &html[start..next_close + close.len()];
+                }
+                depth -= 1;
+                at = next_close + 1;
+            }
+        }
+    }
+}
+
+/// Whether the opening tag has the boolean attribute `name`.
+fn has_flag(tag: &str, name: &str) -> bool {
+    tag.split(|c: char| c.is_whitespace() || c == '>')
+        .any(|part| part == name || part.starts_with(&format!("{name}=")))
+}
+
+/// JSON payloads streamed for the client's resources.
+fn resolved_resources(body: &str) -> Vec<&str> {
+    body.split("__RESOLVED_RESOURCES[")
+        .skip(1)
+        .filter_map(|rest| rest.split_once("] = \""))
+        .map(|(_, value)| {
+            let end = ["\";__", "\";</script>"]
+                .iter()
+                .filter_map(|close| value.find(close))
+                .min()
+                .unwrap_or(value.len());
+            &value[..end]
+        })
+        .collect()
+}
+
+/// Suspense boundaries of the page (Leptos' `<!--s-…-o-->` markers).
+fn suspense_boundaries(body: &str) -> usize {
+    body.split("<!--s-")
+        .skip(1)
+        .filter(|rest| {
+            rest.split("-->")
+                .next()
+                .is_some_and(|marker| marker.ends_with("-o"))
+        })
+        .count()
+}
+
+// ---------------------------------------------------------------------------
+// Balances
+// ---------------------------------------------------------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn balances_show_available_for_capped_and_used_for_uncapped(pool: sqlx::PgPool) {
+    let me = user_with_legajo(&pool, "paula@nexo.test", "Paula", Role::Employee).await;
+    let vacaciones = type_id(&pool, DEMO_ORG_ID, "vacaciones").await;
+    let enfermedad = type_id(&pool, DEMO_ORG_ID, "enfermedad").await;
+    let permiso = type_id(&pool, DEMO_ORG_ID, "permiso").await;
+    let mut rows = vec![
+        // Vacaciones: 3 approved, 2 pending (not subtracted), 5 rejected.
+        (vacaciones, (day(1, 5), day(1, 7)), "approved"),
+        (vacaciones, (day(2, 2), day(2, 3)), "pending"),
+        (vacaciones, (day(3, 2), day(3, 6)), "rejected"),
+        // Enfermedad: 4 approved; Permiso especial: 1 pending.
+        (enfermedad, (day(4, 6), day(4, 9)), "approved"),
+        (permiso, (day(5, 4), day(5, 4)), "pending"),
+    ];
+    // Last year's approved vacation does not count this year.
+    let last_year = |m, d| NaiveDate::from_ymd_opt(year() - 1, m, d).unwrap();
+    rows.push((
+        vacaciones,
+        (last_year(12, 1), last_year(12, 10)),
+        "approved",
+    ));
+    for (leave_type, dates, status) in rows {
+        insert_request(&pool, DEMO_ORG_ID, me, leave_type, dates, status, None).await;
+    }
+
+    let data = ssr::balances(&pool, DEMO_ORG_ID, me, year()).await.unwrap();
+
+    assert_eq!(data.year, year());
+    assert_eq!(
+        summary(&data),
+        vec![
+            ("Vacaciones", true, Some(12), 3, 2),
+            ("Enfermedad", false, None, 4, 0),
+            ("Permiso especial", false, None, 0, 1),
+        ],
+        "capped first; available = 15 − 3 approved, pending not subtracted"
+    );
+    let codes: Vec<&str> = data.balances.iter().map(|b| b.code.as_str()).collect();
+    assert_eq!(codes, ["vacaciones", "enfermedad", "permiso"]);
+    assert!(data.balances.iter().all(|b| b.entitlement_days == 15));
+
+    // An entitlement override moves the available days, nothing else.
+    sqlx::query(
+        "INSERT INTO leave_entitlements (tenant_id, employee_id, year, days) \
+         VALUES ($1, $2, $3, 20)",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(me)
+    .bind(year())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let data = ssr::balances(&pool, DEMO_ORG_ID, me, year()).await.unwrap();
+    assert_eq!(summary(&data)[0], ("Vacaciones", true, Some(17), 3, 2));
+    assert_eq!(data.balances[0].entitlement_days, 20);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn balances_count_only_the_tenant_catalog_and_rows(pool: sqlx::PgPool) {
+    let me = user_with_legajo(&pool, "paula@nexo.test", "Paula", Role::Employee).await;
+    let (b, b_vacation, b_extra) = org_b(&pool).await;
+    // B rows pointing at A's employee, and an A row typed with B's catalog.
+    insert_request(
+        &pool,
+        b,
+        me,
+        b_vacation,
+        (day(1, 5), day(1, 9)),
+        "approved",
+        None,
+    )
+    .await;
+    insert_request(
+        &pool,
+        b,
+        me,
+        b_extra,
+        (day(2, 2), day(2, 3)),
+        "pending",
+        None,
+    )
+    .await;
+    insert_request(
+        &pool,
+        DEMO_ORG_ID,
+        me,
+        b_vacation,
+        (day(3, 2), day(3, 3)),
+        "approved",
+        None,
+    )
+    .await;
+
+    let data = ssr::balances(&pool, DEMO_ORG_ID, me, year()).await.unwrap();
+
+    assert_eq!(
+        summary(&data),
+        vec![
+            ("Vacaciones", true, Some(15), 0, 0),
+            ("Enfermedad", false, None, 0, 0),
+            ("Permiso especial", false, None, 0, 0),
+        ],
+        "B's catalog and rows never reach A's balances"
+    );
+
+    // B sees exactly its own catalog.
+    let data = ssr::balances(&pool, b, me, year()).await.unwrap();
+    let names: Vec<&str> = data.balances.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(names, ["Vacaciones B", "Sabático B"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn balances_endpoint_uses_the_session_tenant(pool: sqlx::PgPool) {
+    user_with_legajo(&pool, "paula@nexo.test", "Paula", Role::Employee).await;
+    org_b(&pool).await;
+    let app = app(pool.clone());
+    let session = login(&app, "paula@nexo.test").await;
+
+    let path = super::data::MyLeaveBalances::PATH;
+    let (status, _, body) = post(&app, path, "", Some(&session)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for name in ["Vacaciones", "Enfermedad", "Permiso especial"] {
+        assert!(
+            body.contains(&format!(r#""name":"{name}""#)),
+            "{name}: {body}"
+        );
+    }
+    assert!(!body.contains("Vacaciones B"), "{body}");
+    assert!(!body.contains("Sab"), "{body}");
+
+    // Signed out: no balances.
+    let (status, _, body) = post(&app, path, "", None).await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+    assert!(!body.contains("Vacaciones"), "{body}");
+}
+
+// ---------------------------------------------------------------------------
+// Page
+// ---------------------------------------------------------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn page_has_tabs_a_card_per_type_and_a_closed_drawer(pool: sqlx::PgPool) {
+    let me = user_with_legajo(&pool, "paula@nexo.test", "Paula", Role::Employee).await;
+    let enfermedad = type_id(&pool, DEMO_ORG_ID, "enfermedad").await;
+    let vacaciones = type_id(&pool, DEMO_ORG_ID, "vacaciones").await;
+    insert_request(
+        &pool,
+        DEMO_ORG_ID,
+        me,
+        enfermedad,
+        (day(1, 5), day(1, 7)),
+        "approved",
+        None,
+    )
+    .await;
+    insert_request(
+        &pool,
+        DEMO_ORG_ID,
+        me,
+        vacaciones,
+        (day(2, 2), day(2, 5)),
+        "approved",
+        None,
+    )
+    .await;
+    insert_request(
+        &pool,
+        DEMO_ORG_ID,
+        me,
+        vacaciones,
+        (day(3, 2), day(3, 3)),
+        "pending",
+        None,
+    )
+    .await;
+    let app = app(pool.clone());
+    let session = login(&app, "paula@nexo.test").await;
+
+    let (status, body) = page(&app, "/panel/vacaciones", &session).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(nesting_violations(&body), Vec::<String>::new());
+
+    // Hidden page title, then the tabs (40 px), Solicitudes selected.
+    let h1 = open_tags(&body, "<h1")[0];
+    assert!(has_class(h1, "sr-only"), "{h1}");
+    assert!(body.contains(">Vacaciones y permisos</h1>"));
+    let tabs = open_tags(&body, r#"role="tab""#);
+    assert_eq!(tabs.len(), 2, "{tabs:?}");
+    assert_eq!(
+        attr(tabs[0], "href"),
+        Some("/panel/vacaciones?tab=solicitudes")
+    );
+    assert_eq!(attr(tabs[0], "aria-selected"), Some("true"));
+    assert_eq!(
+        attr(tabs[1], "href"),
+        Some("/panel/vacaciones?tab=calendario")
+    );
+    assert!(has_class(tabs[0], "h-10"), "{}", tabs[0]);
+    let panel = open_tags(&body, r#"role="tabpanel""#)[0];
+    assert_eq!(attr(panel, "aria-labelledby"), Some("tab-tab-solicitudes"));
+
+    // One 147 px card per type of the tenant, capped first.
+    let track = region(&body, r#"data-vacaciones="saldos""#);
+    assert_eq!(
+        attr(open_tags(track, "<ul")[0], "aria-label"),
+        Some("Saldo por tipo de licencia, 3 tipos")
+    );
+    let cards = open_tags(track, "data-balance=");
+    let codes: Vec<&str> = cards
+        .iter()
+        .map(|card| attr(card, "data-balance").unwrap())
+        .collect();
+    assert_eq!(codes, ["vacaciones", "enfermedad", "permiso"]);
+    for card in &cards {
+        assert!(card.starts_with("<li"), "{card}");
+        for class in ["h-[147px]", "snap-start", "rounded-card", "shadow-card"] {
+            assert!(has_class(card, class), "{class} in {card}");
+        }
+    }
+    // Vacaciones: 15 − 4 approved = 11 available (the 2 pending stay).
+    let vac = region(track, r#"data-balance="vacaciones""#);
+    assert!(vac.contains(">Vacaciones</h3>"), "{vac}");
+    assert!(vac.contains(">11</b>"), "{vac}");
+    assert!(vac.contains(">días</span>"), "{vac}");
+    assert!(vac.contains(">Disponible</p>"), "{vac}");
+    let info = open_tags(vac, r#"aria-label="Reglas de Vacaciones""#);
+    assert_eq!(info.len(), 1, "{vac}");
+    assert_eq!(attr(info[0], "aria-expanded"), Some("false"));
+    // Enfermedad: no cap, shows what was used.
+    let enf = region(track, r#"data-balance="enfermedad""#);
+    assert!(enf.contains(">3</b>"), "{enf}");
+    assert!(enf.contains(">Utilizado este año</p>"), "{enf}");
+    // Three types fit: both arrows stay hidden.
+    let carousel = region(&body, r#"data-vacaciones="carrusel""#);
+    for arrow in open_tags(carousel, "data-carousel=") {
+        assert!(has_flag(arrow, "hidden"), "{arrow}");
+    }
+
+    // Solicitar opens the drawer; closed, the dialog is not in the page.
+    let solicitar = open_tags(&body, r#"data-vacaciones="solicitar""#);
+    assert_eq!(solicitar.len(), 1, "{solicitar:?}");
+    assert_eq!(attr(solicitar[0], "aria-haspopup"), Some("dialog"));
+    assert_eq!(attr(solicitar[0], "aria-expanded"), Some("false"));
+    assert!(has_class(solicitar[0], "bg-brand-600"), "{}", solicitar[0]);
+    assert!(body.contains("Solicitar</button>"));
+    assert!(
+        !body.contains(r#"role="dialog" aria-modal"#),
+        "drawer closed"
+    );
+    assert!(!body.contains("Enviar solicitud"), "drawer closed");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn carousel_arrows_show_only_with_more_than_four_types(pool: sqlx::PgPool) {
+    user_with_legajo(&pool, "paula@nexo.test", "Paula", Role::Employee).await;
+    add_type(&pool, DEMO_ORG_ID, "examen", "Días de examen", true).await;
+    add_type(&pool, DEMO_ORG_ID, "mudanza", "Mudanza", false).await;
+    let app = app(pool.clone());
+    let session = login(&app, "paula@nexo.test").await;
+
+    let (_, body) = page(&app, "/panel/vacaciones", &session).await;
+
+    let track = region(&body, r#"data-vacaciones="saldos""#);
+    assert_eq!(open_tags(track, "data-balance=").len(), 5);
+    let carousel = region(&body, r#"data-vacaciones="carrusel""#);
+    let prev = open_tags(carousel, r#"data-carousel="prev""#)[0];
+    let next = open_tags(carousel, r#"data-carousel="next""#)[0];
+    assert!(has_flag(prev, "hidden"), "at the start: {prev}");
+    assert!(!has_flag(next, "hidden"), "more cards to the right: {next}");
+    assert_eq!(attr(next, "aria-label"), Some("Ver más saldos"));
+    assert_eq!(attr(next, "aria-controls"), Some("vacaciones-saldos"));
+    assert_eq!(attr(prev, "aria-label"), Some("Ver saldos anteriores"));
+    assert_eq!(attr(next, "type"), Some("button"));
+    assert_eq!(nesting_violations(&body), Vec::<String>::new());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn requests_table_lists_requests_or_the_empty_state(pool: sqlx::PgPool) {
+    let me = user_with_legajo(&pool, "paula@nexo.test", "Paula", Role::Employee).await;
+    let app = app(pool.clone());
+    let session = login(&app, "paula@nexo.test").await;
+
+    // No requests yet: header kept, empty state inside.
+    let (_, body) = page(&app, "/panel/vacaciones", &session).await;
+    assert!(region(&body, r#"aria-labelledby="vac-mis-title""#).contains(">Mis solicitudes</h2>"));
+    let section = region(&body, r#"data-vacaciones="tabla""#);
+    assert!(section.contains("<table"), "{section}");
+    assert!(
+        section.contains(">Todavía no pediste licencias<"),
+        "{section}"
+    );
+    assert!(!section.contains("data-row-key"), "{section}");
+
+    let vacaciones = type_id(&pool, DEMO_ORG_ID, "vacaciones").await;
+    let enfermedad = type_id(&pool, DEMO_ORG_ID, "enfermedad").await;
+    let jan = |d| NaiveDate::from_ymd_opt(2027, 1, d).unwrap();
+    let dec = |d| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+    insert_request(
+        &pool,
+        DEMO_ORG_ID,
+        me,
+        vacaciones,
+        (dec(28), jan(3)),
+        "pending",
+        Some("Viaje a Bariloche"),
+    )
+    .await;
+    insert_request(
+        &pool,
+        DEMO_ORG_ID,
+        me,
+        enfermedad,
+        (jan(11), jan(12)),
+        "approved",
+        None,
+    )
+    .await;
+    insert_request(
+        &pool,
+        DEMO_ORG_ID,
+        me,
+        vacaciones,
+        (jan(20), jan(20)),
+        "rejected",
+        None,
+    )
+    .await;
+
+    let (_, body) = page(&app, "/panel/vacaciones", &session).await;
+    assert_eq!(nesting_violations(&body), Vec::<String>::new());
+    let section = region(&body, r#"data-vacaciones="tabla""#);
+    let headers: Vec<&str> = section
+        .split("<th ")
+        .skip(1)
+        .map(|rest| &rest[..rest.find("</th>").unwrap()])
+        .collect();
+    assert_eq!(headers.len(), 5, "{section}");
+    for (header, label) in headers.iter().zip([
+        "Tipo de licencia",
+        "Estado",
+        "Solicitada el",
+        "Fechas",
+        "Duración",
+    ]) {
+        assert!(header.contains(label), "{label} in {header}");
+    }
+    let rows = open_tags(section, "data-row-key");
+    assert_eq!(rows.len(), 3, "{section}");
+    for cell in open_tags(section, "<td") {
+        assert!(has_class(cell, "h-16"), "64 px rows: {cell}");
+    }
+    let pills: Vec<&str> = open_tags(section, "data-status=")
+        .iter()
+        .map(|pill| attr(pill, "data-status").unwrap())
+        .collect();
+    let mut sorted = pills.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, ["danger", "success", "warning"], "{section}");
+    for label in [">Pendiente<", ">Aprobada<", ">Rechazada<"] {
+        assert!(section.contains(label), "{label}");
+    }
+    assert!(section.contains(">28 dic 2026 – 3 ene 2027<"), "{section}");
+    assert!(section.contains(">11–12 ene 2027<"), "{section}");
+    assert!(section.contains(">20 ene 2027<"), "{section}");
+    assert!(section.contains(">7 días<"), "{section}");
+    assert!(section.contains(">2 días<"), "{section}");
+    assert!(section.contains(">1 día<"), "{section}");
+    assert!(section.contains(">Viaje a Bariloche<"), "{section}");
+    assert!(!section.contains("Todavía no pediste"), "{section}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn calendar_tab_links_the_team_view_only_for_approvers(pool: sqlx::PgPool) {
+    user_with_legajo(&pool, "paula@nexo.test", "Paula", Role::Employee).await;
+    user_with_legajo(&pool, "lider@nexo.test", "Lidia", Role::Leader).await;
+    let app = app(pool.clone());
+
+    let employee = login(&app, "paula@nexo.test").await;
+    let (status, body) = page(&app, "/panel/vacaciones?tab=calendario", &employee).await;
+    assert_eq!(status, StatusCode::OK);
+    let tabs = open_tags(&body, r#"role="tab""#);
+    assert_eq!(attr(tabs[1], "aria-selected"), Some("true"));
+    let panel = open_tags(&body, r#"role="tabpanel""#)[0];
+    assert_eq!(attr(panel, "aria-labelledby"), Some("tab-tab-calendario"));
+    assert!(!body.contains("Mis saldos"), "only the active panel");
+    let panel = region(&body, r#"data-vacaciones="calendario""#);
+    assert!(panel.contains(">El calendario llega pronto<"), "{panel}");
+    assert!(!panel.contains("/panel/aprobaciones"), "{panel}");
+    assert_eq!(nesting_violations(&body), Vec::<String>::new());
+
+    let leader = login(&app, "lider@nexo.test").await;
+    let (_, body) = page(&app, "/panel/vacaciones?tab=calendario", &leader).await;
+    let panel = region(&body, r#"data-vacaciones="calendario""#);
+    let link = open_tags(panel, r#"href="/panel/aprobaciones""#);
+    assert_eq!(link.len(), 1, "{panel}");
+    assert!(panel.contains("Ver ausencias del equipo"), "{panel}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn vacaciones_streams_the_data_of_every_suspense(pool: sqlx::PgPool) {
+    let me = user_with_legajo(&pool, "paula@nexo.test", "Paula", Role::Leader).await;
+    let vacaciones = type_id(&pool, DEMO_ORG_ID, "vacaciones").await;
+    insert_request(
+        &pool,
+        DEMO_ORG_ID,
+        me,
+        vacaciones,
+        (day(1, 5), day(1, 7)),
+        "pending",
+        Some("vacaciones-stream"),
+    )
+    .await;
+    add_type(&pool, DEMO_ORG_ID, "streamtipo", "Tipostream", false).await;
+    let app = app(pool.clone());
+    let session = login(&app, "paula@nexo.test").await;
+
+    for (path, markers) in [
+        (
+            "/panel/vacaciones",
+            &["vacaciones-stream", "Tipostream"][..],
+        ),
+        ("/panel/vacaciones?tab=calendario", &["Paula Prueba"][..]),
+    ] {
+        let (_, body) = page(&app, path, &session).await;
+        let boundaries = suspense_boundaries(&body);
+        let resources = resolved_resources(&body);
+        // One resource is the shell's session guard; every boundary needs
+        // at least one more.
+        assert!(boundaries >= 1, "{path}: {boundaries} boundaries");
+        assert!(
+            resources.len() > boundaries,
+            "{path}: {boundaries} boundaries, {} resources",
+            resources.len()
+        );
+        for marker in markers {
+            assert!(
+                resources.iter().any(|data| data.contains(marker)),
+                "{path}: {marker} not streamed"
+            );
+        }
+    }
+}

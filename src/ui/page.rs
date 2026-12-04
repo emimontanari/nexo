@@ -220,8 +220,8 @@ fn tab_class(active: bool) -> String {
         "border-transparent text-ink-muted hover:bg-surface-muted hover:text-ink"
     };
     format!(
-        "-mb-px inline-flex items-center gap-2 whitespace-nowrap rounded-t-control border-b-2 \
-         px-4 py-3 text-sm font-semibold transition-colors \
+        "-mb-px inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-t-control border-b-2 \
+         px-2 text-sm font-semibold transition-colors \
          focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-600 {state}"
     )
 }
@@ -388,6 +388,19 @@ mod tests {
             attr(tabs[1], "class").unwrap(),
             "border-b-2 border-transparent text-ink-muted",
         );
+    }
+
+    #[test]
+    fn tabs_are_40px_tall() {
+        let html = render_at("/panel/vacaciones", || {
+            view! { <Tabs tabs=vacaciones() label="Vacaciones"/> }
+        });
+
+        for tab in tags_with(&html, r#"role="tab""#) {
+            let class = attr(tab, "class").unwrap();
+            assert_has_classes(class, "h-10 px-2 text-sm font-semibold");
+            assert!(!class.split_whitespace().any(|c| c == "py-3"), "{class}");
+        }
     }
 
     #[test]

@@ -31,6 +31,8 @@ pub struct LeaveRequestView {
     pub days: i64,
     pub reason: Option<String>,
     pub status: String,
+    /// The day the request was made (database clock).
+    pub requested_on: NaiveDate,
     pub requester_id: Uuid,
     pub requester_name: String,
 }
@@ -190,28 +192,6 @@ fn group_by_day(
     Some(grouped.into_iter().collect())
 }
 
-/// Spanish label + badge classes for a request status.
-fn status_badge(status: &str) -> (&'static str, &'static str) {
-    match status {
-        "approved" => (
-            "Aprobada",
-            "rounded-full px-2 py-0.5 text-xs font-medium bg-green-100 text-green-700",
-        ),
-        "rejected" => (
-            "Rechazada",
-            "rounded-full px-2 py-0.5 text-xs font-medium bg-red-100 text-red-700",
-        ),
-        _ => (
-            "Pendiente",
-            "rounded-full px-2 py-0.5 text-xs font-medium bg-amber-100 text-amber-700",
-        ),
-    }
-}
-
-/// Shared Tailwind class for form fields.
-const FIELD_CLASS: &str =
-    "w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500";
-
 // ---------------------------------------------------------------------------
 // Server-only implementation
 // ---------------------------------------------------------------------------
@@ -235,7 +215,8 @@ pub mod ssr {
         SELECT lr.id, lt.code AS leave_type_code, lt.name AS leave_type_name, \
                lt.deducts_balance, lr.start_date, lr.end_date, \
                (lr.end_date - lr.start_date + 1)::bigint AS days, \
-               lr.reason, lr.status, e.id AS requester_id, \
+               lr.reason, lr.status, lr.created_at::date AS requested_on, \
+               e.id AS requester_id, \
                (e.first_name || ' ' || e.last_name) AS requester_name \
         FROM leave_requests lr \
         JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
@@ -658,213 +639,9 @@ pub mod ssr {
 // Pages
 // ---------------------------------------------------------------------------
 
-/// Time-off page for every role: balance card, request form, own history.
-#[component]
-pub fn VacacionesPage() -> impl IntoView {
-    // Bumped by the form after a successful create: the resource below
-    // re-fetches the summary and history, and the form remounts cleared.
-    let refresh = RwSignal::new(0i64);
-    // A resource, not a bare server-fn future: the server streams its value
-    // with the HTML, so the client hydrates the same content it received.
-    let data = Resource::new(
-        move || refresh.get(),
-        |_| async move {
-            (
-                my_leave_summary().await,
-                leave_types().await,
-                my_leave_requests().await,
-            )
-        },
-    );
-
-    view! {
-        <div class="max-w-3xl mx-auto">
-            <h1 class="text-2xl font-bold">"Vacaciones y permisos"</h1>
-            <p class="mt-1 mb-4 text-sm text-slate-500">
-                "Pedí tiempo libre y seguí tu saldo de días corridos del año."
-            </p>
-            <Suspense fallback=move || {
-                view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-            }>
-                {move || {
-                    Suspend::new(async move {
-                        match data.await {
-                            (Ok(summary), Ok(types), Ok(requests)) => view! {
-                                <div class="space-y-6">
-                                    <SummaryCard summary/>
-                                    <CreateRequestForm refresh types/>
-                                    <HistoryTable requests/>
-                                </div>
-                            }
-                            .into_any(),
-                            (Err(err), _, _) | (_, Err(err), _) | (_, _, Err(err)) => view! {
-                                <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                    {err.to_string()}
-                                </p>
-                            }
-                            .into_any(),
-                        }
-                    })
-                    .into_any()
-                }}
-            </Suspense>
-        </div>
-    }
-}
-
-/// Balance card: Disponible / Usados / Pendientes.
-#[component]
-fn SummaryCard(summary: LeaveSummary) -> impl IntoView {
-    view! {
-        <div class="rounded-xl border border-slate-200 bg-white p-5">
-            <div class="grid grid-cols-3 gap-4 text-center">
-                <div>
-                    <div class="text-3xl font-bold text-blue-600">{summary.remaining_days}</div>
-                    <div class="mt-1 text-sm text-slate-500">"Disponible"</div>
-                </div>
-                <div>
-                    <div class="text-3xl font-semibold text-slate-700">{summary.used_days}</div>
-                    <div class="mt-1 text-sm text-slate-500">"Usados"</div>
-                </div>
-                <div>
-                    <div class="text-3xl font-semibold text-amber-600">{summary.pending_days}</div>
-                    <div class="mt-1 text-sm text-slate-500">"Pendientes"</div>
-                </div>
-            </div>
-            <p class="mt-4 text-xs text-slate-400">
-                "Saldo del año: " {summary.entitlement_days} " días corridos."
-            </p>
-        </div>
-    }
-}
-
-/// The create form; owns its action so a success can refresh the page data.
-#[component]
-fn CreateRequestForm(refresh: RwSignal<i64>, types: Vec<LeaveType>) -> impl IntoView {
-    let create_action = ServerAction::<CreateLeaveRequest>::new();
-    let create_value = create_action.value();
-
-    // On success, bump `refresh` (the parent branch re-fetches) and clear
-    // the value so the same result does not re-trigger.
-    Effect::new(move |_| {
-        if let Some(Ok(_)) = create_value.get() {
-            create_value.set(None);
-            refresh.set(refresh.get_untracked() + 1);
-        }
-    });
-
-    view! {
-        <div class="rounded-xl border border-slate-200 bg-white p-5">
-            <h2 class="text-lg font-semibold mb-4">"Nueva solicitud"</h2>
-            <ActionForm action=create_action>
-                <div class="space-y-4">
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <label class="block sm:col-span-2">
-                            <span class="block text-sm font-medium text-slate-700 mb-1">"Tipo"</span>
-                            <select name="input[leave_type_code]" class=FIELD_CLASS>
-                                {types.iter().map(|t| view! {
-                                    <option value=t.code.clone()>{t.name.clone()}</option>
-                                }).collect_view()}
-                            </select>
-                        </label>
-                        <label class="block">
-                            <span class="block text-sm font-medium text-slate-700 mb-1">"Desde"</span>
-                            <input name="input[start_date]" type="date" required=true class=FIELD_CLASS/>
-                        </label>
-                        <label class="block">
-                            <span class="block text-sm font-medium text-slate-700 mb-1">"Hasta"</span>
-                            <input name="input[end_date]" type="date" required=true class=FIELD_CLASS/>
-                        </label>
-                        <label class="block sm:col-span-2">
-                            <span class="block text-sm font-medium text-slate-700 mb-1">"Motivo"</span>
-                            <input name="input[reason]" class=FIELD_CLASS placeholder="Opcional"/>
-                        </label>
-                    </div>
-                    <div class="flex flex-wrap items-center gap-3">
-                        <button
-                            type="submit"
-                            class="rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 transition-colors"
-                        >
-                            "Enviar solicitud"
-                        </button>
-                        {move || match create_value.get() {
-                            Some(Err(ref err)) => view! {
-                                <span class="text-sm text-red-600">{err.to_string()}</span>
-                            }
-                            .into_any(),
-                            _ => ().into_any(),
-                        }}
-                    </div>
-                </div>
-            </ActionForm>
-        </div>
-    }
-}
-
-/// Own request history, newest first (server-ordered).
-#[component]
-fn HistoryTable(requests: Vec<LeaveRequestView>) -> impl IntoView {
-    let empty = requests.is_empty();
-    view! {
-        <div class="rounded-xl border border-slate-200 bg-white">
-            <div class="px-5 py-4 border-b border-slate-100">
-                <h2 class="text-lg font-semibold">"Mi historial"</h2>
-            </div>
-            {if empty {
-                view! {
-                    <p class="px-5 py-4 text-sm text-slate-500">
-                        "Todavía no pediste tiempo libre."
-                    </p>
-                }
-                .into_any()
-            } else {
-                view! {
-                    <div class="overflow-x-auto">
-                        <table class="w-full text-sm">
-                            <thead class="bg-slate-50 text-left text-slate-500">
-                                <tr>
-                                    <th class="px-4 py-3 font-medium">"Tipo"</th>
-                                    <th class="px-4 py-3 font-medium">"Desde"</th>
-                                    <th class="px-4 py-3 font-medium">"Hasta"</th>
-                                    <th class="px-4 py-3 font-medium">"Días"</th>
-                                    <th class="px-4 py-3 font-medium">"Estado"</th>
-                                </tr>
-                            </thead>
-                            <tbody class="divide-y divide-slate-100">
-                                <For each=move || requests.clone() key=|request| request.id let:request>
-                                    {let (label, badge) = status_badge(&request.status);
-                                    view! {
-                                        <tr class="hover:bg-slate-50">
-                                            <td class="px-4 py-3">
-                                                <div class="font-medium">
-                                                    {request.leave_type_name.clone()}
-                                                </div>
-                                                {request.reason.clone().map(|reason| view! {
-                                                    <div class="text-slate-500">{reason}</div>
-                                                })}
-                                            </td>
-                                            <td class="px-4 py-3">
-                                                {request.start_date.format("%d/%m/%Y").to_string()}
-                                            </td>
-                                            <td class="px-4 py-3">
-                                                {request.end_date.format("%d/%m/%Y").to_string()}
-                                            </td>
-                                            <td class="px-4 py-3">{request.days}</td>
-                                            <td class="px-4 py-3">
-                                                <span class=badge>{label}</span>
-                                            </td>
-                                        </tr>
-                                    }}
-                                </For>
-                            </tbody>
-                        </table>
-                    </div>
-                }
-                .into_any()
-            }}
-        </div>
-    }
-}
+/// "Mis vacaciones" lives in [`crate::vacaciones`]; this path keeps the
+/// route of `crate::app` working.
+pub use crate::vacaciones::VacacionesPage;
 
 /// Approval queue + team month view. Intended for admins and leaders;
 /// employees reaching the URL see the role guard's error from the queue's

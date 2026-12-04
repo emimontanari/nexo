@@ -5,7 +5,9 @@
 //!   control, an optional help line and an optional error message. The
 //!   label points at the control (`for`/`id`); help, error and character
 //!   counter are linked with `aria-describedby`; an error also sets
-//!   `aria-invalid="true"`.
+//!   `aria-invalid="true"`. Controls are 46 px tall with 16 px text;
+//!   `hide_label` keeps the label for screen readers only, when the
+//!   question is shown elsewhere (a drawer section heading).
 //! - [`TextAreaField`] with `max_length` shows a "n/max" counter (counted
 //!   like the browser's `maxlength`: UTF-16 units).
 //! - [`Toggle`]: a `role="switch"` button with title and description at its
@@ -87,7 +89,7 @@ impl InputKind {
 }
 
 /// Classes shared by inputs, selects and textareas (border color apart).
-const CONTROL: &str = "w-full rounded-control border bg-surface px-3 text-sm text-ink \
+const CONTROL: &str = "w-full rounded-control border bg-surface px-3 text-base text-ink \
     placeholder:text-ink-subtle transition-colors \
     focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-brand-600 \
     disabled:cursor-not-allowed disabled:bg-surface-muted disabled:text-ink-subtle";
@@ -143,6 +145,7 @@ struct Frame {
     error: MaybeProp<String>,
     optional: bool,
     required: bool,
+    hide_label: bool,
 }
 
 impl Frame {
@@ -161,7 +164,15 @@ impl Frame {
             error,
             optional,
             required,
+            hide_label: false,
         }
+    }
+
+    /// Keeps the label for screen readers only (the visible question is
+    /// elsewhere, e.g. a [`super::drawer::DrawerSection`] heading).
+    fn hidden_label(mut self, hide: bool) -> Self {
+        self.hide_label = hide;
+        self
     }
 
     fn help_id(&self) -> Option<String> {
@@ -215,9 +226,14 @@ impl Frame {
                 </div>
             }
         });
+        let label_class = if self.hide_label {
+            "sr-only"
+        } else {
+            "text-sm font-medium text-ink"
+        };
         view! {
             <div class="flex flex-col gap-1.5">
-                <label for=self.id class="text-sm font-medium text-ink">
+                <label for=self.id class=label_class>
                     {self.label}
                     {label_marks(self.optional, self.required)}
                 </label>
@@ -261,6 +277,10 @@ pub fn TextField(
     /// Sets `required` and marks the label with `*`.
     #[prop(optional)]
     required: bool,
+    /// Keeps the label for screen readers only (the question is shown
+    /// elsewhere, e.g. as a drawer section heading).
+    #[prop(optional)]
+    hide_label: bool,
     /// Disables the input.
     #[prop(optional, into)]
     disabled: Signal<bool>,
@@ -271,7 +291,7 @@ pub fn TextField(
     #[prop(optional)]
     max_length: Option<usize>,
 ) -> impl IntoView {
-    let frame = Frame::new(id, label, help, error, optional, required);
+    let frame = Frame::new(id, label, help, error, optional, required).hidden_label(hide_label);
     let invalid = frame.invalid();
     let control = view! {
         <input
@@ -287,7 +307,7 @@ pub fn TextField(
             disabled=move || disabled.get()
             aria-invalid=move || invalid().then_some("true")
             aria-describedby=frame.described_by(None)
-            class=move || control_class("h-10", invalid())
+            class=move || control_class("h-11.5", invalid())
         />
     };
     frame.render(control, None)
@@ -326,11 +346,15 @@ pub fn DateField(
     /// Sets `required` and marks the label with `*`.
     #[prop(optional)]
     required: bool,
+    /// Keeps the label for screen readers only (the question is shown
+    /// elsewhere, e.g. as a drawer section heading).
+    #[prop(optional)]
+    hide_label: bool,
     /// Disables the input.
     #[prop(optional, into)]
     disabled: Signal<bool>,
 ) -> impl IntoView {
-    let frame = Frame::new(id, label, help, error, optional, required);
+    let frame = Frame::new(id, label, help, error, optional, required).hidden_label(hide_label);
     let invalid = frame.invalid();
     let control = view! {
         <input
@@ -345,7 +369,7 @@ pub fn DateField(
             disabled=move || disabled.get()
             aria-invalid=move || invalid().then_some("true")
             aria-describedby=frame.described_by(None)
-            class=move || control_class("h-10", invalid())
+            class=move || control_class("h-11.5", invalid())
         />
     };
     frame.render(control, None)
@@ -401,11 +425,15 @@ pub fn SelectField(
     /// Sets `required` and marks the label with `*`.
     #[prop(optional)]
     required: bool,
+    /// Keeps the label for screen readers only (the question is shown
+    /// elsewhere, e.g. as a drawer section heading).
+    #[prop(optional)]
+    hide_label: bool,
     /// Disables the select.
     #[prop(optional, into)]
     disabled: Signal<bool>,
 ) -> impl IntoView {
-    let frame = Frame::new(id, label, help, error, optional, required);
+    let frame = Frame::new(id, label, help, error, optional, required).hidden_label(hide_label);
     let invalid = frame.invalid();
     let placeholder = placeholder.map(|text| {
         view! { <option value="" selected=move || value.with(String::is_empty)>{text}</option> }
@@ -432,7 +460,7 @@ pub fn SelectField(
                 disabled=move || disabled.get()
                 aria-invalid=move || invalid().then_some("true")
                 aria-describedby=frame.described_by(None)
-                class=move || control_class("h-10 appearance-none pr-10", invalid())
+                class=move || control_class("h-11.5 appearance-none pr-11", invalid())
             >
                 {placeholder}
                 {options}
@@ -482,11 +510,15 @@ pub fn TextAreaField(
     /// Sets `required` and marks the label with `*`.
     #[prop(optional)]
     required: bool,
+    /// Keeps the label for screen readers only (the question is shown
+    /// elsewhere, e.g. as a drawer section heading).
+    #[prop(optional)]
+    hide_label: bool,
     /// Disables the textarea.
     #[prop(optional, into)]
     disabled: Signal<bool>,
 ) -> impl IntoView {
-    let frame = Frame::new(id, label, help, error, optional, required);
+    let frame = Frame::new(id, label, help, error, optional, required).hidden_label(hide_label);
     let invalid = frame.invalid();
     let count_id = max_length.map(|_| frame.count_id());
     let counter = max_length.zip(count_id.clone()).map(|(max, count_id)| {
@@ -509,7 +541,7 @@ pub fn TextAreaField(
             disabled=move || disabled.get()
             aria-invalid=move || invalid().then_some("true")
             aria-describedby=frame.described_by(count_id)
-            class=move || control_class("min-h-24 resize-y py-2", invalid())
+            class=move || control_class("min-h-24 resize-y py-2.5", invalid())
         >
             {value.get_untracked()}
         </textarea>
@@ -789,8 +821,65 @@ mod tests {
         assert!(!html.contains("(opcional)"), "{html}");
         assert_has_classes(
             attr(input, "class").unwrap(),
-            "h-10 w-full rounded-control border border-line-strong bg-surface \
+            "h-11.5 w-full rounded-control border border-line-strong bg-surface \
              focus-visible:outline-brand-600",
+        );
+    }
+
+    #[test]
+    fn controls_are_46px_tall_with_16px_text() {
+        let html = render(|| {
+            view! {
+                <TextField label="Nombre" value=RwSignal::new(String::new())/>
+                <DateField label="Desde" value=RwSignal::new(String::new())/>
+                <SelectField label="Tipo" value=RwSignal::new(String::new())
+                    options=vec![SelectOption::new("a", "A")]/>
+            }
+        });
+
+        for marker in [r#"type="text""#, r#"type="date""#, "<select"] {
+            let class = attr(tag_of(&html, marker), "class").unwrap();
+            assert_has_classes(class, "h-11.5 text-base");
+            let classes: Vec<&str> = class.split_whitespace().collect();
+            assert!(!classes.contains(&"h-10"), "{class}");
+            assert!(!classes.contains(&"text-sm"), "{class}");
+        }
+        let area =
+            render(|| view! { <TextAreaField label="Nota" value=RwSignal::new(String::new())/> });
+        assert_has_classes(
+            attr(tag_of(&area, "<textarea"), "class").unwrap(),
+            "text-base",
+        );
+    }
+
+    #[test]
+    fn hidden_label_still_names_the_control() {
+        let html = render(|| {
+            view! {
+                <SelectField label="¿Qué vas a pedir?" value=RwSignal::new(String::new())
+                    hide_label=true id="tipo" options=vec![SelectOption::new("a", "A")]/>
+                <DateField label="¿Qué día empezás?" value=RwSignal::new(String::new())
+                    hide_label=true id="desde"/>
+                <TextAreaField label="Comentario" value=RwSignal::new(String::new())
+                    hide_label=true id="obs"/>
+                <TextField label="Nombre" value=RwSignal::new(String::new())
+                    hide_label=true id="nombre"/>
+            }
+        });
+
+        for id in ["tipo", "desde", "obs", "nombre"] {
+            let label = tag_of(&html, &format!(r#"for="{id}""#));
+            assert!(label.starts_with("<label"), "{label}");
+            assert_has_classes(attr(label, "class").unwrap(), "sr-only");
+        }
+        assert!(html.contains("¿Qué vas a pedir?"), "{html}");
+
+        let shown =
+            render(|| view! { <TextField label="Nombre" value=RwSignal::new(String::new())/> });
+        let label = tag_of(&shown, "<label");
+        assert!(
+            !attr(label, "class").unwrap().contains("sr-only"),
+            "{label}"
         );
     }
 
