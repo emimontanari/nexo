@@ -21,7 +21,7 @@ Out of scope: implementar las mejoras; acciones de escritura en Humand (navegaci
 - T2 | S1-S3 | delegado | hecho (ver L5) — Documento del lado colaborador `research/humand/colaborador.md` + screenshots locales ignorados.
 - T3 | S1-S3 | delegado | hecho (ver L5) — Documento del lado admin `research/humand/admin.md`.
 - T4 | S1-S3 | delegado | hecho (ver L6) — Índice, sistema de UI observado (layout, navegación, componentes, patrones) y gap contra Nexo `research/humand/README.md`.
-- T5 | S4 | padre | en curso — Issues por mejora en GitHub.
+- T5 | S4 | padre | hecho (ver L8) — Issues por mejora en GitHub.
 
 ## Log
 
@@ -32,3 +32,4 @@ L4 — Captura (padre, Browse sobre la sesión del usuario, solo lectura): colab
 L5 — Documentos commiteados: research/humand/colaborador.md (31 secciones: shell + 30 rutas; Nexo: parcial 12, falta 19) y research/humand/admin.md (shell + 47 rutas; Nexo: parcial 8, falta 39; prioridades 11 alta, 18 media, 5 baja). Screenshots en research/humand/screens/ (ignorado por git; 39 colaborador + 63 admin). Segunda y tercera pasada de captura (deep_*, recapturas con networkidle) integradas. Sin capturar: detalle/alta de usuario en admin, columnas de canjes (tenant sin datos), formulario de envío de reconocimiento, detalles de post/noticia/curso/evento/solicitud. Chequeo padre: sin '@' de emails, sin nombre del tenant ni personas.
 L6 — README (d5c5563): sistema de UI observado, propuesta de UI para Nexo (tokens Tailwind, shells, componentes, cambios en layout.rs/app.rs), brechas por 43 módulos y roadmap de 142 issues candidatos (Fase 0: 24, Fase 1: 66, Fase 2: 22, Fase 3: 30). El primer worker se colgó generando una sola escritura gigante; el segundo lo escribió en 9 partes.
 L7 — Decisiones del usuario (2026-12-04): issues "Fase 0 + Fase 1 (90) (Recomendado)"; tipografía "Inter autoalojada (Recomendado)"; íconos "Lucide (Recomendado)"; home del colaborador "Muro (como Humand)". Pendientes para más adelante: almacenamiento de archivos (F2-05) y envío de email (F1-59).
+L8 — Issues creados (2026-12-04): 90 de 90, #18–#107 (Fase 0: 24 en el milestone "Fase 0 — Sistema de UI y shell"; Fase 1: 66 en "Fase 1 — Paridad de módulos existentes"). Título "[ID] …", cuerpo con alcance, link a la sección del documento (rama docs/humand-benchmark), dependencias con número de issue, prioridad y tamaño; labels fase/modulo/prioridad/tam/tipo/lado. F0-01 = #18, F1-01 = #42. Mapa ID→issue en /tmp/humand-idmap.json (local). PR de la documentación: #108. Fases 2 y 3 quedan en README §4.2 para crearse más adelante.
