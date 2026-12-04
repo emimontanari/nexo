@@ -6,6 +6,7 @@ use crate::employees::{LegajosPage, MiLegajoPage};
 use crate::landing::LandingPage;
 use crate::leaves::{AprobacionesPage, VacacionesPage};
 use crate::orgchart::OrgChartPage;
+use crate::showcase::ComponentsPage;
 use leptos::prelude::*;
 use leptos_meta::{provide_meta_context, MetaTags, Stylesheet, Title};
 use leptos_router::{
@@ -64,6 +65,8 @@ pub fn App() -> impl IntoView {
                         <Route path=StaticSegment("reconocimientos") view=ReconocimientosPage/>
                         <Route path=StaticSegment("canjes") view=CanjesPage/>
                         <Route path=StaticSegment("celebraciones") view=CelebracionesPage/>
+                        // Internal component catalog (F0-18): admin only, by URL.
+                        <Route path=StaticSegment("componentes") view=ComponentsPage/>
                     </ParentRoute>
                 </Routes>
             </main>
