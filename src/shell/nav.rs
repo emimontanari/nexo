@@ -1,10 +1,11 @@
-//! Navigation of the collaborator app (`/panel/*`) as data.
+//! Navigation of both shells as data: the collaborator app (`/panel/*`,
+//! [`COLLAB_NAV`]) and the admin console (`/admin/*`, [`ADMIN_NAV`], F0-24).
 //!
 //! Each entry carries its label, route, Lucide icon, sidebar group and the
 //! roles that see it. The desktop sidebar (see [`super::Sidebar`]) and the
 //! mobile navigation drawer (see [`super::MobileNav`]) render from
-//! [`items_for`], and the current entry comes from [`active_route`], so a
-//! new module only adds one [`NavItem`] here.
+//! [`ShellKind::items_for`], and the current entry comes from
+//! [`active_route`], so a new module only adds one [`NavItem`] here.
 
 use crate::auth::Role;
 use crate::ui::IconName;
@@ -21,6 +22,18 @@ macro_rules! panel_path {
     };
 }
 
+/// Absolute path under the admin console, like [`panel_path!`]:
+/// `admin_path!()` is the console home, `admin_path!("usuarios")` is
+/// `/admin/usuarios`.
+macro_rules! admin_path {
+    () => {
+        "/admin"
+    };
+    ($child:literal) => {
+        concat!(admin_path!(), "/", $child)
+    };
+}
+
 /// URL of the panel home. It renders the Muro (user decision, S3), so the
 /// Muro entry ([`HOME_ROUTE`]) is the current one there too.
 pub const PANEL_HOME: &str = panel_path!();
@@ -29,14 +42,25 @@ pub const PANEL_HOME: &str = panel_path!();
 /// of [`PANEL_HOME`] (both come from [`panel_path!`]).
 pub const HOME_ROUTE: &str = panel_path!("muro");
 
-/// Section of the collaborator sidebar, in display order.
+/// URL of the admin console home (a landing with one card per section).
+pub const ADMIN_HOME: &str = admin_path!();
+
+/// Usuarios: the Legajos page, in the admin console since F0-24.
+pub const ADMIN_USERS_ROUTE: &str = admin_path!("usuarios");
+
+/// Where Legajos lived in the collaborator app before F0-24; it now sends
+/// admins to [`ADMIN_USERS_ROUTE`] so old links and bookmarks keep working.
+pub const LEGACY_LEGAJOS_ROUTE: &str = panel_path!("colaboradores");
+
+/// Section of a sidebar, in display order. A shell shows only the groups
+/// its entries use (the admin console, today, only [`NavGroup::Personas`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavGroup {
     /// Muro, Noticias, Reconocimientos, Celebraciones, Canjes.
     Comunicacion,
     /// Vacaciones, Aprobaciones, Asistencia, Turnos.
     MiTrabajo,
-    /// Mi legajo, Organigrama, Legajos.
+    /// Collaborator app: Mi legajo, Organigrama. Admin console: Usuarios.
     Personas,
 }
 
@@ -67,12 +91,12 @@ impl NavGroup {
     }
 }
 
-/// One destination of the collaborator navigation.
+/// One destination of a shell's navigation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NavItem {
     /// Visible label.
     pub label: &'static str,
-    /// Absolute route under `/panel`.
+    /// Absolute route under the shell (`/panel` or `/admin`).
     pub route: &'static str,
     /// Line icon drawn before the label.
     pub icon: IconName,
@@ -95,7 +119,9 @@ const ADMINS: &[Role] = &[Role::Admin];
 
 /// The collaborator navigation, in display order (grouped by [`NavGroup`]).
 /// Lists only modules that are built; role visibility matches the flat list
-/// it replaced (Legajos: admin; Aprobaciones: leader and admin).
+/// it replaced (Aprobaciones: leader and admin), except Legajos, which moved
+/// to the admin console ([`ADMIN_NAV`], F0-24): admins reach it through the
+/// shell switcher of the top bar.
 pub const COLLAB_NAV: &[NavItem] = &[
     NavItem {
         label: "Muro",
@@ -174,22 +200,62 @@ pub const COLLAB_NAV: &[NavItem] = &[
         group: NavGroup::Personas,
         roles: EVERYONE,
     },
-    NavItem {
-        label: "Legajos",
-        route: "/panel/colaboradores",
-        icon: IconName::Users,
-        group: NavGroup::Personas,
-        roles: ADMINS,
-    },
 ];
 
-/// The entries `role` sees, in display order.
+/// The admin console navigation (README §3.3: Personas, Tiempo,
+/// Comunicación, Cultura, Organización), in display order. Lists only the
+/// sections that have a page today: Personas → Usuarios (the Legajos page).
+pub const ADMIN_NAV: &[NavItem] = &[NavItem {
+    label: "Usuarios",
+    route: ADMIN_USERS_ROUTE,
+    icon: IconName::Users,
+    group: NavGroup::Personas,
+    roles: ADMINS,
+}];
+
+/// Which shell a piece of chrome belongs to: the collaborator app or the
+/// admin console. Decides the navigation, the sidebar tone and the switcher
+/// of the top bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShellKind {
+    /// The collaborator app (`/panel/*`): light sidebar.
+    #[default]
+    Collab,
+    /// The admin console (`/admin/*`, admins only): dark sidebar.
+    Admin,
+}
+
+impl ShellKind {
+    /// The navigation of this shell, in display order.
+    pub fn nav(self) -> &'static [NavItem] {
+        match self {
+            ShellKind::Collab => COLLAB_NAV,
+            ShellKind::Admin => ADMIN_NAV,
+        }
+    }
+
+    /// The entries of this shell `role` sees, in display order.
+    pub fn items_for(self, role: Role) -> Vec<NavItem> {
+        self.nav()
+            .iter()
+            .filter(|item| item.visible_to(role))
+            .copied()
+            .collect()
+    }
+
+    /// Link of the top bar to the other shell, for `role`: `(href, label,
+    /// icon)`. Only admins have two shells, so only they get one.
+    pub fn switcher(self, role: Role) -> Option<(&'static str, &'static str, IconName)> {
+        (role == Role::Admin).then_some(match self {
+            ShellKind::Collab => (ADMIN_HOME, "Consola admin", IconName::Shield),
+            ShellKind::Admin => (PANEL_HOME, "Ir a la app", IconName::ArrowLeft),
+        })
+    }
+}
+
+/// The collaborator entries `role` sees, in display order.
 pub fn items_for(role: Role) -> Vec<NavItem> {
-    COLLAB_NAV
-        .iter()
-        .filter(|item| item.visible_to(role))
-        .copied()
-        .collect()
+    ShellKind::Collab.items_for(role)
 }
 
 /// Route of the entry that `path` (a URL pathname) belongs to, among
@@ -252,7 +318,8 @@ mod tests {
         let leader = routes(Role::Leader);
         let admin = routes(Role::Admin);
         // Sizes derived from the data: entries for everyone, plus the
-        // leader-and-admin ones, plus the admin-only ones.
+        // leader-and-admin ones. Since F0-24 the collaborator app has no
+        // admin-only entry: Legajos moved to the admin console.
         let with_roles =
             |roles: &[Role]| COLLAB_NAV.iter().filter(|item| item.roles == roles).count();
         let (everyone, leaders, admins) = (
@@ -260,21 +327,59 @@ mod tests {
             with_roles(LEADERS),
             with_roles(ADMINS),
         );
-        assert_eq!(
-            everyone + leaders + admins,
-            COLLAB_NAV.len(),
-            "no other role set"
-        );
-        assert!(leaders > 0 && admins > 0, "role-only entries exist");
+        assert_eq!(everyone + leaders, COLLAB_NAV.len(), "no other role set");
+        assert!(leaders > 0, "leader-only entries exist");
+        assert_eq!(admins, 0, "admin-only entries live in the console");
         assert_eq!(employee.len(), everyone);
         assert!(!employee.contains(&"/panel/aprobaciones"));
-        assert!(!employee.contains(&"/panel/colaboradores"));
         assert_eq!(leader.len(), everyone + leaders);
         assert!(leader.contains(&"/panel/aprobaciones"));
-        assert!(!leader.contains(&"/panel/colaboradores"));
         assert_eq!(admin.len(), COLLAB_NAV.len());
         assert!(admin.contains(&"/panel/aprobaciones"));
-        assert!(admin.contains(&"/panel/colaboradores"));
+        for routes in [&employee, &leader, &admin] {
+            assert!(!routes.contains(&LEGACY_LEGAJOS_ROUTE), "{routes:?}");
+        }
+    }
+
+    #[test]
+    fn admin_console_lists_only_built_sections_for_admins_only() {
+        assert_eq!(
+            ShellKind::Admin
+                .items_for(Role::Admin)
+                .iter()
+                .map(|item| (item.label, item.route, item.group))
+                .collect::<Vec<_>>(),
+            [("Usuarios", ADMIN_USERS_ROUTE, NavGroup::Personas)]
+        );
+        assert!(ShellKind::Admin.items_for(Role::Leader).is_empty());
+        assert!(ShellKind::Admin.items_for(Role::Employee).is_empty());
+        for item in ADMIN_NAV {
+            assert!(item.route.starts_with("/admin/"), "{item:?}");
+            assert_eq!(item.roles, ADMINS, "{item:?}");
+        }
+        assert_eq!(ADMIN_USERS_ROUTE, "/admin/usuarios");
+        assert_eq!(LEGACY_LEGAJOS_ROUTE, "/panel/colaboradores");
+    }
+
+    #[test]
+    fn switcher_goes_to_the_other_shell_for_admins_only() {
+        assert_eq!(
+            ShellKind::Collab
+                .switcher(Role::Admin)
+                .map(|(href, ..)| href),
+            Some(ADMIN_HOME)
+        );
+        assert_eq!(
+            ShellKind::Admin
+                .switcher(Role::Admin)
+                .map(|(href, ..)| href),
+            Some(PANEL_HOME)
+        );
+        for role in [Role::Leader, Role::Employee] {
+            for kind in [ShellKind::Collab, ShellKind::Admin] {
+                assert_eq!(kind.switcher(role), None, "{kind:?} {role:?}");
+            }
+        }
     }
 
     #[test]
@@ -329,12 +434,30 @@ mod tests {
     #[test]
     fn hidden_entries_are_never_active() {
         let employee = items_for(Role::Employee);
-        assert_eq!(active_route(&employee, "/panel/colaboradores"), None);
         assert_eq!(active_route(&employee, "/panel/aprobaciones"), None);
-        let admin = items_for(Role::Admin);
+        let leader = items_for(Role::Leader);
         assert_eq!(
-            active_route(&admin, "/panel/colaboradores"),
-            Some("/panel/colaboradores")
+            active_route(&leader, "/panel/aprobaciones"),
+            Some("/panel/aprobaciones")
         );
+        // Legajos left the panel: nothing there is current at its old URL.
+        let admin = items_for(Role::Admin);
+        assert_eq!(active_route(&admin, LEGACY_LEGAJOS_ROUTE), None);
+    }
+
+    #[test]
+    fn admin_entries_match_their_own_routes_only() {
+        let admin = ShellKind::Admin.items_for(Role::Admin);
+        assert_eq!(
+            active_route(&admin, "/admin/usuarios"),
+            Some(ADMIN_USERS_ROUTE)
+        );
+        assert_eq!(
+            active_route(&admin, "/admin/usuarios/123"),
+            Some(ADMIN_USERS_ROUTE)
+        );
+        assert_eq!(active_route(&admin, ADMIN_HOME), None);
+        assert_eq!(active_route(&admin, "/admin/usuariosx"), None);
+        assert_eq!(active_route(&admin, PANEL_HOME), None);
     }
 }

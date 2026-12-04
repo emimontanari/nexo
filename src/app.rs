@@ -4,13 +4,17 @@ use crate::comms::{MuroPage, NoticiasPage};
 use crate::culture::{CanjesPage, CelebracionesPage, ReconocimientosPage};
 use crate::employees::{LegajosPage, MiLegajoPage};
 use crate::landing::LandingPage;
+use crate::layout::{AdminShell, PanelShell};
 use crate::leaves::{AprobacionesPage, VacacionesPage};
 use crate::orgchart::OrgChartPage;
+use crate::shell::{
+    check_admin_access, AdminAccess, AdminDenied, AdminHomePage, ADMIN_USERS_ROUTE,
+};
 use crate::showcase::ComponentsPage;
 use leptos::prelude::*;
 use leptos_meta::{provide_meta_context, MetaTags, Stylesheet, Title};
 use leptos_router::{
-    components::{Outlet, ParentRoute, Route, Router, Routes},
+    components::{Outlet, ParentRoute, Redirect, Route, Router, Routes},
     StaticSegment,
 };
 
@@ -53,7 +57,6 @@ pub fn App() -> impl IntoView {
                     <ParentRoute path=StaticSegment("panel") view=PanelLayout>
                         // The panel home is the Muro (S3): rendered in place, no redirect.
                         <Route path=StaticSegment("") view=MuroPage/>
-                        <Route path=StaticSegment("colaboradores") view=LegajosPage/>
                         <Route path=StaticSegment("legajo") view=MiLegajoPage/>
                         <Route path=StaticSegment("asistencia") view=AsistenciaPage/>
                         <Route path=StaticSegment("turnos") view=TurnosPage/>
@@ -67,6 +70,19 @@ pub fn App() -> impl IntoView {
                         <Route path=StaticSegment("celebraciones") view=CelebracionesPage/>
                         // Internal component catalog (F0-18): admin only, by URL.
                         <Route path=StaticSegment("componentes") view=ComponentsPage/>
+                    </ParentRoute>
+                    // Where Legajos lived before the admin console (F0-24):
+                    // admins are sent to /admin/usuarios, everyone else gets
+                    // what they got before (sign-in, or the denied notice).
+                    <Route
+                        path=(StaticSegment("panel"), StaticSegment("colaboradores"))
+                        view=LegacyLegajos
+                    />
+                    // Admin console (F0-24): admins only, decided on the
+                    // server; its own persistent shell around the pages.
+                    <ParentRoute path=StaticSegment("admin") view=AdminLayout>
+                        <Route path=StaticSegment("") view=AdminHomePage/>
+                        <Route path=StaticSegment("usuarios") view=LegajosPage/>
                     </ParentRoute>
                 </Routes>
             </main>
@@ -83,5 +99,57 @@ fn PanelLayout() -> impl IntoView {
         <WithAuth>
             <Outlet/>
         </WithAuth>
+    }
+}
+
+/// Parent of every `/admin` page. The server-side gate
+/// ([`check_admin_access`]) decides: signed out → `/acceso` (also
+/// server-side, like `/panel`); a leader or employee → the denied notice in
+/// the collaborator shell, without the admin chrome and without rendering
+/// the page; an admin → the persistent admin shell with the matched child
+/// page in its outlet.
+#[component]
+fn AdminLayout() -> impl IntoView {
+    view! {
+        <Await future=check_admin_access() blocking=true let:access>
+            {match access.clone() {
+                Ok(AdminAccess::Admin(user)) => view! {
+                    <AdminShell user>
+                        <Outlet/>
+                    </AdminShell>
+                }
+                .into_any(),
+                Ok(AdminAccess::Denied { user, notice }) => view! {
+                    <PanelShell user>
+                        <AdminDenied notice/>
+                    </PanelShell>
+                }
+                .into_any(),
+                _ => view! { <Redirect path="/acceso"/> }.into_any(),
+            }}
+        </Await>
+    }
+}
+
+/// `/panel/colaboradores`, the URL of Legajos before it moved to the admin
+/// console: an admin is redirected (302 on the server) to
+/// [`ADMIN_USERS_ROUTE`]; a leader or employee still gets the Legajos page
+/// in the collaborator shell, which denies them as before; signed out →
+/// `/acceso`.
+#[component]
+fn LegacyLegajos() -> impl IntoView {
+    view! {
+        <Await future=check_admin_access() blocking=true let:access>
+            {match access.clone() {
+                Ok(AdminAccess::Admin(_)) => view! { <Redirect path=ADMIN_USERS_ROUTE/> }.into_any(),
+                Ok(AdminAccess::Denied { user, .. }) => view! {
+                    <PanelShell user>
+                        <LegajosPage/>
+                    </PanelShell>
+                }
+                .into_any(),
+                _ => view! { <Redirect path="/acceso"/> }.into_any(),
+            }}
+        </Await>
     }
 }
