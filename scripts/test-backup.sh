@@ -7,11 +7,12 @@
 #   bash scripts/test-backup.sh      exit 0 if every check passes, 1 otherwise
 #
 # Covers backup-name and label validation, `list` ordering, retention,
-# startup and per-iteration cleanup of temp files, SIGTERM during a dump and
+# startup and per-iteration cleanup of temp files (a failing sweep does not
+# stop the loop), SIGTERM during a dump and
 # while sleeping, the freshness healthcheck (check-fresh), backup.sh --fetch
 # (private atomic copy: new file, over an existing one, into a directory,
 # failed/empty/interrupted fetch, name validation before any docker call,
-# stdout with DEST '-'), and restore.sh: plan only (exit 2),
+# stdout with DEST '-', the note when stdout is piped without DEST), and restore.sh: plan only (exit 2),
 # a failed restore before/after the swap or with the swap state unknown, and
 # interruptions before/after the swap.
 # The real-database path (pg_restore, swap, healthcheck) is covered by the
@@ -427,6 +428,33 @@ else
     kill -KILL "$pid" 2>/dev/null
 fi
 
+# --- loop: a failing temp sweep does not stop the periodic backups ---------
+
+# find can fail (a manual backup renames its temp file between readdir and
+# stat, rm is refused...); the loop is PID 1 of the backup service, so it must
+# log it and go on.
+new_store sweepfail
+reset_state
+findfail="$work/findfail"
+mkdir -p "$findfail"
+printf '#!/bin/sh\necho "stub find: vanished" >&2\nexit 1\n' >"$findfail/find"
+chmod +x "$findfail/find"
+NEXO_BACKUP_STORAGE="$store" PATH="$findfail:$stubs:$PATH" NEXO_BACKUP_INTERVAL=1 NEXO_BACKUP_RETRY=1 \
+    sh "$LOOP" loop >"$work/out" 2>"$work/err" &
+pid=$!
+two_dumps() { [ -f "$state/pg_dump.pid" ] && [ "$(wc -l <"$state/pg_dump.pid" | tr -d ' ')" -ge 2 ]; }
+if wait_for 8 two_dumps && alive "$pid"; then
+    ok "loop: find failing on every sweep -> still alive, a later iteration still dumps"
+else
+    ko "loop: find failing on every sweep -> still alive, a later iteration still dumps" \
+        "dumps: $(cat "$state/pg_dump.pid" 2>/dev/null | wc -l)" "store: $(listing | tr '\n' ' ')" "err: $(tr '\n' '|' <"$work/err")"
+fi
+check "loop: a failed sweep logs 'nexo-backup: warning: temp sweep failed'" \
+    contains "$work/err" "nexo-backup: warning: temp sweep failed"
+check "loop: the dumps taken despite the failed sweep are stored" test -n "$(listing | grep '^nexo-auto-')"
+kill -TERM "$pid" 2>/dev/null
+wait_for 3 eval '! alive '"$pid" || kill -KILL "$pid" 2>/dev/null
+
 # --- backup.sh --fetch NAME [DEST] ------------------------------------------
 
 fname=nexo-manual-20260101T000000Z-before-abc1234.dump
@@ -465,6 +493,26 @@ else
 fi
 check "backup.sh --fetch NAME: says where it wrote" contains "$work/err" "wrote ./$fname"
 
+# --fetch NAME with stdout piped: the copy still goes to ./NAME (exit 0), and
+# stderr says so, so a pipe user knows why the stream is empty.
+fetch_note="backup.sh: note: nothing was written to stdout; the copy is in ./$fname (use '--fetch NAME -' to stream it to stdout)"
+backup_sh_pipe_exec() {
+    cd "$1" && shift
+    env NEXO_COMPOSE_FILE="$root/docker-compose.prod.yml" PATH="$stubs:$PATH" STUB_FETCH_STORE="$fetch_store" \
+        sh "$BACKUP" "$@" </dev/null 2>"$work/err" | cat >"$work/out"
+    return "${PIPESTATUS[0]}"
+}
+reset_state
+fetch_dir pipe
+run_bounded 10 backup_sh_pipe_exec "$d" --fetch "$fname"
+if [ "$status" = 0 ] && [ "$(ls_dir "$d")" = "$fname" ] && cmp -s "$d/$fname" "$fetch_store/$fname" &&
+    [ ! -s "$work/out" ] && contains "$work/err" "$fetch_note"; then
+    ok "backup.sh --fetch NAME | cat: exit 0, still writes ./NAME, notes on stderr that '-' streams"
+else
+    ko "backup.sh --fetch NAME | cat: exit 0, writes ./NAME, note on stderr" "status $status" "dir: $(ls_long "$d")" \
+        "err: $(tr '\n' '|' <"$work/err")"
+fi
+
 reset_state
 fetch_dir existing
 echo "old copy" >"$d/copy.dump"
@@ -477,6 +525,8 @@ else
     ko "backup.sh --fetch NAME DEST over an existing 644 file: replaced, ends 600" "status $status" \
         "dir: $(ls_long "$d")" "err: $(tr '\n' '|' <"$work/err")"
 fi
+    no_note() { ! contains "$work/err" "note:"; }
+check "backup.sh --fetch NAME DEST (stdout not a terminal): no stdout note, DEST was asked for" no_note
 
 reset_state
 fetch_dir into

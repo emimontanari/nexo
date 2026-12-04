@@ -131,7 +131,7 @@ scripts/backup.sh --fetch NOMBRE                  # copiarlo a ./NOMBRE, solo le
 scp NOMBRE backup-host:/ruta/                     # …y sacarlo del host
 ```
 
-`--fetch NOMBRE [DESTINO]` valida el nombre (el de `--list`) antes de tocar Docker, escribe la copia en un temporal oculto con permisos `600` en el directorio de `DESTINO` y recién cuando el fetch terminó bien y trajo datos lo renombra sobre `DESTINO` (por defecto `./NOMBRE`; si es un directorio, `DESTINO/NOMBRE`). Así `DESTINO` siempre es una copia completa con `600`, aunque ya existiera con otros permisos; si algo falla, borra el temporal, deja intacto un `DESTINO` existente y sale con error. Con `DESTINO` `-` la escribe en stdout (los permisos de lo que reciba la salida son cosa tuya; a una terminal se niega).
+`--fetch NOMBRE [DESTINO]` valida el nombre (el de `--list`) antes de tocar Docker, escribe la copia en un temporal oculto con permisos `600` en el directorio de `DESTINO` y recién cuando el fetch terminó bien y trajo datos lo renombra sobre `DESTINO` (por defecto `./NOMBRE`; si es un directorio, `DESTINO/NOMBRE`). Así `DESTINO` siempre es una copia completa con `600`, aunque ya existiera con otros permisos; si algo falla, borra el temporal, deja intacto un `DESTINO` existente y sale con error. Con `DESTINO` `-` la escribe en stdout (los permisos de lo que reciba la salida son cosa tuya; a una terminal se niega). Sin `DESTINO` siempre escribe un archivo y nada en stdout, también con la salida a un pipe (`scripts/backup.sh --fetch NOMBRE | ...` recibe vacío y avisa en stderr); para pasarla por un pipe, usá `-`.
 
 Con `NEXO_BACKUP_DIR` apuntando a una ruta del host, los archivos también se pueden copiar directo desde ahí (son de root, `600`).
 

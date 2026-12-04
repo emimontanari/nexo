@@ -16,7 +16,8 @@
 # always a complete copy readable only by you, even if it existed with
 # another mode; on any failure the temp file is removed and an existing DEST
 # is left untouched. With DEST '-' the caller owns the permissions of
-# whatever stdout is.
+# whatever stdout is. Without DEST nothing goes to stdout; when stdout is not
+# a terminal (a pipe, a redirect) a note on stderr says so.
 #
 # Needs the same environment as any compose command on the stack
 # (POSTGRES_PASSWORD, NEXO_TAG, ...) and a running `db` service.
@@ -104,6 +105,9 @@ fetch() {
     mv -f "$tmp" "$dest" || fail "could not rename the copy over $dest; $kept"
     tmp=
     echo "backup.sh: wrote $dest ($(wc -c <"$dest" | tr -d ' ') bytes, mode 600)" >&2
+    if [ -z "$2" ] && [ ! -t 1 ]; then
+        echo "backup.sh: note: nothing was written to stdout; the copy is in $dest (use '--fetch NAME -' to stream it to stdout)" >&2
+    fi
 }
 
 case "${1:-}" in

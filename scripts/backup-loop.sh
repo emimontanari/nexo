@@ -126,6 +126,19 @@ backup() {
     echo "$name"
 }
 
+# sweep WHAT FIND-TESTS...: remove the files of $DIR matching FIND-TESTS, best
+# effort. find may fail (a manual backup renames its temp file between
+# readdir and stat, rm is refused...); under `set -e` that would end the loop,
+# the service's PID 1, and the periodic backups with it, so a failure is only
+# logged (the per-iteration sweep tries again before the next dump).
+sweep() {
+    what="$1"
+    shift
+    sweep_rc=0
+    find "$DIR" -maxdepth 1 -type f \( "$@" \) -exec rm -f {} + || sweep_rc=$?
+    [ "$sweep_rc" = 0 ] || log "warning: temp sweep failed ($what, find exit $sweep_rc); backups go on"
+}
+
 # Temp files of a manual backup (`once`, scripts/backup.sh) killed mid-way.
 # They may belong to a backup running right now in a one-off container, so
 # only those older than a day go. Called on every iteration of the loop
@@ -134,8 +147,7 @@ backup() {
 # 24 h old": find counts the age in whole days, discarding the remainder,
 # and +0 is "more than 0 whole days".
 sweep_manual_tmp() {
-    find "$DIR" -maxdepth 1 -type f \( -name '.nexo-manual-*.dump.tmp' -o -name '.nexo-manual-*.dump.tmp.err' \) \
-        -mtime +0 -exec rm -f {} +
+    sweep "manual temp files" -name '.nexo-manual-*.dump.tmp' -mtime +0 -o -name '.nexo-manual-*.dump.tmp.err' -mtime +0
 }
 
 loop() {
@@ -144,8 +156,7 @@ loop() {
     log "periodic backups every ${INTERVAL}s into $DIR, keeping the newest $KEEP"
     # Temp files of a periodic dump killed mid-way (SIGKILL, crash), whatever
     # their age: only this loop writes them, and it is starting.
-    find "$DIR" -maxdepth 1 -type f \( -name '.nexo-auto-*.dump.tmp' -o -name '.nexo-auto-*.dump.tmp.err' \) \
-        -exec rm -f {} +
+    sweep "periodic temp files" -name '.nexo-auto-*.dump.tmp' -o -name '.nexo-auto-*.dump.tmp.err'
     while :; do
         sweep_manual_tmp
         # Schedule from the newest periodic backup, so restarts and redeploys
