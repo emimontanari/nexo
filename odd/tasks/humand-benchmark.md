@@ -20,8 +20,8 @@ Out of scope: implementar las mejoras; acciones de escritura en Humand (navegaci
 - T1 | S1-S3 | padre | hecho (ver L4) — Captura: 29 rutas colaborador + 47 rutas admin (screenshot + estructura).
 - T2 | S1-S3 | delegado | hecho (ver L5) — Documento del lado colaborador `research/humand/colaborador.md` + screenshots locales ignorados.
 - T3 | S1-S3 | delegado | hecho (ver L5) — Documento del lado admin `research/humand/admin.md`.
-- T4 | S1-S3 | delegado | en curso — Índice, sistema de UI observado (layout, navegación, componentes, patrones) y gap contra Nexo `research/humand/README.md`.
-- T5 | S4 | padre | pendiente — Issues por mejora en GitHub.
+- T4 | S1-S3 | delegado | hecho (ver L6) — Índice, sistema de UI observado (layout, navegación, componentes, patrones) y gap contra Nexo `research/humand/README.md`.
+- T5 | S4 | padre | en curso — Issues por mejora en GitHub.
 
 ## Log
 
@@ -30,3 +30,5 @@ L2 — Segundo mensaje (verbatim): "Vos vas a ver dos diferencias. La principal 
 L3 — El padre planteó el criterio de S3 (estructura y funcionalidad sí, identidad de marca no; revisar términos de la demo; screenshots fuera del repo público por datos personales). El usuario no lo objetó y siguió con "listo".
 L4 — Captura (padre, Browse sobre la sesión del usuario, solo lectura): colaborador 29 rutas (/feed, /groups, /news, /library, /events, /service-portal, /acknowledgements, /shifts, /clock, /time-tracking/collaborators, /vacations, /vacations/manager, /performance, /goals, /people, /org-chart, /files, /courses, /paths, /sessions, /recruiting/offers, /jobs, /employee-lifecycle/onboardings, /employee-lifecycle/tasks, /people-experience/surveys, /people-experience/manager/surveys, /surveys, /documents, /marketplace, /profile/<id>); admin 47 rutas (ver /private/tmp/humand/admin/batch1-4.json). Primera pasada = vistas de listado; los formularios y modales de los módulos clave van en una segunda pasada.
 L5 — Documentos commiteados: research/humand/colaborador.md (31 secciones: shell + 30 rutas; Nexo: parcial 12, falta 19) y research/humand/admin.md (shell + 47 rutas; Nexo: parcial 8, falta 39; prioridades 11 alta, 18 media, 5 baja). Screenshots en research/humand/screens/ (ignorado por git; 39 colaborador + 63 admin). Segunda y tercera pasada de captura (deep_*, recapturas con networkidle) integradas. Sin capturar: detalle/alta de usuario en admin, columnas de canjes (tenant sin datos), formulario de envío de reconocimiento, detalles de post/noticia/curso/evento/solicitud. Chequeo padre: sin '@' de emails, sin nombre del tenant ni personas.
+L6 — README (d5c5563): sistema de UI observado, propuesta de UI para Nexo (tokens Tailwind, shells, componentes, cambios en layout.rs/app.rs), brechas por 43 módulos y roadmap de 142 issues candidatos (Fase 0: 24, Fase 1: 66, Fase 2: 22, Fase 3: 30). El primer worker se colgó generando una sola escritura gigante; el segundo lo escribió en 9 partes.
+L7 — Decisiones del usuario (2026-12-04): issues "Fase 0 + Fase 1 (90) (Recomendado)"; tipografía "Inter autoalojada (Recomendado)"; íconos "Lucide (Recomendado)"; home del colaborador "Muro (como Humand)". Pendientes para más adelante: almacenamiento de archivos (F2-05) y envío de email (F1-59).
