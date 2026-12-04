@@ -50,7 +50,8 @@ pub fn App() -> impl IntoView {
                     // the persistent shell; each page is a child in its <Outlet/>,
                     // so navigating between pages does not re-render the shell.
                     <ParentRoute path=StaticSegment("panel") view=PanelLayout>
-                        <Route path=StaticSegment("") view=PanelPage/>
+                        // The panel home is the Muro (S3): rendered in place, no redirect.
+                        <Route path=StaticSegment("") view=MuroPage/>
                         <Route path=StaticSegment("colaboradores") view=LegajosPage/>
                         <Route path=StaticSegment("legajo") view=MiLegajoPage/>
                         <Route path=StaticSegment("asistencia") view=AsistenciaPage/>
@@ -79,18 +80,5 @@ fn PanelLayout() -> impl IntoView {
         <WithAuth>
             <Outlet/>
         </WithAuth>
-    }
-}
-
-/// Authenticated dashboard (module shortcuts grow per task).
-#[component]
-fn PanelPage() -> impl IntoView {
-    view! {
-        <div class="max-w-5xl mx-auto">
-            <h1 class="text-2xl font-bold">"Escritorio"</h1>
-            <p class="mt-2 text-slate-600">
-                "Bienvenido a Nexo. Los módulos del núcleo llegan en las próximas unidades de trabajo."
-            </p>
-        </div>
     }
 }

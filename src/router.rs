@@ -1257,10 +1257,7 @@ mod tests {
         let app = test_router(pool.clone());
         let session = login(app.clone(), "colabora@nexo.test").await;
 
-        for (path, heading) in [
-            ("/panel", ">Escritorio</h1>"),
-            ("/panel/muro", ">Muro</h1>"),
-        ] {
+        for (path, heading) in [("/panel", ">Muro</h1>"), ("/panel/muro", ">Muro</h1>")] {
             let (status, _, body) = page_get(app.clone(), path, Some(&session)).await;
             assert_eq!(status, StatusCode::OK, "{path}");
             assert_eq!(body.matches(SHELL_MARKER).count(), 1, "{path}: one shell");
@@ -1268,5 +1265,146 @@ mod tests {
             assert_eq!(body.matches(">Salir<").count(), 1, "{path}: one top bar");
             assert!(body.contains(heading), "{path}: the child page is rendered");
         }
+    }
+
+    /// The desktop sidebar of a rendered panel page (`<aside …>…</aside>`).
+    fn sidebar(body: &str) -> &str {
+        let start = body.find("<aside").expect("the page renders a sidebar");
+        let end = start + body[start..].find("</aside>").expect("the sidebar closes");
+        &body[start..end]
+    }
+
+    /// `(href, is_current_page)` of every link in `html`, in document order.
+    fn links(html: &str) -> Vec<(String, bool)> {
+        html.split("<a ")
+            .skip(1)
+            .map(|rest| {
+                let tag = &rest[..rest.find('>').unwrap_or(rest.len())];
+                let href = tag
+                    .split("href=\"")
+                    .nth(1)
+                    .and_then(|value| value.split('"').next())
+                    .unwrap_or_default()
+                    .to_string();
+                (href, tag.contains(r#"aria-current="page""#))
+            })
+            .collect()
+    }
+
+    /// Sidebar destinations per role before F0-20, captured from the flat
+    /// `nav_items` list it replaced. The old "Escritorio" entry (`/panel`)
+    /// is left out: the panel home is now the Muro (S3), which keeps its
+    /// own entry.
+    const EMPLOYEE_NAV: [&str; 10] = [
+        "/panel/legajo",
+        "/panel/asistencia",
+        "/panel/turnos",
+        "/panel/vacaciones",
+        "/panel/organigrama",
+        "/panel/muro",
+        "/panel/noticias",
+        "/panel/reconocimientos",
+        "/panel/canjes",
+        "/panel/celebraciones",
+    ];
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn sidebar_keeps_the_navigation_of_each_role(pool: sqlx::PgPool) {
+        seed_user(&pool, "admin@nexo.test", "admin").await;
+        seed_user(&pool, "lider@nexo.test", "leader").await;
+        seed_user(&pool, "colabora@nexo.test", "employee").await;
+        let app = test_router(pool.clone());
+
+        for (email, extra) in [
+            (
+                "admin@nexo.test",
+                &["/panel/colaboradores", "/panel/aprobaciones"][..],
+            ),
+            ("lider@nexo.test", &["/panel/aprobaciones"][..]),
+            ("colabora@nexo.test", &[][..]),
+        ] {
+            let session = login(app.clone(), email).await;
+            let mut expected: Vec<&str> = EMPLOYEE_NAV.iter().chain(extra).copied().collect();
+            expected.sort_unstable();
+
+            for path in ["/panel/legajo", "/panel/noticias"] {
+                let (status, _, body) = page_get(app.clone(), path, Some(&session)).await;
+                assert_eq!(status, StatusCode::OK, "{path} as {email}");
+                let mut hrefs: Vec<String> = links(sidebar(&body))
+                    .into_iter()
+                    .map(|(href, _)| href)
+                    .filter(|href| href != "/panel")
+                    .collect();
+                hrefs.sort_unstable();
+                assert_eq!(hrefs, expected, "{path} as {email}: sidebar entries");
+            }
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn sidebar_marks_the_current_page(pool: sqlx::PgPool) {
+        seed_user(&pool, "admin@nexo.test", "admin").await;
+        let app = test_router(pool.clone());
+        let session = login(app.clone(), "admin@nexo.test").await;
+
+        for (path, active) in [
+            ("/panel", "/panel/muro"),
+            ("/panel/muro", "/panel/muro"),
+            ("/panel/noticias", "/panel/noticias"),
+            ("/panel/vacaciones", "/panel/vacaciones"),
+            ("/panel/aprobaciones", "/panel/aprobaciones"),
+            ("/panel/legajo", "/panel/legajo"),
+            ("/panel/colaboradores", "/panel/colaboradores"),
+        ] {
+            let (status, _, body) = page_get(app.clone(), path, Some(&session)).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            let aside = sidebar(&body);
+            assert!(
+                aside.contains(r#"<nav aria-label="Navegación principal""#),
+                "{path}: labelled nav landmark in {aside}"
+            );
+            assert!(aside.contains("w-sidebar"), "{path}: 280 px token");
+            assert!(aside.contains("bg-sidebar-collab"), "{path}: light surface");
+
+            let links = links(aside);
+            let current: Vec<&str> = links
+                .iter()
+                .filter(|(_, current)| *current)
+                .map(|(href, _)| href.as_str())
+                .collect();
+            assert_eq!(current, [active], "{path}: exactly one current entry");
+            assert_eq!(
+                aside.matches("data-icon=").count(),
+                links.len(),
+                "{path}: one icon per entry"
+            );
+            assert_eq!(
+                aside.matches("bg-sidebar-collab-active").count(),
+                1,
+                "{path}: only the current entry wears the pill"
+            );
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn muro_is_the_panel_home(pool: sqlx::PgPool) {
+        seed_user(&pool, "colabora@nexo.test", "employee").await;
+        let app = test_router(pool.clone());
+        let session = login(app.clone(), "colabora@nexo.test").await;
+
+        let (status, location, body) = page_get(app.clone(), "/panel", Some(&session)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(location, None, "the home renders in place, no extra hop");
+        assert!(body.contains(">Muro</h1>"), "the Muro is the home");
+        assert!(!body.contains("Escritorio"), "the placeholder desk is gone");
+        let first = links(sidebar(&body))
+            .into_iter()
+            .next()
+            .map(|(href, _)| href);
+        assert_eq!(
+            first.as_deref(),
+            Some("/panel/muro"),
+            "Muro is the first entry"
+        );
     }
 }
