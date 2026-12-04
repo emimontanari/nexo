@@ -1862,4 +1862,153 @@ mod tests {
             assert_eq!(session_count(&pool).await, 0, "{path}: session deleted");
         }
     }
+
+    // -----------------------------------------------------------------------
+    // Full page loads on the production runtime
+    // -----------------------------------------------------------------------
+
+    /// Pages whose full load renders a shell (and so the mobile-nav drawer).
+    const STREAMED_PAGES: [&str; 7] = [
+        "/panel",
+        "/panel/noticias",
+        "/panel/vacaciones",
+        "/panel/muro",
+        "/panel/componentes",
+        "/admin",
+        "/admin/usuarios",
+    ];
+
+    /// Decodes a raw HTTP/1.1 response read until the server closed the
+    /// connection: `(status line, body)`, or why it is incomplete (a
+    /// chunked body without its terminating zero-size chunk is truncated).
+    fn decode_http(raw: &[u8]) -> Result<(String, String), String> {
+        let text = String::from_utf8_lossy(raw);
+        let (head, mut rest) = text
+            .split_once("\r\n\r\n")
+            .ok_or_else(|| format!("no header end in {} bytes", raw.len()))?;
+        let status = head.lines().next().unwrap_or_default().to_string();
+        if !head
+            .to_ascii_lowercase()
+            .contains("transfer-encoding: chunked")
+        {
+            return Ok((status, rest.to_string()));
+        }
+        let mut body = String::new();
+        loop {
+            let (size, after) = rest
+                .split_once("\r\n")
+                .ok_or_else(|| format!("{status}: truncated before a chunk size"))?;
+            let size = usize::from_str_radix(size.trim(), 16)
+                .map_err(|_| format!("{status}: bad chunk size {size:?}"))?;
+            if size == 0 {
+                return Ok((status, body));
+            }
+            if after.len() < size + 2 {
+                return Err(format!("{status}: truncated inside a chunk"));
+            }
+            body.push_str(&after[..size]);
+            rest = &after[size + 2..];
+        }
+    }
+
+    /// GETs `path` over a real TCP connection, the way a browser reloads a
+    /// page, and returns the whole raw response.
+    async fn tcp_get(addr: SocketAddr, path: &str, session: &str) -> Result<Vec<u8>, String> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr)
+            .await
+            .map_err(|e| e.to_string())?;
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: {addr}\r\nAccept: text/html\r\n\
+             Cookie: nexo_session={session}\r\nConnection: close\r\n\r\n"
+        );
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut raw = Vec::new();
+        tokio::time::timeout(Duration::from_secs(60), stream.read_to_end(&mut raw))
+            .await
+            .map_err(|_| "timed out".to_string())?
+            .map_err(|e| format!("read failed after {} bytes: {e}", raw.len()))?;
+        Ok(raw)
+    }
+
+    /// Production serves on tokio's multi-thread runtime, where a streamed
+    /// response can finish on another worker than the one that rendered it.
+    /// A browser-only value allocated during the server render (a
+    /// `SendWrapper`, e.g. `StoredValue::new_local`) then panics when its
+    /// owner is cleaned up there, and the browser gets a truncated page.
+    /// Every concurrent full load must come back complete: status 200, the
+    /// chunked body closed by its zero-size chunk, and the document closed
+    /// (`</html>`; the streamed resource scripts may follow it).
+    #[sqlx::test(migrations = "./migrations")]
+    async fn full_page_loads_complete_on_the_multi_thread_runtime(
+        pool_options: sqlx::postgres::PgPoolOptions,
+        connect_options: sqlx::postgres::PgConnectOptions,
+    ) {
+        const ROUNDS: usize = 10;
+        let failures = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(4)
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    let pool = pool_options.connect_with(connect_options).await.unwrap();
+                    seed_user(&pool, "admin@nexo.test", "admin").await;
+                    let app = test_router(pool);
+                    let session = login(app.clone(), "admin@nexo.test").await;
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let addr = listener.local_addr().unwrap();
+                    tokio::spawn(async move {
+                        axum::serve(
+                            listener,
+                            app.into_make_service_with_connect_info::<SocketAddr>(),
+                        )
+                        .await
+                        .unwrap();
+                    });
+
+                    let requests: Vec<_> = (0..ROUNDS)
+                        .flat_map(|_| STREAMED_PAGES)
+                        .map(|path| {
+                            let session = session.clone();
+                            tokio::spawn(async move {
+                                let outcome = tcp_get(addr, path, &session)
+                                    .await
+                                    .and_then(|raw| decode_http(&raw))
+                                    .and_then(|(status, body)| {
+                                        if !status.starts_with("HTTP/1.1 200") {
+                                            Err(status)
+                                        } else if !body.contains("</html>") {
+                                            Err(format!(
+                                                "body of {} bytes without </html>",
+                                                body.len()
+                                            ))
+                                        } else {
+                                            Ok(())
+                                        }
+                                    });
+                                outcome.err().map(|why| format!("{path}: {why}"))
+                            })
+                        })
+                        .collect();
+                    let mut failures = Vec::new();
+                    for request in requests {
+                        failures.extend(request.await.unwrap());
+                    }
+                    failures
+                })
+        })
+        .join()
+        .expect("the multi-thread runtime thread");
+
+        assert!(
+            failures.is_empty(),
+            "{} of {} full page loads failed: {failures:#?}",
+            failures.len(),
+            ROUNDS * STREAMED_PAGES.len()
+        );
+    }
 }
