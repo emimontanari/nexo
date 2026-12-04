@@ -516,52 +516,9 @@ pub mod ssr {
 // Pages
 // ---------------------------------------------------------------------------
 
-/// The social wall for every role: a composer (community-wide or one
-/// department) plus the feed with reactions and comments.
-#[component]
-pub fn MuroPage() -> impl IntoView {
-    // Bumped by every successful write: the resource below re-fetches.
-    let refresh = RwSignal::new(0i64);
-    // A resource, not a bare server-fn future: the server streams its value
-    // with the HTML, so the client hydrates the same content it received.
-    let data = Resource::new(
-        move || refresh.get(),
-        |_| async move { (wall_feed().await, community_departments().await) },
-    );
-
-    view! {
-        <div class="max-w-2xl mx-auto">
-            <h1 class="text-2xl font-bold">"Muro"</h1>
-            <p class="mt-1 mb-4 text-sm text-slate-500">
-                "Compartí con la comunidad: publicaciones, reacciones y comentarios."
-            </p>
-            <Suspense fallback=move || {
-                view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-            }>
-                {move || {
-                    Suspend::new(async move {
-                        match data.await {
-                            (Ok(posts), Ok(departments)) => view! {
-                                <div class="space-y-6">
-                                    <PostComposer departments refresh/>
-                                    <PostFeed posts refresh news=false/>
-                                </div>
-                            }
-                            .into_any(),
-                            (Err(err), _) | (_, Err(err)) => view! {
-                                <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                    {err.to_string()}
-                                </p>
-                            }
-                            .into_any(),
-                        }
-                    })
-                    .into_any()
-                }}
-            </Suspense>
-        </div>
-    }
-}
+/// The social wall: since the Muro redesign it lives in [`crate::muro`]
+/// (re-exported here so routes keep naming `comms::MuroPage`).
+pub use crate::muro::MuroPage;
 
 /// The institutional news channel: everyone reads; admins also get the
 /// composer with title, pinning and audience.
@@ -569,7 +526,9 @@ pub fn MuroPage() -> impl IntoView {
 pub fn NoticiasPage() -> impl IntoView {
     // Bumped by every successful write: the resource below re-fetches.
     let refresh = RwSignal::new(0i64);
-    // Streamed with the HTML (see MuroPage): `(is_admin, departments, feed)`.
+    // A resource, not a bare server-fn future: the server streams its value
+    // with the HTML, so the client hydrates the same content it received:
+    // `(is_admin, departments, feed)`.
     let data = Resource::new(
         move || refresh.get(),
         |_| async move {
@@ -624,81 +583,14 @@ pub fn NoticiasPage() -> impl IntoView {
     }
 }
 
-/// The wall composer: a body plus the audience select ("Toda la
-/// comunidad" or one department).
-#[component]
-fn PostComposer(departments: Vec<Department>, refresh: RwSignal<i64>) -> impl IntoView {
-    let create_action = ServerAction::<CreatePost>::new();
-    let create_value = create_action.value();
-
-    // On success, bump `refresh` (the parent branch re-fetches) and clear
-    // the value so the same result does not re-trigger.
-    Effect::new(move |_| {
-        if let Some(Ok(_)) = create_value.get() {
-            create_value.set(None);
-            refresh.set(refresh.get_untracked() + 1);
-        }
-    });
-
-    view! {
-        <div class="rounded-xl border border-slate-200 bg-white p-5">
-            <ActionForm action=create_action>
-                // The wall always publishes kind='post'.
-                <input type="hidden" name="kind" value="post"/>
-                <label class="block">
-                    <span class="block text-sm font-medium text-slate-700 mb-1">
-                        "¿Qué querés compartir?"
-                    </span>
-                    <textarea
-                        name="body"
-                        rows="3"
-                        required=true
-                        class=FIELD_CLASS
-                        placeholder="Escribí algo para tu comunidad…"
-                    ></textarea>
-                </label>
-                <div class="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <label class="block">
-                        <span class="block text-sm font-medium text-slate-700 mb-1">
-                            "Visible para"
-                        </span>
-                        <select name="department_id" class=FIELD_CLASS>
-                            <option value="">"Toda la comunidad"</option>
-                            {departments.iter().map(|department| view! {
-                                <option value=department.id.to_string()>
-                                    {department.name.clone()}
-                                </option>
-                            }).collect_view()}
-                        </select>
-                    </label>
-                </div>
-                <div class="mt-3 flex flex-wrap items-center gap-3">
-                    <button
-                        type="submit"
-                        class="rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 transition-colors"
-                    >
-                        "Publicar"
-                    </button>
-                    {move || match create_value.get() {
-                        Some(Err(ref err)) => view! {
-                            <span class="text-sm text-red-600">{err.to_string()}</span>
-                        }
-                        .into_any(),
-                        _ => ().into_any(),
-                    }}
-                </div>
-            </ActionForm>
-        </div>
-    }
-}
-
 /// The admin news composer: title, body, pin checkbox and audience.
 #[component]
 fn NewsComposer(departments: Vec<Department>, refresh: RwSignal<i64>) -> impl IntoView {
     let create_action = ServerAction::<CreatePost>::new();
     let create_value = create_action.value();
 
-    // Same refresh contract as the wall composer.
+    // On success, bump `refresh` (the parent branch re-fetches) and clear
+    // the value so the same result does not re-trigger.
     Effect::new(move |_| {
         if let Some(Ok(_)) = create_value.get() {
             create_value.set(None);

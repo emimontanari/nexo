@@ -1,0 +1,832 @@
+//! Muro tests: the audience reach query, and the page rendered through the
+//! real router (session cookie, shell, Suspense streaming).
+
+use super::data::ssr;
+use crate::auth::Role;
+use crate::employees::ssr as legajo;
+use crate::employees::EmployeeInput;
+use crate::tenant::DEMO_ORG_ID;
+use crate::test_support::{attr, has_class, links, nesting_violations, open_tags};
+use axum::body::{to_bytes, Body};
+use axum::http::{
+    header::{ACCEPT, CONTENT_TYPE, COOKIE, SET_COOKIE},
+    Request, StatusCode,
+};
+use leptos::prelude::*;
+use leptos::server_fn::ServerFn;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+/// Password shared by every seeded user.
+const PASSWORD: &str = "muro-pass-123";
+
+// ---------------------------------------------------------------------------
+// Seeding
+// ---------------------------------------------------------------------------
+
+fn employee_input(first: &str, email: &str, department_id: Option<Uuid>) -> EmployeeInput {
+    EmployeeInput {
+        first_name: first.into(),
+        last_name: "Prueba".into(),
+        email: email.into(),
+        position: "Analista".into(),
+        department_id: department_id.map(|id| id.to_string()),
+        manager_id: None,
+        location: None,
+        phone: None,
+        hire_date: "2024-03-01".into(),
+        birth_date: None,
+    }
+}
+
+async fn organization(pool: &sqlx::PgPool, slug: &str) -> Uuid {
+    sqlx::query_scalar("INSERT INTO organizations (name, slug) VALUES ($1, $1) RETURNING id")
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn department(pool: &sqlx::PgPool, tenant_id: Uuid, name: &str) -> Uuid {
+    sqlx::query_scalar("INSERT INTO departments (tenant_id, name) VALUES ($1, $2) RETURNING id")
+        .bind(tenant_id)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// An employee (legajo) of `tenant_id`; returns its id.
+async fn employee(
+    pool: &sqlx::PgPool,
+    tenant_id: Uuid,
+    first: &str,
+    department_id: Option<Uuid>,
+) -> Uuid {
+    let email = format!("{}@{}.test", first.to_lowercase(), tenant_id.simple());
+    legajo::save(
+        pool,
+        tenant_id,
+        None,
+        &employee_input(first, &email, department_id),
+    )
+    .await
+    .unwrap()
+}
+
+async fn deactivate(pool: &sqlx::PgPool, employee_id: Uuid) {
+    sqlx::query("UPDATE employees SET status = 'inactive' WHERE id = $1")
+        .bind(employee_id)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// A demo-organization user with a legajo of its own; returns the legajo.
+async fn user_with_legajo(
+    pool: &sqlx::PgPool,
+    email: &str,
+    first: &str,
+    role: Role,
+    department_id: Option<Uuid>,
+) -> Uuid {
+    let employee_id = legajo::save(
+        pool,
+        DEMO_ORG_ID,
+        None,
+        &employee_input(first, email, department_id),
+    )
+    .await
+    .unwrap();
+    let hash = crate::auth::ssr::hash_password(PASSWORD).unwrap();
+    sqlx::query(
+        "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(email)
+    .bind(&hash)
+    .bind(role.as_str())
+    .bind(employee_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    employee_id
+}
+
+/// Inserts a post straight into the table (the wall composer never pins).
+async fn insert_post(
+    pool: &sqlx::PgPool,
+    author_id: Uuid,
+    kind: &str,
+    title: Option<&str>,
+    body: &str,
+    pinned: bool,
+) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO posts (tenant_id, author_id, kind, title, body, pinned) \
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(author_id)
+    .bind(kind)
+    .bind(title)
+    .bind(body)
+    .bind(pinned)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+// ---------------------------------------------------------------------------
+// HTTP helpers
+// ---------------------------------------------------------------------------
+
+fn app(pool: sqlx::PgPool) -> axum::Router {
+    crate::router::build_router(pool, get_configuration(None).unwrap().leptos_options)
+}
+
+fn form_body(pairs: &[(&str, &str)]) -> String {
+    pairs
+        .iter()
+        .map(|(key, value)| {
+            let encode = |text: &str| -> String {
+                text.bytes()
+                    .map(|b| match b {
+                        b'*' | b'-' | b'.' | b'_' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => {
+                            char::from(b).to_string()
+                        }
+                        b' ' => "+".to_string(),
+                        _ => format!("%{b:02X}"),
+                    })
+                    .collect()
+            };
+            format!("{}={}", encode(key), encode(value))
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+async fn text(response: axum::http::Response<Body>) -> String {
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+/// POSTs a form to a server-function endpoint; returns the status, the
+/// `Set-Cookie` header and the body.
+async fn post(
+    app: &axum::Router,
+    path: &str,
+    body: &str,
+    session: Option<&str>,
+) -> (StatusCode, Option<String>, String) {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header(CONTENT_TYPE, "application/x-www-form-urlencoded");
+    if let Some(session) = session {
+        builder = builder.header(COOKIE, format!("nexo_session={session}"));
+    }
+    let response = app
+        .clone()
+        .oneshot(builder.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let session_cookie = response
+        .headers()
+        .get(SET_COOKIE)
+        .map(|value| value.to_str().unwrap().to_string());
+    (status, session_cookie, text(response).await)
+}
+
+/// Signs `email` in through the login server fn; returns the session token.
+async fn login(app: &axum::Router, email: &str) -> String {
+    let body = form_body(&[("email", email), ("password", PASSWORD)]);
+    let (status, cookie, text) = post(app, crate::auth::Login::PATH, &body, None).await;
+    assert_eq!(status, StatusCode::OK, "login for {email}: {text}");
+    let cookie = cookie.expect("login sets the session cookie");
+    cookie
+        .strip_prefix("nexo_session=")
+        .and_then(|rest| rest.split(';').next())
+        .unwrap_or_else(|| panic!("no session cookie: {cookie}"))
+        .to_string()
+}
+
+/// GETs a page as a browser does; returns status and body.
+async fn page(app: &axum::Router, path: &str, session: &str) -> (StatusCode, String) {
+    let request = Request::builder()
+        .method("GET")
+        .uri(path)
+        .header(ACCEPT, "text/html")
+        .header(COOKIE, format!("nexo_session={session}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    (status, text(response).await)
+}
+
+/// The element that opens with the first tag containing `marker`, up to
+/// its matching close (nesting-aware for the same tag name).
+fn region<'a>(html: &'a str, marker: &str) -> &'a str {
+    let tag = open_tags(html, marker)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("no tag with {marker}"));
+    let start = html.find(tag).unwrap();
+    let name: String = tag[1..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect();
+    let (open, close) = (format!("<{name}"), format!("</{name}>"));
+    // `<p` must not match `<path`: the name ends the tag's name.
+    let find_open = |from: usize| {
+        html[from..]
+            .match_indices(&open)
+            .map(|(i, _)| i + from)
+            .find(|&i| {
+                html[i + open.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_whitespace() || c == '>' || c == '/')
+            })
+    };
+    let mut depth = 0usize;
+    let mut at = start;
+    loop {
+        let next_open = find_open(at + 1);
+        let next_close = html[at..].find(&close).map(|i| i + at).expect("closes");
+        match next_open {
+            Some(o) if o < next_close => {
+                depth += 1;
+                at = o;
+            }
+            _ => {
+                if depth == 0 {
+                    return &html[start..next_close + close.len()];
+                }
+                depth -= 1;
+                at = next_close + 1;
+            }
+        }
+    }
+}
+
+/// JSON payloads streamed for the client's resources.
+fn resolved_resources(body: &str) -> Vec<&str> {
+    body.split("__RESOLVED_RESOURCES[")
+        .skip(1)
+        .filter_map(|rest| rest.split_once("] = \""))
+        .map(|(_, value)| {
+            let end = ["\";__", "\";</script>"]
+                .iter()
+                .filter_map(|close| value.find(close))
+                .min()
+                .unwrap_or(value.len());
+            &value[..end]
+        })
+        .collect()
+}
+
+/// A Muro card as the artboard draws it: border `line`, radius `card`,
+/// no shadow.
+fn assert_flat_card(tag: &str) {
+    for class in ["rounded-card", "border", "border-line", "bg-surface"] {
+        assert!(has_class(tag, class), "{class} in {tag}");
+    }
+    let classes = attr(tag, "class").unwrap_or_default();
+    assert!(
+        !classes.split_whitespace().any(|c| c.starts_with("shadow")),
+        "no shadow: {tag}"
+    );
+}
+
+/// Suspense boundaries of the page (Leptos' `<!--s-…-o-->` markers).
+fn suspense_boundaries(body: &str) -> usize {
+    body.split("<!--s-")
+        .skip(1)
+        .filter(|rest| {
+            rest.split("-->")
+                .next()
+                .is_some_and(|marker| marker.ends_with("-o"))
+        })
+        .count()
+}
+
+// ---------------------------------------------------------------------------
+// Reach
+// ---------------------------------------------------------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn reach_counts_the_active_people_of_the_audience(pool: sqlx::PgPool) {
+    let ventas = department(&pool, DEMO_ORG_ID, "Ventas").await;
+    let tecnologia = department(&pool, DEMO_ORG_ID, "Tecnología").await;
+    employee(&pool, DEMO_ORG_ID, "Ana", Some(ventas)).await;
+    employee(&pool, DEMO_ORG_ID, "Beto", Some(ventas)).await;
+    let gone = employee(&pool, DEMO_ORG_ID, "Ceci", Some(ventas)).await;
+    deactivate(&pool, gone).await;
+    employee(&pool, DEMO_ORG_ID, "Dani", Some(tecnologia)).await;
+    employee(&pool, DEMO_ORG_ID, "Eli", None).await;
+    // Another organization, with a department of its own.
+    let org_b = organization(&pool, "org-b").await;
+    let ventas_b = department(&pool, org_b, "Ventas B").await;
+    employee(&pool, org_b, "Fede", Some(ventas_b)).await;
+    employee(&pool, org_b, "Gabi", None).await;
+
+    // Community: every active person of the tenant (the inactive one and
+    // org B's people never count).
+    assert_eq!(ssr::reach_for(&pool, DEMO_ORG_ID, None).await.unwrap(), 4);
+    // A department: its active members only.
+    assert_eq!(
+        ssr::reach_for(&pool, DEMO_ORG_ID, Some(ventas))
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        ssr::reach_for(&pool, DEMO_ORG_ID, Some(tecnologia))
+            .await
+            .unwrap(),
+        1
+    );
+    // Another tenant's department reaches nobody here.
+    assert_eq!(
+        ssr::reach_for(&pool, DEMO_ORG_ID, Some(ventas_b))
+            .await
+            .unwrap(),
+        0
+    );
+    // Org B sees its own numbers.
+    assert_eq!(ssr::reach_for(&pool, org_b, None).await.unwrap(), 2);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn reach_endpoint_is_scoped_to_the_session_tenant(pool: sqlx::PgPool) {
+    let ventas = department(&pool, DEMO_ORG_ID, "Ventas").await;
+    user_with_legajo(&pool, "ana@nexo.test", "Ana", Role::Employee, Some(ventas)).await;
+    employee(&pool, DEMO_ORG_ID, "Beto", None).await;
+    let org_b = organization(&pool, "org-b").await;
+    let ventas_b = department(&pool, org_b, "Ventas B").await;
+    employee(&pool, org_b, "Fede", Some(ventas_b)).await;
+    let app = app(pool.clone());
+    let session = login(&app, "ana@nexo.test").await;
+    let path = super::AudienceReach::PATH;
+
+    for (department, expected) in [
+        // Community: Ana and Beto (org B's Fede never counts).
+        (None, "2"),
+        // Her own department: Ana only.
+        (Some(ventas), "1"),
+        // Another tenant's department reaches nobody here.
+        (Some(ventas_b), "0"),
+    ] {
+        let id = department.map(|id| id.to_string()).unwrap_or_default();
+        let pairs: &[(&str, &str)] = if department.is_some() {
+            &[("department_id", id.as_str())]
+        } else {
+            &[]
+        };
+        let (status, _, body) = post(&app, path, &form_body(pairs), Some(&session)).await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::OK, expected),
+            "{department:?}"
+        );
+    }
+
+    // Signed out: no numbers.
+    let (status, _, _) = post(&app, path, &form_body(&[]), None).await;
+    assert_ne!(status, StatusCode::OK);
+}
+
+// ---------------------------------------------------------------------------
+// Page
+// ---------------------------------------------------------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn muro_renders_two_columns_and_an_idle_composer(pool: sqlx::PgPool) {
+    let ventas = department(&pool, DEMO_ORG_ID, "Ventas").await;
+    user_with_legajo(&pool, "ana@nexo.test", "Ana", Role::Employee, Some(ventas)).await;
+    employee(&pool, DEMO_ORG_ID, "Beto", None).await;
+    let gone = employee(&pool, DEMO_ORG_ID, "Ceci", None).await;
+    deactivate(&pool, gone).await;
+    let app = app(pool.clone());
+    let session = login(&app, "ana@nexo.test").await;
+
+    for path in ["/panel", "/panel/muro"] {
+        let (status, body) = page(&app, path, &session).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+
+        // Two columns: 600 px main + 400 px aside side by side from xl,
+        // stacked (max 600 px) below it.
+        let columns = open_tags(&body, r#"data-muro="columns""#);
+        assert_eq!(columns.len(), 1, "{path}");
+        for class in ["flex-col", "xl:flex-row", "gap-6", "pt-6"] {
+            assert!(has_class(columns[0], class), "{path}: {class}");
+        }
+        let main = open_tags(&body, r#"data-muro="main""#)[0];
+        for class in ["max-w-150", "xl:w-150"] {
+            assert!(has_class(main, class), "{path}: main {class}");
+        }
+        let aside = open_tags(&body, r#"data-muro="aside""#)[0];
+        for class in ["max-w-150", "xl:w-aside"] {
+            assert!(has_class(aside, class), "{path}: aside {class}");
+        }
+        assert_eq!(attr(aside, "role"), Some("complementary"), "{path}");
+
+        // Title, and no settings gear (no backing feature, S5).
+        let main_html = region(&body, r#"data-muro="main""#);
+        assert!(main_html.contains(">Muro</h1>"), "{path}");
+        assert!(!main_html.contains(r#"data-icon="settings""#), "{path}");
+
+        // The composer: the viewer, the audience, the reach (active people
+        // of the tenant: Ana and Beto) and a disabled Publicar.
+        let composer = region(&body, r#"data-muro="composer""#);
+        assert!(composer.contains(">Ana Prueba<"), "{path}: viewer name");
+        let select = open_tags(composer, r#"name="department_id""#)[0];
+        assert!(select.starts_with("<select"), "{select}");
+        assert!(composer.contains(">Toda la comunidad</option>"), "{path}");
+        assert!(composer.contains(">Ventas</option>"), "{path}");
+        // The reach streams in its own boundary (out-of-order streaming
+        // sends it as a later template that replaces the "…" fallback).
+        let reach_lines: Vec<&str> = body
+            .match_indices(r#"<p data-muro="reach""#)
+            .map(|(at, _)| region(&body[at..], "data-muro"))
+            .collect();
+        assert!(
+            reach_lines.iter().any(|line| line.contains(">Alcance: 2<")),
+            "{path}: reach {reach_lines:?}"
+        );
+        let textarea = open_tags(composer, r#"name="body""#)[0];
+        assert!(textarea.starts_with("<textarea"), "{textarea}");
+        // One 46 px line that grows with the text, without a resize grip.
+        for class in [
+            "min-h-11.5",
+            "field-sizing-content",
+            "resize-none",
+            "rounded-control",
+        ] {
+            assert!(has_class(textarea, class), "{path}: {class} in {textarea}");
+        }
+        assert!(!has_class(textarea, "resize-y"), "{textarea}");
+        assert_eq!(attr(textarea, "rows"), Some("1"), "{textarea}");
+        let publish = open_tags(composer, r#"type="submit""#);
+        assert_eq!(publish.len(), 1, "{path}: one submit");
+        assert!(publish[0].contains(" disabled"), "{}", publish[0]);
+        assert!(has_class(publish[0], "h-11.5!"), "{}", publish[0]);
+        let after = &composer[composer.find(publish[0]).unwrap()..];
+        assert!(after.contains("Publicar"), "{path}");
+        // No dead controls (S5): attachments, GIF, poll, schedule.
+        for dead in ["Agregar foto", "GIF", "encuesta", "Programar"] {
+            assert!(!composer.contains(dead), "{path}: {dead}");
+        }
+
+        // Nothing pinned: neither the banner nor the pinned card.
+        assert!(!body.contains("Comunicados importantes"), "{path}");
+        assert!(!body.contains("Publicaciones fijadas"), "{path}");
+
+        // Flat cards, as in the artboard: border `line`, radius `card`,
+        // no shadow.
+        for marker in [
+            r#"data-muro="composer""#,
+            r#"data-muro="celebraciones""#,
+            r#"data-muro="accesos""#,
+        ] {
+            assert_flat_card(open_tags(&body, marker)[0]);
+        }
+
+        // Top bar: below `sm` only the "N" mark shows; the link still
+        // names the organization.
+        let brand = open_tags(&body, "data-org-name")[0];
+        assert_eq!(attr(brand, "aria-label"), Some("Nexo, ir al inicio"));
+        let brand_html = region(&body, "data-org-name");
+        let name = open_tags(brand_html, "<span")
+            .into_iter()
+            .find(|tag| has_class(tag, "truncate"))
+            .expect("organization name");
+        assert!(has_class(name, "hidden"), "{name}");
+        assert!(has_class(name, "sm:block"), "{name}");
+        assert!(brand_html.contains(">Nexo</span>"), "{brand_html}");
+        assert_eq!(nesting_violations(&body), Vec::<String>::new(), "{path}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn banner_and_pinned_card_show_only_pinned_content(pool: sqlx::PgPool) {
+    let author = user_with_legajo(&pool, "paula@nexo.test", "Paula", Role::Admin, None).await;
+    // Unpinned content first: still no banner, no pinned card.
+    insert_post(
+        &pool,
+        author,
+        "news",
+        Some("Noticia común"),
+        "Cuerpo",
+        false,
+    )
+    .await;
+    insert_post(&pool, author, "post", None, "post-comun", false).await;
+    let app = app(pool.clone());
+    let session = login(&app, "paula@nexo.test").await;
+    let (_, body) = page(&app, "/panel", &session).await;
+    assert!(!body.contains("Comunicados importantes"));
+    assert!(!body.contains("Publicaciones fijadas"));
+    assert!(body.contains(">post-comun<"), "the feed shows the post");
+
+    // Pinned news → the banner; pinned wall posts → the pinned card.
+    insert_post(
+        &pool,
+        author,
+        "news",
+        Some("comunicado-fijado"),
+        "Leer",
+        true,
+    )
+    .await;
+    insert_post(&pool, author, "post", None, "fijada-uno", true).await;
+    let (_, body) = page(&app, "/panel", &session).await;
+
+    let banner = region(&body, r#"aria-label="Comunicados importantes""#);
+    assert_flat_card(open_tags(&body, r#"aria-label="Comunicados importantes""#)[0]);
+    assert!(banner.contains(r#"data-icon="megaphone""#), "{banner}");
+    let toggle = open_tags(banner, "aria-expanded")[0];
+    assert!(toggle.starts_with("<button"), "{toggle}");
+    assert_eq!(attr(toggle, "aria-expanded"), Some("false"), "collapsed");
+    let controls = attr(toggle, "aria-controls").expect("aria-controls");
+    let panel = open_tags(banner, &format!(r#"id="{controls}""#))[0];
+    assert!(panel.contains(" hidden"), "{panel}");
+    assert!(
+        banner.contains(">comunicado-fijado<"),
+        "the pinned news title"
+    );
+    assert!(!banner.contains("Noticia común"), "unpinned news stays out");
+    assert!(
+        links(banner)
+            .iter()
+            .any(|(href, _)| href == "/panel/noticias"),
+        "links to Noticias"
+    );
+
+    let pinned = region(&body, r#"data-muro="pinned""#);
+    assert_flat_card(open_tags(&body, r#"data-muro="pinned""#)[0]);
+    assert!(pinned.contains(r#"data-icon="pin""#), "{pinned}");
+    assert!(pinned.contains("Publicaciones fijadas"));
+    let badge = open_tags(pinned, r#"aria-label="1 fijada""#);
+    assert_eq!(badge.len(), 1, "count badge: {pinned}");
+    assert!(pinned.contains(">fijada-uno<"));
+    assert!(
+        !pinned.contains("Ver todas"),
+        "one pinned post: no Ver todas"
+    );
+    // The pinned post is not repeated in the feed.
+    let feed = region(&body, r#"data-muro="feed""#);
+    assert!(!feed.contains(">fijada-uno<"));
+    assert!(feed.contains(">post-comun<"));
+
+    // Two pinned posts: one shown, "Ver todas" expands the rest.
+    insert_post(&pool, author, "post", None, "fijada-dos", true).await;
+    let (_, body) = page(&app, "/panel", &session).await;
+    let pinned = region(&body, r#"data-muro="pinned""#);
+    assert_eq!(open_tags(pinned, r#"aria-label="2 fijadas""#).len(), 1);
+    let see_all = open_tags(pinned, r#"data-muro="ver-todas""#)[0];
+    assert!(see_all.starts_with("<button"), "{see_all}");
+    assert_eq!(attr(see_all, "aria-expanded"), Some("false"));
+    assert_eq!(nesting_violations(&body), Vec::<String>::new());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn posts_render_reactions_comments_and_ver_mas(pool: sqlx::PgPool) {
+    let author = user_with_legajo(&pool, "paula@nexo.test", "Paula", Role::Admin, None).await;
+    let short = insert_post(&pool, author, "post", None, "post-corto", false).await;
+    let long_body = format!("post-largo {}", "palabra ".repeat(80));
+    insert_post(&pool, author, "post", None, long_body.trim(), false).await;
+    sqlx::query("INSERT INTO post_reactions (tenant_id, post_id, employee_id) VALUES ($1, $2, $3)")
+        .bind(DEMO_ORG_ID)
+        .bind(short)
+        .bind(author)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO post_comments (tenant_id, post_id, author_id, body) \
+         VALUES ($1, $2, $3, 'comentario-uno')",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(short)
+    .bind(author)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = app(pool.clone());
+    let session = login(&app, "paula@nexo.test").await;
+    let (_, body) = page(&app, "/panel", &session).await;
+
+    let feed = region(&body, r#"data-muro="feed""#);
+    let short_card = region(feed, &format!(r#"data-post="{short}""#));
+    assert_flat_card(open_tags(feed, &format!(r#"data-post="{short}""#))[0]);
+    assert!(short_card.contains(">Paula Prueba<"), "author");
+    assert!(short_card.contains(">Toda la comunidad<"), "audience chip");
+    // The reaction toggle: pressed (the viewer reacted), with its count.
+    let reaction = open_tags(short_card, "aria-pressed")[0];
+    assert!(reaction.starts_with("<button"), "{reaction}");
+    assert_eq!(attr(reaction, "aria-pressed"), Some("true"));
+    assert_eq!(attr(reaction, "type"), Some("submit"));
+    assert_eq!(
+        attr(reaction, "aria-label"),
+        Some("Me gusta, 1. Reaccionaste"),
+        "{reaction}"
+    );
+    // A chip with the thumbs-up icon and the count, as in the artboard.
+    let reaction_html = region(short_card, "aria-pressed");
+    assert!(
+        reaction_html.contains(r#"data-icon="thumbs-up""#),
+        "{reaction_html}"
+    );
+    assert!(reaction_html.contains(">1</span>"), "{reaction_html}");
+    assert!(!reaction_html.contains(">Me gusta<"), "{reaction_html}");
+    // Comments: a collapsed list with its count, and the comment form.
+    let toggle = open_tags(short_card, r#"data-muro="comentarios""#)[0];
+    assert_eq!(attr(toggle, "aria-expanded"), Some("false"), "{toggle}");
+    assert!(short_card.contains("1 comentario"), "count");
+    assert!(short_card.contains(">comentario-uno<"), "the comment");
+    // A short post has no "Ver más"; a long one does, clamped.
+    assert!(!short_card.contains("Ver más"));
+    let long_tag = open_tags(feed, r#"data-post=""#)
+        .into_iter()
+        .find(|tag| !tag.contains(&short.to_string()))
+        .unwrap();
+    let long_card = region(feed, long_tag);
+    let more = open_tags(long_card, r#"data-muro="ver-mas""#)[0];
+    assert_eq!(attr(more, "aria-expanded"), Some("false"), "{more}");
+    assert!(long_card.contains("line-clamp-5"), "clamped body");
+    // No kebab: posts have no extra action today (S5).
+    assert!(!feed.contains("Más acciones"));
+    assert_eq!(nesting_violations(&body), Vec::<String>::new());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn celebrations_card_has_filters_dates_and_rows(pool: sqlx::PgPool) {
+    user_with_legajo(&pool, "ana@nexo.test", "Ana", Role::Employee, None).await;
+    let cumple = employee(&pool, DEMO_ORG_ID, "Camila", None).await;
+    let aniversario = employee(&pool, DEMO_ORG_ID, "Kevin", None).await;
+    // Every hire anniversary ~60 days away (outside the 30-day window),
+    // so only the two dates below are present whatever today is.
+    sqlx::query("UPDATE employees SET hire_date = CURRENT_DATE + 60 - interval '3 years'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE employees SET birth_date = CURRENT_DATE - interval '30 years' WHERE id = $1",
+    )
+    .bind(cumple)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE employees SET hire_date = CURRENT_DATE + 3 - interval '5 years' WHERE id = $1",
+    )
+    .bind(aniversario)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = app(pool.clone());
+    let session = login(&app, "ana@nexo.test").await;
+    let (_, body) = page(&app, "/panel", &session).await;
+
+    let card = region(&body, r#"data-muro="celebraciones""#);
+    assert!(card.contains(">Celebraciones</h2>"));
+    // Filter chips, "Todas" pressed.
+    let group = region(card, r#"aria-label="Filtrar celebraciones""#);
+    let chips = open_tags(group, "aria-pressed");
+    assert_eq!(chips.len(), 3, "{group}");
+    assert_eq!(attr(chips[0], "aria-pressed"), Some("true"));
+    assert_eq!(attr(chips[1], "aria-pressed"), Some("false"));
+    assert_eq!(attr(chips[2], "aria-pressed"), Some("false"));
+    for label in ["Todas", "Cumpleaños", "Aniversarios"] {
+        assert!(group.contains(label), "{label}");
+    }
+    // The artboard's chips: 40 px, radius `control`, 14/600, soft brand
+    // fill; the pressed one has a stronger fill and a check.
+    for chip in &chips {
+        assert!(chip.starts_with("<button"), "{chip}");
+        assert_eq!(attr(chip, "type"), Some("button"), "{chip}");
+        for class in [
+            "h-10",
+            "rounded-control",
+            "text-sm",
+            "font-semibold",
+            "text-brand-700",
+        ] {
+            assert!(has_class(chip, class), "{class} in {chip}");
+        }
+        assert!(!has_class(chip, "rounded-pill"), "{chip}");
+    }
+    assert!(has_class(chips[0], "bg-brand-100"), "{}", chips[0]);
+    assert!(has_class(chips[1], "bg-brand-50"), "{}", chips[1]);
+    let chip_html: Vec<&str> = group
+        .match_indices("<button")
+        .map(|(at, _)| region(&group[at..], "aria-pressed"))
+        .collect();
+    assert!(
+        chip_html[0].contains(r#"data-icon="check""#),
+        "{}",
+        chip_html[0]
+    );
+    for chip in &chip_html[1..] {
+        assert!(!chip.contains(r#"data-icon="check""#), "{chip}");
+    }
+    // Date tabs: today first and selected, then the anniversary's date.
+    let tabs = open_tags(card, r#"role="tab""#);
+    assert_eq!(tabs.len(), 2, "{card}");
+    assert_eq!(attr(tabs[0], "aria-selected"), Some("true"));
+    assert_eq!(attr(tabs[1], "aria-selected"), Some("false"));
+    let tablist = region(card, r#"role="tablist""#);
+    assert!(tablist.contains("(hoy)"), "{tablist}");
+    // Today's panel: the birthday row.
+    let panel = region(card, r#"role="tabpanel""#);
+    assert!(panel.contains(">Camila Prueba<"), "{panel}");
+    assert!(panel.contains("Cumpleaños"));
+    assert!(!panel.contains("Kevin"), "other dates stay in their tab");
+    assert!(links(card)
+        .iter()
+        .any(|(href, _)| href == "/panel/celebraciones"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn quick_access_follows_the_role(pool: sqlx::PgPool) {
+    user_with_legajo(&pool, "ana@nexo.test", "Ana", Role::Employee, None).await;
+    user_with_legajo(&pool, "lider@nexo.test", "Lía", Role::Leader, None).await;
+    let app = app(pool.clone());
+    let base = [
+        "/panel/vacaciones",
+        "/panel/asistencia",
+        "/panel/legajo",
+        "/panel/organigrama",
+        "/panel/reconocimientos",
+    ];
+
+    for (email, approvals) in [("ana@nexo.test", false), ("lider@nexo.test", true)] {
+        let session = login(&app, email).await;
+        let (_, body) = page(&app, "/panel", &session).await;
+        let card = region(&body, r#"data-muro="accesos""#);
+        assert!(card.contains(">Accesos rápidos</h2>"));
+        let hrefs: Vec<String> = links(card).into_iter().map(|(href, _)| href).collect();
+        for route in base {
+            assert!(hrefs.iter().any(|h| h == route), "{email}: {route}");
+        }
+        assert_eq!(
+            hrefs.iter().any(|h| h == "/panel/aprobaciones"),
+            approvals,
+            "{email}: approvals per role"
+        );
+        // Every tile is a 64 px circle with a name and a visible tooltip.
+        for tile in open_tags(card, "<a ") {
+            assert!(has_class(tile, "size-16"), "{tile}");
+            assert!(has_class(tile, "rounded-pill"), "{tile}");
+            let label = attr(tile, "aria-label").expect("aria-label");
+            assert!(
+                card.contains(&format!(">{label}</span>")),
+                "tooltip {label}"
+            );
+        }
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn muro_streams_the_data_of_every_suspense(pool: sqlx::PgPool) {
+    let author = user_with_legajo(&pool, "paula@nexo.test", "Paula", Role::Admin, None).await;
+    insert_post(&pool, author, "post", None, "muro-stream", false).await;
+    insert_post(&pool, author, "news", Some("banner-stream"), "Leer", true).await;
+    let cumple = employee(&pool, DEMO_ORG_ID, "Celestream", None).await;
+    sqlx::query(
+        "UPDATE employees SET birth_date = CURRENT_DATE - interval '30 years' WHERE id = $1",
+    )
+    .bind(cumple)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = app(pool.clone());
+    let session = login(&app, "paula@nexo.test").await;
+
+    for path in ["/panel", "/panel/muro"] {
+        let (_, body) = page(&app, path, &session).await;
+        let boundaries = suspense_boundaries(&body);
+        let resources = resolved_resources(&body);
+        // One resource is the shell's session guard; the Muro has one per
+        // data source (viewer, departments, reach, news, feed,
+        // celebrations), more than its boundaries.
+        assert!(boundaries >= 4, "{path}: {boundaries} boundaries");
+        assert!(
+            resources.len() > boundaries,
+            "{path}: {boundaries} boundaries, {} resources",
+            resources.len()
+        );
+        for marker in ["muro-stream", "banner-stream", "Celestream", "Paula Prueba"] {
+            assert!(body.contains(marker), "{path}: renders {marker}");
+            assert!(
+                resources.iter().any(|data| data.contains(marker)),
+                "{path}: {marker} rendered but not streamed"
+            );
+        }
+    }
+}

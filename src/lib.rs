@@ -16,6 +16,7 @@ pub mod health;
 pub mod landing;
 pub mod layout;
 pub mod leaves;
+pub mod muro;
 pub mod orgchart;
 pub mod shell;
 pub mod showcase;
