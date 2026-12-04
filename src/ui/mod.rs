@@ -7,6 +7,7 @@ pub mod feedback;
 pub mod filter;
 pub mod form;
 pub mod icon;
+pub mod list_footer;
 pub mod menu;
 pub mod page;
 pub mod stat;
@@ -21,6 +22,7 @@ pub use form::{
     TextAreaField, TextField, Toggle,
 };
 pub use icon::{Icon, IconName};
+pub use list_footer::{LoadMoreFooter, Pagination};
 pub use menu::{KebabMenu, MenuItem, SplitButton};
 pub use page::{use_active_tab, PageActions, PageHeader, Tab, Tabs};
 pub use stat::{DeltaTone, HubCard, StatCard};
