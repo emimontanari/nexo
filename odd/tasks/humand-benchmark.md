@@ -1,0 +1,31 @@
+# Nexo — Benchmark de Humand: análisis funcional y de UI, pantalla por pantalla
+
+Objective: documentar cada pantalla y funcionalidad de Humand (lado colaborador y lado admin) para reproducir en Nexo su estructura de UI y sus funcionalidades, y derivar de eso issues organizados por mejora.
+Branch: `docs/humand-benchmark` (base: main). Capturas crudas: `/private/tmp/humand/{collab,admin}/` (PNG + `batch*.json` con títulos, botones, pestañas, columnas, labels y placeholders por ruta).
+
+## Specs
+
+S1 — Pedido del usuario (verbatim, L2): "Yo lo que quiero es que obtengas análisis funcionalidad por funcionalidad, pantalla por pantalla e imitemos lo máximo posible la UI y las funcionalidades, las documentemos y también una vez todo documentado que empiezas a crear los issues correspondientes a cada mejora para tener una organización. Pero a mí lo que más me importa es la UI y las funcionalidades de la plataforma."
+
+S2 — Alcance (L1/L2): "Más que todo de admin Y colaborador". Lado colaborador: https://app.humand.co. Lado admin: https://admin.humand.co.
+
+S3 — Criterio acordado por el padre (L3): se reproducen arquitectura de información, layout, densidad, componentes y funcionalidades; no se copian logo, nombre, paleta y tipografía de marca, íconos/ilustraciones propias ni textos literales. Los screenshots contienen datos personales de un tenant real y el repo es público: los screenshots NO se commitean (carpeta ignorada por git); en los documentos no van nombres de personas.
+
+S4 — Issues: una vez documentado, un issue de GitHub por mejora (funcionalidad nueva o cambio de UI), agrupados por módulo, con referencia a la sección del documento.
+
+Out of scope: implementar las mejoras; acciones de escritura en Humand (navegación solo lectura).
+
+## Tasks
+
+- T1 | S1-S3 | padre | hecho (ver L4) — Captura: 29 rutas colaborador + 47 rutas admin (screenshot + estructura).
+- T2 | S1-S3 | delegado | en curso — Documento del lado colaborador `research/humand/colaborador.md` + screenshots locales ignorados.
+- T3 | S1-S3 | delegado | en curso — Documento del lado admin `research/humand/admin.md`.
+- T4 | S1-S3 | delegado | pendiente — Índice, sistema de UI observado (layout, navegación, componentes, patrones) y gap contra Nexo `research/humand/README.md`.
+- T5 | S4 | padre | pendiente — Issues por mejora en GitHub.
+
+## Log
+
+L1 — Pedido inicial (2026-12-04, verbatim): "Yo te voy a brindar los accesos a la aplicación que estamos clonando para que vos mediante playwright y si queres browse, para que navegues por toda la aplicación. Yo ahora lo que más quiero es que tomes screenshot de todas las pantallas y que nosotros podamos imitar lo máximo posible la UI de la aplicación y tomar todas las funcionalidades. Más que todo de admin Y colaborador, pero nos centremos en las funcionalidades y en la UI."
+L2 — Segundo mensaje (verbatim): "Vos vas a ver dos diferencias. La principal es que https://app.humand.co/feed es del colaborardor y en otra pestana esta https://admin.humand.co/discover-humand es de admin, Yo lo que quiero es que obtengas análisis funcionalidad por funcionalidad, pantalla por pantalla e imitemos lo máximo posible la UI y las funcionalidades, las documentemos y también una vez todo documentado que empiezas a crear los issues correspondientes a cada mejora para tener una organización. Pero a mí lo que más me importa es la UI y las funcionalidades de la plataforma."
+L3 — El padre planteó el criterio de S3 (estructura y funcionalidad sí, identidad de marca no; revisar términos de la demo; screenshots fuera del repo público por datos personales). El usuario no lo objetó y siguió con "listo".
+L4 — Captura (padre, Browse sobre la sesión del usuario, solo lectura): colaborador 29 rutas (/feed, /groups, /news, /library, /events, /service-portal, /acknowledgements, /shifts, /clock, /time-tracking/collaborators, /vacations, /vacations/manager, /performance, /goals, /people, /org-chart, /files, /courses, /paths, /sessions, /recruiting/offers, /jobs, /employee-lifecycle/onboardings, /employee-lifecycle/tasks, /people-experience/surveys, /people-experience/manager/surveys, /surveys, /documents, /marketplace, /profile/<id>); admin 47 rutas (ver /private/tmp/humand/admin/batch1-4.json). Primera pasada = vistas de listado; los formularios y modales de los módulos clave van en una segunda pasada.
