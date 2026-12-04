@@ -229,28 +229,26 @@ pub mod ssr {
 #[component]
 pub fn OrgChartPage() -> impl IntoView {
     view! {
-        <crate::auth::WithAuth>
-            <div class="max-w-3xl mx-auto">
-                <h1 class="text-2xl font-bold">"Organigrama"</h1>
-                <p class="mt-1 mb-4 text-sm text-slate-500">
-                    "Líneas de reporte del equipo. Tocá la flecha para expandir o colapsar cada rama."
-                </p>
-                <Await future=org_chart() let:data>
-                    {match data.clone() {
-                        Ok((tree, departments)) => view! {
-                            <OrgChartView tree departments/>
-                        }
-                        .into_any(),
-                        Err(err) => view! {
-                            <p class="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">
-                                {err.to_string()}
-                            </p>
-                        }
-                        .into_any(),
-                    }}
-                </Await>
-            </div>
-        </crate::auth::WithAuth>
+        <div class="max-w-3xl mx-auto">
+            <h1 class="text-2xl font-bold">"Organigrama"</h1>
+            <p class="mt-1 mb-4 text-sm text-slate-500">
+                "Líneas de reporte del equipo. Tocá la flecha para expandir o colapsar cada rama."
+            </p>
+            <Await future=org_chart() let:data>
+                {match data.clone() {
+                    Ok((tree, departments)) => view! {
+                        <OrgChartView tree departments/>
+                    }
+                    .into_any(),
+                    Err(err) => view! {
+                        <p class="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">
+                            {err.to_string()}
+                        </p>
+                    }
+                    .into_any(),
+                }}
+            </Await>
+        </div>
     }
 }
 

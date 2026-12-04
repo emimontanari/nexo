@@ -1,0 +1,282 @@
+//! Line icons for Nexo: a small, vendored subset of Lucide rendered as
+//! inline SVG by the [`Icon`] component.
+//!
+//! Source: `lucide-static` v1.87.0 (npm tarball
+//! `https://registry.npmjs.org/lucide-static/-/lucide-static-1.87.0.tgz`,
+//! integrity `sha512-PqBn/aXv1MQLE18HqRO9iBzaH7nehke0Yu9B1Js/PFv0penav2j7LcyHr7lf30ssB1cNjW13OkuYmFfOwYGj+g==`),
+//! <https://lucide.dev>, <https://github.com/lucide-icons/lucide>.
+//! License: ISC (some icons derive from Feather, MIT); full text in
+//! `src/ui/LUCIDE_LICENSE`.
+//!
+//! The markup of each icon is the content of `icons/<slug>.svg` in that
+//! release, copied verbatim (whitespace collapsed, one element after the
+//! other). To add an icon, append a line to the `lucide_icons!` list below
+//! with the variant name, the Lucide slug and the inner markup of its SVG.
+//! Only icons Nexo uses are vendored: no runtime or build dependency.
+
+use leptos::prelude::*;
+
+/// Declares [`IconName`] together with its Lucide slug and SVG markup, so
+/// the variant list, [`IconName::ALL`] and the match arms cannot drift.
+macro_rules! lucide_icons {
+    ($( $(#[$doc:meta])* $variant:ident => $slug:literal, $body:literal; )*) => {
+        /// Name of a vendored Lucide icon.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum IconName {
+            $( $(#[$doc])* $variant, )*
+        }
+
+        impl IconName {
+            /// Every vendored icon, in declaration order.
+            pub const ALL: &'static [IconName] = &[$( IconName::$variant, )*];
+
+            /// Lucide slug (file name in `lucide-static/icons/`).
+            pub const fn slug(self) -> &'static str {
+                match self {
+                    $( IconName::$variant => $slug, )*
+                }
+            }
+
+            /// Inner SVG markup (paths and shapes) on a 24×24 viewBox.
+            pub const fn body(self) -> &'static str {
+                match self {
+                    $( IconName::$variant => $body, )*
+                }
+            }
+        }
+    };
+}
+
+lucide_icons! {
+    /// Muro / inicio.
+    House => "house", r#"<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>"#;
+    /// Noticias.
+    Newspaper => "newspaper", r#"<path d="M15 18h-5"/><path d="M18 14h-8"/><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-4 0v-9a2 2 0 0 1 2-2h2"/><rect width="8" height="4" x="10" y="6" rx="1"/>"#;
+    /// Personas, directorio, grupos.
+    Users => "users", r#"<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/>"#;
+    /// Organigrama.
+    Network => "network", r#"<rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/>"#;
+    /// Vacaciones, inputs de fecha.
+    Calendar => "calendar", r#"<path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/>"#;
+    /// Calendario de equipo.
+    CalendarDays => "calendar-days", r#"<path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M8 13h.01"/><path d="M12 13h.01"/><path d="M16 13h.01"/><path d="M8 17h.01"/><path d="M12 17h.01"/><path d="M16 17h.01"/>"#;
+    /// Turnos, horarios y turnos.
+    CalendarClock => "calendar-clock", r#"<path d="M16 2v3"/><path d="M17 15.5v1.7l1 .625"/><path d="M21 8.936V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.935"/><path d="M3 9h9.873"/><path d="M8 2v3"/><circle cx="17" cy="17" r="5"/>"#;
+    /// Asistencia, reloj, fichaje.
+    Clock => "clock", r#"<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>"#;
+    /// Reconocimientos.
+    Award => "award", r#"<path d="m15.477 12.89 1.515 8.526a.5.5 0 0 1-.81.47l-3.58-2.687a1 1 0 0 0-1.197 0l-3.586 2.686a.5.5 0 0 1-.81-.469l1.514-8.526"/><circle cx="12" cy="8" r="6"/>"#;
+    /// Canjes.
+    Gift => "gift", r#"<path d="M12 7v14"/><path d="M20 11v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8"/><path d="M7.5 7a1 1 0 0 1 0-5A4.8 8 0 0 1 12 7a4.8 8 0 0 1 4.5-5 1 1 0 0 1 0 5"/><rect x="3" y="7" width="18" height="4" rx="1"/>"#;
+    /// Ajustes.
+    Settings => "settings", r#"<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/>"#;
+    /// Cerrar sesión.
+    LogOut => "log-out", r#"<path d="m16 17 5-5-5-5"/><path d="M21 12H9"/><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>"#;
+    /// Buscador.
+    Search => "search", r#"<path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/>"#;
+    /// Notificaciones.
+    Bell => "bell", r#"<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/>"#;
+    /// Ayuda (Lucide `circle-question-mark`, antes `help-circle`).
+    CircleHelp => "circle-question-mark", r#"<circle cx="12" cy="12" r="10"/><path d="M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5"/><path d="M12 17h.01"/>"#;
+    /// Hamburguesa (colapsar la sidebar).
+    Menu => "menu", r#"<path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/>"#;
+    /// Navegación / paginación.
+    ChevronLeft => "chevron-left", r#"<path d="m15 18-6-6 6-6"/>"#;
+    /// Navegación / hub cards.
+    ChevronRight => "chevron-right", r#"<path d="m9 18 6-6-6-6"/>"#;
+    /// Grupos colapsables, dropdowns.
+    ChevronDown => "chevron-down", r#"<path d="m6 9 6 6 6-6"/>"#;
+    /// Grupos colapsables abiertos.
+    ChevronUp => "chevron-up", r#"<path d="m18 15-6-6-6 6"/>"#;
+    /// Kebab (Lucide `ellipsis-vertical`, antes `more-vertical`).
+    EllipsisVertical => "ellipsis-vertical", r#"<circle cx="12" cy="12" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="12" cy="19" r="1"/>"#;
+    /// Alta / nuevo.
+    Plus => "plus", r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#;
+    /// Cerrar (drawer, chip removible).
+    X => "x", r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#;
+    /// Confirmar, chip seleccionado.
+    Check => "check", r#"<path d="M20 6 9 17l-5-5"/>"#;
+    /// Filtros (Lucide `funnel`, antes `filter`).
+    Funnel => "funnel", r#"<path d="M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z"/>"#;
+    /// Exportar / descargar.
+    Download => "download", r#"<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>"#;
+    /// Importar / subir.
+    Upload => "upload", r#"<path d="M12 3v12"/><path d="m17 8-5-5-5 5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>"#;
+    /// Editar.
+    Pencil => "pencil", r#"<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>"#;
+    /// Eliminar (Lucide `trash-2`).
+    Trash => "trash-2", r#"<path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>"#;
+    /// Ver detalle.
+    Eye => "eye", r#"<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>"#;
+    /// Mi perfil.
+    User => "user", r#"<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>"#;
+    /// Invitar personas.
+    UserPlus => "user-plus", r#"<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" x2="19" y1="8" y2="14"/><line x1="22" x2="16" y1="11" y2="11"/>"#;
+    /// Organización / empresa (Lucide `building-2`).
+    Building => "building-2", r#"<path d="M10 12h4"/><path d="M10 8h4"/><path d="M14 21v-3a2 2 0 0 0-4 0v3"/><path d="M6 10H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-2"/><path d="M6 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16"/>"#;
+    /// Áreas y puestos.
+    Briefcase => "briefcase", r#"<path d="M16 20V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/><rect width="20" height="14" x="2" y="6" rx="2"/>"#;
+    /// Sedes.
+    MapPin => "map-pin", r#"<path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/>"#;
+    /// Roles, seguridad, consola admin.
+    Shield => "shield", r#"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>"#;
+    /// Listados.
+    List => "list", r#"<path d="M3 5h.01"/><path d="M3 12h.01"/><path d="M3 19h.01"/><path d="M8 5h13"/><path d="M8 12h13"/><path d="M8 19h13"/>"#;
+    /// Estadísticas.
+    ChartColumn => "chart-column", r#"<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>"#;
+    /// Módulos.
+    LayoutGrid => "layout-grid", r#"<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>"#;
+    /// Ayuda contextual.
+    Info => "info", r#"<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>"#;
+    /// Advertencias, estados de error.
+    TriangleAlert => "triangle-alert", r#"<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>"#;
+    /// Volver (pantalla completa).
+    ArrowLeft => "arrow-left", r#"<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>"#;
+    /// Orden por columna.
+    ArrowUpDown => "arrow-up-down", r#"<path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/>"#;
+}
+
+/// Inline SVG icon.
+///
+/// Decorative by default (`aria-hidden="true"`). Pass `title` to give it an
+/// accessible name: it then renders `role="img"` and a `<title>` child.
+#[component]
+pub fn Icon(
+    /// Which icon to draw.
+    name: IconName,
+    /// Width and height in px.
+    #[prop(default = 20)]
+    size: u32,
+    /// Extra classes for the `<svg>` (color comes from `currentColor`).
+    #[prop(optional, into)]
+    class: Option<String>,
+    /// Accessible label; when absent or blank the icon is decorative.
+    #[prop(optional, into)]
+    title: Option<String>,
+) -> impl IntoView {
+    let title = title.filter(|t| !t.trim().is_empty());
+    let labelled = title.is_some();
+    view! {
+        <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width=size
+            height=size
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            class=class
+            data-icon=name.slug()
+            aria-hidden=(!labelled).then_some("true")
+            role=labelled.then_some("img")
+        >
+            {title.map(|t| view! { <title>{t}</title> })}
+            // Trusted, compile-time Lucide markup (see module docs).
+            <g inner_html=name.body()></g>
+        </svg>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn render(view: impl IntoView) -> String {
+        view.into_view().to_html()
+    }
+
+    #[test]
+    fn decorative_icon_renders_lucide_svg_attributes() {
+        let html = render(view! { <Icon name=IconName::Bell/> });
+
+        assert!(html.starts_with("<svg"), "{html}");
+        for attr in [
+            r#"xmlns="http://www.w3.org/2000/svg""#,
+            r#"width="20""#,
+            r#"height="20""#,
+            r#"viewBox="0 0 24 24""#,
+            r#"fill="none""#,
+            r#"stroke="currentColor""#,
+            r#"stroke-width="2""#,
+            r#"stroke-linecap="round""#,
+            r#"stroke-linejoin="round""#,
+            r#"aria-hidden="true""#,
+        ] {
+            assert!(html.contains(attr), "missing {attr} in {html}");
+        }
+        assert!(!html.contains("role="), "{html}");
+        assert!(!html.contains("<title"), "{html}");
+        assert!(html.contains(IconName::Bell.body()), "{html}");
+        assert!(html.trim_end().ends_with("</svg>"), "{html}");
+    }
+
+    #[test]
+    fn size_and_class_are_applied() {
+        let html =
+            render(view! { <Icon name=IconName::Search size=16 class="text-blue-600 shrink-0"/> });
+
+        assert!(html.contains(r#"width="16""#), "{html}");
+        assert!(html.contains(r#"height="16""#), "{html}");
+        assert!(html.contains(r#"class="text-blue-600 shrink-0""#), "{html}");
+        assert!(html.contains(r#"aria-hidden="true""#), "{html}");
+    }
+
+    #[test]
+    fn labelled_icon_has_role_img_and_title() {
+        let html = render(view! { <Icon name=IconName::Bell title="Notificaciones"/> });
+
+        assert!(html.contains(r#"role="img""#), "{html}");
+        assert!(!html.contains("aria-hidden"), "{html}");
+        let title = html
+            .find("<title>Notificaciones</title>")
+            .unwrap_or_else(|| panic!("missing <title> in {html}"));
+        let shapes = html
+            .find(IconName::Bell.body())
+            .unwrap_or_else(|| panic!("missing shapes in {html}"));
+        assert!(title < shapes, "<title> must be the first child: {html}");
+    }
+
+    #[test]
+    fn title_text_is_escaped() {
+        let html = render(view! { <Icon name=IconName::Info title="A & <b>"/> });
+
+        assert!(html.contains("<title>A &amp; &lt;b&gt;</title>"), "{html}");
+    }
+
+    #[test]
+    fn blank_title_keeps_icon_decorative() {
+        let html = render(view! { <Icon name=IconName::Info title="  "/> });
+
+        assert!(html.contains(r#"aria-hidden="true""#), "{html}");
+        assert!(!html.contains("role="), "{html}");
+        assert!(!html.contains("<title"), "{html}");
+    }
+
+    #[test]
+    fn every_icon_renders_non_empty_shapes() {
+        assert_eq!(IconName::ALL.len(), 43);
+        let mut slugs = std::collections::HashSet::new();
+        for &name in IconName::ALL {
+            assert!(slugs.insert(name.slug()), "duplicate slug {}", name.slug());
+            let body = name.body();
+            assert!(
+                [
+                    "<path ",
+                    "<circle ",
+                    "<rect ",
+                    "<line ",
+                    "<polyline ",
+                    "<ellipse "
+                ]
+                .iter()
+                .any(|shape| body.starts_with(shape)),
+                "{name:?} has no shape data: {body:?}"
+            );
+            assert!(body.ends_with("/>"), "{name:?}: {body:?}");
+            let html = render(view! { <Icon name=name/> });
+            assert!(html.contains(body), "{name:?} not rendered: {html}");
+        }
+    }
+}

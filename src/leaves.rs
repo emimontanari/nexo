@@ -633,43 +633,41 @@ pub fn VacacionesPage() -> impl IntoView {
     let refresh = RwSignal::new(0i64);
 
     view! {
-        <crate::auth::WithAuth>
-            <div class="max-w-3xl mx-auto">
-                <h1 class="text-2xl font-bold">"Vacaciones y permisos"</h1>
-                <p class="mt-1 mb-4 text-sm text-slate-500">
-                    "Pedí tiempo libre y seguí tu saldo de días corridos del año."
-                </p>
-                <Suspense fallback=move || {
-                    view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-                }>
-                    {move || {
-                        let _version = refresh.get();
-                        Suspend::new(async move {
-                            let summary = my_leave_summary().await;
-                            let types = leave_types().await;
-                            let requests = my_leave_requests().await;
-                            match (summary, types, requests) {
-                                (Ok(summary), Ok(types), Ok(requests)) => view! {
-                                    <div class="space-y-6">
-                                        <SummaryCard summary/>
-                                        <CreateRequestForm refresh types/>
-                                        <HistoryTable requests/>
-                                    </div>
-                                }
-                                .into_any(),
-                                (Err(err), _, _) | (_, Err(err), _) | (_, _, Err(err)) => view! {
-                                    <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                        {err.to_string()}
-                                    </p>
-                                }
-                                .into_any(),
+        <div class="max-w-3xl mx-auto">
+            <h1 class="text-2xl font-bold">"Vacaciones y permisos"</h1>
+            <p class="mt-1 mb-4 text-sm text-slate-500">
+                "Pedí tiempo libre y seguí tu saldo de días corridos del año."
+            </p>
+            <Suspense fallback=move || {
+                view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
+            }>
+                {move || {
+                    let _version = refresh.get();
+                    Suspend::new(async move {
+                        let summary = my_leave_summary().await;
+                        let types = leave_types().await;
+                        let requests = my_leave_requests().await;
+                        match (summary, types, requests) {
+                            (Ok(summary), Ok(types), Ok(requests)) => view! {
+                                <div class="space-y-6">
+                                    <SummaryCard summary/>
+                                    <CreateRequestForm refresh types/>
+                                    <HistoryTable requests/>
+                                </div>
                             }
-                        })
-                        .into_any()
-                    }}
-                </Suspense>
-            </div>
-        </crate::auth::WithAuth>
+                            .into_any(),
+                            (Err(err), _, _) | (_, Err(err), _) | (_, _, Err(err)) => view! {
+                                <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
+                                    {err.to_string()}
+                                </p>
+                            }
+                            .into_any(),
+                        }
+                    })
+                    .into_any()
+                }}
+            </Suspense>
+        </div>
     }
 }
 
@@ -839,62 +837,60 @@ pub fn AprobacionesPage() -> impl IntoView {
     let month = RwSignal::new(String::new());
 
     view! {
-        <crate::auth::WithAuth>
-            <div class="max-w-4xl mx-auto space-y-8">
-                <div>
-                    <h1 class="text-2xl font-bold">"Aprobaciones"</h1>
-                    <p class="mt-1 text-sm text-slate-500">
-                        "Solicitudes pendientes de tu equipo y ausencias aprobadas del mes."
-                    </p>
-                </div>
-
-                // Pending queue (role-gated: employees get the guard's error).
-                <Suspense fallback=move || {
-                    view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-                }>
-                    {move || {
-                        let _version = refresh.get();
-                        Suspend::new(async move {
-                            match pending_approvals().await {
-                                Ok(queue) => view! { <ApprovalQueue queue refresh/> }.into_any(),
-                                Err(err) => view! {
-                                    <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                        {err.to_string()}
-                                    </p>
-                                }
-                                .into_any(),
-                            }
-                        })
-                        .into_any()
-                    }}
-                </Suspense>
-
-                // Approved absences of the month, grouped by day.
-                <Suspense fallback=move || {
-                    view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-                }>
-                    {move || {
-                        let _version = refresh.get();
-                        let requested = month.get();
-                        Suspend::new(async move {
-                            match team_absences(requested.clone()).await {
-                                Ok((months, absences)) => view! {
-                                    <TeamMonthView month months absences requested/>
-                                }
-                                .into_any(),
-                                Err(err) => view! {
-                                    <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                        {err.to_string()}
-                                    </p>
-                                }
-                                .into_any(),
-                            }
-                        })
-                        .into_any()
-                    }}
-                </Suspense>
+        <div class="max-w-4xl mx-auto space-y-8">
+            <div>
+                <h1 class="text-2xl font-bold">"Aprobaciones"</h1>
+                <p class="mt-1 text-sm text-slate-500">
+                    "Solicitudes pendientes de tu equipo y ausencias aprobadas del mes."
+                </p>
             </div>
-        </crate::auth::WithAuth>
+
+            // Pending queue (role-gated: employees get the guard's error).
+            <Suspense fallback=move || {
+                view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
+            }>
+                {move || {
+                    let _version = refresh.get();
+                    Suspend::new(async move {
+                        match pending_approvals().await {
+                            Ok(queue) => view! { <ApprovalQueue queue refresh/> }.into_any(),
+                            Err(err) => view! {
+                                <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
+                                    {err.to_string()}
+                                </p>
+                            }
+                            .into_any(),
+                        }
+                    })
+                    .into_any()
+                }}
+            </Suspense>
+
+            // Approved absences of the month, grouped by day.
+            <Suspense fallback=move || {
+                view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
+            }>
+                {move || {
+                    let _version = refresh.get();
+                    let requested = month.get();
+                    Suspend::new(async move {
+                        match team_absences(requested.clone()).await {
+                            Ok((months, absences)) => view! {
+                                <TeamMonthView month months absences requested/>
+                            }
+                            .into_any(),
+                            Err(err) => view! {
+                                <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
+                                    {err.to_string()}
+                                </p>
+                            }
+                            .into_any(),
+                        }
+                    })
+                    .into_any()
+                }}
+            </Suspense>
+        </div>
     }
 }
 

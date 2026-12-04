@@ -206,6 +206,27 @@ Compose interpola el archivo entero en cualquier comando (también `ps`, `logs` 
 
 En producción no hay usuarios demo: la base arranca solo con la organización demo vacía de la migración 0010. El deploy real (dokploy u otro) queda **fuera de este repositorio** y requiere autorización aparte; no publiques la imagen ni la expongas sin TLS y sin revisar la configuración anterior.
 
+## Sistema de UI
+
+Los tokens de diseño viven en [`style/tailwind.css`](style/tailwind.css), en un bloque `@theme static` de Tailwind v4: cada token genera utilidades (`bg-canvas`, `text-ink-muted`, `rounded-card`, `w-sidebar`, …) y además queda siempre como variable CSS en `:root` (`var(--color-brand-600)`). Usá los tokens en lugar de clases sueltas de la paleta (`bg-blue-600`, `slate-*`). La propuesta completa está en `research/humand/README.md` §3.
+
+| Grupo | Tokens (`--color-*` salvo indicación) | Ejemplo de utilidad |
+| --- | --- | --- |
+| Superficies | `canvas` (fondo de la app), `surface` (tarjetas, top bar), `surface-muted` (cabecera de tabla, bloques de formulario) | `bg-surface` |
+| Bordes | `line`, `line-strong` | `border-line` |
+| Texto | `ink` (primario), `ink-muted` (secundario), `ink-subtle` (placeholders) | `text-ink-muted` |
+| Marca (azul Nexo) | `brand-50`, `brand-100` (fondos suaves, píldora activa), `brand-600` (acción primaria), `brand-700` (hover), `on-brand` (texto sobre la marca) | `bg-brand-600 hover:bg-brand-700 text-on-brand` |
+| Estados | `success`, `warning`, `danger`, `info`, `neutral`, `done`, cada uno con `-subtle` (fondo suave) y `-fg` (texto sobre el fondo suave) | `bg-success-subtle text-success-fg` |
+| Sidebar colaborador (clara) | `sidebar-collab`, `sidebar-collab-active`, `sidebar-collab-ink`, `sidebar-collab-ink-active` | `bg-sidebar-collab` |
+| Sidebar admin (oscura) | `sidebar-admin`, `sidebar-admin-active`, `sidebar-admin-ink`, `sidebar-admin-ink-muted` | `bg-sidebar-admin` |
+| Radios (`--radius-*`) | `card` (16 px), `control` (8 px), `pill` | `rounded-card` |
+| Sombras (`--shadow-*`) | `card` (mínima), `overlay` (menús, drawers) | `shadow-card` |
+| Layout (`--spacing-*`, `--container-*`) | `topbar` (72 px), `sidebar` (280 px), `rail` (72 px), `panel` (352 px), `aside` (400 px), `drawer` (600 px); `container-content` (1000 px) | `h-topbar`, `w-sidebar`, `max-w-content` |
+
+- **Tipografía**: Inter 4.1 (variable, normal e itálica) autoalojada en [`public/fonts/`](public/fonts/) con su licencia OFL (`Inter-LICENSE.txt`); se sirve en `/fonts/…` sin pedidos a terceros y es la fuente `sans` por defecto (`--font-sans`), con `font-display: swap` y la pila del sistema como respaldo. Origen: release oficial `https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip`, archivos sin modificar.
+- **Base**: `body` usa `bg-canvas` y `text-ink`; cada página puede seguir pintando su propio fondo.
+- **White-label**: los tokens no son `inline`, así que las utilidades leen la variable en tiempo de ejecución. Para cambiar la marca de una organización, redefiní `--color-brand-*` en `:root` (los alias que dependen de la marca, como `sidebar-collab-active`, se resuelven en `:root`, así que redefinirlos más abajo en el árbol no los cambia).
+
 ## Tests
 
 ```bash
