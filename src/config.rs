@@ -15,6 +15,10 @@
 //! A variable set to an empty (or blank) value counts as unset; a value that
 //! is not valid UTF-8 is an error. Numbers (pool size, CIDR prefixes) are
 //! plain decimal digits.
+//!
+//! `NEXO_VERSION` (the release, set by the image from its `GIT_SHA` build
+//! arg) is informational and outside that validation: see
+//! [`release_version`].
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -41,6 +45,22 @@ pub const VARIABLES: [&str; 6] = [
     "NEXO_TRUSTED_PROXIES",
     "NEXO_DEMO_PASSWORD",
 ];
+
+/// The variable holding the release version (see [`release_version`]).
+pub const VERSION_VARIABLE: &str = "NEXO_VERSION";
+/// The release version of a build without `NEXO_VERSION` (a local build).
+pub const DEV_VERSION: &str = "dev";
+
+/// The release version this process reports (`nexo version`, startup log):
+/// `NEXO_VERSION` trimmed, or [`DEV_VERSION`] when it is unset, blank or not
+/// valid UTF-8. Purely informational, so it never stops startup.
+pub fn release_version(lookup: impl Fn(&str) -> Option<OsString>) -> String {
+    lookup(VERSION_VARIABLE)
+        .and_then(|value| value.into_string().ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| DEV_VERSION.to_string())
+}
 
 /// Deployment environment (`NEXO_ENV`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -928,5 +948,39 @@ mod tests {
             ip("10.0.0.7")
         );
         assert_eq!(trusted.client_ip(proxy, ["unknown"]), proxy);
+    }
+
+    /// The release version read from exactly this `NEXO_VERSION` value.
+    fn version_of(value: Option<OsString>) -> String {
+        release_version(|name| {
+            assert_eq!(name, VERSION_VARIABLE, "reads only NEXO_VERSION");
+            value.clone()
+        })
+    }
+
+    #[test]
+    fn release_version_is_nexo_version_or_dev() {
+        assert_eq!(VERSION_VARIABLE, "NEXO_VERSION");
+        assert_eq!(DEV_VERSION, "dev");
+        // The image sets it from the GIT_SHA build arg.
+        assert_eq!(version_of(Some("abc1234".into())), "abc1234");
+        assert_eq!(version_of(Some("  abc1234\n".into())), "abc1234");
+        // Unset or blank: a local, unreleased build.
+        for unset in [None, Some("".into()), Some("  ".into())] {
+            assert_eq!(version_of(unset.clone()), "dev", "{unset:?}");
+        }
+        // Not part of the validated configuration: never stops startup.
+        assert!(!VARIABLES.contains(&VERSION_VARIABLE));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_release_version_is_dev() {
+        use std::os::unix::ffi::OsStringExt;
+
+        assert_eq!(
+            version_of(Some(OsString::from_vec(b"ab\xff".to_vec()))),
+            "dev"
+        );
     }
 }

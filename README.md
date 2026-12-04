@@ -45,6 +45,7 @@ El servidor lee variables de entorno y las valida al arrancar ([`src/config.rs`]
 | `NEXO_COOKIE_SECURE`   | dev: `false`; prod: `true`                                         | Atributo `Secure` de la cookie de sesión (`true`/`false`). Activalo si servís dev por HTTPS; en prod solo desactivalo si no hay HTTPS (el servidor lo advierte en el log). |
 | `NEXO_TRUSTED_PROXIES` | vacío (ningún proxy)                                               | IPs/CIDRs separados por coma de los reverse proxies de confianza: idealmente las direcciones exactas (`172.18.0.1, 192.168.1.10`) o un CIDR estrecho que contenga solo proxies (`10.0.1.0/28`). Solo si el peer TCP es uno de ellos, el rate-limit de login toma la IP del cliente de `X-Forwarded-For` (la entrada no confiable más a la derecha; las de la izquierda las escribe el cliente y se ignoran). Sin esta variable `X-Forwarded-For` se ignora siempre. Un rango `/0` (`0.0.0.0/0`, `::/0`) se rechaza; un rango IPv4-mapeado (`::ffff:10.0.1.0/124`) equivale a su rango IPv4. |
 | `NEXO_DEMO_PASSWORD`   | `nexo-demo123`                                                     | Contraseña de las cuentas demo (solo dev; se usa tal cual, sin recortar espacios). |
+| `NEXO_VERSION`         | `dev`                                                              | Versión (release) que reporta el proceso en el log de arranque y en `nexo version`. La fija la imagen a partir del build arg `GIT_SHA` (ver [Release y rollback](#release-y-rollback)); no hace falta definirla a mano. Es solo informativa: nunca frena el arranque (vacía o no UTF-8 = `dev`). |
 
 La dirección y el resto de los ajustes de Leptos se leen como siempre (`LEPTOS_SITE_ADDR`, `[package.metadata.leptos]` en `Cargo.toml`).
 
@@ -57,10 +58,13 @@ En `prod` el seed demo **nunca** corre (ni siquiera con la organización demo va
 El [`Dockerfile`](Dockerfile) es multi-stage: un builder con el toolchain de `rust-toolchain.toml` (1.100.1), el target `wasm32-unknown-unknown` y `cargo-leptos` fijado (0.3.11, binario oficial verificado por SHA-256; descarga wasm-bindgen, wasm-opt y el CLI de Tailwind) corre `cargo leptos build --release`; la imagen final (`debian:trixie-slim`, usuario sin privilegios `nexo`, uid 10001) solo lleva el binario y `target/site` (JS/WASM/CSS). Las migraciones van embebidas en el binario y se aplican al arrancar. La imagen fija `NEXO_ENV=prod`, `LEPTOS_SITE_ADDR=0.0.0.0:8080` y `LEPTOS_SITE_ROOT=/app/site`.
 
 ```bash
-docker build -t nexo:local .
+TAG="$(git rev-parse --short HEAD)"
+docker build --build-arg GIT_SHA="$TAG" -t "nexo:$TAG" .
 # Con poca memoria para el builder (p. ej. colima con 2 GiB), un job de rustc por cargo:
-docker build --build-arg CARGO_BUILD_JOBS=1 -t nexo:local .
+docker build --build-arg CARGO_BUILD_JOBS=1 --build-arg GIT_SHA="$TAG" -t "nexo:$TAG" .
 ```
+
+La imagen lleva su versión: el build arg `GIT_SHA` (default `dev`) queda como label OCI `org.opencontainers.image.revision` y como `NEXO_VERSION`, que el servidor imprime al arrancar (`nexo <versión> listening on http://0.0.0.0:8080`) y devuelve `nexo version`. El cuerpo de `/healthz` no cambia.
 
 [`docker-compose.prod.yml`](docker-compose.prod.yml) levanta la app y PostgreSQL 17 (con healthcheck; la app espera a que la base esté sana; volumen con nombre `nexo_prod_pgdata`; la base no se publica en el host). El `docker-compose.yml` de desarrollo no cambia.
 
@@ -74,10 +78,14 @@ docker build --build-arg CARGO_BUILD_JOBS=1 -t nexo:local .
 | `NEXO_COOKIE_SECURE`   | vacío → `true`     | Ver [Configuración](#configuración). Con `true`, el login solo funciona por HTTPS. |
 | `NEXO_TRUSTED_PROXIES` | vacío → ninguno    | Ver [Configuración](#configuración). Si el proxy corre en el host y publica a `127.0.0.1:8080`, la app ve como peer el gateway de la red de compose (por ejemplo `172.18.0.1`): poné esa dirección exacta. |
 | `NEXO_DB_POOL_SIZE`    | vacío → `8`        | Conexiones máximas del pool. |
-| `NEXO_IMAGE`           | `nexo:local`       | Imagen de la app. |
+| `NEXO_TAG`             | **obligatoria**    | Release a correr: el tag de la imagen (el SHA del commit con el que se construyó). Sin ella compose no arranca (`required variable NEXO_TAG is missing a value`). Nunca un tag flotante como `latest`. |
+| `NEXO_IMAGE`           | `nexo`             | Repositorio de la imagen, sin el tag (por ejemplo `registry.example.com/nexo`); compose usa `${NEXO_IMAGE}:${NEXO_TAG}`. |
+
+El `build:` del compose sirve para builds locales (`up --build`, que usa `NEXO_TAG` como `GIT_SHA`); para un release construí la imagen con `docker build` desde un checkout limpio de ese commit (ver [Release y rollback](#release-y-rollback)).
 
 ```bash
 export POSTGRES_PASSWORD="$(openssl rand -hex 32)"   # guardala en tu gestor de secretos
+export NEXO_TAG="$(git rev-parse --short HEAD)"      # la imagen nexo:$NEXO_TAG construida arriba
 docker compose -f docker-compose.prod.yml up -d
 docker compose -f docker-compose.prod.yml ps      # app y db "healthy"
 curl -s http://127.0.0.1:8080/healthz              # "ok"
@@ -86,13 +94,69 @@ docker compose -f docker-compose.prod.yml logs app  # "demo seed skipped (NEXO_E
 
 ### Healthcheck
 
-`GET /healthz` responde `200` con el cuerpo `ok` solo si el servidor puede consultar PostgreSQL (`SELECT 1`, incluida la toma de una conexión del pool, con un límite de 2 s); si la base no responde, falla o tarda más, responde `503` con el cuerpo `unavailable`, sin detalles del error ni la URL de la base. Va fuera de las rutas de Leptos: no lee la sesión, no pasa por el rate-limit de login, no escribe en el log y lleva `Cache-Control: no-store`. Si exponés la app a internet, podés bloquear `/healthz` en el proxy: solo lo necesita el healthcheck.
+`GET /healthz` responde `200` con el cuerpo `ok` solo si el servidor puede consultar PostgreSQL (`SELECT 1`, incluida la toma de una conexión del pool, con un límite de 2 s); si la base no responde, falla o tarda más, responde `503` con el cuerpo `unavailable`, sin detalles del error ni la URL de la base. Va fuera de las rutas de Leptos: no lee la sesión, no pasa por el rate-limit de login y lleva `Cache-Control: no-store`. Si exponés la app a internet, podés bloquear `/healthz` en el proxy: solo lo necesita el healthcheck.
 
-La imagen no trae curl, así que el chequeo lo hace el propio binario: `nexo healthcheck` pide `/healthz` a la dirección en la que escucha el servidor (`LEPTOS_SITE_ADDR`; `0.0.0.0` se cambia por `127.0.0.1`) y termina con código 0 solo ante un `200` (con 1 y el motivo en stderr si no hay conexión, si no hay respuesta en 3 s o si el estado no es `200`). El `HEALTHCHECK` del `Dockerfile` y el de `docker-compose.prod.yml` lo corren cada 10 s (timeout 5 s, 3 reintentos, 30 s de gracia al arrancar para las migraciones): con la base caída la app pasa a `unhealthy` en unos 30 s, aunque el proceso siga vivo y el puerto abierto.
+No escribe en el log en cada llamada: el servidor deja una línea solo cuando el resultado cambia, `/healthz: unhealthy: <causa>` al pasar de sano a roto (la causa es el error de sqlx o el timeout, nunca la URL de la base) y `/healthz: healthy again` al recuperarse.
+
+`/healthz` usa el mismo pool de conexiones que el tráfico (`NEXO_DB_POOL_SIZE`): si el pool está saturado y no se libera una conexión en 2 s, también responde `503`. Un `unhealthy` puede ser entonces sobrecarga y no una base caída; si el orquestador reinicia los contenedores `unhealthy`, un reinicio bajo carga corta las requests en curso. Revisá el log (`/healthz: unhealthy: … pool timed out …`) antes de subir el pool o los recursos.
+
+La imagen no trae curl, así que el chequeo lo hace el propio binario: `nexo healthcheck` pide `/healthz` a la dirección en la que escucha el servidor (`LEPTOS_SITE_ADDR`; `0.0.0.0` se cambia por `127.0.0.1`) y termina con código 0 solo ante un `200` (con 1 y el motivo en stderr si no hay conexión, si el estado no es `200` o si no obtiene la respuesta dentro de 3 s en total, sumando conexión, envío y lectura). El `HEALTHCHECK` del `Dockerfile` y el de `docker-compose.prod.yml` lo corren cada 10 s (timeout 5 s, 3 reintentos, 30 s de gracia al arrancar para las migraciones): con la base caída la app pasa a `unhealthy` en unos 30 s, aunque el proceso siga vivo y el puerto abierto.
 
 ```bash
 docker compose -f docker-compose.prod.yml exec app /app/nexo healthcheck && echo sano
 ```
+
+### Release y rollback
+
+Cada release es una imagen `nexo:<sha>` (SHA corto o completo del commit) que **no se pisa ni se borra**: conservá al menos los tags de los últimos releases (no corras `docker image prune -a` en el host ni borres tags del registry), porque el rollback es volver a uno de ellos.
+
+> **Las migraciones solo van hacia adelante.** El servidor aplica las migraciones nuevas al arrancar y no hay migraciones de bajada. Si un release aplicó una migración, el binario anterior no arranca contra esa base (sqlx encuentra una migración aplicada que no conoce y el arranque falla), así que volver al tag anterior exige **restaurar el backup previo al release** (procedimiento de restore: T3 de [`odd/tasks/deploy-readiness.md`](odd/tasks/deploy-readiness.md), pendiente). Restaurar descarta lo escrito después del backup.
+
+Orden: **backup → deploy → verificar `/healthz` → (si falla) rollback = tag anterior (+ restore si el release aplicó una migración)**.
+
+Compose interpola el archivo entero en cualquier comando (también `ps`, `logs` o `exec`), así que `POSTGRES_PASSWORD` y `NEXO_TAG` tienen que estar en el entorno siempre; en los pasos de abajo `NEXO_TAG` es el release que corre en ese momento.
+
+1. Construir la imagen desde un checkout limpio del commit a publicar:
+
+   ```bash
+   NEW="$(git rev-parse --short HEAD)"
+   docker build --build-arg GIT_SHA="$NEW" -t "nexo:$NEW" .
+   docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "nexo:$NEW"   # = $NEW
+   ```
+
+2. Anotar el release en producción (`PREV`) y ver si el nuevo trae migraciones:
+
+   ```bash
+   PREV="$NEXO_TAG"                                                       # el release que corre hoy
+   docker compose -f docker-compose.prod.yml exec app /app/nexo version   # "nexo $PREV"
+   git diff --stat "$PREV" "$NEW" -- migrations/                          # vacío = sin migraciones nuevas
+   ```
+
+3. Backup de la base **antes** de deployar (guardalo fuera del host):
+
+   ```bash
+   docker compose -f docker-compose.prod.yml exec -T db \
+     sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "nexo-before-$NEW.dump"
+   ```
+
+4. Deploy: cambiar solo `NEXO_TAG`.
+
+   ```bash
+   export NEXO_TAG="$NEW"
+   docker compose -f docker-compose.prod.yml up -d app
+   ```
+
+5. Verificar: `app` pasa a `healthy`, `/healthz` responde `ok` y la versión es la nueva.
+
+   ```bash
+   docker compose -f docker-compose.prod.yml ps app                        # healthy
+   curl -s http://127.0.0.1:8080/healthz                                  # ok
+   docker compose -f docker-compose.prod.yml logs app | grep listening    # "nexo <NEW> listening on …"
+   ```
+
+6. Rollback, si la verificación falla:
+   - **Sin migraciones nuevas** (paso 2 vacío): `export NEXO_TAG="$PREV"`, `docker compose -f docker-compose.prod.yml up -d app` y verificar como en el paso 5 (la versión vuelve a ser `PREV`).
+   - **Con migraciones nuevas**: frenar la app (`docker compose -f docker-compose.prod.yml stop app`), restaurar el backup del paso 3 y recién después `export NEXO_TAG="$PREV"` y `up -d app`; verificar como en el paso 5.
 
 En producción no hay usuarios demo: la base arranca solo con la organización demo vacía de la migración 0010. El deploy real (dokploy u otro) queda **fuera de este repositorio** y requiere autorización aparte; no publiques la imagen ni la expongas sin TLS y sin revisar la configuración anterior.
 
