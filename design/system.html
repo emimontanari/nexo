@@ -59,24 +59,57 @@ h3:first-of-type{margin-top:0}
 .chip{display:inline-flex;align-items:center;gap:6px;border-radius:var(--radius-pill);border:1px solid var(--color-line-strong);background:var(--color-surface);color:var(--color-ink-muted);padding:4px 12px;font:500 .875rem/1.25rem var(--font-sans);cursor:pointer}
 .chip[aria-pressed=true]{border-color:var(--color-brand-600);background:var(--color-brand-50);color:var(--color-brand-700)}
 .tabs{display:flex;gap:4px;border-bottom:1px solid var(--color-line)}
-.tab{margin-bottom:-1px;display:inline-flex;gap:8px;align-items:center;border:0;border-bottom:2px solid transparent;border-radius:var(--radius-control) var(--radius-control) 0 0;padding:12px 16px;font:600 .875rem/1.25rem var(--font-sans);color:var(--color-ink-muted);background:none}
+.tab{margin-bottom:-1px;display:inline-flex;gap:8px;align-items:center;height:40px;border:0;border-bottom:2px solid transparent;border-radius:var(--radius-control) var(--radius-control) 0 0;padding:0 8px;font:600 .875rem/1.25rem var(--font-sans);color:var(--color-ink-muted);background:none;white-space:nowrap}
 .tab[aria-selected=true]{border-color:var(--color-brand-600);background:var(--color-brand-50);color:var(--color-brand-700)}
 .badge{display:inline-flex;justify-content:center;min-width:20px;border-radius:var(--radius-pill);padding:0 6px;font:600 .75rem/1.25rem var(--font-sans);background:var(--color-brand-600);color:var(--color-on-brand)}
-.field{display:grid;gap:6px;width:280px}
-label{font-size:.875rem;font-weight:600}
-input{height:40px;border:1px solid var(--color-line-strong);border-radius:var(--radius-control);padding:0 12px;font:400 .875rem var(--font-sans);color:var(--color-ink);background:var(--color-surface)}
+.badge.idle{background:var(--color-surface-muted);color:var(--color-ink-muted)}
+.field{display:flex;flex-direction:column;gap:6px;width:300px}
+label{font-size:.875rem;line-height:1.25rem;font-weight:500;color:var(--color-ink)}
+input,select,textarea{width:100%;height:46px;border:1px solid var(--color-line-strong);border-radius:var(--radius-control);padding:0 12px;font:400 1rem/1.5rem var(--font-sans);color:var(--color-ink);background:var(--color-surface)}
+textarea{height:auto;min-height:96px;padding:10px 12px;resize:vertical}
 input.invalid{border-color:var(--color-danger)}
+.help{font-size:.875rem;line-height:1.25rem;color:var(--color-ink-muted);margin:0}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.tbl{overflow:hidden;border:1px solid var(--color-line);border-radius:var(--radius-card);background:var(--color-surface)}
+.tbl table{width:100%;border-collapse:separate;border-spacing:0;text-align:left;font-size:1rem;line-height:1.5rem}
+.tbl thead tr{background:var(--color-surface-muted)}
+.tbl th{height:60px;padding:0 16px;font-weight:600;color:var(--color-ink-muted);white-space:nowrap}
+.tbl td{height:64px;padding:8px 16px;border-top:1px solid var(--color-line);color:var(--color-ink);vertical-align:middle}
+.tbl tbody tr:hover{background:var(--color-canvas)}
+.drawer{width:600px;background:var(--color-surface);box-shadow:var(--shadow-overlay);border-radius:var(--radius-card) 0 0 var(--radius-card);border:1px solid var(--color-line);overflow:hidden}
+.drawer header{height:72px;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 16px 0 24px;border-bottom:1px solid var(--color-line)}
+.drawer header h4{margin:0;font-size:1rem;line-height:1.5rem;font-weight:600}
+.drawer .body{padding:24px;display:flex;flex-direction:column;gap:24px}
+.drawer footer{border-top:1px solid var(--color-line);padding:16px 24px;display:flex;justify-content:flex-end;gap:8px}
+.dsec{display:flex;flex-direction:column;gap:8px;border-radius:var(--radius-card);background:var(--color-surface-muted);padding:16px}
+.dsec h5{margin:0;font-size:1rem;line-height:1.5rem;font-weight:600}
+.iconbtn{width:40px;height:40px;padding:0;background:transparent;color:var(--color-brand-600)}
+.topbar{height:72px;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 16px;background:var(--color-surface);border:1px solid var(--color-line);border-radius:var(--radius-card) var(--radius-card) 0 0}
+.mark{width:36px;height:36px;border-radius:var(--radius-control);background:var(--color-brand-600);color:var(--color-on-brand);display:inline-flex;align-items:center;justify-content:center;font:700 1.125rem/1 var(--font-sans)}
+.tact{height:40px;min-width:104px;padding:0 12px;gap:6px;border-color:var(--color-brand-600);background:var(--color-surface);color:var(--color-brand-600)}
+.trig{display:inline-flex;align-items:center;gap:8px;border-radius:var(--radius-pill);padding:4px 8px 4px 4px}
+.shell{display:flex;align-items:flex-start;background:var(--color-canvas);border:1px solid var(--color-line);border-top:0;border-radius:0 0 var(--radius-card) var(--radius-card);overflow:hidden}
+.flat{border:1px solid var(--color-line);border-radius:var(--radius-card);background:var(--color-surface);padding:16px}
+.mchip{display:inline-flex;align-items:center;gap:6px;height:40px;border-radius:var(--radius-control);border:1px solid var(--color-brand-100);background:var(--color-brand-50);color:var(--color-brand-700);padding:0 12px;font:600 .875rem/1.25rem var(--font-sans);cursor:pointer}
+.mchip[aria-pressed=true]{border-color:var(--color-brand-600);background:var(--color-brand-100)}
+.bal{display:flex;flex-direction:column;height:147px;min-width:240px;flex:1;border:1px solid var(--color-line);border-radius:var(--radius-card);background:var(--color-surface);box-shadow:var(--shadow-card);padding:16px}
+.bal h5{margin:0;font-size:1rem;line-height:1.5rem;font-weight:600}
+.arrow{width:40px;height:40px;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-control);border:1px solid var(--color-line-strong);background:var(--color-surface);color:var(--color-ink);box-shadow:var(--shadow-overlay)}
 .avatar{display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-pill);background:var(--color-brand-100);color:var(--color-brand-700);font-weight:600}
 .menu{width:200px;border:1px solid var(--color-line);border-radius:var(--radius-control);background:var(--color-surface);box-shadow:var(--shadow-overlay);padding:4px 0}
 .menu div{padding:8px 12px;font:500 .875rem/1.25rem var(--font-sans)}
 .menu div:first-child{background:var(--color-surface-muted)}
 .menu .d{color:var(--color-danger-fg)}
-.side{width:280px;border:1px solid var(--color-line);border-radius:var(--radius-card);background:var(--color-sidebar-collab);padding:16px 12px;color:var(--color-sidebar-collab-ink)}
-.side.admin{background:var(--color-sidebar-admin);border-color:var(--color-sidebar-admin-active);color:var(--color-sidebar-admin-ink-muted)}
-.entry{display:flex;align-items:center;gap:12px;height:44px;border-radius:.75rem;padding:0 12px;font:500 .875rem/1.25rem var(--font-sans)}
-.side .entry.cur{background:var(--color-sidebar-collab-active);color:var(--color-sidebar-collab-ink-active);font-weight:600}
+.side{width:280px;flex:none;background:var(--color-sidebar-collab);border-right:1px solid var(--color-line);padding:12px 16px 24px;color:var(--color-ink-muted)}
+.side.admin{background:var(--color-sidebar-admin);border:1px solid var(--color-sidebar-admin-active);border-radius:var(--radius-card);color:var(--color-sidebar-admin-ink-muted)}
+.side ul{list-style:none;margin:4px 0 0;padding:0;display:grid;gap:13px}
+.entry{display:flex;align-items:center;gap:8px;height:48px;border-radius:var(--radius-card);padding:0 8px;font:600 1rem/1.5rem var(--font-sans)}
+.side .entry.cur{background:var(--color-sidebar-collab-active);color:var(--color-sidebar-collab-ink-active)}
+.side .entry.cur svg{color:var(--color-brand-600)}
 .side.admin .entry.cur{background:var(--color-sidebar-admin-active);color:#fff}
-.gt{font:600 .75rem/1rem var(--font-sans);text-transform:uppercase;letter-spacing:.025em;padding:4px 12px;color:var(--color-ink-subtle)}
+.side.admin .entry.cur svg{color:inherit}
+.gt{display:flex;align-items:center;justify-content:space-between;gap:8px;height:32px;border-radius:var(--radius-control);font:600 .75rem/1rem var(--font-sans);text-transform:uppercase;letter-spacing:.025em;padding:0 10px;color:var(--color-ink-muted)}
+.gt+ul+.gt{margin-top:16px}
 .empty{display:flex;flex-direction:column;align-items:center;text-align:center;padding:24px;border:1px dashed var(--color-line-strong);border-radius:var(--radius-card)}
 .empty .ic{width:56px;height:56px;border-radius:var(--radius-pill);background:var(--color-brand-50);color:var(--color-brand-600);display:flex;align-items:center;justify-content:center;margin-bottom:16px}
 .sk{display:block;background:var(--color-surface-muted);border-radius:var(--radius-pill);height:12px}
@@ -88,7 +121,7 @@ svg{flex:none}
 <body>
 <header class="top">
   <h1>Nexo — sistema de diseño</h1>
-  <p class="sub">Tokens de <code>style/tailwind.css</code> (Tailwind v4 <code>@theme static</code>) y reglas de <code>src/ui/*.rs</code>. Sincronizado el 4 de diciembre de 2026.</p>
+  <p class="sub">Tokens de <code>style/tailwind.css</code> (Tailwind v4 <code>@theme static</code>) y reglas de <code>src/ui/*.rs</code>, <code>src/shell/*.rs</code> y <code>src/layout.rs</code>; patrones locales de <code>src/muro</code> y <code>src/vacaciones</code>. Re-sincronizado el 4 de diciembre de 2026 (commits 400f3a2, 742f7b3, ca9cfc8).</p>
 </header>
 <main>
   <section class="card" aria-labelledby="c-colors">
@@ -139,12 +172,12 @@ svg{flex:none}
     <section class="card" aria-labelledby="c-type">
       <h2 id="c-type">Tipografía — Inter (<code>--font-sans</code>)</h2>
       <div class="type-row"><code>text-3xl / 700 · título</code><span style="font-size:1.875rem;line-height:2.25rem;font-weight:700">Muro</span></div>
-      <div class="type-row"><code>text-xl / 600 · drawer</code><span style="font-size:1.25rem;font-weight:600">Solicitar vacaciones</span></div>
+      <div class="type-row"><code>text-xl / 600 · stepper</code><span style="font-size:1.25rem;font-weight:600">Nueva categoría</span></div>
       <div class="type-row"><code>text-lg / 600 · organización</code><span style="font-size:1.125rem;font-weight:600">Nexo Demo</span></div>
-      <div class="type-row"><code>text-base / 600 · tarjeta</code><span style="font-weight:600">Próximos cumpleaños</span></div>
-      <div class="type-row"><code>text-base / 400 · cuerpo</code><span>Compartí con la comunidad.</span></div>
+      <div class="type-row"><code>text-base / 600 · tarjeta, drawer, th, sidebar</code><span style="font-weight:600">Solicitar vacaciones</span></div>
+      <div class="type-row"><code>text-base / 400 · cuerpo, inputs, tabla</code><span>Compartí con la comunidad.</span></div>
       <div class="type-row"><code>text-sm / 600 · botón, pestaña</code><span style="font-size:.875rem;font-weight:600">Publicar</span></div>
-      <div class="type-row"><code>text-sm / 500 · sidebar, chip</code><span style="font-size:.875rem;font-weight:500">Reconocimientos</span></div>
+      <div class="type-row"><code>text-sm / 500 · label, chip, menú</code><span style="font-size:.875rem;font-weight:500">Tipo de licencia</span></div>
       <div class="type-row"><code>text-xs / 600 · pill, grupo</code><span style="font-size:.75rem;font-weight:600;text-transform:uppercase;letter-spacing:.025em">Comunicación</span></div>
     </section>
     <section class="card" aria-labelledby="c-shape">
@@ -152,7 +185,6 @@ svg{flex:none}
       <h3>Radio</h3>
       <div class="radius-row">
         <div><div class="rbox" style="border-radius:var(--radius-card)"></div><div class="cap">radius-card · 1rem</div></div>
-        <div><div class="rbox" style="border-radius:.75rem"></div><div class="cap">rounded-xl · .75rem (sidebar)</div></div>
         <div><div class="rbox" style="border-radius:var(--radius-control)"></div><div class="cap">radius-control · .5rem</div></div>
         <div><div class="rbox" style="border-radius:var(--radius-pill);width:120px;height:40px"></div><div class="cap">radius-pill</div></div>
       </div>
@@ -163,7 +195,7 @@ svg{flex:none}
       </div>
       <h3>Layout</h3>
       <div style="display:grid;gap:8px">
-        <div><div class="bar" style="width:72px"></div><div class="cap">topbar · rail — 72 px</div></div>
+        <div><div class="bar" style="width:72px"></div><div class="cap">topbar · rail · drawer header — 72 px</div></div>
         <div><div class="bar" style="width:280px"></div><div class="cap">sidebar — 280 px</div></div>
         <div><div class="bar" style="width:352px"></div><div class="cap">panel — 352 px</div></div>
         <div><div class="bar" style="width:400px"></div><div class="cap">aside — 400 px</div></div>
@@ -196,23 +228,55 @@ svg{flex:none}
       <button class="chip" type="button" aria-pressed="false">Cumpleaños</button>
       <span class="badge">3</span>
     </div>
-    <h3>Pestañas</h3>
-    <div class="tabs" role="tablist" aria-label="Ejemplo"><button class="tab" role="tab" aria-selected="true" type="button">Mis solicitudes <span class="badge">2</span></button><button class="tab" role="tab" aria-selected="false" type="button">Calendario</button><button class="tab" role="tab" aria-selected="false" type="button">Saldos</button></div>
-    <h3>Formulario · avatar · menú</h3>
+    <h3>Pestañas (40 px, px-2)</h3>
+    <div class="tabs" role="tablist" aria-label="Ejemplo"><button class="tab" role="tab" aria-selected="true" type="button">Solicitudes <span class="badge">2</span></button><button class="tab" role="tab" aria-selected="false" type="button">Calendario <span class="badge idle">1</span></button></div>
+    <h3>Formulario (controles 46 px, texto 16 px) · avatar · menú</h3>
     <div class="comp" style="align-items:flex-start;gap:32px">
-      <div class="field"><label for="s-1">Desde qué fecha</label><input id="s-1" value="15/12/2026"></div>
+      <div class="field"><label for="s-1">Desde qué fecha</label><input id="s-1" value="15/12/2026"><p class="help">Día hábil.</p></div>
       <div class="field"><label for="s-2">Motivo</label><input id="s-2" class="invalid" aria-invalid="true" placeholder="Obligatorio"><span style="font-size:.875rem;color:var(--color-danger-fg)">Completá el motivo.</span></div>
+      <div class="field"><label for="s-3">Tipo de licencia</label><select id="s-3"><option>Vacaciones</option><option>Permiso especial</option><option>Enfermedad</option></select></div>
       <div class="comp"><span class="avatar" style="width:24px;height:24px;font-size:.75rem">AR</span><span class="avatar" style="width:32px;height:32px;font-size:.75rem">DF</span><span class="avatar" style="width:40px;height:40px;font-size:.875rem">PH</span><span class="avatar" style="width:48px;height:48px">CO</span><span class="avatar" style="width:64px;height:64px;font-size:1.25rem">SM</span></div>
       <div class="menu" role="presentation"><div>Mi perfil</div><div class="d">Salir</div></div>
     </div>
-    <h3>Sidebars · estado vacío · skeleton</h3>
+    <h3>DataTable (cabecera 60 px 16/600 · filas 64 px · cuerpo 16 px)</h3>
+    <div class="tbl"><table><caption class="sr-only">Mis solicitudes</caption><thead><tr><th scope="col">Tipo</th><th scope="col">Estado</th><th scope="col">Solicitado</th><th scope="col">Fechas</th><th scope="col">Duración</th></tr></thead><tbody>
+      <tr><td>Vacaciones</td><td><span class="pill" style="background:var(--color-success-subtle);color:var(--color-success-fg)">Aprobada</span></td><td>02/12/2026</td><td>15/12/2026 – 19/12/2026</td><td>5 días</td></tr>
+      <tr><td>Permiso especial</td><td><span class="pill" style="background:var(--color-warning-subtle);color:var(--color-warning-fg)">Pendiente</span></td><td>03/12/2026</td><td>22/12/2026</td><td>1 día</td></tr>
+    </tbody></table></div>
+    <h3>Drawer (header 72 px · título 16/600 · 24 px entre secciones) · DrawerSection · hide_label</h3>
+    <div class="drawer" role="presentation">
+      <header><h4>Solicitar licencia</h4><button class="btn iconbtn" type="button" aria-label="Cerrar"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></header>
+      <div class="body">
+        <section class="dsec" aria-labelledby="d-q1"><h5 id="d-q1">¿Qué tipo de licencia?</h5><label class="sr-only" for="d-1">Tipo de licencia</label><select id="d-1"><option>Vacaciones</option></select></section>
+        <section class="dsec" aria-labelledby="d-q2"><h5 id="d-q2">¿Desde cuándo?</h5><p class="help">El label del campo queda solo para lectores (hide_label).</p><label class="sr-only" for="d-2">Desde</label><input id="d-2" value="15/12/2026"></section>
+      </div>
+      <footer><button class="btn text" type="button">Cancelar</button><button class="btn primary" type="button">Solicitar</button></footer>
+    </div>
+    <h3>Shell: top bar 72 px a todo el ancho · sidebar 280 px (filas 48 px, radio 16, 16/600)</h3>
+    <div>
+      <div class="topbar"><div class="comp" style="gap:10px"><button class="btn iconbtn" type="button" aria-label="Menú lateral"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16"/><path d="M4 6h16"/><path d="M4 18h16"/></svg></button><span class="comp"><span class="mark">N</span><span style="font-size:1.125rem;font-weight:600">Nexo Demo</span></span></div><div class="comp" style="gap:8px"><a class="btn tact" href="#"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>Jornada</a><span class="trig"><span class="avatar" style="width:32px;height:32px;font-size:.75rem">AR</span><span style="line-height:1.2"><span style="display:block;font-size:.875rem;font-weight:500">Ana Ruiz</span><span style="display:block;font-size:.75rem;color:var(--color-ink-muted)">Colaborador</span></span></span></div></div>
+      <div class="shell">
+        <nav class="side" aria-label="Ejemplo de sidebar"><div class="gt">Comunicación<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></div><ul><li class="entry cur"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Muro</li><li class="entry"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v4"/><path d="M16 2v4"/><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M3 10h18"/></svg>Vacaciones</li></ul><div class="gt">Personas<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></div><ul><li class="entry"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg>Mi legajo</li></ul></nav>
+        <div style="flex:1;padding:24px;color:var(--color-ink-muted);font-size:.875rem">Contenido sobre <code>bg-canvas</code>, <code>px-6 py-6</code>.</div>
+      </div>
+    </div>
+    <h3>Patrones locales — Muro (tarjeta plana, chips suaves 40 px) · Vacaciones (tarjeta de saldo 147 px)</h3>
     <div class="comp" style="align-items:flex-start;gap:24px">
-      <div class="side"><div class="gt">Comunicación</div><div class="entry cur">Muro</div><div class="entry">Noticias</div><div class="entry">Reconocimientos</div></div>
-      <div class="side admin"><div class="gt" style="color:var(--color-sidebar-admin-ink-muted)">Personas</div><div class="entry cur">Usuarios</div></div>
+      <div class="flat" style="width:400px"><strong style="display:block;margin-bottom:12px">Celebraciones</strong><div class="comp" style="gap:8px"><button class="mchip" type="button" aria-pressed="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Todas</button><button class="mchip" type="button" aria-pressed="false">Cumpleaños</button><button class="mchip" type="button" aria-pressed="false">Aniversarios</button></div><p class="cap">Muro: borde, sin sombra (src/muro).</p></div>
+      <div style="flex:1;display:flex;align-items:center;gap:8px;position:relative">
+        <div class="bal"><h5>Vacaciones</h5><span style="margin-top:auto;font:700 1.875rem/2.25rem var(--font-sans)">14</span><span class="cap" style="margin-top:0">días disponibles</span></div>
+        <div class="bal"><h5>Enfermedad</h5><span style="margin-top:auto;font:700 1.875rem/2.25rem var(--font-sans)">2</span><span class="cap" style="margin-top:0">Utilizado este año</span></div>
+        <span class="arrow" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></span>
+      </div>
+    </div>
+    <p class="note">Vacaciones mantiene <code>shadow-card</code> en sus tarjetas; solo el Muro usa tarjetas planas.</p>
+    <h3>Sidebar admin · estado vacío · skeleton</h3>
+    <div class="comp" style="align-items:flex-start;gap:24px">
+      <nav class="side admin" aria-label="Ejemplo de sidebar admin"><div class="gt" style="color:var(--color-sidebar-admin-ink-muted)">Personas</div><ul><li class="entry cur"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>Usuarios</li></ul></nav>
       <div class="empty" style="width:300px"><span class="ic"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/></svg></span><strong>Sin solicitudes</strong><span style="font-size:.875rem;color:var(--color-ink-muted)">Cuando pidas vacaciones, aparecen acá.</span></div>
       <div style="width:260px;display:grid;gap:8px" aria-hidden="true"><span class="sk" style="width:60%"></span><span class="sk"></span><span class="sk" style="width:80%"></span></div>
     </div>
-    <p class="note">Nota: <code>ink-subtle</code> (slate-400) mide ~2.5:1 sobre blanco; los títulos de grupo del sidebar y el texto deshabilitado lo usan hoy.</p>
+    <p class="note">Nota: <code>ink-subtle</code> (slate-400) mide ~2.5:1 sobre blanco; hoy lo usan placeholders y texto deshabilitado. Los títulos de grupo del sidebar pasaron a <code>ink-muted</code>.</p>
   </section>
 </main>
 </body>
