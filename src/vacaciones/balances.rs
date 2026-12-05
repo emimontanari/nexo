@@ -1,0 +1,259 @@
+//! "Mis saldos": the section title with Solicitar, and one 147 px card per
+//! leave type of the tenant in a carousel of four (two below `lg`).
+//!
+//! The arrows show only while there are cards beyond the visible ones on
+//! their side: on the server, while there are more than four; in the
+//! browser, measured on the track on mount, scroll and resize. Cards snap
+//! to the start; Tab into an off-screen card's info button scrolls it in.
+
+use leptos::html;
+use leptos::prelude::*;
+use leptos::web_sys;
+
+use super::data::{LeaveBalance, MyBalances};
+use super::format::{day_word, rules};
+use super::request::RequestDrawer;
+use crate::ui::{Button, ButtonSize, ButtonVariant, EmptyState, Icon, IconButton, IconName};
+
+/// Cards in view on wide screens.
+const CARDS_PER_VIEW: usize = 4;
+/// Id of the track the arrows control.
+const TRACK_ID: &str = "vacaciones-saldos";
+/// Id of the section title.
+pub(super) const TITLE_ID: &str = "vac-saldos-title";
+
+/// The title row of "Mis saldos"; `action` goes at its right.
+#[component]
+pub(super) fn BalancesTitle(#[prop(optional)] children: Option<Children>) -> impl IntoView {
+    view! {
+        <div class="mt-6 flex min-h-10 flex-wrap items-center justify-between gap-4">
+            <h2 id=TITLE_ID class="text-2xl font-semibold text-ink">"Mis saldos"</h2>
+            {children.map(|children| view! {
+                <div class="flex shrink-0 items-center gap-4">{children()}</div>
+            })}
+        </div>
+    }
+}
+
+/// Title with Solicitar, the carousel and the request drawer.
+#[component]
+pub(super) fn BalancesSection(data: MyBalances, refresh: RwSignal<i64>) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let can_request = !data.balances.is_empty();
+    let drawer = can_request.then(|| {
+        let data = data.clone();
+        view! { <RequestDrawer open data refresh/> }
+    });
+    view! {
+        <BalancesTitle>
+            <Button
+                icon=IconName::Plus
+                disabled=!can_request
+                attr:data-vacaciones="solicitar"
+                attr:aria-haspopup="dialog"
+                attr:aria-expanded=move || if open.get() { "true" } else { "false" }
+                on:click=move |_| open.set(true)
+            >
+                "Solicitar"
+            </Button>
+        </BalancesTitle>
+        {if can_request {
+            view! { <BalanceCarousel data/> }.into_any()
+        } else {
+            view! {
+                <div class="mt-6 rounded-card border border-line bg-surface shadow-card">
+                    <EmptyState
+                        icon=IconName::CalendarDays
+                        title="Tu organización todavía no cargó tipos de licencia"
+                        description="Cuando los cargue, vas a ver acá el saldo de cada uno."
+                    />
+                </div>
+            }
+            .into_any()
+        }}
+        {drawer}
+    }
+}
+
+/// Classes of a carousel arrow (the side is added by the caller).
+const ARROW: &str = "absolute top-1/2 z-10 -mt-5 inline-flex size-10 items-center justify-center \
+    rounded-control border border-line-strong bg-surface text-ink shadow-overlay transition-colors \
+    hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-offset-2 \
+    focus-visible:outline-brand-600";
+
+/// The cards with their prev/next arrows.
+#[component]
+fn BalanceCarousel(data: MyBalances) -> impl IntoView {
+    let count = data.balances.len();
+    let year = data.year;
+    let track = NodeRef::<html::Ul>::new();
+    let prev = NodeRef::<html::Button>::new();
+    let next = NodeRef::<html::Button>::new();
+    let at_start = RwSignal::new(true);
+    let at_end = RwSignal::new(count <= CARDS_PER_VIEW);
+
+    // Which arrows apply, from the track's scroll position. An arrow that
+    // hides while focused hands the focus to the other one.
+    let measure = move || {
+        let Some(el) = track.get_untracked() else {
+            return;
+        };
+        let left = el.scroll_left();
+        let max = el.scroll_width() - el.client_width();
+        let (start, end) = (left <= 2, left >= max - 2);
+        at_start.set(start);
+        at_end.set(end);
+        let active = document().active_element();
+        let is_active = |button: Option<web_sys::HtmlButtonElement>| {
+            button.is_some_and(|button| {
+                let button: &web_sys::Element = &button;
+                active.as_ref() == Some(button)
+            })
+        };
+        let focus = |button: Option<web_sys::HtmlButtonElement>| {
+            if let Some(button) = button {
+                let _ = button.focus();
+            }
+        };
+        if start && !end && is_active(prev.get_untracked()) {
+            focus(next.get_untracked());
+        } else if end && !start && is_active(next.get_untracked()) {
+            focus(prev.get_untracked());
+        }
+    };
+    // Effects only run in the browser: measure once mounted, and again
+    // whenever the window resizes (two cards per view below `lg`).
+    Effect::new(move |_| {
+        if track.get().is_some() {
+            measure();
+        }
+    });
+    let resize = window_event_listener(leptos::ev::resize, move |_| measure());
+    on_cleanup(move || resize.remove());
+
+    // One card (its width plus the 8 px gap) per press.
+    let step = move |direction: i32| {
+        if let Some(el) = track.get_untracked() {
+            let card = el
+                .first_element_child()
+                .map(|card| card.client_width())
+                .unwrap_or_else(|| el.client_width());
+            el.set_scroll_left(el.scroll_left() + direction * (card + 8));
+        }
+    };
+
+    let label = format!(
+        "Saldo por tipo de licencia, {count} {}",
+        if count == 1 { "tipo" } else { "tipos" }
+    );
+    let cards = data
+        .balances
+        .into_iter()
+        .map(|balance| view! { <BalanceCard balance year/> })
+        .collect_view();
+    view! {
+        <div data-vacaciones="carrusel" class="relative mt-6">
+            <button
+                node_ref=prev
+                type="button"
+                data-carousel="prev"
+                aria-controls=TRACK_ID
+                aria-label="Ver saldos anteriores"
+                hidden=move || at_start.get()
+                class=format!("{ARROW} -left-3.5")
+                on:click=move |_| step(-1)
+            >
+                <Icon name=IconName::ChevronLeft/>
+            </button>
+            <ul
+                node_ref=track
+                id=TRACK_ID
+                data-vacaciones="saldos"
+                aria-label=label
+                on:scroll=move |_| measure()
+                class="flex snap-x snap-mandatory scroll-px-1 gap-2 overflow-x-auto p-1 \
+                    [scrollbar-width:none] motion-safe:scroll-smooth [&::-webkit-scrollbar]:hidden"
+            >
+                {cards}
+            </ul>
+            <button
+                node_ref=next
+                type="button"
+                data-carousel="next"
+                aria-controls=TRACK_ID
+                aria-label="Ver más saldos"
+                hidden=move || at_end.get()
+                class=format!("{ARROW} -right-3.5")
+                on:click=move |_| step(1)
+            >
+                <Icon name=IconName::ChevronRight/>
+            </button>
+        </div>
+    }
+}
+
+/// One leave type: name, info button, and the available days (capped
+/// types) or the days used this year (uncapped ones). The info button
+/// swaps the number for the type's rules.
+#[component]
+fn BalanceCard(balance: LeaveBalance, year: i32) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let rules_id = format!("vacaciones-reglas-{}", balance.code);
+    let rules = rules(&balance, year);
+    let (value, caption, tone, icon) = match balance.available_days {
+        Some(available) => (
+            available,
+            "Disponible",
+            "text-brand-700",
+            "shrink-0 text-brand-600",
+        ),
+        None => (
+            balance.used_days,
+            "Utilizado este año",
+            "text-ink",
+            "shrink-0 text-ink",
+        ),
+    };
+    let name = balance.name.clone();
+    view! {
+        <li
+            data-balance=balance.code.clone()
+            class="flex h-[147px] min-w-60 shrink-0 basis-[calc((100%-8px)/2)] snap-start flex-col \
+                rounded-card border border-line bg-surface p-4 shadow-card lg:basis-[calc((100%-24px)/4)]"
+        >
+            <div class="flex items-start justify-between gap-2">
+                <h3 class="text-base font-semibold text-ink">{name.clone()}</h3>
+                <IconButton
+                    icon=IconName::Info
+                    label=format!("Reglas de {name}")
+                    variant=ButtonVariant::Text
+                    size=ButtonSize::Sm
+                    class="-mt-1 -mr-1.5"
+                    attr:aria-expanded=move || if open.get() { "true" } else { "false" }
+                    attr:aria-controls=rules_id.clone()
+                    on:click=move |_| open.update(|open| *open = !*open)
+                    on:keydown=move |ev: leptos::ev::KeyboardEvent| {
+                        if ev.key() == "Escape" {
+                            open.set(false);
+                        }
+                    }
+                />
+            </div>
+            <p
+                id=rules_id.clone()
+                hidden=move || !open.get()
+                class="mt-2 min-h-0 flex-1 overflow-y-auto text-sm text-ink-muted"
+            >
+                {rules}
+            </p>
+            <div hidden=move || open.get() class="mt-auto">
+                <p class=format!("flex items-center gap-2 {tone}")>
+                    <Icon name=IconName::CalendarDays size=24 class=icon/>
+                    <b class="text-[1.75rem] leading-8 font-bold tabular-nums">{value}</b>
+                    <span class="mt-0.5 text-base font-semibold">{day_word(value)}</span>
+                </p>
+                <p class="mt-1 text-sm font-semibold text-ink">{caption}</p>
+            </div>
+        </li>
+    }
+}

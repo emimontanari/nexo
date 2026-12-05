@@ -341,7 +341,7 @@ where
             .collect_view();
         let actions_header = body.actions.is_some().then(|| {
             view! {
-                <th scope="col" class="w-14 px-2 py-3">
+                <th scope="col" class="h-15 w-14 px-2">
                     <span class="sr-only">"Acciones"</span>
                 </th>
             }
@@ -385,7 +385,7 @@ where
                     tabindex=labelled.then_some("0")
                     class="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
                 >
-                    <table class="w-full border-separate border-spacing-0 text-left text-sm">
+                    <table class="w-full border-separate border-spacing-0 text-left text-base">
                         {caption_view}
                         <thead>
                             <tr class="bg-surface-muted">{header} {actions_header}</tr>
@@ -433,10 +433,10 @@ fn placements<T>(columns: &[Column<T>]) -> Vec<Placement> {
         .collect()
 }
 
-/// Classes of a header cell.
-const TH: &str = "px-4 py-3 text-xs font-semibold whitespace-nowrap text-ink-muted";
-/// Classes of a body cell.
-const TD: &str = "h-16 border-t border-line px-4 py-3 align-middle text-ink";
+/// Classes of a header cell: 60 px tall, 16 px semibold.
+const TH: &str = "h-15 px-4 text-base font-semibold whitespace-nowrap text-ink-muted";
+/// Classes of a body cell: 64 px rows, 16 px text.
+const TD: &str = "h-16 border-t border-line px-4 py-2 align-middle text-ink";
 
 fn cell_class<T>(base: &str, column: &Column<T>, place: Placement) -> String {
     let mut class = format!("{base} {}", column.align.class());
@@ -575,7 +575,7 @@ where
             let on_select = actions.on_select;
             let key = key.clone();
             view! {
-                <td class="h-16 w-14 border-t border-line px-2 py-3 text-right align-middle">
+                <td class="h-16 w-14 border-t border-line px-2 py-2 text-right align-middle">
                     <KebabMenu
                         items=items
                         label=label
@@ -787,6 +787,29 @@ mod tests {
         assert!(ana < bruno, "{html}");
         assert!(html.contains(">Ventas<") && html.contains(">Finanzas<"));
         assert!(html.contains(">12<") && html.contains(">3<"), "{html}");
+    }
+
+    #[test]
+    fn header_is_60px_16px_semibold_and_rows_are_64px_16px() {
+        let html = tabla(None);
+
+        let table = tags_with(&html, "<table")[0];
+        assert_has_classes(attr(table, "class").unwrap(), "text-base");
+        assert!(!classes_of(table).contains(&"text-sm"), "{table}");
+        let ths = tags_with(&html, "<th ");
+        // The kebab column is as tall as the others.
+        assert_has_classes(attr(ths[3], "class").unwrap(), "h-15");
+        for th in &ths[..3] {
+            assert_has_classes(
+                attr(th, "class").unwrap(),
+                "h-15 px-4 text-base font-semibold",
+            );
+            assert!(!classes_of(th).contains(&"text-xs"), "{th}");
+            assert!(!classes_of(th).contains(&"py-3"), "{th}");
+        }
+        for td in tags_with(&html, "<td") {
+            assert_has_classes(attr(td, "class").unwrap(), "h-16 py-2 border-t border-line");
+        }
     }
 
     #[test]

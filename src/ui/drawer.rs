@@ -1,7 +1,8 @@
 //! Form drawer (F0-14, issue #31).
 //!
 //! - [`Drawer`]: a panel on the right over a dark overlay (README §2.6
-//!   "Drawer", colaborador.md §11): title and close button in its header, a
+//!   "Drawer", colaborador.md §11): title (16 px semibold) and close button
+//!   in its 72 px header, a
 //!   scrolling body and a footer slot ([`DrawerFooter`]) fixed at the
 //!   bottom. It is a modal dialog (`role="dialog"`, `aria-modal`,
 //!   `aria-labelledby` its title). Escape, the close button and a click on
@@ -70,6 +71,14 @@ impl DrawerSide {
             DrawerSide::Left => "max-w-sidebar",
         }
     }
+
+    /// Rounded inner corners once the panel no longer fills the screen.
+    const fn corners(self) -> &'static str {
+        match self {
+            DrawerSide::Right => "sm:rounded-l-card",
+            DrawerSide::Left => "sm:rounded-r-card",
+        }
+    }
 }
 
 /// Modal side panel for forms.
@@ -123,8 +132,8 @@ pub fn Drawer(
     move || {
         open.get().then(|| {
             let content = view! {
-                <div data-drawer-body="" class="flex-1 overflow-y-auto px-6 py-5">
-                    <div class="flex flex-col gap-4">{children()}</div>
+                <div data-drawer-body="" class="flex-1 overflow-y-auto p-6">
+                    <div class="flex flex-col gap-6">{children()}</div>
                 </div>
                 {footer.clone().map(|footer| view! {
                     <footer class="shrink-0 border-t border-line bg-surface px-6 py-4">
@@ -162,13 +171,14 @@ pub fn Drawer(
                         aria-labelledby=title_id.clone()
                         id=id.clone()
                         class=format!(
-                            "relative flex h-full w-full {} flex-col bg-surface shadow-overlay",
+                            "relative flex h-full w-full {} flex-col bg-surface shadow-overlay {}",
                             side.max_width(),
+                            side.corners(),
                         )
                         on:keydown=on_keydown
                     >
-                        <header class="flex shrink-0 items-center justify-between gap-3 border-b border-line px-6 py-4">
-                            <h2 id=title_id.clone() class="text-xl font-semibold text-ink">
+                        <header class="flex h-18 shrink-0 items-center justify-between gap-3 border-b border-line pl-6 pr-4">
+                            <h2 id=title_id.clone() class="text-base font-semibold text-ink">
                                 {title.clone()}
                             </h2>
                             <IconButton
@@ -203,7 +213,7 @@ pub fn DrawerSection(
 ) -> impl IntoView {
     let heading_id = title.as_ref().map(|_| format!("{}-title", field_id(id)));
     let heading = title.map(|title| {
-        view! { <h3 id=heading_id.clone() class="text-sm font-semibold text-ink">{title}</h3> }
+        view! { <h3 id=heading_id.clone() class="text-base font-semibold text-ink">{title}</h3> }
     });
     let help = help
         .filter(|help| !help.trim().is_empty())
@@ -211,7 +221,7 @@ pub fn DrawerSection(
     view! {
         <section
             aria-labelledby=heading_id
-            class="flex flex-col gap-3 rounded-card bg-surface-muted p-4"
+            class="flex flex-col gap-2 rounded-card bg-surface-muted p-4"
         >
             {heading}
             {help}
@@ -509,6 +519,24 @@ mod tests {
     }
 
     #[test]
+    fn header_is_72px_with_a_16px_semibold_title() {
+        let html = pedido(true, true);
+
+        let header = tags_with(&html, "<header")[0];
+        let class = attr(header, "class").unwrap();
+        assert_has_classes(class, "h-18 shrink-0 border-b border-line pl-6 pr-4");
+        assert!(!class.split_whitespace().any(|c| c == "py-4"), "{class}");
+        let title = tags_with(&html, "<h2")[0];
+        let class = attr(title, "class").unwrap();
+        assert_has_classes(class, "text-base font-semibold text-ink");
+        assert!(!class.contains("text-xl"), "{class}");
+        let body = tags_with(&html, "data-drawer-body")[0];
+        assert_has_classes(attr(body, "class").unwrap(), "p-6");
+        let dialog = tags_with(&html, r#"role="dialog""#)[0];
+        assert_has_classes(attr(dialog, "class").unwrap(), "sm:rounded-l-card");
+    }
+
+    #[test]
     fn submit_stays_disabled_until_valid() {
         let invalid = pedido(true, false);
         let submit = tags_with(&invalid, r#"type="submit""#);
@@ -606,6 +634,12 @@ mod tests {
             "rounded-card bg-surface-muted p-4",
         );
         assert!(html.contains(r#"<h3 id="desde-title""#), "{html}");
+        let heading = tags_with(&html, "<h3")[0];
+        assert_has_classes(
+            attr(heading, "class").unwrap(),
+            "text-base font-semibold text-ink",
+        );
+        assert_has_classes(attr(section, "class").unwrap(), "gap-2");
         assert!(html.contains(">¿Desde cuándo?</h3>"), "{html}");
         assert!(html.contains(">Primer día de la licencia</p>"), "{html}");
         assert!(html.find("</h3>").unwrap() < html.find("<input").unwrap());

@@ -3,11 +3,13 @@
   "chosen": "01-muro-desktop.html",
   "handoffs": {
     "01-muro-desktop.html": {
-      "status": "sent",
+      "status": "implemented",
       "queued": false,
       "sentAt": "2026-12-04T18:07:53.990Z",
       "startedAt": null,
-      "implementedAt": null
+      "implementedAt": "2026-12-04T22:21:58.006Z",
+      "note": "Shell + Muro implemented on feat/muro-humand (400f3a2, 373241c, 742f7b3). Omitted on purpose (no backing feature): global search, bell, help, composer attachments/GIF/poll/schedule, post stats, title gear. Login hr@nexo.dev / nexo-demo123.",
+      "previewUrl": "http://127.0.0.1:3050/panel"
     }
   }
 }

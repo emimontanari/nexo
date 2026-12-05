@@ -1,0 +1,34 @@
+{
+  "title": "Vacaciones estilo Humand con identidad Nexo",
+  "brief": "Reproducir el layout, las medidas, el espaciado, los radios, la densidad, las formas de los componentes y los patrones de interacción de Vacaciones y permisos de Humand (colaborador y líder) con la identidad de Nexo: tokens de design/system.md, Inter e íconos de línea estilo Lucide. El shell es idéntico al del Muro (design/muro-humand/01-muro-desktop.html); solo cambia el contenido. Cubre los issues #42 a #49.",
+  "artboards": [
+    {
+      "file": "01-mis-vacaciones.html",
+      "title": "Mis vacaciones — Solicitudes (colaborador)",
+      "tradeoff": "Calco del layout de Humand: pestañas de 40 px, tarjetas de saldo de 147 px en carrusel de 4 y tabla de filas de 64 px a todo el ancho. Saldos y solicitudes se ven de un vistazo; las reglas de cada tipo quedan detrás del ícono de info y la tarjeta no descuenta lo que está en trámite.",
+      "width": 1440,
+      "height": 1000
+    },
+    {
+      "file": "02-solicitud-drawer.html",
+      "title": "Nueva solicitud — drawer con validación",
+      "tradeoff": "Drawer de 600 px con una pregunta por bloque y validación preventiva: Enviar queda deshabilitado y el pie dice por qué. Es más claro que mostrar el error al enviar, pero suma una línea fija al pie, y las fechas se escriben como texto con formato en lugar de elegirse en un calendario visible.",
+      "width": 1440,
+      "height": 1000
+    },
+    {
+      "file": "03-gestion-lider.html",
+      "title": "Gestión del líder — Solicitudes y Saldos",
+      "tradeoff": "Vista densa de líder: búsqueda, filtro, export y una barra de acciones masivas sobre la tabla con selección (la pestaña Saldos alterna en el mismo artboard). Aprobar en lote es rápido, pero el comentario y el saldo restante de cada persona quedan en el menú de fila, así que se puede aprobar sin verlos.",
+      "width": 1440,
+      "height": 1000
+    },
+    {
+      "file": "04-calendario.html",
+      "title": "Calendario de ausencias del equipo",
+      "tradeoff": "Grilla persona × día de 32 px por día: entran 27 días sin scroll y cada tipo se distingue por color, código y borde (punteado y rayado = en proceso). El nombre completo solo entra en ausencias de 3 días o más; las cortas muestran un código que obliga a mirar la leyenda.",
+      "width": 1440,
+      "height": 1000
+    }
+  ]
+}

@@ -24,6 +24,7 @@ pub mod tenant;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod ui;
+pub mod vacaciones;
 
 #[cfg(feature = "ssr")]
 pub mod router;
