@@ -4,11 +4,18 @@
 //! [`crate::leaves::create_leave_request`]; on success it closes, clears
 //! and bumps `refresh` (balances and table re-fetch); a server error stays
 //! inline in the drawer.
+//!
+//! With `team` ("Solicitar por alguien" in Gestión) it opens with "¿Para
+//! quién es la solicitud?", limited to the people the viewer manages; the
+//! type list shows that person's balances, the texts speak of them and it
+//! sends through [`CreateLeaveRequestFor`]. The request starts pending
+//! and is decided like any other.
 
 use leptos::prelude::*;
 
 use super::data::MyBalances;
 use super::format::{check, type_help, type_option};
+use super::team::{CreateLeaveRequestFor, TeamBalances};
 use crate::leaves::{CreateLeaveRequest, LeaveRequestInput};
 use crate::ui::{
     DateField, Drawer, DrawerFooter, DrawerSection, DrawerSubmit, SelectField, SelectOption,
@@ -17,12 +24,16 @@ use crate::ui::{
 
 /// Id of the dialog (its title is `<id>-title`).
 pub(super) const DRAWER_ID: &str = "vacaciones-solicitud";
+/// Id of the "Solicitar por alguien" dialog.
+pub(super) const BEHALF_DRAWER_ID: &str = "gestion-por-alguien";
 /// Longest comment, as the artboard counts it.
 const COMMENT_MAX: usize = 250;
 
 /// The values of the drawer's fields.
 #[derive(Clone, Copy)]
 pub(super) struct RequestForm {
+    /// Legajo id of the person it is for (only with `team`).
+    pub person: RwSignal<String>,
     pub leave_type: RwSignal<String>,
     /// ISO date (`aaaa-mm-dd`), as the date input gives it.
     pub start: RwSignal<String>,
@@ -34,6 +45,7 @@ pub(super) struct RequestForm {
 impl RequestForm {
     pub fn new() -> Self {
         Self {
+            person: RwSignal::new(String::new()),
             leave_type: RwSignal::new(String::new()),
             start: RwSignal::new(String::new()),
             end: RwSignal::new(String::new()),
@@ -42,7 +54,13 @@ impl RequestForm {
     }
 
     fn clear(self) {
-        for field in [self.leave_type, self.start, self.end, self.comment] {
+        for field in [
+            self.person,
+            self.leave_type,
+            self.start,
+            self.end,
+            self.comment,
+        ] {
             field.set(String::new());
         }
     }
@@ -56,6 +74,18 @@ pub(super) fn error_text(err: &ServerFnError) -> String {
     }
 }
 
+/// A text of the drawer about someone else: "Pedís … Volvés" becomes
+/// "Pide … Vuelve" and "tu saldo", "su saldo".
+fn about_them(text: String, behalf: bool) -> String {
+    if behalf {
+        text.replace("Pedís", "Pide")
+            .replace("Volvés", "Vuelve")
+            .replace("tu saldo", "su saldo")
+    } else {
+        text
+    }
+}
+
 /// The request drawer; `open` is shared with the Solicitar button.
 #[component]
 pub(super) fn RequestDrawer(
@@ -65,20 +95,51 @@ pub(super) fn RequestDrawer(
     /// The fields' values (fresh and empty when absent).
     #[prop(optional)]
     form: Option<RequestForm>,
+    /// Request on behalf of one of these people (their balances).
+    #[prop(optional)]
+    team: Option<TeamBalances>,
 ) -> impl IntoView {
     let form = form.unwrap_or_else(RequestForm::new);
     let year = data.year;
-    let balances = StoredValue::new(data.balances);
+    let behalf = team.is_some();
+    let own = StoredValue::new(data.balances);
+    let team = StoredValue::new(team.map(|team| team.members).unwrap_or_default());
+    // The balances the type list shows: the viewer's, or the chosen
+    // person's (none until someone is chosen).
+    let balances = Memo::new(move |_| {
+        if !behalf {
+            return own.get_value();
+        }
+        let person = form.person.get();
+        team.with_value(|members| {
+            members
+                .iter()
+                .find(|member| member.id.to_string() == person)
+                .map(|member| member.balances.clone())
+                .unwrap_or_default()
+        })
+    });
     let create = ServerAction::<CreateLeaveRequest>::new();
-    let result = create.value();
-    let pending = create.pending();
+    let create_for = ServerAction::<CreateLeaveRequestFor>::new();
+    let result = Signal::derive(move || {
+        if behalf {
+            create_for.value().get()
+        } else {
+            create.value().get()
+        }
+    });
+    let forget = move || {
+        create.value().set(None);
+        create_for.value().set(None);
+    };
+    let pending = Signal::derive(move || create.pending().get() || create_for.pending().get());
     let state =
         Memo::new(move |_| check(&form.leave_type.get(), &form.start.get(), &form.end.get()));
 
     // Sent: close, clear, re-fetch; forget the result so it fires once.
     Effect::new(move |_| {
         if let Some(Ok(_)) = result.get() {
-            result.set(None);
+            forget();
             form.clear();
             open.set(false);
             refresh.set(refresh.get_untracked() + 1);
@@ -87,50 +148,102 @@ pub(super) fn RequestDrawer(
 
     let close = Callback::new(move |()| {
         open.set(false);
-        result.set(None);
+        forget();
     });
+    let valid = move || state.get().valid && (!behalf || !form.person.get().is_empty());
     let submit = Callback::new(move |()| {
-        if !state.get_untracked().valid || pending.get_untracked() {
+        if !valid() || pending.get_untracked() {
             return;
         }
         let comment = form.comment.get_untracked();
-        create.dispatch(CreateLeaveRequest {
-            input: LeaveRequestInput {
-                leave_type_code: form.leave_type.get_untracked(),
-                start_date: form.start.get_untracked(),
-                end_date: form.end.get_untracked(),
-                reason: (!comment.trim().is_empty()).then_some(comment),
-            },
-        });
+        let input = LeaveRequestInput {
+            leave_type_code: form.leave_type.get_untracked(),
+            start_date: form.start.get_untracked(),
+            end_date: form.end.get_untracked(),
+            reason: (!comment.trim().is_empty()).then_some(comment),
+        };
+        if behalf {
+            create_for.dispatch(CreateLeaveRequestFor {
+                employee_id: form.person.get_untracked(),
+                input,
+            });
+        } else {
+            create.dispatch(CreateLeaveRequest { input });
+        }
     });
     let help = move || {
-        form.leave_type.with(|code| {
-            balances.with_value(|all| type_help(all.iter().find(|b| b.code == *code), year))
-        })
+        let code = form.leave_type.get();
+        let text = balances.with(|all| type_help(all.iter().find(|b| b.code == code), year));
+        about_them(text, behalf)
     };
-    let options = move || {
-        balances.with_value(|all| {
+    let type_select = move || {
+        let options = balances.with(|all| {
             all.iter()
                 .map(|b| SelectOption::new(b.code.clone(), type_option(b)))
                 .collect::<Vec<_>>()
+        });
+        view! {
+            <SelectField
+                label="¿Qué vas a pedir?"
+                hide_label=true
+                value=form.leave_type
+                options=options
+                placeholder="Elegí un tipo de licencia"
+                required=true
+                id="vac-tipo-campo"
+            />
+        }
+    };
+    let person_block = move || {
+        behalf.then(|| {
+            let people = team.with_value(|members| {
+                members
+                    .iter()
+                    .map(|m| {
+                        SelectOption::new(m.id.to_string(), format!("{} · {}", m.name, m.area))
+                    })
+                    .collect::<Vec<_>>()
+            });
+            view! {
+                <DrawerSection title="¿Para quién es la solicitud?" id="vac-persona">
+                    <SelectField
+                        label="¿Para quién es la solicitud?"
+                        hide_label=true
+                        value=form.person
+                        options=people
+                        placeholder="Elegí una persona de tu equipo"
+                        required=true
+                        id="vac-persona-campo"
+                    />
+                </DrawerSection>
+            }
         })
+    };
+    let (title, id) = if behalf {
+        ("Solicitar por alguien", BEHALF_DRAWER_ID)
+    } else {
+        ("Nueva solicitud", DRAWER_ID)
+    };
+    let (start_help, end_help) = if behalf {
+        (
+            "Su primer día de ausencia.",
+            "Su último día de ausencia. Vuelve el día hábil siguiente.",
+        )
+    } else {
+        (
+            "Tu primer día de ausencia.",
+            "Tu último día de ausencia. Volvés el día hábil siguiente.",
+        )
     };
     let start_error = Signal::derive(move || state.get().start_error);
     let end_error = Signal::derive(move || state.get().end_error);
-    let sendable = Signal::derive(move || state.get().valid && !pending.get());
+    let sendable = Signal::derive(move || valid() && !pending.get());
 
     view! {
-        <Drawer open=open on_close=close title="Nueva solicitud" id=DRAWER_ID on_submit=submit>
+        <Drawer open=open on_close=close title=title id=id on_submit=submit>
+            {person_block}
             <DrawerSection title="¿Qué vas a pedir?" id="vac-tipo">
-                <SelectField
-                    label="¿Qué vas a pedir?"
-                    hide_label=true
-                    value=form.leave_type
-                    options=options()
-                    placeholder="Elegí un tipo de licencia"
-                    required=true
-                    id="vac-tipo-campo"
-                />
+                {type_select}
                 <p class="text-sm text-ink-muted" aria-live="polite">{help}</p>
             </DrawerSection>
             <DrawerSection title="¿Qué día empezás?" id="vac-desde">
@@ -139,7 +252,7 @@ pub(super) fn RequestDrawer(
                     hide_label=true
                     value=form.start
                     required=true
-                    help="Tu primer día de ausencia."
+                    help=start_help
                     error=start_error
                     id="vac-desde-campo"
                 />
@@ -150,7 +263,7 @@ pub(super) fn RequestDrawer(
                     hide_label=true
                     value=form.end
                     required=true
-                    help="Tu último día de ausencia. Volvés el día hábil siguiente."
+                    help=end_help
                     error=end_error
                     id="vac-hasta-campo"
                 />
@@ -183,7 +296,7 @@ pub(super) fn RequestDrawer(
                             })
                     }}
                     <p class="text-center text-sm text-ink-muted" aria-live="polite">
-                        {move || state.get().note}
+                        {move || about_them(state.get().note, behalf)}
                     </p>
                     <DrawerSubmit valid=sendable>
                         {move || if pending.get() { "Enviando…" } else { "Enviar solicitud" }}
@@ -331,5 +444,86 @@ mod tests {
             error_text(&ServerFnError::new("Ese tipo de permiso no existe.")),
             "Ese tipo de permiso no existe."
         );
+    }
+
+    fn team() -> TeamBalances {
+        let member = |name: &str, available: i64| super::super::team::MemberBalances {
+            id: uuid::Uuid::new_v4(),
+            name: name.into(),
+            email: "x@nexo.test".into(),
+            area: "Ventas".into(),
+            balances: vec![LeaveBalance {
+                code: "vacaciones".into(),
+                name: "Vacaciones".into(),
+                capped: true,
+                entitlement_days: 15,
+                available_days: Some(available),
+                used_days: 15 - available,
+                pending_days: 0,
+            }],
+        };
+        TeamBalances {
+            year: 2026,
+            members: vec![member("Rita Ríos", 4), member("Raúl Paz", 11)],
+        }
+    }
+
+    fn render_for(person: Option<usize>, values: [&'static str; 3]) -> String {
+        Owner::new().with(move || {
+            let team = team();
+            let form = RequestForm::new();
+            if let Some(index) = person {
+                form.person.set(team.members[index].id.to_string());
+            }
+            for (field, value) in [form.leave_type, form.start, form.end]
+                .into_iter()
+                .zip(values)
+            {
+                field.set(value.to_owned());
+            }
+            let open = RwSignal::new(true);
+            let refresh = RwSignal::new(0);
+            let data = MyBalances {
+                year: 2026,
+                balances: Vec::new(),
+            };
+            view! { <RequestDrawer open data refresh form team/> }
+                .into_view()
+                .to_html()
+        })
+    }
+
+    #[test]
+    fn on_behalf_asks_for_whom_first_and_shows_their_balance() {
+        let html = render_for(None, ["", "", ""]);
+        assert_eq!(nesting_violations(&html), Vec::<String>::new());
+        let dialog = open_tags(&html, r#"role="dialog""#)[0];
+        assert_eq!(attr(dialog, "id"), Some(BEHALF_DRAWER_ID));
+        assert!(html.contains(">Solicitar por alguien</h2>"), "{html}");
+        let first = html
+            .find(">¿Para quién es la solicitud?</h3>")
+            .expect("person block");
+        assert!(first < html.find(">¿Qué vas a pedir?</h3>").unwrap());
+        assert!(html.contains(">Rita Ríos · Ventas</option>"), "{html}");
+        assert!(html.contains(">Raúl Paz · Ventas</option>"), "{html}");
+        assert!(
+            !html.contains("días disponibles"),
+            "no types before a person"
+        );
+        assert!(html.contains(">Su primer día de ausencia.</p>"), "{html}");
+
+        // A person chosen: their balance; complete dates enable sending.
+        let html = render_for(Some(1), ["vacaciones", "2026-12-28", "2027-01-03"]);
+        assert!(
+            html.contains(">Vacaciones · 11 días disponibles</option>"),
+            "{html}"
+        );
+        assert!(html.contains(">Se descuentan días corridos de su saldo 2026.</p>"));
+        assert!(html.contains(">Pide 7 días corridos. Vuelve el lunes 4 de enero.</p>"));
+        assert!(!open_tags(&html, r#"type="submit""#)[0].contains(" disabled"));
+
+        // Dates without a person: still disabled.
+        let html = render_for(None, ["vacaciones", "2026-12-28", "2027-01-03"]);
+        assert!(open_tags(&html, r#"type="submit""#)[0].contains(" disabled"));
     }
 }

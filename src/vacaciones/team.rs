@@ -1,0 +1,424 @@
+//! Data of "Gestión" (`/panel/aprobaciones`): the team's requests, their
+//! CSV export, bulk decisions, the team's balances and requests made on
+//! someone's behalf.
+//!
+//! Scope (every server fn): the session's tenant only; admins see and act
+//! on the whole tenant, anyone else on their direct reports
+//! (`employees.manager_id`). Employees are rejected by the role guard
+//! ("No tenés permisos para esta acción."), as the old approval queue did.
+//! Decisions keep [`crate::leaves::ssr::decide`] (permission, self-decision
+//! block, "ya resuelta", per-employee balance lock) for every row.
+
+use leptos::prelude::*;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::data::LeaveBalance;
+use crate::leaves::{LeaveRequestInput, LeaveRequestView};
+
+/// Most requests one bulk decision may carry.
+pub const BULK_MAX: usize = 200;
+
+/// One request of the team table.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TeamRequest {
+    pub request: LeaveRequestView,
+    /// Requester's email (the search matches it).
+    pub email: String,
+    /// Requester's área: their department, or their position without one.
+    pub area: String,
+    /// The viewer may approve or reject it now (pending, not their own,
+    /// and theirs to decide).
+    pub can_decide: bool,
+}
+
+/// Search, status filter and order of the team table (the CSV export
+/// applies the same).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RequestQuery {
+    /// Part of the requester's name or email (case-insensitive).
+    pub search: String,
+    /// `pending`, `approved`, `rejected` or empty (every status).
+    pub status: String,
+    /// [`SORT_REQUESTED`] orders by request date; anything else by status
+    /// (pending, approved, rejected), newest first within a status.
+    pub sort: String,
+    /// Reverses the order.
+    pub descending: bool,
+}
+
+/// Sort key of "Estado".
+pub const SORT_STATUS: &str = "estado";
+/// Sort key of "Solicitada el".
+pub const SORT_REQUESTED: &str = "solicitada";
+
+/// The outcome of one request of a bulk decision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkRow {
+    pub id: Uuid,
+    /// `None` when decided; otherwise the error the single decision gives.
+    pub error: Option<String>,
+}
+
+/// Every outcome of a bulk decision, in the order sent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkOutcome {
+    pub approve: bool,
+    pub rows: Vec<BulkRow>,
+}
+
+/// A person the viewer manages, with their balances.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberBalances {
+    pub id: Uuid,
+    pub name: String,
+    pub email: String,
+    pub area: String,
+    /// One per leave type of the tenant ([`super::data::ssr::balances`]).
+    pub balances: Vec<LeaveBalance>,
+}
+
+/// The balances of everyone the viewer manages, by name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamBalances {
+    pub year: i32,
+    pub members: Vec<MemberBalances>,
+}
+
+fn status_rank(status: &str) -> u8 {
+    match status {
+        "pending" => 0,
+        "approved" => 1,
+        _ => 2,
+    }
+}
+
+/// The rows the table shows for `query` (the export writes the same).
+pub fn visible(rows: &[TeamRequest], query: &RequestQuery) -> Vec<TeamRequest> {
+    let needle = query.search.trim().to_lowercase();
+    let status = query.status.trim();
+    let mut shown: Vec<TeamRequest> = rows
+        .iter()
+        .filter(|row| status.is_empty() || row.request.status == status)
+        .filter(|row| {
+            needle.is_empty()
+                || row.request.requester_name.to_lowercase().contains(&needle)
+                || row.email.to_lowercase().contains(&needle)
+        })
+        .cloned()
+        .collect();
+    // Server order is newest first; a stable sort keeps it within ties.
+    // Ascending: oldest request first, or pending first.
+    if query.sort == SORT_REQUESTED {
+        shown.sort_by_key(|row| row.request.requested_on);
+    } else {
+        shown.sort_by_key(|row| status_rank(&row.request.status));
+    }
+    if query.descending {
+        shown.reverse();
+    }
+    shown
+}
+
+/// Spanish label of a request status.
+pub fn status_label(status: &str) -> &'static str {
+    match status {
+        "approved" => "Aprobada",
+        "rejected" => "Rechazada",
+        _ => "Pendiente",
+    }
+}
+
+/// One CSV field: quoted when it holds a comma, quote or line break
+/// (quotes doubled); text a spreadsheet would run as a formula (`=`, `+`,
+/// `-`, `@`, tab, CR first) gets a leading `'`.
+pub fn csv_field(value: &str) -> String {
+    let value = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{value}")
+    } else {
+        value.to_owned()
+    };
+    if value.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value
+    }
+}
+
+/// The CSV of `rows` (header first, CRLF line ends, ISO dates).
+pub fn csv(rows: &[TeamRequest]) -> String {
+    let mut out = String::from(
+        "Nombre,Correo,Área,Tipo de licencia,Estado,Solicitada el,Desde,Hasta,Días,Comentario\r\n",
+    );
+    for row in rows {
+        let r = &row.request;
+        let fields = [
+            r.requester_name.clone(),
+            row.email.clone(),
+            row.area.clone(),
+            r.leave_type_name.clone(),
+            status_label(&r.status).to_owned(),
+            r.requested_on.to_string(),
+            r.start_date.to_string(),
+            r.end_date.to_string(),
+            r.days.to_string(),
+            r.reason.clone().unwrap_or_default(),
+        ];
+        let line: Vec<String> = fields.iter().map(|field| csv_field(field)).collect();
+        out.push_str(&line.join(","));
+        out.push_str("\r\n");
+    }
+    out
+}
+
+impl BulkOutcome {
+    /// "3 aprobadas · 1 sin aprobar: Saldo insuficiente: …": the
+    /// successes, then the failures grouped by their error.
+    pub fn summary(&self) -> String {
+        let done = self.rows.iter().filter(|row| row.error.is_none()).count();
+        let (one, many, failed) = if self.approve {
+            ("aprobada", "aprobadas", "sin aprobar")
+        } else {
+            ("rechazada", "rechazadas", "sin rechazar")
+        };
+        let mut parts = vec![format!("{done} {}", if done == 1 { one } else { many })];
+        let mut errors: Vec<(&str, usize)> = Vec::new();
+        for error in self.rows.iter().filter_map(|row| row.error.as_deref()) {
+            match errors.iter_mut().find(|(text, _)| *text == error) {
+                Some((_, count)) => *count += 1,
+                None => errors.push((error, 1)),
+            }
+        }
+        for (error, count) in errors {
+            parts.push(format!("{count} {failed}: {error}"));
+        }
+        parts.join(" · ")
+    }
+}
+
+/// The team's requests (any status), newest first.
+#[server]
+pub async fn team_leave_requests() -> Result<Vec<TeamRequest>, ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let user = require_any_role(&[Role::Leader]).await?;
+    let pool = pool().await?;
+    ssr::requests(&pool, &user).await
+}
+
+/// The CSV of the team rows `query` shows.
+#[server]
+pub async fn team_requests_csv(query: RequestQuery) -> Result<String, ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let user = require_any_role(&[Role::Leader]).await?;
+    let pool = pool().await?;
+    let rows = ssr::requests(&pool, &user).await?;
+    Ok(csv(&visible(&rows, &query)))
+}
+
+/// Approves (`approve` = `"true"`) or rejects every request of `ids`, one
+/// by one under the single decision's rules; one failure never stops the
+/// rest.
+#[server]
+pub async fn bulk_decide_leaves(
+    ids: Vec<String>,
+    approve: String,
+) -> Result<BulkOutcome, ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let user = require_any_role(&[Role::Leader]).await?;
+    let pool = pool().await?;
+    let approve = match approve.trim() {
+        "true" => true,
+        "false" => false,
+        _ => return Err(ServerFnError::new("Decisión inválida.")),
+    };
+    ssr::bulk_decide(&pool, &user, &ids, approve).await
+}
+
+/// The balances of everyone the viewer manages.
+#[server]
+pub async fn team_leave_balances() -> Result<TeamBalances, ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+    use crate::leaves::ssr as leaves;
+
+    let user = require_any_role(&[Role::Leader]).await?;
+    let pool = pool().await?;
+    ssr::team_balances(&pool, &user, leaves::current_year()).await
+}
+
+/// Creates a PENDING request for `employee_id`, someone the viewer
+/// manages (admins: anyone in the tenant), with the validation of
+/// [`crate::leaves::create_leave_request`]. It is decided like any other.
+#[server]
+pub async fn create_leave_request_for(
+    employee_id: String,
+    input: LeaveRequestInput,
+) -> Result<Uuid, ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let user = require_any_role(&[Role::Leader]).await?;
+    let pool = pool().await?;
+    ssr::create_for(&pool, &user, &employee_id, &input).await
+}
+
+#[cfg(feature = "ssr")]
+pub mod ssr {
+    use super::{BulkOutcome, BulkRow, MemberBalances, TeamBalances, TeamRequest, BULK_MAX};
+    use crate::auth::{AuthUser, Role};
+    use crate::leaves::LeaveRequestInput;
+    use leptos::prelude::*;
+    use sqlx::PgPool;
+    use uuid::Uuid;
+
+    /// Error for acting on someone the viewer does not manage (also for
+    /// unknown ids and other tenants' ids).
+    const DENIED: &str = "No tenés permisos para esta acción.";
+
+    /// A person in the viewer's scope: `(id, name, email, área)`.
+    type Person = (Uuid, String, String, String);
+
+    /// Active people the viewer manages, by name: the whole tenant for
+    /// admins, their direct reports for anyone else (nobody when unlinked).
+    pub async fn managed_people(
+        pool: &PgPool,
+        user: &AuthUser,
+    ) -> Result<Vec<Person>, ServerFnError> {
+        let manager = match (user.role, user.employee_id) {
+            (Role::Admin, _) => None,
+            (_, Some(linked)) => Some(linked),
+            (_, None) => return Ok(Vec::new()),
+        };
+        let rows = sqlx::query_as::<_, Person>(
+            "SELECT e.id, (e.first_name || ' ' || e.last_name), e.email, \
+                    COALESCE(d.name, e.position) \
+             FROM employees e \
+             LEFT JOIN departments d ON d.id = e.department_id AND d.tenant_id = e.tenant_id \
+             WHERE e.tenant_id = $1 AND e.status = 'active' \
+               AND ($2::uuid IS NULL OR e.manager_id = $2) \
+             ORDER BY e.last_name, e.first_name",
+        )
+        .bind(user.tenant_id)
+        .bind(manager)
+        .fetch_all(pool)
+        .await?;
+        Ok(rows)
+    }
+
+    /// The viewer's team requests ([`crate::leaves::ssr::team_requests`])
+    /// with each requester's email and área, and whether the viewer may
+    /// decide each one now.
+    pub async fn requests(
+        pool: &PgPool,
+        user: &AuthUser,
+    ) -> Result<Vec<TeamRequest>, ServerFnError> {
+        let rows = crate::leaves::ssr::team_requests(pool, user).await?;
+        let requesters: Vec<Uuid> = rows.iter().map(|row| row.requester_id).collect();
+        let people: Vec<(Uuid, String, String)> = sqlx::query_as(
+            "SELECT e.id, e.email, COALESCE(d.name, e.position) \
+             FROM employees e \
+             LEFT JOIN departments d ON d.id = e.department_id AND d.tenant_id = e.tenant_id \
+             WHERE e.tenant_id = $1 AND e.id = ANY($2)",
+        )
+        .bind(user.tenant_id)
+        .bind(&requesters)
+        .fetch_all(pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|request| {
+                let (email, area) = people
+                    .iter()
+                    .find(|(id, _, _)| *id == request.requester_id)
+                    .map(|(_, email, area)| (email.clone(), area.clone()))
+                    .unwrap_or_default();
+                // The scope already holds the authority (admin or manager).
+                let can_decide =
+                    request.status == "pending" && user.employee_id != Some(request.requester_id);
+                TeamRequest {
+                    request,
+                    email,
+                    area,
+                    can_decide,
+                }
+            })
+            .collect())
+    }
+
+    /// Decides every id in order with [`crate::leaves::ssr::decide`] (its
+    /// own transaction and balance lock each), collecting each outcome.
+    pub async fn bulk_decide(
+        pool: &PgPool,
+        user: &AuthUser,
+        ids: &[String],
+        approve: bool,
+    ) -> Result<BulkOutcome, ServerFnError> {
+        if ids.len() > BULK_MAX {
+            return Err(ServerFnError::new(format!(
+                "Elegí hasta {BULK_MAX} solicitudes."
+            )));
+        }
+        let mut rows = Vec::with_capacity(ids.len());
+        for raw in ids {
+            let (id, error) = match Uuid::parse_str(raw.trim()) {
+                Ok(id) => {
+                    let result = crate::leaves::ssr::decide(pool, user, id, approve).await;
+                    (
+                        id,
+                        result
+                            .err()
+                            .map(|err| super::super::request::error_text(&err)),
+                    )
+                }
+                Err(_) => (Uuid::nil(), Some("Id inválido.".to_owned())),
+            };
+            rows.push(BulkRow { id, error });
+        }
+        Ok(BulkOutcome { approve, rows })
+    }
+
+    /// The balances ([`super::super::data::ssr::balances`]) of everyone
+    /// the viewer manages.
+    pub async fn team_balances(
+        pool: &PgPool,
+        user: &AuthUser,
+        year: i32,
+    ) -> Result<TeamBalances, ServerFnError> {
+        let mut members = Vec::new();
+        for (id, name, email, area) in managed_people(pool, user).await? {
+            let data = super::super::data::ssr::balances(pool, user.tenant_id, id, year).await?;
+            members.push(MemberBalances {
+                id,
+                name,
+                email,
+                area,
+                balances: data.balances,
+            });
+        }
+        Ok(TeamBalances { year, members })
+    }
+
+    /// Creates a pending request for someone the viewer manages; anyone
+    /// else (another team, another tenant, an unknown or malformed id)
+    /// gets the same permission error.
+    pub async fn create_for(
+        pool: &PgPool,
+        user: &AuthUser,
+        employee_id: &str,
+        input: &LeaveRequestInput,
+    ) -> Result<Uuid, ServerFnError> {
+        let target = Uuid::parse_str(employee_id.trim()).ok();
+        let people = managed_people(pool, user).await?;
+        let Some(target) = target.filter(|id| people.iter().any(|p| p.0 == *id)) else {
+            return Err(ServerFnError::new(DENIED));
+        };
+        crate::leaves::ssr::create(pool, user.tenant_id, target, input).await
+    }
+}

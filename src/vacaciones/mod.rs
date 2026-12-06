@@ -14,6 +14,11 @@
 //!   tenant.
 //! - [`format`]: Spanish dates and durations, and the drawer's validation.
 //!
+//! "Gestión" (`/panel/aprobaciones`, artboard `03-gestion-lider.html`):
+//! [`gestion`] (tabs and panels), [`team_requests`] (the team table with
+//! bulk decisions), [`export`] (CSV download), [`team_balances`] and
+//! [`team`] (its server fns, tenant- and role-scoped).
+//!
 //! Creating a request keeps using [`crate::leaves::create_leave_request`].
 //! Controls the artboard shows without a Nexo feature behind them ("Ver
 //! políticas", the row menu, hour-based types) are not rendered (S4 of
@@ -21,13 +26,21 @@
 
 mod balances;
 mod data;
+mod export;
 mod format;
+mod gestion;
 mod page;
 mod request;
 mod requests;
+pub mod team;
+mod team_balances;
+mod team_requests;
 
 pub use data::*;
+pub use gestion::AprobacionesPage;
 pub use page::VacacionesPage;
 
+#[cfg(all(test, feature = "ssr"))]
+mod gestion_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod tests;

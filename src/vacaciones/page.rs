@@ -93,8 +93,9 @@ fn RequestsPanel() -> impl IntoView {
 }
 
 /// Calendario: the calendar is not built yet (#46). Leaders and admins
-/// get a link to the team's month view in Aprobaciones, the only absence
-/// view there is; collaborators have no link (Aprobaciones is not theirs).
+/// get a link to the Calendario tab of Aprobaciones (the team month
+/// view), the only absence view there is; collaborators have no link
+/// (Aprobaciones is not theirs).
 #[component]
 fn CalendarPanel() -> impl IntoView {
     let viewer = Resource::new(|| (), |_| muro_viewer());
@@ -119,7 +120,7 @@ fn CalendarSoon(approver: bool) -> impl IntoView {
                 title="El calendario llega pronto"
                 description="Mientras tanto, las ausencias aprobadas de tu equipo están en Aprobaciones."
                 action_label="Ver ausencias del equipo"
-                action_href="/panel/aprobaciones"
+                action_href="/panel/aprobaciones?tab=calendario"
             />
         }
         .into_any()
@@ -144,7 +145,7 @@ fn CalendarSoon(approver: bool) -> impl IntoView {
 }
 
 /// A load failure inside a section.
-fn load_error(err: ServerFnError) -> impl IntoView {
+pub(super) fn load_error(err: ServerFnError) -> impl IntoView {
     view! {
         <p role="alert" class="mt-4 rounded-card bg-danger-subtle px-4 py-3 text-sm text-danger-fg">
             {error_text(&err)}

@@ -546,9 +546,32 @@ pub mod ssr {
         pool: &PgPool,
         user: &AuthUser,
     ) -> Result<Vec<LeaveRequestView>, ServerFnError> {
+        scoped_requests(pool, user, true).await
+    }
+
+    /// Every request (any status) the caller manages, newest first, under
+    /// the same scope as [`pending_queue`]: the whole tenant for admins,
+    /// the caller's direct reports for anyone else.
+    pub async fn team_requests(
+        pool: &PgPool,
+        user: &AuthUser,
+    ) -> Result<Vec<LeaveRequestView>, ServerFnError> {
+        scoped_requests(pool, user, false).await
+    }
+
+    async fn scoped_requests(
+        pool: &PgPool,
+        user: &AuthUser,
+        pending_only: bool,
+    ) -> Result<Vec<LeaveRequestView>, ServerFnError> {
+        let status = if pending_only {
+            " AND lr.status = 'pending'"
+        } else {
+            ""
+        };
         if user.role == Role::Admin {
             let rows = sqlx::query_as::<_, LeaveRequestView>(&format!(
-                "{REQUEST_SELECT} WHERE lr.tenant_id = $1 AND lr.status = 'pending' \
+                "{REQUEST_SELECT} WHERE lr.tenant_id = $1{status} \
                  ORDER BY lr.created_at DESC"
             ))
             .bind(user.tenant_id)
@@ -561,8 +584,7 @@ pub mod ssr {
             return Ok(Vec::new());
         };
         let rows = sqlx::query_as::<_, LeaveRequestView>(&format!(
-            "{REQUEST_SELECT} WHERE lr.tenant_id = $1 AND lr.status = 'pending' \
-               AND e.manager_id = $2 \
+            "{REQUEST_SELECT} WHERE lr.tenant_id = $1{status} AND e.manager_id = $2 \
              ORDER BY lr.created_at DESC"
         ))
         .bind(user.tenant_id)
@@ -643,185 +665,48 @@ pub mod ssr {
 /// route of `crate::app` working.
 pub use crate::vacaciones::VacacionesPage;
 
-/// Approval queue + team month view. Intended for admins and leaders;
-/// employees reaching the URL see the role guard's error from the queue's
-/// server function, while the month list below scopes to their own
-/// absences by design.
+/// "Gestión" (`/panel/aprobaciones`) lives in [`crate::vacaciones`]; this
+/// path keeps the route of `crate::app` working.
+pub use crate::vacaciones::AprobacionesPage;
+
+/// The team's approved absences of a month, grouped by day, with the
+/// month picker (the Calendario tab of Gestión until the calendar, #46,
+/// exists). Its Suspense awaits a Resource, so the server streams the data.
 #[component]
-pub fn AprobacionesPage() -> impl IntoView {
-    // Bumped by every row's decision: both resources re-fetch.
-    let refresh = RwSignal::new(0i64);
+pub(crate) fn TeamAbsencesPanel() -> impl IntoView {
     // "" means "the current month" until the server answers with options.
     let month = RwSignal::new(String::new());
-    // Resources, not bare server-fn futures: the server streams their
-    // values with the HTML, so the client hydrates the same content.
-    let queue = Resource::new(move || refresh.get(), |_| pending_approvals());
     // `(requested month, (options, absences))`.
     let absences = Resource::new(
-        move || (refresh.get(), month.get()),
-        |(_, requested)| async move {
+        move || month.get(),
+        |requested| async move {
             let result = team_absences(requested.clone()).await;
             (requested, result)
         },
     );
-
     view! {
-        <div class="max-w-4xl mx-auto space-y-8">
-            <div>
-                <h1 class="text-2xl font-bold">"Aprobaciones"</h1>
-                <p class="mt-1 text-sm text-slate-500">
-                    "Solicitudes pendientes de tu equipo y ausencias aprobadas del mes."
-                </p>
-            </div>
-
-            // Pending queue (role-gated: employees get the guard's error).
-            <Suspense fallback=move || {
-                view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-            }>
-                {move || {
-                    Suspend::new(async move {
-                        match queue.await {
-                            Ok(queue) => view! { <ApprovalQueue queue refresh/> }.into_any(),
-                            Err(err) => view! {
-                                <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                    {err.to_string()}
-                                </p>
-                            }
-                            .into_any(),
+        <Suspense fallback=move || {
+            view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
+        }>
+            {move || {
+                Suspend::new(async move {
+                    let (requested, result) = absences.await;
+                    match result {
+                        Ok((months, absences)) => view! {
+                            <TeamMonthView month months absences requested/>
                         }
-                    })
-                    .into_any()
-                }}
-            </Suspense>
-
-            // Approved absences of the month, grouped by day.
-            <Suspense fallback=move || {
-                view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-            }>
-                {move || {
-                    Suspend::new(async move {
-                        let (requested, result) = absences.await;
-                        match result {
-                            Ok((months, absences)) => view! {
-                                <TeamMonthView month months absences requested/>
-                            }
-                            .into_any(),
-                            Err(err) => view! {
-                                <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                    {err.to_string()}
-                                </p>
-                            }
-                            .into_any(),
+                        .into_any(),
+                        Err(err) => view! {
+                            <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
+                                {err.to_string()}
+                            </p>
                         }
-                    })
-                    .into_any()
-                }}
-            </Suspense>
-        </div>
-    }
-}
-
-/// The pending queue: one decision form per row.
-#[component]
-fn ApprovalQueue(queue: Vec<LeaveRequestView>, refresh: RwSignal<i64>) -> impl IntoView {
-    let empty = queue.is_empty();
-    view! {
-        <section>
-            <h2 class="text-lg font-semibold mb-3">"Solicitudes pendientes"</h2>
-            {if empty {
-                view! {
-                    <p class="rounded-xl border border-slate-200 bg-white px-5 py-4 text-sm text-slate-500">
-                        "No hay solicitudes pendientes."
-                    </p>
-                }
-                .into_any()
-            } else {
-                view! {
-                    <ul class="space-y-3">
-                        <For each=move || queue.clone() key=|request| request.id let:request>
-                            <ApprovalRow request refresh/>
-                        </For>
-                    </ul>
-                }
+                        .into_any(),
+                    }
+                })
                 .into_any()
             }}
-        </section>
-    }
-}
-
-/// One pending request with its Aprobar / Rechazar form. The action lives
-/// here so each row shows its own decision error (e.g. saldo insuficiente).
-#[component]
-fn ApprovalRow(request: LeaveRequestView, refresh: RwSignal<i64>) -> impl IntoView {
-    let decide_action = ServerAction::<DecideLeave>::new();
-    let decide_value = decide_action.value();
-
-    // A resolved decision bumps `refresh`: the parent branch re-fetches and
-    // this row (no longer pending) disappears. Errors keep the row in place.
-    Effect::new(move |_| {
-        if let Some(Ok(_)) = decide_value.get() {
-            decide_value.set(None);
-            refresh.set(refresh.get_untracked() + 1);
-        }
-    });
-
-    let id = request.id.to_string();
-    let requester = request.requester_name.clone();
-    let type_name = request.leave_type_name.clone();
-    let range = format!(
-        "{} al {}",
-        request.start_date.format("%d/%m/%Y"),
-        request.end_date.format("%d/%m/%Y"),
-    );
-    let days = request.days;
-    let day_word = if days == 1 { "día" } else { "días" };
-    let reason = request
-        .reason
-        .clone()
-        .filter(|text| !text.trim().is_empty());
-
-    view! {
-        <li class="rounded-xl border border-slate-200 bg-white px-4 py-3">
-            <div class="flex flex-col sm:flex-row sm:items-center gap-3">
-                <div class="flex-1 min-w-0">
-                    <div class="font-medium">{requester}</div>
-                    <div class="text-sm text-slate-500">
-                        {type_name} " · " {range} " · " {days} " " {day_word}
-                    </div>
-                    {reason.map(|text| view! {
-                        <div class="text-sm text-slate-500 italic">{text}</div>
-                    })}
-                </div>
-                <ActionForm action=decide_action>
-                    <div class="flex gap-2">
-                        <input type="hidden" name="id" value=id/>
-                        <button
-                            type="submit"
-                            name="approve"
-                            value="true"
-                            class="rounded-lg bg-green-600 hover:bg-green-700 text-white text-sm font-semibold px-3 py-1.5 transition-colors"
-                        >
-                            "Aprobar"
-                        </button>
-                        <button
-                            type="submit"
-                            name="approve"
-                            value="false"
-                            class="rounded-lg border border-red-300 text-red-600 hover:bg-red-50 text-sm font-semibold px-3 py-1.5 transition-colors"
-                        >
-                            "Rechazar"
-                        </button>
-                    </div>
-                </ActionForm>
-            </div>
-            {move || match decide_value.get() {
-                Some(Err(ref err)) => view! {
-                    <p class="mt-2 text-sm text-red-600">{err.to_string()}</p>
-                }
-                .into_any(),
-                _ => ().into_any(),
-            }}
-        </li>
+        </Suspense>
     }
 }
 

@@ -224,6 +224,10 @@ pub fn BulkActionBar(
     /// Text of the clear button.
     #[prop(default = "Limpiar selección".into(), into)]
     clear_label: String,
+    /// The count line for a selection size ("3 solicitudes
+    /// seleccionadas"); [`selected_text`] when absent.
+    #[prop(optional, into)]
+    count_text: Option<Callback<usize, String>>,
     /// Bulk action buttons.
     children: ChildrenFn,
 ) -> impl IntoView {
@@ -240,7 +244,10 @@ pub fn BulkActionBar(
                     class="flex flex-wrap items-center gap-3 rounded-card border border-brand-100 bg-brand-50 px-4 py-2"
                 >
                     <p role="status" class="text-sm font-semibold text-ink">
-                        {move || selected_text(count.get())}
+                        {move || match count_text {
+                            Some(text) => text.run(count.get()),
+                            None => selected_text(count.get()),
+                        }}
                     </p>
                     <div class="flex flex-wrap items-center gap-2">{children()}</div>
                     <Button
@@ -525,5 +532,25 @@ mod tests {
         assert_eq!(selected_text(1), "1 seleccionado");
         assert_eq!(selected_text(2), "2 seleccionados");
         assert_eq!(selected_text(12), "12 seleccionados");
+    }
+
+    #[test]
+    fn bulk_bar_takes_the_caller_count_text() {
+        let html = render(|| {
+            let selection = Selection::new();
+            selection.toggle("p2");
+            let text = Callback::new(|n: usize| format!("{n} solicitudes elegidas"));
+            view! {
+                <BulkActionBar selection=selection count_text=text>
+                    <Button size=ButtonSize::Sm>"Aprobar"</Button>
+                </BulkActionBar>
+            }
+        });
+        let count = tags_with(&html, r#"role="status""#)[0];
+        assert!(
+            html.contains(&format!("{count}1 solicitudes elegidas</")),
+            "{html}"
+        );
+        assert!(!html.contains("seleccionado"), "{html}");
     }
 }

@@ -574,14 +574,20 @@ where
             let label = (actions.label)(&row);
             let on_select = actions.on_select;
             let key = key.clone();
-            view! {
-                <td class="h-16 w-14 border-t border-line px-2 py-2 text-right align-middle">
+            // A row without actions keeps its cell but shows no kebab.
+            let menu = (!items.is_empty()).then(|| {
+                view! {
                     <KebabMenu
                         items=items
                         label=label
                         size=ButtonSize::Sm
                         on_select=move |action: String| on_select.run((key.clone(), action))
                     />
+                }
+            });
+            view! {
+                <td class="h-16 w-14 border-t border-line px-2 py-2 text-right align-middle">
+                    {menu}
                 </td>
             }
         });
@@ -864,6 +870,33 @@ mod tests {
         // No kebab column without row actions.
         assert_eq!(tags_with(&html, "<th ").len(), 3, "{html}");
         assert!(!html.contains("aria-haspopup"), "{html}");
+    }
+
+    #[test]
+    fn rows_without_actions_keep_the_cell_but_no_kebab() {
+        let html = render(|| {
+            let acciones = RowActions::new(
+                |p: &Persona| {
+                    if p.id == "p1" {
+                        vec![MenuItem::new("editar", "Editar")]
+                    } else {
+                        Vec::new()
+                    }
+                },
+                |_, _| {},
+            );
+            view! {
+                <DataTable
+                    rows=personas()
+                    columns=columnas()
+                    row_key=|p: &Persona| p.id.to_owned()
+                    row_actions=acciones
+                />
+            }
+        });
+        let rows = html.matches("data-row-key=").count();
+        assert_eq!(html.matches("aria-haspopup").count(), 1, "{html}");
+        assert_eq!(html.matches("w-14 border-t").count(), rows, "{html}");
     }
 
     #[test]
