@@ -18,8 +18,8 @@ Fuera de alcance (follow-up): cancelar una solicitud ya aprobada y cuyos días t
 
 ## Tasks
 
-- T1 | S1, S2, S4, S5 | delegado | en curso — Migración del estado `cancelled`, server fn `cancel_leave_request` con autorización de dueño y solo pendientes, y exclusión de canceladas en calendario, saldos, lista de Gestión y CSV. Risk: item 1 (dato nuevo en una restricción), item 3 (el contrato de estados que ya consumen calendario y saldos).
-- T2 | S1, S3 | delegado | en curso — "Cancelar solicitud" en el menú de fila y en el pie del detalle, con confirmación y refresco. Risk: item 2 (que nadie cancele lo ajeno).
+- T1 | S1, S2, S4, S5 | delegado | hecho — Migración del estado `cancelled`, server fn `cancel_leave_request` con autorización de dueño y solo pendientes, y exclusión de canceladas en calendario, saldos, lista de Gestión y CSV. Risk: item 1 (dato nuevo en una restricción), item 3 (el contrato de estados que ya consumen calendario y saldos).
+- T2 | S1, S3 | delegado | hecho — "Cancelar solicitud" en el menú de fila y en el pie del detalle, con confirmación y refresco. Risk: item 2 (que nadie cancele lo ajeno).
 
 ## Log
 
@@ -27,3 +27,4 @@ L1 — Pedido del usuario (verbatim): "Vamos con la A." sobre la propuesta "Canc
 L2 — Relevamiento previo en la referencia (solo lectura): el menú de la fila del colaborador ofrece "Ver detalle" y "Cancelar solicitud"; el panel del colaborador tiene un pie con "Cancelar". El aprobador no tiene "Cancelar" en su menú.
 L3 — Cambio de copy en la confirmación (revisión nativa R3-cancel-notify-copy, del padre): "Se va a avisar a quien la tiene que aprobar" prometía una notificación que Nexo todavía no tiene. Queda "La solicitud va a quedar cancelada y no se puede deshacer." El aviso al aprobador sigue como follow-up cuando existan notificaciones.
 L4 — Verificación independiente (gentle-ai-verify sobre 07d058b): S1 a S5 cumplidas, 460 pruebas en verde, migración probada desde 0011 y desde cero (el estado inválido es rechazado por la restricción, y quedan guardados quién y cuándo). Sin desvíos salvo el mensaje de no encontrado, que se alinea en L3 a favor del texto existente de la capa de licencias. Corrida de ajustes a partir de los hallazgos informativos: refresco de la lista aunque el panel se haya cerrado mientras cancelaba, limpieza del error previo al abrir la confirmación y los sondeos del verificador incorporados como pruebas de regresión.
+L5 — Commit ef5582d y revisión nativa aprobada (lineage review-3e4a7dcbf0e563fc, con 4 hallazgos informativos): el copy nuevo se ve en el panel ("¿Cancelar esta solicitud?" / "La solicitud va a quedar cancelada y no se puede deshacer."), la fila cancelada queda "Cancelada" y el saldo intacto, sin errores de consola. Abierto el PR #123. Follow-ups anotados: el refresco re-monta la tabla y cierra el panel abierto (previo, también al aprobar), abrir "Ver detalle" después de un error de cancelación puede mostrar el error anterior, y no hay prueba que una el despacho del menú con la apertura de la confirmación.
