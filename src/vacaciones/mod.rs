@@ -29,10 +29,12 @@
 //! gets is decided there), [`detail_view`] (the drawer) and [`period`]
 //! (the dates of a request with an arrow).
 //!
-//! Creating a request keeps using [`crate::leaves::create_leave_request`].
+//! Creating a request keeps using [`crate::leaves::create_leave_request`];
+//! its owner cancels a pending one with
+//! [`crate::leaves::cancel_leave_request`] (row menu and detail drawer).
 //! Controls the artboard shows without a Nexo feature behind them ("Ver
-//! políticas", "Enviar recordatorio", "Cancelar solicitud", hour-based
-//! types) are not rendered (S4 of `odd/tasks/vacaciones-humand.md`).
+//! políticas", "Enviar recordatorio", hour-based types) are not rendered
+//! (S4 of `odd/tasks/vacaciones-humand.md`).
 
 pub mod absences;
 mod balances;
@@ -57,6 +59,8 @@ pub use page::VacacionesPage;
 
 #[cfg(all(test, feature = "ssr"))]
 mod calendar_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod cancel_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod detail_tests;
 #[cfg(all(test, feature = "ssr"))]

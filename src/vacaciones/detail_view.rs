@@ -7,6 +7,11 @@
 //! decides what the viewer gets. A decision goes through the same server
 //! fn as the bulk bar with one id ([`single`]); on success the drawer
 //! closes and `refresh` is bumped, otherwise the error stays inline.
+//!
+//! The person who asked for a pending request gets "Cancelar solicitud" in
+//! the footer: it asks for confirmation first ("¿Cancelar esta solicitud?")
+//! and calls [`cancel_leave_request`]; on success the drawer closes and
+//! `refresh` is bumped, otherwise the error stays inline.
 
 use leptos::prelude::*;
 
@@ -17,6 +22,7 @@ use super::period::PeriodTiles;
 use super::request::{callout, error_text, overlap_text};
 use super::requests::status;
 use super::team::{BulkDecideLeaves, BulkOutcome};
+use crate::leaves::cancel_leave_request;
 use crate::ui::{
     Button, ButtonSize, ButtonVariant, Drawer, DrawerFooter, PersonCell, Skeleton, SkeletonKind,
     StatusPill,
@@ -40,6 +46,20 @@ pub(super) fn single_error(outcome: &BulkOutcome) -> Option<String> {
     outcome.rows.first().and_then(|row| row.error.clone())
 }
 
+/// What a cancel answer does with the drawer: `None` when the answer is
+/// about a request that is no longer on screen (it must change nothing),
+/// otherwise `Ok` (close and refresh) or the message to show inline.
+pub(super) fn cancel_outcome(
+    current: Option<&str>,
+    asked: &str,
+    result: Result<(), ServerFnError>,
+) -> Option<Result<(), String>> {
+    if current != Some(asked) {
+        return None;
+    }
+    Some(result.map_err(|err| error_text(&err)))
+}
+
 /// What the drawer shows: the chosen request and its loaded detail.
 #[derive(Clone, Copy)]
 pub(super) struct DetailState {
@@ -51,6 +71,8 @@ pub(super) struct DetailState {
     pub overlap: RwSignal<Option<OverlapSummary>>,
     /// The last decision's error.
     pub error: RwSignal<Option<String>>,
+    /// The cancel confirmation is on screen (instead of its trigger).
+    pub confirm: RwSignal<bool>,
 }
 
 impl DetailState {
@@ -60,12 +82,21 @@ impl DetailState {
             loaded: RwSignal::new(None),
             overlap: RwSignal::new(None),
             error: RwSignal::new(None),
+            confirm: RwSignal::new(false),
         }
     }
 
     /// Opens the drawer on request `id`.
     pub fn open(self, id: String) {
         self.selected.set(Some(id));
+        self.confirm.set(false);
+    }
+
+    /// Opens the drawer on `id` already asking to confirm its cancellation
+    /// (the row menu's "Cancelar solicitud").
+    pub fn open_cancelling(self, id: String) {
+        self.selected.set(Some(id));
+        self.confirm.set(true);
     }
 }
 
@@ -101,6 +132,19 @@ fn card(key: &'static str, label: &'static str, value: AnyView) -> AnyView {
 
 fn bold(text: String) -> AnyView {
     view! { <span class="font-semibold">{text}</span> }.into_any()
+}
+
+/// The last error of the drawer, if any.
+fn error_line(state: DetailState) -> impl IntoView {
+    move || {
+        state.error.get().map(|text| {
+            view! {
+                <p role="alert" class="rounded-control bg-danger-subtle px-3 py-2 text-sm text-danger-fg">
+                    {text}
+                </p>
+            }
+        })
+    }
 }
 
 /// The cards of `detail`, in the order of S8; the approver-only ones
@@ -176,15 +220,7 @@ fn decision_footer(
                 .to_owned(),
         )
     });
-    let error = move || {
-        state.error.get().map(|text| {
-            view! {
-                <p role="alert" class="rounded-control bg-danger-subtle px-3 py-2 text-sm text-danger-fg">
-                    {text}
-                </p>
-            }
-        })
-    };
+    let error = error_line(state);
     view! {
         <div class="flex flex-col gap-3">
             {error}
@@ -215,7 +251,73 @@ fn decision_footer(
     }
 }
 
-/// The detail drawer; `refresh` is bumped after a decision.
+/// The footer of the viewer's own pending request: "Cancelar solicitud",
+/// and the confirmation in its place once it is asked.
+fn cancel_footer(
+    state: DetailState,
+    busy: Signal<bool>,
+    cancel: Callback<()>,
+    ask: Callback<()>,
+    back: Callback<()>,
+) -> impl IntoView {
+    let error = error_line(state);
+    let body = move || {
+        if state.confirm.get() {
+            view! {
+                <div data-vacaciones="cancelar" class="flex flex-col gap-3">
+                    <div class="rounded-control bg-surface-muted p-3">
+                        <p class="font-semibold text-ink">"¿Cancelar esta solicitud?"</p>
+                        <p class="text-sm text-ink-muted">
+                            "Se va a avisar a quien la tiene que aprobar."
+                        </p>
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
+                        <Button
+                            variant=ButtonVariant::Outline
+                            size=ButtonSize::Lg
+                            class="w-full"
+                            disabled=busy
+                            on:click=move |_| back.run(())
+                        >
+                            "Volver"
+                        </Button>
+                        <Button
+                            variant=ButtonVariant::Danger
+                            size=ButtonSize::Lg
+                            class="w-full"
+                            disabled=busy
+                            on:click=move |_| cancel.run(())
+                        >
+                            "Sí, cancelar"
+                        </Button>
+                    </div>
+                </div>
+            }
+            .into_any()
+        } else {
+            view! {
+                <Button
+                    variant=ButtonVariant::Danger
+                    size=ButtonSize::Lg
+                    class="w-full"
+                    disabled=busy
+                    on:click=move |_| ask.run(())
+                >
+                    "Cancelar solicitud"
+                </Button>
+            }
+            .into_any()
+        }
+    };
+    view! {
+        <div class="flex flex-col gap-3">
+            {error} {body}
+        </div>
+    }
+}
+
+/// The detail drawer; `refresh` is bumped after a decision or a
+/// cancellation.
 #[component]
 pub(super) fn RequestDetailDrawer(
     state: DetailState,
@@ -300,6 +402,57 @@ pub(super) fn RequestDetailDrawer(
     });
 
     let close = Callback::new(move |()| state.selected.set(None));
+
+    // The owner's cancel: ask first, then call the server; the answer only
+    // applies to the request still on screen (success closes and refreshes,
+    // a failure stays inline).
+    let cancelling = RwSignal::new(false);
+    let ask = Callback::new(move |()| {
+        state.error.set(None);
+        state.confirm.set(true);
+    });
+    let back = Callback::new(move |()| {
+        state.confirm.set(false);
+        state.error.set(None);
+    });
+    let cancel = Callback::new(move |()| {
+        if cancelling.get_untracked() {
+            return;
+        }
+        let Some(id) = state.selected.get_untracked() else {
+            return;
+        };
+        state.error.set(None);
+        cancelling.set(true);
+        leptos::task::spawn_local(async move {
+            let result = cancel_leave_request(id.clone()).await;
+            cancelling.set(false);
+            let current = state.selected.get_untracked();
+            match cancel_outcome(current.as_deref(), &id, result) {
+                None => {}
+                Some(Ok(())) => {
+                    state.confirm.set(false);
+                    state.selected.set(None);
+                    if let Some(refresh) = refresh {
+                        refresh.set(refresh.get_untracked() + 1);
+                    }
+                }
+                Some(Err(text)) => state.error.set(Some(text)),
+            }
+        });
+    });
+
+    let footer = move || {
+        state.loaded.with(|loaded| match loaded {
+            Some(Ok(detail)) if detail.can_decide => {
+                Some(decision_footer(detail, state, busy, send).into_any())
+            }
+            Some(Ok(detail)) if detail.can_cancel => {
+                Some(cancel_footer(state, cancelling.into(), cancel, ask, back).into_any())
+            }
+            _ => None,
+        })
+    };
     let body = move || {
         match state.loaded.get() {
         None => view! { <Skeleton kind=SkeletonKind::Card label="Cargando la solicitud…"/> }
@@ -312,14 +465,6 @@ pub(super) fn RequestDetailDrawer(
         .into_any(),
         Some(Ok(detail)) => cards(&detail).into_any(),
     }
-    };
-    let footer = move || {
-        state.loaded.with(|loaded| match loaded {
-            Some(Ok(detail)) if detail.can_decide => {
-                Some(decision_footer(detail, state, busy, send))
-            }
-            _ => None,
-        })
     };
     view! {
         <Drawer open on_close=close title="Detalle de la solicitud" id=DETAIL_DRAWER_ID>

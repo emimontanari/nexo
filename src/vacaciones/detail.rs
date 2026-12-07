@@ -38,7 +38,7 @@ pub struct Requester {
 pub struct RequestDetail {
     pub id: Uuid,
     pub leave_type_name: String,
-    /// `pending`, `approved` or `rejected`.
+    /// `pending`, `approved`, `rejected` or `cancelled`.
     pub status: String,
     pub start_date: NaiveDate,
     pub end_date: NaiveDate,
@@ -58,6 +58,8 @@ pub struct RequestDetail {
     pub available_days: Option<i64>,
     /// The viewer may approve or reject it now (approver view, pending).
     pub can_decide: bool,
+    /// The viewer asked for it and may still cancel it (pending).
+    pub can_cancel: bool,
     /// The viewer decides as an admin who does not lead the person.
     pub as_admin: bool,
 }
@@ -152,6 +154,7 @@ pub mod ssr {
             None
         };
         let can_decide = approver && row.status == "pending";
+        let can_cancel = owner && row.status == "pending";
         Ok(RequestDetail {
             id: row.id,
             days: crate::leaves::ssr::days_between(row.start_date, row.end_date),
@@ -162,6 +165,7 @@ pub mod ssr {
             }),
             available_days,
             can_decide,
+            can_cancel,
             as_admin: can_decide && admin && !leads,
             responder,
             leave_type_name: row.leave_type_name,

@@ -2,7 +2,9 @@
 //! [`DataTable`] (64 px rows), newest first; "Solicitada el" flips the
 //! order. An empty state stands in the table when there are none. Each
 //! row's menu opens its "Detalle de la solicitud" ([`RequestDetailDrawer`],
-//! S8): the person's own view, without actions.
+//! S8): the person's own view, without approval actions. A pending request
+//! also offers "Cancelar solicitud" (S1 of `vacaciones-cancelar.md`),
+//! which opens the same drawer asking to confirm the cancellation.
 
 use leptos::prelude::*;
 
@@ -17,10 +19,21 @@ use crate::ui::{
 
 /// Sort key of "Solicitada el".
 const REQUESTED: &str = "solicitada";
+/// Key of "Cancelar solicitud" in the row menus.
+pub(super) const CANCEL: &str = "cancelar";
 
-/// The row menu of the person's own request.
-pub(super) fn row_items() -> Vec<MenuItem> {
-    vec![MenuItem::new(VIEW, "Ver detalle").with_icon(IconName::Eye)]
+/// The row menu of the person's own request: the detail always, the
+/// cancellation while it is still pending (the server checks again).
+pub(super) fn row_items(r: &LeaveRequestView) -> Vec<MenuItem> {
+    let mut items = vec![MenuItem::new(VIEW, "Ver detalle").with_icon(IconName::Eye)];
+    if r.status == "pending" {
+        items.push(
+            MenuItem::new(CANCEL, "Cancelar solicitud")
+                .with_icon(IconName::X)
+                .danger(),
+        );
+    }
+    items
 }
 
 /// Pill of a request status.
@@ -28,6 +41,7 @@ pub(super) fn status(status: &str) -> (StatusTone, &'static str) {
     match status {
         "approved" => (StatusTone::Success, "Aprobada"),
         "rejected" => (StatusTone::Danger, "Rechazada"),
+        "cancelled" => (StatusTone::Neutral, "Cancelada"),
         _ => (StatusTone::Warning, "Pendiente"),
     }
 }
@@ -60,9 +74,13 @@ fn columns() -> Vec<Column<LeaveRequestView>> {
     ]
 }
 
-/// The table of the employee's requests (server order: newest first).
+/// The table of the employee's requests (server order: newest first);
+/// `refresh` re-fetches the list after a cancellation.
 #[component]
-pub(super) fn MyRequestsTable(requests: Vec<LeaveRequestView>) -> impl IntoView {
+pub(super) fn MyRequestsTable(
+    requests: Vec<LeaveRequestView>,
+    refresh: RwSignal<i64>,
+) -> impl IntoView {
     let sort = RwSignal::new(Some(SortState::descending(REQUESTED)));
     let requests = StoredValue::new(requests);
     let rows = Signal::derive(move || {
@@ -77,14 +95,13 @@ pub(super) fn MyRequestsTable(requests: Vec<LeaveRequestView>) -> impl IntoView 
         rows
     });
     let detail = DetailState::new();
-    let actions = RowActions::new(
-        |_: &LeaveRequestView| row_items(),
-        move |row: String, action: String| {
-            if action == VIEW {
-                detail.open(row);
-            }
-        },
-    )
+    let actions = RowActions::new(row_items, move |row: String, action: String| {
+        if action == CANCEL {
+            detail.open_cancelling(row);
+        } else if action == VIEW {
+            detail.open(row);
+        }
+    })
     .label(|_: &LeaveRequestView| "Acciones de la solicitud".to_owned());
     view! {
         <div data-vacaciones="tabla">
@@ -107,7 +124,7 @@ pub(super) fn MyRequestsTable(requests: Vec<LeaveRequestView>) -> impl IntoView 
                     />
                 </TableEmpty>
             </DataTable>
-            <RequestDetailDrawer state=detail/>
+            <RequestDetailDrawer state=detail refresh/>
         </div>
     }
 }

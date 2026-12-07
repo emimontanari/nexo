@@ -39,10 +39,12 @@ pub struct TeamRequest {
 pub struct RequestQuery {
     /// Part of the requester's name or email (case-insensitive).
     pub search: String,
-    /// `pending`, `approved`, `rejected` or empty (every status).
+    /// `pending`, `approved`, `rejected`, `cancelled` or empty (every
+    /// status).
     pub status: String,
     /// [`SORT_REQUESTED`] orders by request date; anything else by status
-    /// (pending, approved, rejected), newest first within a status.
+    /// (pending, approved, rejected, cancelled), newest first within a
+    /// status.
     pub sort: String,
     /// Reverses the order.
     pub descending: bool,
@@ -126,6 +128,7 @@ pub fn status_label(status: &str) -> &'static str {
     match status {
         "approved" => "Aprobada",
         "rejected" => "Rechazada",
+        "cancelled" => "Cancelada",
         _ => "Pendiente",
     }
 }
