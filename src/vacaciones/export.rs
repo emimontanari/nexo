@@ -26,9 +26,7 @@ pub(super) fn DownloadCsv(state: ListState) -> impl IntoView {
         leptos::task::spawn_local(async move {
             match team_requests_csv(query).await {
                 Ok(csv) => save(&csv),
-                Err(err) => state
-                    .outcome
-                    .set(Some(OutcomeLine::new(Tone::Failed, error_text(&err)))),
+                Err(err) => state.report(OutcomeLine::new(Tone::Failed, error_text(&err))),
             }
             busy.set(false);
         });

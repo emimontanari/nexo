@@ -93,6 +93,45 @@ pub(super) fn decision_outcome(
     }
 }
 
+/// One thing the drawer does with a decision answer, in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum DrawerStep {
+    ShowError(String),
+    Close,
+    Reload,
+    /// Bump `refresh`: always the last step, because it is what disposes
+    /// state of the list a page rebuilds.
+    Refresh,
+}
+
+impl DecisionOutcome {
+    /// The steps of this outcome, the refresh last.
+    pub fn steps(&self) -> Vec<DrawerStep> {
+        let mut steps = Vec::new();
+        if let Some(text) = &self.error {
+            steps.push(DrawerStep::ShowError(text.clone()));
+        }
+        if self.close {
+            steps.push(DrawerStep::Close);
+        }
+        if self.reload {
+            steps.push(DrawerStep::Reload);
+        }
+        if self.refresh {
+            steps.push(DrawerStep::Refresh);
+        }
+        steps
+    }
+}
+
+/// Bumps `refresh`, if any, without reading it (a write to a disposed
+/// signal is a no-op; a read would panic).
+fn bump(refresh: Option<RwSignal<i64>>) {
+    if let Some(refresh) = refresh {
+        refresh.update(|n| *n += 1);
+    }
+}
+
 /// What a cancel answer does with the drawer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct CancelOutcome {
@@ -402,7 +441,10 @@ pub(super) fn RequestDetailDrawer(
     let load = move |id: String| {
         leptos::task::spawn_local(async move {
             let result = leave_request_detail(id.clone()).await;
-            let current = state.selected.get_untracked();
+            // The drawer may be gone by now (page left): drop the answer.
+            let Some(current) = state.selected.try_get_untracked() else {
+                return;
+            };
             if let Some(answer) = accept(&id, current.as_deref(), result) {
                 state.loaded.set(Some(answer));
             }
@@ -454,20 +496,15 @@ pub(super) fn RequestDetailDrawer(
         decide.value().set(None);
         let current = state.selected.get_untracked();
         let id = asked.get_value();
-        let outcome = decision_outcome(current.as_deref(), &id, done);
-        if outcome.refresh {
-            if let Some(refresh) = refresh {
-                refresh.set(refresh.get_untracked() + 1);
+        // In the order of `steps`: every drawer write first, the refresh
+        // of the list strictly last.
+        for step in decision_outcome(current.as_deref(), &id, done).steps() {
+            match step {
+                DrawerStep::ShowError(text) => state.error.set(Some(text)),
+                DrawerStep::Close => state.selected.set(None),
+                DrawerStep::Reload => load(id.clone()),
+                DrawerStep::Refresh => bump(refresh),
             }
-        }
-        if outcome.close {
-            state.selected.set(None);
-        }
-        if outcome.error.is_some() {
-            state.error.set(outcome.error);
-        }
-        if outcome.reload {
-            load(id);
         }
     });
     let send = Callback::new(move |approve: bool| {
@@ -508,19 +545,19 @@ pub(super) fn RequestDetailDrawer(
         leptos::task::spawn_local(async move {
             let result = cancel_leave_request(id.clone()).await;
             cancelling.set(false);
-            let current = state.selected.get_untracked();
+            // The drawer may be gone by now (page left): its writes are
+            // dropped, but a landed cancel still refreshes the list.
+            let current = state.selected.try_get_untracked().flatten();
             let outcome = cancel_outcome(current.as_deref(), &id, result);
-            if outcome.refresh {
-                if let Some(refresh) = refresh {
-                    refresh.set(refresh.get_untracked() + 1);
-                }
-            }
             if outcome.close {
                 state.confirm.set(false);
                 state.selected.set(None);
             }
             if let Some(text) = outcome.error {
                 state.error.set(Some(text));
+            }
+            if outcome.refresh {
+                bump(refresh);
             }
         });
     });

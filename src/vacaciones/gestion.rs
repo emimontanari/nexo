@@ -18,6 +18,7 @@ use leptos::prelude::*;
 
 use super::calendar::{AbsencesCalendar, Scope};
 use super::data::MyBalances;
+use super::detail_view::RequestDetailDrawer;
 use super::page::load_error;
 use super::request::RequestDrawer;
 use super::team::{team_leave_balances, team_leave_requests, TeamBalances, TeamRequest};
@@ -51,7 +52,19 @@ pub fn AprobacionesPage() -> impl IntoView {
     let refresh = RwSignal::new(0i64);
     let requests = Resource::new(move || refresh.get(), |_| team_leave_requests());
     let team = Resource::new(move || refresh.get(), |_| team_leave_balances());
+    // Owned here, above the Suspense that rebuilds the list on every
+    // refresh: the selection, the outcome line and the detail drawer.
     let state = ListState::new();
+    // A new search or filter forgets the selection and the last outcome.
+    // The effect lives with the page, not with a list instance, so a
+    // rebuild never loses it.
+    Effect::new(move |seen: Option<()>| {
+        state.search.track();
+        state.status.track();
+        if seen.is_some() {
+            state.query_changed();
+        }
+    });
     let active = use_active_tab(TAB_PARAM, &tabs(None));
     let tab_list = move |pending: Option<u32>| {
         view! { <Tabs tabs=tabs(pending) label=TITLE param=TAB_PARAM panel_id=PANEL_ID/> }
@@ -79,6 +92,7 @@ pub fn AprobacionesPage() -> impl IntoView {
                     _ => view! { <RequestsTab requests team state refresh/> }.into_any(),
                 }}
             </div>
+            <RequestDetailDrawer state=state.detail refresh/>
         </div>
     }
 }

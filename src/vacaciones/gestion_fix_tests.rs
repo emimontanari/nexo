@@ -533,3 +533,147 @@ async fn only_the_viewer_own_pending_request_is_cancellable_in_the_list(pool: sq
     assert_eq!(flags(ids[1]), (false, false), "own resolved");
     assert_eq!(flags(ids[2]), (false, true), "someone else's");
 }
+
+// ---------------------------------------------------------------------------
+// Browser findings on 522200a: no writes while the list is built, one
+// shared reason node, the outcome tied to the filter it was given for
+// ---------------------------------------------------------------------------
+
+#[test]
+fn building_the_list_never_writes_the_selection() {
+    // The list is rebuilt inside a Suspense on every refresh; a write to
+    // the long-lived selection while it is built re-runs effects of the
+    // previous, already disposed, list (the WASM panic). Stale keys are
+    // hidden by the view instead.
+    let rows = mixed();
+    let stale: Vec<String> = rows.iter().map(key).collect();
+    let left = Owner::new().with(move || {
+        let state = ListState::new();
+        for key in &stale {
+            state.selection.toggle(key);
+        }
+        let refresh = RwSignal::new(0);
+        let _ = view! { <TeamRequestsList rows=rows state refresh/> }
+            .into_view()
+            .to_html();
+        state.selection.count()
+    });
+    assert_eq!(left, 5, "the build must not prune by writing");
+}
+
+#[test]
+fn a_selected_row_that_is_no_longer_decidable_shows_unchecked() {
+    let rows = mixed();
+    let stale: Vec<String> = rows.iter().map(key).collect();
+    let html = list(&rows, &stale);
+    assert_eq!(
+        attr(checkbox(&html, &rows[0]), "data-state"),
+        Some("checked")
+    );
+    for r in &rows[1..] {
+        let tag = checkbox(&html, r);
+        assert_eq!(attr(tag, "data-state"), Some("unchecked"), "{tag}");
+        assert!(!flag(tag, "checked"), "{tag}");
+    }
+}
+
+#[test]
+fn every_disabled_row_points_at_one_hidden_reason_outside_the_rows() {
+    let rows = mixed();
+    let html = list(&rows, &[]);
+    let ids: std::collections::BTreeSet<&str> = rows[1..]
+        .iter()
+        .map(|r| attr(checkbox(&html, r), "aria-describedby").expect("described"))
+        .collect();
+    assert_eq!(ids.len(), 1, "one shared node: {ids:?}");
+    let id = ids.into_iter().next().unwrap();
+    let nodes = open_tags(&html, &format!(r#"id="{id}""#));
+    assert_eq!(nodes.len(), 1, "{html}");
+    assert!(flag(nodes[0], "hidden"), "{}", nodes[0]);
+    assert!(
+        html.contains(&format!("{}{NOT_DECIDABLE}</", nodes[0])),
+        "{html}"
+    );
+    // No row carries the reason as text: only the title attribute.
+    for r in &rows {
+        let row = region(&html, &format!(r#"data-row-key="{}""#, key(r)));
+        assert!(!row.contains(&format!(">{NOT_DECIDABLE}<")), "{row}");
+    }
+}
+
+#[test]
+fn what_counts_as_selected_is_the_shown_decidable_rows_only() {
+    use super::team_requests::effective_selection;
+
+    let rows = mixed();
+    let all: Vec<String> = rows.iter().map(key).collect();
+    let keys: std::collections::BTreeSet<String> = all.iter().cloned().collect();
+    assert_eq!(effective_selection(&keys, &rows), vec![key(&rows[0])]);
+    // A decidable row that the filter hides is not counted nor sent.
+    assert_eq!(effective_selection(&keys, &rows[1..]), Vec::<String>::new());
+    assert_eq!(
+        effective_selection(&Default::default(), &rows),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn an_outcome_line_only_shows_under_the_search_and_filter_it_was_given_for() {
+    let rendered = |change: fn(ListState)| {
+        Owner::new().with(move || {
+            let state = ListState::new();
+            state.report(OutcomeLine::new(Tone::Done, "2 aprobadas"));
+            change(state);
+            let refresh = RwSignal::new(0);
+            view! { <TeamRequestsList rows=mixed() state refresh/> }
+                .into_view()
+                .to_html()
+        })
+    };
+    assert!(rendered(|_| ()).contains(">2 aprobadas</p>"));
+    let html = rendered(|state| state.status.set("approved".into()));
+    assert!(!html.contains("2 aprobadas"), "{html}");
+    let html = rendered(|state| state.search.set("ana".into()));
+    assert!(!html.contains("2 aprobadas"), "{html}");
+}
+
+#[test]
+fn the_drawer_bumps_refresh_last_in_every_outcome() {
+    use super::detail_view::{decision_outcome, DrawerStep};
+
+    let refused = || {
+        Ok(BulkOutcome {
+            approve: false,
+            rows: vec![BulkRow {
+                id: Uuid::new_v4(),
+                error: Some(RESOLVED.to_owned()),
+            }],
+        })
+    };
+    let failed = || Err(leptos::prelude::ServerFnError::new("Sin conexión."));
+    let cases = [
+        (
+            decision_outcome(Some("a"), "a", Ok(outcome(true, &[None]))),
+            vec![DrawerStep::Close, DrawerStep::Refresh],
+        ),
+        (
+            decision_outcome(Some("a"), "a", refused()),
+            vec![
+                DrawerStep::ShowError(RESOLVED.to_owned()),
+                DrawerStep::Reload,
+                DrawerStep::Refresh,
+            ],
+        ),
+        (
+            decision_outcome(Some("b"), "a", refused()),
+            vec![DrawerStep::Refresh],
+        ),
+        (
+            decision_outcome(Some("a"), "a", failed()),
+            vec![DrawerStep::ShowError("Sin conexión.".to_owned())],
+        ),
+    ];
+    for (outcome, expected) in cases {
+        assert_eq!(outcome.steps(), expected, "{outcome:?}");
+    }
+}

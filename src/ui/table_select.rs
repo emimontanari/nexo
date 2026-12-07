@@ -169,14 +169,18 @@ impl Selection {
         K: Fn(&T) -> String + Clone + Send + Sync + 'static,
         L: Fn(&T) -> String + Send + Sync + 'static,
     {
-        self.column_when(rows, row_key, row_label, |_: &T| true, "")
+        self.column_when(rows, row_key, row_label, |_: &T| true, "", "")
     }
 
     /// [`Selection::column`] where only the rows `enabled` accepts can be
-    /// selected. The others get a disabled checkbox whose `title` and
-    /// `aria-describedby` give `disabled_reason`; the select-all checkbox
-    /// reflects and toggles the enabled rows only, and is disabled when
-    /// none is on screen.
+    /// selected. The others get a disabled, unchecked checkbox whose
+    /// `title` is `disabled_reason` and whose `aria-describedby` points at
+    /// one hidden node of the column header (id `reason_id`, unique on the
+    /// page) holding it, so the reason is never part of a row's text. The
+    /// select-all checkbox reflects and toggles the enabled rows only, and
+    /// is disabled when none is on screen. Selected keys of rows that are
+    /// not enabled stay in the selection (nothing is written while the
+    /// table renders) but never show as checked.
     pub fn column_when<T, K, L, E>(
         self,
         rows: Signal<Vec<T>>,
@@ -184,6 +188,7 @@ impl Selection {
         row_label: L,
         enabled: E,
         disabled_reason: impl Into<String>,
+        reason_id: impl Into<String>,
     ) -> Column<T>
     where
         T: Send + Sync + 'static,
@@ -192,63 +197,73 @@ impl Selection {
         E: Fn(&T) -> bool + Clone + Send + Sync + 'static,
     {
         let reason: String = disabled_reason.into();
+        let reason_id: String = reason_id.into();
+        let header_reason = (!reason.is_empty() && !reason_id.is_empty())
+            .then(|| (reason_id.clone(), reason.clone()));
+        let described = header_reason.as_ref().map(|(id, _)| id.clone());
         let (visible_key, visible_enabled) = (row_key.clone(), enabled.clone());
         let visible =
             move || rows.with(|rows| selectable_keys(rows, &visible_key, &visible_enabled));
         let header = move || {
             let visible = visible.clone();
-            let state = Signal::derive({
+            // Plain closures, not arena-stored signals: the effects that
+            // read them never outlive what they read.
+            let state = {
                 let visible = visible.clone();
                 move || self.state_of(&visible())
+            };
+            let (s1, s2, s3) = (state.clone(), state.clone(), state);
+            let shared_reason = header_reason.clone().map(|(id, text)| {
+                view! { <span id=id hidden>{text}</span> }
             });
             view! {
                 <input
                     type="checkbox"
                     aria-label="Seleccionar todas las filas"
                     class=CHECKBOX
-                    data-state=move || state.get().slug()
-                    checked=move || state.get() == SelectAllState::All
-                    prop:checked=move || state.get() == SelectAllState::All
-                    prop:indeterminate=move || state.get() == SelectAllState::Some
+                    data-state=move || s1().slug()
+                    checked=move || s2() == SelectAllState::All
+                    prop:checked=move || s3() == SelectAllState::All
+                    prop:indeterminate={
+                        let visible = visible.clone();
+                        move || self.state_of(&visible()) == SelectAllState::Some
+                    }
                     disabled={
                         let visible = visible.clone();
                         move || visible().is_empty()
                     }
                     on:change=move |_| self.toggle_all(&visible())
                 />
+                {shared_reason}
             }
         };
         let cell = move |row: &T| {
             let key = row_key(row);
             let label = format!("Seleccionar {}", row_label(row));
             let on = enabled(row);
-            let selected = Signal::derive({
+            // Only an enabled row shows as checked.
+            let selected = {
                 let key = key.clone();
-                move || self.is_selected(&key)
-            });
-            // A disabled row says why, by tooltip and to assistive tech.
-            let reason_id = (!on).then(|| reason_id(&key));
-            let reason_view = reason_id.clone().map(|id| {
-                view! { <span id=id class="sr-only">{reason.clone()}</span> }
-            });
+                move || on && self.is_selected(&key)
+            };
+            let (c1, c2, c3) = (selected.clone(), selected.clone(), selected);
             view! {
                 <input
                     type="checkbox"
                     aria-label=label
                     class=CHECKBOX
-                    data-state=move || if selected.get() { "checked" } else { "unchecked" }
-                    checked=move || selected.get()
-                    prop:checked=move || selected.get()
+                    data-state=move || if c1() { "checked" } else { "unchecked" }
+                    checked=c2
+                    prop:checked=c3
                     disabled=!on
                     title=(!on).then(|| reason.clone())
-                    aria-describedby=reason_id
+                    aria-describedby=described.clone().filter(|_| !on)
                     on:change=move |_| {
                         if on {
                             self.toggle(&key);
                         }
                     }
                 />
-                {reason_view}
             }
         };
         Column::new("Selección", cell)
@@ -272,15 +287,6 @@ pub fn selectable_keys<T>(
         .collect()
 }
 
-/// Id of the hidden reason of a disabled row checkbox (no whitespace).
-fn reason_id(key: &str) -> String {
-    let key: String = key
-        .chars()
-        .map(|c| if c.is_whitespace() { '-' } else { c })
-        .collect();
-    format!("seleccion-motivo-{key}")
-}
-
 /// Classes of the native checkboxes (brand accent, focus ring).
 const CHECKBOX: &str = "size-4 cursor-pointer align-middle accent-brand-600 \
     focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600 \
@@ -302,10 +308,18 @@ pub fn BulkActionBar(
     /// seleccionadas"); [`selected_text`] when absent.
     #[prop(optional, into)]
     count_text: Option<Callback<usize, String>>,
+    /// How many selected rows count (shown, and the bar hides at zero);
+    /// every selected key when absent. A caller whose selection may keep
+    /// keys of rows that can no longer be chosen passes its own count.
+    #[prop(optional, into)]
+    count: Option<Signal<usize>>,
     /// Bulk action buttons.
     children: ChildrenFn,
 ) -> impl IntoView {
-    let count = Memo::new(move |_| selection.count());
+    let count = Memo::new(move |_| match count {
+        Some(count) => count.get(),
+        None => selection.count(),
+    });
     let shown = Memo::new(move |_| count.get() > 0);
     move || {
         shown.get().then(|| {
@@ -623,6 +637,7 @@ mod tests {
                 |p: &Persona| p.nombre.to_owned(),
                 |p: &Persona| p.id != "p2",
                 "No se puede elegir",
+                "personas-motivo",
             )];
             view! { <DataTable rows=rows columns=columns row_key=|p: &Persona| p.id.to_owned()/> }
         })
@@ -634,15 +649,25 @@ mod tests {
         let bruno = tags_with(&html, r#"aria-label="Seleccionar Bruno Díaz""#)[0];
         assert!(has_flag(bruno, "disabled"), "{bruno}");
         assert_eq!(attr(bruno, "title"), Some("No se puede elegir"));
-        let id = attr(bruno, "aria-describedby").unwrap();
-        let reason = tags_with(&html, &format!(r#"id="{id}""#));
+        assert_eq!(attr(bruno, "aria-describedby"), Some("personas-motivo"));
+        // One hidden node in the header, none in the rows.
+        let reason = tags_with(&html, r#"id="personas-motivo""#);
         assert_eq!(reason.len(), 1, "{html}");
+        assert!(has_flag(reason[0], "hidden"), "{}", reason[0]);
         assert!(html.contains(&format!("{}No se puede elegir</span>", reason[0])));
+        let body = &html[html.find("<tbody").unwrap()..];
+        assert!(!body.contains("No se puede elegir<"), "{body}");
         for name in ["Ana Pérez", "Carla Gómez"] {
             let tag = tags_with(&html, &format!(r#"aria-label="Seleccionar {name}""#))[0];
             assert!(!has_flag(tag, "disabled"), "{tag}");
             assert_eq!(attr(tag, "title"), None, "{tag}");
         }
+
+        // A selected key of a disabled row never shows as checked.
+        let html = tabla_parcial(personas(), &["p2"]);
+        let bruno = tags_with(&html, r#"aria-label="Seleccionar Bruno Díaz""#)[0];
+        assert_eq!(attr(bruno, "data-state"), Some("unchecked"), "{bruno}");
+        assert!(!has_flag(bruno, "checked"), "{bruno}");
 
         // The default column keeps every row selectable.
         let html = tabla(&[]);
@@ -703,6 +728,22 @@ mod tests {
 
     #[test]
     fn bulk_bar_takes_the_caller_count_text() {
+        // The caller's count replaces the number of keys; zero hides it.
+        let counted = |count: usize| {
+            render(move || {
+                let selection = Selection::new();
+                selection.toggle("p1");
+                selection.toggle("p2");
+                view! {
+                    <BulkActionBar selection=selection count=Signal::stored(count)>
+                        <Button>"Aprobar"</Button>
+                    </BulkActionBar>
+                }
+            })
+        };
+        assert!(counted(1).contains(">1 seleccionado</p>"), "{}", counted(1));
+        assert!(!counted(0).contains("toolbar"), "{}", counted(0));
+
         let html = render(|| {
             let selection = Selection::new();
             selection.toggle("p2");

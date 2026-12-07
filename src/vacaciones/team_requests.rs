@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 
 use leptos::prelude::*;
 
-use super::detail_view::{DetailState, RequestDetailDrawer, VIEW};
+use super::detail_view::{DetailState, VIEW};
 use super::format::{days, short_date};
 use super::period::DateRange;
 use super::request::error_text;
@@ -34,15 +34,25 @@ use crate::ui::{
 /// Id of the list card ("Volver arriba" target).
 pub(super) const LIST_ID: &str = "gestion-lista";
 
-/// Table state that outlives a re-fetch (decisions bump `refresh`).
+/// Table state that outlives a re-fetch (decisions bump `refresh`): it is
+/// created by the page, above the Suspense that rebuilds the list, so the
+/// list, the drawer and their async answers never touch state of a list
+/// instance that a refresh disposed.
 #[derive(Clone, Copy)]
 pub(super) struct ListState {
     pub search: RwSignal<String>,
     pub status: RwSignal<String>,
     pub sort: RwSignal<Option<SortState>>,
+    /// Selected keys. Keys of rows that are no longer decidable (or not
+    /// on screen) may stay in it: nothing writes it while the list is
+    /// built; [`effective_selection`] is what counts.
     pub selection: Selection,
     /// The last decision's (or export's) outcome line.
     pub outcome: RwSignal<Option<OutcomeLine>>,
+    /// `(search, status)` the outcome line was given for ([`Self::report`]).
+    pub outcome_for: StoredValue<(String, String)>,
+    /// The "Detalle de la solicitud" drawer (rendered by the page).
+    pub detail: DetailState,
 }
 
 impl ListState {
@@ -53,7 +63,32 @@ impl ListState {
             sort: RwSignal::new(Some(SortState::ascending(SORT_STATUS))),
             selection: Selection::new(),
             outcome: RwSignal::new(None),
+            outcome_for: StoredValue::new((String::new(), String::new())),
+            detail: DetailState::new(),
         }
+    }
+
+    /// Shows `line` for the search and filter on screen now.
+    /// An answer that lands after the page was left finds it disposed and
+    /// is dropped.
+    pub fn report(self, line: OutcomeLine) {
+        let query = (
+            self.search.try_get_untracked(),
+            self.status.try_get_untracked(),
+        );
+        let (Some(search), Some(status)) = query else {
+            return;
+        };
+        self.outcome_for.set_value((search, status));
+        self.outcome.set(Some(line));
+    }
+
+    /// The outcome line, only while the search and filter are the ones it
+    /// was given for (tracked).
+    pub fn shown_outcome(self) -> Option<OutcomeLine> {
+        let query = (self.search.get(), self.status.get());
+        let current = self.outcome_for.with_value(|given| *given == query);
+        self.outcome.get().filter(|_| current)
     }
 
     /// A new search or filter: forget the selection (a bulk action never
@@ -77,6 +112,8 @@ impl ListState {
 
 /// Reason of a disabled row checkbox.
 pub(super) const NOT_DECIDABLE: &str = "No se puede decidir esta solicitud";
+/// Id of the one hidden node holding [`NOT_DECIDABLE`].
+pub(super) const REASON_ID: &str = "gestion-motivo-no-decidible";
 
 /// How the outcome line reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +185,17 @@ pub(super) fn decidable_ids(rows: &[TeamRequest]) -> BTreeSet<String> {
         .collect()
 }
 
+/// The selected ids that count: rows on screen (`shown`) the viewer can
+/// decide, in table order. Bar count, highlight and bulk sends use it.
+pub(super) fn effective_selection(keys: &BTreeSet<String>, shown: &[TeamRequest]) -> Vec<String> {
+    shown
+        .iter()
+        .filter(|row| row.can_decide)
+        .map(|row| row.request.id.to_string())
+        .filter(|id| keys.contains(id))
+        .collect()
+}
+
 /// `ids` without the ones the viewer cannot decide.
 pub(super) fn sendable(ids: Vec<String>, decidable: &BTreeSet<String>) -> Vec<String> {
     ids.into_iter()
@@ -161,14 +209,12 @@ pub(super) fn sendable(ids: Vec<String>, decidable: &BTreeSet<String>) -> Vec<St
 pub(super) fn settle(state: ListState, sent: &[String], done: Result<BulkOutcome, ServerFnError>) {
     match done {
         Ok(outcome) => {
-            state.outcome.set(Some(outcome_line(&outcome)));
+            state.report(outcome_line(&outcome));
             state
                 .selection
                 .retain(|key| !sent.iter().any(|id| id == key));
         }
-        Err(err) => state
-            .outcome
-            .set(Some(OutcomeLine::new(Tone::Failed, error_text(&err)))),
+        Err(err) => state.report(OutcomeLine::new(Tone::Failed, error_text(&err))),
     }
 }
 
@@ -294,32 +340,31 @@ pub(super) fn TeamRequestsList(
     refresh: RwSignal<i64>,
 ) -> impl IntoView {
     let selection = state.selection;
-    // These rows replace the previous ones (first load or re-fetch): what
-    // is no longer decidable leaves the selection.
+    // Nothing below writes a signal while the list is built: a refresh
+    // rebuilds it inside a Suspense, and a write here would re-run effects
+    // of the previous, already disposed, list. Stale selected keys are
+    // filtered by `chosen` instead.
     let decidable = StoredValue::new(decidable_ids(&rows));
-    decidable.with_value(|ids| selection.retain(|key| ids.contains(key)));
     let all = StoredValue::new(rows);
     let shown = Signal::derive(move || {
         let query = state.query();
         all.with_value(|rows| visible(rows, &query))
     });
     let count = Signal::derive(move || shown.with(Vec::len));
+    let chosen = Signal::derive(move || {
+        let keys: BTreeSet<String> = selection.keys().into_iter().collect();
+        shown.with(|rows| effective_selection(&keys, rows))
+    });
+    let chosen_count = Signal::derive(move || chosen.with(Vec::len));
     let decide = ServerAction::<BulkDecideLeaves>::new();
     let result = decide.value();
     let busy = decide.pending();
     // The ids of the decision in flight.
     let sent = StoredValue::new(Vec::<String>::new());
 
-    // A new search or filter forgets the selection and the last outcome.
-    Effect::new(move |seen: Option<()>| {
-        state.search.track();
-        state.status.track();
-        if seen.is_some() {
-            state.query_changed();
-        }
-    });
-
-    // A finished decision: report it, unselect what was sent, re-fetch.
+    // A finished decision: report it and unselect what was sent (both on
+    // page-owned state), then re-fetch. `refresh` is strictly last: it is
+    // what later disposes this list.
     Effect::new(move |_| {
         if let Some(done) = result.get() {
             result.set(None);
@@ -339,7 +384,7 @@ pub(super) fn TeamRequestsList(
         });
     };
 
-    let detail = DetailState::new();
+    let detail = state.detail;
     let key = |r: &TeamRequest| r.request.id.to_string();
     let mut table_columns = vec![selection.column_when(
         shown,
@@ -347,7 +392,11 @@ pub(super) fn TeamRequestsList(
         |r: &TeamRequest| format!("la solicitud de {}", r.request.requester_name),
         |r: &TeamRequest| r.can_decide,
         NOT_DECIDABLE,
+        REASON_ID,
     )];
+    let highlight = Callback::new(move |key: String| {
+        decidable.with_value(|ids| ids.contains(&key)) && selection.is_selected(&key)
+    });
     table_columns.extend(columns());
     let actions = RowActions::new(
         row_items,
@@ -363,8 +412,7 @@ pub(super) fn TeamRequestsList(
     // none: danger, as an alert of its own.
     let line = move |failed: bool| {
         state
-            .outcome
-            .get()
+            .shown_outcome()
             .filter(|line| (line.tone == Tone::Failed) == failed)
             .map(|line| {
                 let (tone, class) = match line.tone {
@@ -407,12 +455,16 @@ pub(super) fn TeamRequestsList(
                 <super::export::DownloadCsv state/>
             </div>
             <div class="px-3 empty:hidden">
-                <BulkActionBar selection=selection count_text=Callback::new(selected_requests)>
+                <BulkActionBar
+                    selection=selection
+                    count=chosen_count
+                    count_text=Callback::new(selected_requests)
+                >
                     <Button
                         size=ButtonSize::Sm
                         icon=IconName::Check
                         disabled=busy
-                        on:click=move |_| send(selection.keys(), true)
+                        on:click=move |_| send(chosen.get_untracked(), true)
                     >
                         "Aprobar"
                     </Button>
@@ -421,7 +473,7 @@ pub(super) fn TeamRequestsList(
                         variant=ButtonVariant::Outline
                         icon=IconName::X
                         disabled=busy
-                        on:click=move |_| send(selection.keys(), false)
+                        on:click=move |_| send(chosen.get_untracked(), false)
                     >
                         "Rechazar"
                     </Button>
@@ -438,7 +490,7 @@ pub(super) fn TeamRequestsList(
                 sort=state.sort
                 on_sort=move |next: SortState| state.sort.set(Some(next))
                 row_actions=actions
-                highlighted=selection.highlight()
+                highlighted=highlight
                 class="rounded-none border-x-0 border-b-0"
             >
                 <TableEmpty slot>
@@ -451,6 +503,5 @@ pub(super) fn TeamRequestsList(
             </DataTable>
         </div>
         <LoadMoreFooter shown=count total=count on_load_more=|()| {} top_id=LIST_ID/>
-        <RequestDetailDrawer state=detail refresh/>
     }
 }
