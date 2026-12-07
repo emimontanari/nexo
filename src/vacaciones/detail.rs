@@ -153,7 +153,10 @@ pub mod ssr {
         } else {
             None
         };
-        let can_decide = approver && row.status == "pending";
+        // The rule `decide` enforces (an admin, or the Leader who manages
+        // the person; never one's own).
+        let can_decide =
+            crate::leaves::ssr::can_decide(user, row.employee_id, row.manager_id, &row.status);
         let can_cancel = owner && row.status == "pending";
         Ok(RequestDetail {
             id: row.id,

@@ -108,6 +108,17 @@ impl Selection {
         self.keys.with(|keys| keys.iter().cloned().collect())
     }
 
+    /// Keeps only the selected keys `keep` accepts (for instance, rows that
+    /// are still selectable after a re-fetch).
+    pub fn retain(self, keep: impl Fn(&str) -> bool) {
+        let stale = self
+            .keys
+            .with_untracked(|keys| keys.iter().any(|key| !keep(key)));
+        if stale {
+            self.keys.update(|keys| keys.retain(|key| keep(key)));
+        }
+    }
+
     /// Unselects everything.
     pub fn clear(self) {
         if self.keys.with_untracked(|keys| !keys.is_empty()) {
@@ -158,8 +169,32 @@ impl Selection {
         K: Fn(&T) -> String + Clone + Send + Sync + 'static,
         L: Fn(&T) -> String + Send + Sync + 'static,
     {
-        let visible_key = row_key.clone();
-        let visible = move || rows.with(|rows| rows.iter().map(&visible_key).collect::<Vec<_>>());
+        self.column_when(rows, row_key, row_label, |_: &T| true, "")
+    }
+
+    /// [`Selection::column`] where only the rows `enabled` accepts can be
+    /// selected. The others get a disabled checkbox whose `title` and
+    /// `aria-describedby` give `disabled_reason`; the select-all checkbox
+    /// reflects and toggles the enabled rows only, and is disabled when
+    /// none is on screen.
+    pub fn column_when<T, K, L, E>(
+        self,
+        rows: Signal<Vec<T>>,
+        row_key: K,
+        row_label: L,
+        enabled: E,
+        disabled_reason: impl Into<String>,
+    ) -> Column<T>
+    where
+        T: Send + Sync + 'static,
+        K: Fn(&T) -> String + Clone + Send + Sync + 'static,
+        L: Fn(&T) -> String + Send + Sync + 'static,
+        E: Fn(&T) -> bool + Clone + Send + Sync + 'static,
+    {
+        let reason: String = disabled_reason.into();
+        let (visible_key, visible_enabled) = (row_key.clone(), enabled.clone());
+        let visible =
+            move || rows.with(|rows| selectable_keys(rows, &visible_key, &visible_enabled));
         let header = move || {
             let visible = visible.clone();
             let state = Signal::derive({
@@ -175,7 +210,10 @@ impl Selection {
                     checked=move || state.get() == SelectAllState::All
                     prop:checked=move || state.get() == SelectAllState::All
                     prop:indeterminate=move || state.get() == SelectAllState::Some
-                    disabled=move || rows.with(Vec::is_empty)
+                    disabled={
+                        let visible = visible.clone();
+                        move || visible().is_empty()
+                    }
                     on:change=move |_| self.toggle_all(&visible())
                 />
             }
@@ -183,9 +221,15 @@ impl Selection {
         let cell = move |row: &T| {
             let key = row_key(row);
             let label = format!("Seleccionar {}", row_label(row));
+            let on = enabled(row);
             let selected = Signal::derive({
                 let key = key.clone();
                 move || self.is_selected(&key)
+            });
+            // A disabled row says why, by tooltip and to assistive tech.
+            let reason_id = (!on).then(|| reason_id(&key));
+            let reason_view = reason_id.clone().map(|id| {
+                view! { <span id=id class="sr-only">{reason.clone()}</span> }
             });
             view! {
                 <input
@@ -195,8 +239,16 @@ impl Selection {
                     data-state=move || if selected.get() { "checked" } else { "unchecked" }
                     checked=move || selected.get()
                     prop:checked=move || selected.get()
-                    on:change=move |_| self.toggle(&key)
+                    disabled=!on
+                    title=(!on).then(|| reason.clone())
+                    aria-describedby=reason_id
+                    on:change=move |_| {
+                        if on {
+                            self.toggle(&key);
+                        }
+                    }
                 />
+                {reason_view}
             }
         };
         Column::new("Selección", cell)
@@ -205,6 +257,28 @@ impl Selection {
             .width_rem(3.0)
             .align(Align::Center)
     }
+}
+
+/// Keys of the `rows` that `enabled` accepts, in order: what the
+/// select-all checkbox reflects and toggles.
+pub fn selectable_keys<T>(
+    rows: &[T],
+    row_key: impl Fn(&T) -> String,
+    enabled: impl Fn(&T) -> bool,
+) -> Vec<String> {
+    rows.iter()
+        .filter(|row| enabled(row))
+        .map(row_key)
+        .collect()
+}
+
+/// Id of the hidden reason of a disabled row checkbox (no whitespace).
+fn reason_id(key: &str) -> String {
+    let key: String = key
+        .chars()
+        .map(|c| if c.is_whitespace() { '-' } else { c })
+        .collect();
+    format!("seleccion-motivo-{key}")
 }
 
 /// Classes of the native checkboxes (brand accent, focus ring).
@@ -532,6 +606,99 @@ mod tests {
         assert_eq!(selected_text(1), "1 seleccionado");
         assert_eq!(selected_text(2), "2 seleccionados");
         assert_eq!(selected_text(12), "12 seleccionados");
+    }
+
+    /// The table with a selection column where only `p1` and `p3` are
+    /// selectable, after selecting `selected`.
+    fn tabla_parcial(rows: Vec<Persona>, selected: &'static [&'static str]) -> String {
+        render(move || {
+            let selection = Selection::new();
+            for key in selected {
+                selection.toggle(key);
+            }
+            let rows = Signal::stored(rows);
+            let columns = vec![selection.column_when(
+                rows,
+                |p: &Persona| p.id.to_owned(),
+                |p: &Persona| p.nombre.to_owned(),
+                |p: &Persona| p.id != "p2",
+                "No se puede elegir",
+            )];
+            view! { <DataTable rows=rows columns=columns row_key=|p: &Persona| p.id.to_owned()/> }
+        })
+    }
+
+    #[test]
+    fn rows_left_out_by_the_predicate_are_disabled_and_say_why() {
+        let html = tabla_parcial(personas(), &[]);
+        let bruno = tags_with(&html, r#"aria-label="Seleccionar Bruno Díaz""#)[0];
+        assert!(has_flag(bruno, "disabled"), "{bruno}");
+        assert_eq!(attr(bruno, "title"), Some("No se puede elegir"));
+        let id = attr(bruno, "aria-describedby").unwrap();
+        let reason = tags_with(&html, &format!(r#"id="{id}""#));
+        assert_eq!(reason.len(), 1, "{html}");
+        assert!(html.contains(&format!("{}No se puede elegir</span>", reason[0])));
+        for name in ["Ana Pérez", "Carla Gómez"] {
+            let tag = tags_with(&html, &format!(r#"aria-label="Seleccionar {name}""#))[0];
+            assert!(!has_flag(tag, "disabled"), "{tag}");
+            assert_eq!(attr(tag, "title"), None, "{tag}");
+        }
+
+        // The default column keeps every row selectable.
+        let html = tabla(&[]);
+        let boxes = tags_with(&html, r#"type="checkbox""#);
+        assert_eq!(boxes.len(), 4, "{html}");
+        assert!(boxes.iter().all(|tag| !has_flag(tag, "disabled")), "{html}");
+        assert!(!html.contains("aria-describedby"), "{html}");
+    }
+
+    #[test]
+    fn select_all_counts_only_the_selectable_rows() {
+        // Both selectable rows selected: checked, though p2 is not.
+        let all_html = tabla_parcial(personas(), &["p1", "p3"]);
+        let all = select_all(&all_html);
+        assert_eq!(attr(all, "data-state"), Some("checked"));
+        let some_html = tabla_parcial(personas(), &["p3"]);
+        assert_eq!(
+            attr(select_all(&some_html), "data-state"),
+            Some("indeterminate")
+        );
+        // Only the unselectable row on screen: disabled.
+        let only = personas().into_iter().filter(|p| p.id == "p2").collect();
+        let html = tabla_parcial(only, &[]);
+        assert!(has_flag(select_all(&html), "disabled"), "{html}");
+    }
+
+    #[test]
+    fn select_all_selects_only_the_selectable_rows() {
+        Owner::new().with(|| {
+            let selection = Selection::new();
+            let selectable = selectable_keys(
+                &personas(),
+                |p: &Persona| p.id.to_owned(),
+                |p: &Persona| p.id != "p2",
+            );
+            assert_eq!(selectable, keys(&["p1", "p3"]));
+            selection.toggle_all(&selectable);
+            assert_eq!(selection.keys(), keys(&["p1", "p3"]));
+            assert_eq!(selection.state_of(&selectable), SelectAllState::All);
+            selection.toggle_all(&selectable);
+            assert_eq!(selection.count(), 0);
+        });
+    }
+
+    #[test]
+    fn retain_drops_the_keys_the_caller_rejects() {
+        Owner::new().with(|| {
+            let selection = Selection::new();
+            for key in ["p1", "p2", "p3"] {
+                selection.toggle(key);
+            }
+            selection.retain(|key| key != "p2");
+            assert_eq!(selection.keys(), keys(&["p1", "p3"]));
+            selection.retain(|_| true);
+            assert_eq!(selection.count(), 2);
+        });
     }
 
     #[test]

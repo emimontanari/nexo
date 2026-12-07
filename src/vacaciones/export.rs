@@ -6,7 +6,7 @@ use leptos::prelude::*;
 
 use super::request::error_text;
 use super::team::team_requests_csv;
-use super::team_requests::ListState;
+use super::team_requests::{ListState, OutcomeLine, Tone};
 use crate::ui::{Button, ButtonVariant, IconName};
 
 /// Name of the downloaded file.
@@ -26,7 +26,9 @@ pub(super) fn DownloadCsv(state: ListState) -> impl IntoView {
         leptos::task::spawn_local(async move {
             match team_requests_csv(query).await {
                 Ok(csv) => save(&csv),
-                Err(err) => state.outcome.set(Some(Err(error_text(&err)))),
+                Err(err) => state
+                    .outcome
+                    .set(Some(OutcomeLine::new(Tone::Failed, error_text(&err)))),
             }
             busy.set(false);
         });

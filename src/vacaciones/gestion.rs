@@ -2,8 +2,8 @@
 //! laid out after `design/vacaciones-humand/03-gestion-lider.html` with
 //! the kit of [`crate::ui`].
 //!
-//! - Tabs (40 px, the tab in the URL): Solicitudes (with the pending
-//!   count), Saldos and Calendario.
+//! - Tabs (40 px, the tab in the URL): Solicitudes (with the count of
+//!   requests the viewer can decide), Saldos and Calendario.
 //! - Solicitudes: [`super::team_requests`]; Saldos: [`super::team_balances`];
 //!   Calendario: the team's absences calendar with every leave type
 //!   ([`super::calendar::AbsencesCalendar`], artboard 04, #46).
@@ -61,8 +61,9 @@ pub fn AprobacionesPage() -> impl IntoView {
             <h1 class="sr-only">{TITLE}</h1>
             <Transition fallback=move || tab_list(None)>
                 {move || Suspend::new(async move {
+                    // What the viewer can decide now (never their own).
                     let pending = requests.await.ok().map(|rows| {
-                        rows.iter().filter(|r| r.request.status == "pending").count() as u32
+                        rows.iter().filter(|r| r.can_decide).count() as u32
                     });
                     tab_list(pending)
                 })}

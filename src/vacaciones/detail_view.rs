@@ -6,7 +6,10 @@
 //! effect (browser only) asks [`LeaveRequestDetail`] for it, so the server
 //! decides what the viewer gets. A decision goes through the same server
 //! fn as the bulk bar with one id ([`single`]); on success the drawer
-//! closes and `refresh` is bumped, otherwise the error stays inline.
+//! closes and `refresh` is bumped. A refused decision (e.g. the request
+//! was resolved meanwhile) keeps its reason inline, reloads the detail
+//! (so Aprobar / Rechazar go away when it is no longer pending) and bumps
+//! `refresh` ([`decision_outcome`]).
 //!
 //! The person who asked for a pending request gets "Cancelar solicitud" in
 //! the footer: it asks for confirmation first ("¿Cancelar esta solicitud?")
@@ -44,6 +47,50 @@ pub(super) fn single(id: &str, approve: bool) -> BulkDecideLeaves {
 /// The error of a single decision, if it failed.
 pub(super) fn single_error(outcome: &BulkOutcome) -> Option<String> {
     outcome.rows.first().and_then(|row| row.error.clone())
+}
+
+/// What a decision answer does with the drawer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct DecisionOutcome {
+    /// Bump `refresh`.
+    pub refresh: bool,
+    /// Close the drawer (its request was decided).
+    pub close: bool,
+    /// Ask the server for the detail again, keeping `error` on screen.
+    pub reload: bool,
+    /// The message to show inline, if any.
+    pub error: Option<String>,
+}
+
+/// What a decision answer does with the drawer: an applied decision
+/// refreshes the list and closes its drawer; a refused one refreshes the
+/// list too (what is stored may have changed since it was loaded) and,
+/// while its request is on screen, shows why and reloads the detail. A
+/// failed call only shows its error. Answers about another request than
+/// the one on screen never touch the drawer.
+pub(super) fn decision_outcome(
+    current: Option<&str>,
+    asked: &str,
+    result: Result<BulkOutcome, ServerFnError>,
+) -> DecisionOutcome {
+    let mine = current == Some(asked);
+    match result.map(|outcome| single_error(&outcome)) {
+        Ok(None) => DecisionOutcome {
+            refresh: true,
+            close: mine,
+            ..DecisionOutcome::default()
+        },
+        Ok(Some(text)) => DecisionOutcome {
+            refresh: true,
+            close: false,
+            reload: mine,
+            error: mine.then_some(text),
+        },
+        Err(err) => DecisionOutcome {
+            error: mine.then(|| error_text(&err)),
+            ..DecisionOutcome::default()
+        },
+    }
 }
 
 /// What a cancel answer does with the drawer.
@@ -352,13 +399,7 @@ pub(super) fn RequestDetailDrawer(
     // Ask the server for the chosen request; the answer travels with the
     // id it was asked for, so a stale one is dropped (effects: browser
     // only).
-    Effect::new(move |_| {
-        let Some(id) = state.selected.get() else {
-            return;
-        };
-        state.loaded.set(None);
-        state.overlap.set(None);
-        state.error.set(None);
+    let load = move |id: String| {
         leptos::task::spawn_local(async move {
             let result = leave_request_detail(id.clone()).await;
             let current = state.selected.get_untracked();
@@ -366,6 +407,15 @@ pub(super) fn RequestDetailDrawer(
                 state.loaded.set(Some(answer));
             }
         });
+    };
+    Effect::new(move |_| {
+        let Some(id) = state.selected.get() else {
+            return;
+        };
+        state.loaded.set(None);
+        state.overlap.set(None);
+        state.error.set(None);
+        load(id);
     });
 
     // S7 for the approver: who of the person's área asked for those days.
@@ -392,26 +442,32 @@ pub(super) fn RequestDetailDrawer(
         }
     });
 
-    // One decision: close and re-fetch, or keep the error inline.
+    // One decision: close and re-fetch, or keep the reason inline over a
+    // reloaded detail ([`decision_outcome`]).
     let decide = ServerAction::<BulkDecideLeaves>::new();
     let busy: Signal<bool> = decide.pending().into();
+    let asked = StoredValue::new(String::new());
     Effect::new(move |_| {
         let Some(done) = decide.value().get() else {
             return;
         };
         decide.value().set(None);
-        let failed = match done {
-            Ok(outcome) => single_error(&outcome),
-            Err(err) => Some(error_text(&err)),
-        };
-        match failed {
-            Some(text) => state.error.set(Some(text)),
-            None => {
-                state.selected.set(None);
-                if let Some(refresh) = refresh {
-                    refresh.set(refresh.get_untracked() + 1);
-                }
+        let current = state.selected.get_untracked();
+        let id = asked.get_value();
+        let outcome = decision_outcome(current.as_deref(), &id, done);
+        if outcome.refresh {
+            if let Some(refresh) = refresh {
+                refresh.set(refresh.get_untracked() + 1);
             }
+        }
+        if outcome.close {
+            state.selected.set(None);
+        }
+        if outcome.error.is_some() {
+            state.error.set(outcome.error);
+        }
+        if outcome.reload {
+            load(id);
         }
     });
     let send = Callback::new(move |approve: bool| {
@@ -422,6 +478,7 @@ pub(super) fn RequestDetailDrawer(
             return;
         };
         state.error.set(None);
+        asked.set_value(id.clone());
         decide.dispatch(single(&id, approve));
     });
 
@@ -476,6 +533,9 @@ pub(super) fn RequestDetailDrawer(
             Some(Ok(detail)) if detail.can_cancel => {
                 Some(cancel_footer(state, cancelling.into(), cancel, ask, back).into_any())
             }
+            // No action left (e.g. a refused decision reloaded a resolved
+            // request): the reason still shows.
+            Some(Ok(_)) if state.error.with(Option::is_some) => Some(error_line(state).into_any()),
             _ => None,
         })
     };
