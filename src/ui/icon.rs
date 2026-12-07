@@ -132,6 +132,8 @@ lucide_icons! {
     TriangleAlert => "triangle-alert", r#"<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>"#;
     /// Volver (pantalla completa).
     ArrowLeft => "arrow-left", r#"<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>"#;
+    /// Rangos de fechas ("1 mar 2027 → 9 mar 2027").
+    ArrowRight => "arrow-right", r#"<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>"#;
     /// Orden por columna.
     ArrowUpDown => "arrow-up-down", r#"<path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/>"#;
     /// Reacción "Me gusta".
@@ -262,7 +264,9 @@ mod tests {
 
     #[test]
     fn every_icon_renders_non_empty_shapes() {
-        assert_eq!(IconName::ALL.len(), 46);
+        assert_eq!(IconName::ALL.len(), 47);
+        assert!(IconName::ALL.contains(&IconName::ArrowRight));
+        assert_eq!(IconName::ArrowRight.slug(), "arrow-right");
         let mut slugs = std::collections::HashSet::new();
         for &name in IconName::ALL {
             assert!(slugs.insert(name.slug()), "duplicate slug {}", name.slug());

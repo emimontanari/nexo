@@ -24,19 +24,27 @@
 //! (its server fns; the privacy rule of S6, leave types only for the
 //! person, their leader and admins, is applied there, on the server).
 //!
+//! "Detalle de la solicitud" (S8), from the row menu of both tables:
+//! [`detail`] (its server fn; who may open a request and what each viewer
+//! gets is decided there), [`detail_view`] (the drawer) and [`period`]
+//! (the dates of a request with an arrow).
+//!
 //! Creating a request keeps using [`crate::leaves::create_leave_request`].
 //! Controls the artboard shows without a Nexo feature behind them ("Ver
-//! políticas", the row menu, hour-based types) are not rendered (S4 of
-//! `odd/tasks/vacaciones-humand.md`).
+//! políticas", "Enviar recordatorio", "Cancelar solicitud", hour-based
+//! types) are not rendered (S4 of `odd/tasks/vacaciones-humand.md`).
 
 pub mod absences;
 mod balances;
 mod calendar;
 mod data;
+pub mod detail;
+mod detail_view;
 mod export;
 mod format;
 mod gestion;
 mod page;
+mod period;
 mod request;
 mod requests;
 pub mod team;
@@ -49,6 +57,8 @@ pub use page::VacacionesPage;
 
 #[cfg(all(test, feature = "ssr"))]
 mod calendar_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod detail_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod gestion_tests;
 #[cfg(all(test, feature = "ssr"))]

@@ -25,13 +25,13 @@ const NO_BALANCE: &str = "Saldo insuficiente: la solicitud supera los días disp
 
 /// Demo organization: an admin, leader Lidia with reports Rita and Raúl,
 /// leader Otto with report Olga. Legajo ids.
-struct Team {
-    admin: Uuid,
-    lidia: Uuid,
-    rita: Uuid,
-    raul: Uuid,
-    otto: Uuid,
-    olga: Uuid,
+pub(super) struct Team {
+    pub admin: Uuid,
+    pub lidia: Uuid,
+    pub rita: Uuid,
+    pub raul: Uuid,
+    pub otto: Uuid,
+    pub olga: Uuid,
 }
 
 async fn set_manager(pool: &sqlx::PgPool, employee: Uuid, manager: Uuid) {
@@ -43,7 +43,7 @@ async fn set_manager(pool: &sqlx::PgPool, employee: Uuid, manager: Uuid) {
         .unwrap();
 }
 
-async fn team(pool: &sqlx::PgPool) -> Team {
+pub(super) async fn team(pool: &sqlx::PgPool) -> Team {
     let admin = user_with_legajo(pool, "admin@nexo.test", "Ada", Role::Admin).await;
     let lidia = user_with_legajo(pool, "lidia@nexo.test", "Lidia", Role::Leader).await;
     let rita = user_with_legajo(pool, "rita@nexo.test", "Rita", Role::Employee).await;
@@ -64,7 +64,7 @@ async fn team(pool: &sqlx::PgPool) -> Team {
 }
 
 /// The `AuthUser` the session of `email` resolves to.
-async fn auth(pool: &sqlx::PgPool, email: &str) -> AuthUser {
+pub(super) async fn auth(pool: &sqlx::PgPool, email: &str) -> AuthUser {
     let (id, role, employee_id): (Uuid, String, Option<Uuid>) =
         sqlx::query_as("SELECT id, role, employee_id FROM users WHERE email = $1")
             .bind(email)
@@ -86,7 +86,7 @@ async fn auth(pool: &sqlx::PgPool, email: &str) -> AuthUser {
 }
 
 /// Org B with one employee and a pending request; `(employee, request)`.
-async fn org_b_request(pool: &sqlx::PgPool) -> (Uuid, Uuid) {
+pub(super) async fn org_b_request(pool: &sqlx::PgPool) -> (Uuid, Uuid) {
     let (tenant, vacation, _) = org_b(pool).await;
     let employee: Uuid = sqlx::query_scalar(
         "INSERT INTO employees (tenant_id, first_name, last_name, email, position, hire_date) \
@@ -109,7 +109,7 @@ async fn org_b_request(pool: &sqlx::PgPool) -> (Uuid, Uuid) {
     (employee, request)
 }
 
-async fn pending(pool: &sqlx::PgPool, employee: Uuid, (from, to): (u32, u32)) -> Uuid {
+pub(super) async fn pending(pool: &sqlx::PgPool, employee: Uuid, (from, to): (u32, u32)) -> Uuid {
     let vacation = type_id(pool, DEMO_ORG_ID, "vacaciones").await;
     insert_request(
         pool,
@@ -123,7 +123,7 @@ async fn pending(pool: &sqlx::PgPool, employee: Uuid, (from, to): (u32, u32)) ->
     .await
 }
 
-async fn status_of(pool: &sqlx::PgPool, id: Uuid) -> String {
+pub(super) async fn status_of(pool: &sqlx::PgPool, id: Uuid) -> String {
     sqlx::query_scalar("SELECT status FROM leave_requests WHERE id = $1")
         .bind(id)
         .fetch_one(pool)
@@ -136,6 +136,10 @@ async fn request_count(pool: &sqlx::PgPool) -> i64 {
         .fetch_one(pool)
         .await
         .unwrap()
+}
+
+fn short(date: chrono::NaiveDate) -> String {
+    super::format::short_date(date)
 }
 
 fn set(ids: &[Uuid]) -> BTreeSet<Uuid> {
@@ -605,17 +609,28 @@ async fn solicitudes_tab_lists_the_team_with_its_controls(pool: sqlx::PgPool) {
     ] {
         assert!(list.contains(header), "{header}");
     }
-    assert!(list.contains(">Rita Prueba</p>") && list.contains(">Analista</p>"));
+    assert!(list.contains(">Rita Prueba</p>") && list.contains(">rita@nexo.test · Analista</p>"));
     assert!(list.contains(r#"aria-label="Seleccionar la solicitud de Rita Prueba""#));
-    // Row menus only where Lidia may decide (the two pending).
+    // Every row has its menu ("Ver detalle"; decisions only if pending).
     let menus = open_tags(list, r#"aria-haspopup="menu""#);
-    assert_eq!(menus.len(), 2, "{list}");
+    assert_eq!(menus.len(), 3, "{list}");
     let row = |id: Uuid| region(list, &format!(r#"data-row-key="{id}""#));
     assert!(row(rita).contains(r#"aria-label="Acciones de la solicitud de Rita Prueba""#));
     assert!(
-        !row(done).contains(r#"aria-haspopup="menu""#),
-        "resolved: no menu"
+        row(done).contains(r#"aria-haspopup="menu""#),
+        "resolved: still the detail"
     );
+    // "Fechas": start → end.
+    let rita_row = row(rita);
+    let start = rita_row
+        .find(&format!(">{}<", short(day(2, 2))))
+        .expect("start");
+    let arrow = rita_row.find(r#"data-icon="arrow-right""#).expect("arrow");
+    let end = rita_row
+        .find(&format!(">{}<", short(day(2, 4))))
+        .expect("end");
+    assert!(start < arrow && arrow < end, "{rita_row}");
+    assert!(!body.contains(r#"role="dialog""#), "detail closed");
     assert!(body.contains(">3 de 3<"), "footer");
 }
 
@@ -714,7 +729,7 @@ async fn gestion_streams_the_data_of_every_suspense(pool: sqlx::PgPool) {
     }
 }
 
-fn row(name: &str, status: &str, can_decide: bool) -> team::TeamRequest {
+pub(super) fn row(name: &str, status: &str, can_decide: bool) -> team::TeamRequest {
     team::TeamRequest {
         request: crate::leaves::LeaveRequestView {
             id: Uuid::new_v4(),
@@ -773,7 +788,7 @@ fn selected_rows_show_the_bulk_bar() {
     let selected = open_tags(&html, "data-selected");
     assert_eq!(selected.len(), 2, "{html}");
     assert!(selected.iter().all(|tag| has_class(tag, "bg-brand-50")));
-    assert_eq!(open_tags(&html, r#"aria-haspopup="menu""#).len(), 2);
+    assert_eq!(open_tags(&html, r#"aria-haspopup="menu""#).len(), 3);
     assert!(html.contains(">3 de 3<"), "{html}");
     assert_eq!(
         super::team_requests::selected_requests(1),

@@ -1,7 +1,8 @@
 //! "Solicitudes de tu equipo": the team's requests in a [`DataTable`]
 //! with search, status filter, sort by status or date, multi-select with
-//! bulk Aprobar / Rechazar, a per-row menu (only where the viewer may
-//! decide), the CSV of the rows on screen and the "N de M" footer.
+//! bulk Aprobar / Rechazar, a per-row menu ("Ver detalle", plus Aprobar /
+//! Rechazar where the viewer may decide), the "Detalle de la solicitud"
+//! drawer (S8), the CSV of the rows on screen and the "N de M" footer.
 //!
 //! Decisions, single or bulk, go through [`BulkDecideLeaves`]: the server
 //! applies the rules of one decision to every row and the outcome line
@@ -9,7 +10,9 @@
 
 use leptos::prelude::*;
 
-use super::format::{date_range, days, short_date};
+use super::detail_view::{DetailState, RequestDetailDrawer, VIEW};
+use super::format::{days, short_date};
+use super::period::DateRange;
 use super::request::error_text;
 use super::team::{
     visible, BulkDecideLeaves, RequestQuery, TeamRequest, SORT_REQUESTED, SORT_STATUS,
@@ -77,7 +80,7 @@ fn status_pill(status: &str) -> (StatusTone, &'static str) {
 fn columns() -> Vec<Column<TeamRequest>> {
     vec![
         Column::new("Nombre", |r: &TeamRequest| {
-            view! { <PersonCell name=r.request.requester_name.clone() subtitle=r.area.clone()/> }
+            view! { <PersonCell name=r.request.requester_name.clone() subtitle=person_line(r)/> }
         }),
         Column::new("Tipo de licencia", |r: &TeamRequest| {
             let reason = r.request.reason.clone().filter(|text| !text.trim().is_empty());
@@ -100,16 +103,36 @@ fn columns() -> Vec<Column<TeamRequest>> {
         })
         .sortable(SORT_REQUESTED),
         Column::new("Fechas", |r: &TeamRequest| {
-            view! {
-                <span class="whitespace-nowrap tabular-nums">
-                    {date_range(r.request.start_date, r.request.end_date)}
-                </span>
-            }
+            view! { <DateRange start=r.request.start_date end=r.request.end_date/> }
         }),
         Column::new("Duración", |r: &TeamRequest| {
             view! { <span class="whitespace-nowrap tabular-nums">{days(r.request.days)}</span> }
         }),
     ]
+}
+
+/// The row menu of a team request: the detail always, the decisions
+/// only while the viewer may take them (pending, not their own).
+pub(super) fn row_items(r: &TeamRequest) -> Vec<MenuItem> {
+    let mut items = vec![MenuItem::new(VIEW, "Ver detalle").with_icon(IconName::Eye)];
+    if r.can_decide {
+        items.push(MenuItem::new("aprobar", "Aprobar").with_icon(IconName::Check));
+        items.push(
+            MenuItem::new("rechazar", "Rechazar")
+                .with_icon(IconName::X)
+                .danger(),
+        );
+    }
+    items
+}
+
+/// The grey line under a requester's name: "correo · área".
+fn person_line(r: &TeamRequest) -> String {
+    [r.email.trim(), r.area.trim()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 fn status_options() -> Vec<SelectOption> {
@@ -171,26 +194,19 @@ pub(super) fn TeamRequestsList(
         });
     };
 
+    let detail = DetailState::new();
     let key = |r: &TeamRequest| r.request.id.to_string();
     let mut table_columns = vec![selection.column(shown, key, |r: &TeamRequest| {
         format!("la solicitud de {}", r.request.requester_name)
     })];
     table_columns.extend(columns());
-    let actions = RowActions::new(
-        |r: &TeamRequest| {
-            if r.can_decide {
-                vec![
-                    MenuItem::new("aprobar", "Aprobar").with_icon(IconName::Check),
-                    MenuItem::new("rechazar", "Rechazar")
-                        .with_icon(IconName::X)
-                        .danger(),
-                ]
-            } else {
-                Vec::new()
-            }
-        },
-        move |row: String, action: String| send(vec![row], action == "aprobar"),
-    )
+    let actions = RowActions::new(row_items, move |row: String, action: String| {
+        if action == VIEW {
+            detail.open(row);
+        } else {
+            send(vec![row], action == "aprobar");
+        }
+    })
     .label(|r: &TeamRequest| format!("Acciones de la solicitud de {}", r.request.requester_name));
 
     let outcome = move || {
@@ -272,5 +288,6 @@ pub(super) fn TeamRequestsList(
             </DataTable>
         </div>
         <LoadMoreFooter shown=count total=count on_load_more=|()| {} top_id=LIST_ID/>
+        <RequestDetailDrawer state=detail refresh/>
     }
 }

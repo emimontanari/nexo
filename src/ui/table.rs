@@ -3,7 +3,8 @@
 //! - [`DataTable`]: a real `<table>` (README §2.6 "Tabla", admin.md §Shell
 //!   "Tabla"): grey header row, sortable headers, rich cells, a kebab of
 //!   actions per row ([`RowActions`]), an optional sticky first column with
-//!   a separator, and horizontal scroll. While `loading` it shows a table
+//!   a separator, horizontal scroll and the actions column fixed at the
+//!   right edge. While `loading` it shows a table
 //!   [`Skeleton`]; with no rows it keeps the header and shows an
 //!   [`EmptyState`] inside the table ([`TableEmpty`] replaces it).
 //! - [`Column`]: header, cell renderer, optional sort key, sticky flag,
@@ -341,7 +342,7 @@ where
             .collect_view();
         let actions_header = body.actions.is_some().then(|| {
             view! {
-                <th scope="col" class="h-15 w-14 px-2">
+                <th scope="col" class=ACTIONS_TH data-actions-cell="">
                     <span class="sr-only">"Acciones"</span>
                 </th>
             }
@@ -432,6 +433,14 @@ fn placements<T>(columns: &[Column<T>]) -> Vec<Placement> {
         })
         .collect()
 }
+
+/// The actions column stays at the right edge while the table scrolls
+/// (`bg-inherit`: the row's background, so cells pass under it).
+const ACTIONS_TH: &str = "sticky right-0 z-10 h-15 w-14 bg-inherit px-2";
+/// An actions cell rises over the next rows' while its menu has the focus
+/// (each sticky cell is its own stacking context).
+const ACTIONS_TD: &str = "sticky right-0 z-10 h-16 w-14 border-t border-line bg-inherit px-2 py-2 \
+    text-right align-middle focus-within:z-30";
 
 /// Classes of a header cell: 60 px tall, 16 px semibold.
 const TH: &str = "h-15 px-4 text-base font-semibold whitespace-nowrap text-ink-muted";
@@ -586,7 +595,7 @@ where
                 }
             });
             view! {
-                <td class="h-16 w-14 border-t border-line px-2 py-2 text-right align-middle">
+                <td class=ACTIONS_TD data-actions-cell="">
                     {menu}
                 </td>
             }
@@ -984,6 +993,33 @@ mod tests {
             first_row[last_td..].contains("aria-haspopup"),
             "{first_row}"
         );
+    }
+
+    #[test]
+    fn actions_column_sticks_to_the_right_and_rises_while_its_menu_is_open() {
+        let html = tabla(None);
+
+        let ths = tags_with(&html, "<th ");
+        let actions_th = ths[3];
+        assert_has_classes(
+            attr(actions_th, "class").unwrap(),
+            "sticky right-0 z-10 bg-inherit",
+        );
+        assert_eq!(
+            attr(actions_th, "data-actions-cell"),
+            Some(""),
+            "{actions_th}"
+        );
+        let cells = tags_with(&html, "data-actions-cell");
+        // The header plus one cell per row.
+        assert_eq!(cells.len(), 3, "{html}");
+        for cell in &cells[1..] {
+            assert!(cell.starts_with("<td"), "{cell}");
+            assert_has_classes(
+                attr(cell, "class").unwrap(),
+                "sticky right-0 z-10 bg-inherit focus-within:z-30",
+            );
+        }
     }
 
     #[test]

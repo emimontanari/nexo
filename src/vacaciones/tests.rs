@@ -673,13 +673,14 @@ async fn requests_table_lists_requests_or_the_empty_state(pool: sqlx::PgPool) {
         .skip(1)
         .map(|rest| &rest[..rest.find("</th>").unwrap()])
         .collect();
-    assert_eq!(headers.len(), 5, "{section}");
+    assert_eq!(headers.len(), 6, "{section}");
     for (header, label) in headers.iter().zip([
         "Tipo de licencia",
         "Estado",
         "Solicitada el",
         "Fechas",
         "Duración",
+        "Acciones",
     ]) {
         assert!(header.contains(label), "{label} in {header}");
     }
@@ -698,9 +699,25 @@ async fn requests_table_lists_requests_or_the_empty_state(pool: sqlx::PgPool) {
     for label in [">Pendiente<", ">Aprobada<", ">Rechazada<"] {
         assert!(section.contains(label), "{label}");
     }
-    assert!(section.contains(">28 dic 2026 – 3 ene 2027<"), "{section}");
-    assert!(section.contains(">11–12 ene 2027<"), "{section}");
+    // "Fechas": start → end (one date for a single day).
+    for (start, end) in [
+        ("28 dic 2026", "3 ene 2027"),
+        ("11 ene 2027", "12 ene 2027"),
+    ] {
+        let at = section.find(&format!(">{start}<")).expect(start);
+        let rest = &section[at..];
+        let arrow = rest.find(r#"data-icon="arrow-right""#).expect("arrow");
+        assert!(arrow < rest.find(&format!(">{end}<")).expect(end), "{rest}");
+    }
     assert!(section.contains(">20 ene 2027<"), "{section}");
+    assert_eq!(section.matches(r#"data-icon="arrow-right""#).count(), 2);
+    // Every row has its menu ("Ver detalle"); the drawer starts closed.
+    let menus = open_tags(section, r#"aria-haspopup="menu""#);
+    assert_eq!(menus.len(), 3, "{section}");
+    for menu in &menus {
+        assert_eq!(attr(menu, "aria-label"), Some("Acciones de la solicitud"));
+    }
+    assert!(!body.contains(r#"role="dialog""#), "drawer closed");
     assert!(section.contains(">7 días<"), "{section}");
     assert!(section.contains(">2 días<"), "{section}");
     assert!(section.contains(">1 día<"), "{section}");

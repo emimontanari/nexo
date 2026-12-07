@@ -61,8 +61,8 @@ pub fn day_word(count: i64) -> &'static str {
     }
 }
 
-/// "dd/mm/aaaa" of an ISO date the browser's date input gives.
-fn dmy(date: NaiveDate) -> String {
+/// "dd/mm/aaaa" ("03/02/2027").
+pub fn dmy(date: NaiveDate) -> String {
     date.format("%d/%m/%Y").to_string()
 }
 
@@ -250,6 +250,13 @@ pub fn request_summary(
     })
 }
 
+/// A period tile of the detail drawer: the day and "mar 27" (short
+/// month and two-digit year).
+pub fn date_tile(date: NaiveDate) -> (u32, String) {
+    let year = date.year().rem_euclid(100);
+    (date.day(), format!("{} {year:02}", month(date)))
+}
+
 /// "28/12": day and month of the área overlap notice.
 pub fn day_month(date: NaiveDate) -> String {
     format!("{}/{}", date.day(), date.month())
@@ -297,6 +304,13 @@ mod tests {
             used_days: 6,
             pending_days: 1,
         }
+    }
+
+    #[test]
+    fn date_tiles_show_the_day_and_month_with_a_short_year() {
+        assert_eq!(date_tile(date(2027, 3, 1)), (1, "mar 27".to_owned()));
+        assert_eq!(date_tile(date(2026, 12, 28)), (28, "dic 26".to_owned()));
+        assert_eq!(date_tile(date(2030, 1, 9)), (9, "ene 30".to_owned()));
     }
 
     #[test]

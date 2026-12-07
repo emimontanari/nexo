@@ -137,7 +137,12 @@ pub(super) fn overlap_text(summary: &OverlapSummary, behalf: bool) -> Option<Str
 }
 
 /// An info (or error) box above the submit, as Humand's drawer shows them.
-fn callout(name: &'static str, danger: bool, title: Option<String>, text: String) -> AnyView {
+pub(super) fn callout(
+    name: &'static str,
+    danger: bool,
+    title: Option<String>,
+    text: String,
+) -> AnyView {
     let (tone, colors) = if danger {
         ("danger", "bg-danger-subtle text-danger-fg")
     } else {
