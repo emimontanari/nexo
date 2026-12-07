@@ -19,12 +19,19 @@
 //! bulk decisions), [`export`] (CSV download), [`team_balances`] and
 //! [`team`] (its server fns, tenant- and role-scoped).
 //!
+//! Calendario of both pages (artboard `04-calendario.html`, #46):
+//! [`calendar`] (the month grid, filters and legend) over [`absences`]
+//! (its server fns; the privacy rule of S6, leave types only for the
+//! person, their leader and admins, is applied there, on the server).
+//!
 //! Creating a request keeps using [`crate::leaves::create_leave_request`].
 //! Controls the artboard shows without a Nexo feature behind them ("Ver
 //! políticas", the row menu, hour-based types) are not rendered (S4 of
 //! `odd/tasks/vacaciones-humand.md`).
 
+pub mod absences;
 mod balances;
+mod calendar;
 mod data;
 mod export;
 mod format;
@@ -40,6 +47,8 @@ pub use data::*;
 pub use gestion::AprobacionesPage;
 pub use page::VacacionesPage;
 
+#[cfg(all(test, feature = "ssr"))]
+mod calendar_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod gestion_tests;
 #[cfg(all(test, feature = "ssr"))]

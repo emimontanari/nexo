@@ -19,7 +19,10 @@ pub mod table_select;
 
 pub use avatar::{Avatar, AvatarItem, AvatarSize, AvatarStack, Presence};
 pub use button::{Button, ButtonSize, ButtonType, ButtonVariant, IconButton};
-pub use calendar::{CalendarCell, CalendarGrid, CalendarPeriod, CalendarPerson, LegendItem};
+pub use calendar::{
+    bar_tone_classes, CalendarBar, CalendarCell, CalendarGrid, CalendarPeriod, CalendarPerson,
+    LegendItem,
+};
 pub use card::{Card, CardActions, Chip, StatusPill, StatusTone};
 pub use drawer::{Drawer, DrawerFooter, DrawerSection, DrawerSubmit};
 pub use feedback::{EmptyState, Skeleton, SkeletonKind};

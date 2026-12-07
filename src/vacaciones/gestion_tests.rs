@@ -649,7 +649,12 @@ async fn saldos_and_calendario_tabs_show_the_team(pool: sqlx::PgPool) {
 
     let (_, body) = page(&app, "/panel/aprobaciones?tab=calendario", &session).await;
     assert_eq!(open_tags(&body, r#"data-gestion="calendario""#).len(), 1);
-    assert!(body.contains(">Ausencias del equipo</h2>"), "{body}");
+    assert!(body.contains(">Calendario de ausencias</h2>"), "{body}");
+    let grid = region(&body, r#"data-calendario="grid""#);
+    assert!(
+        grid.contains(">Rita Prueba</p>") && !grid.contains("Olga"),
+        "{grid}"
+    );
     assert_eq!(nesting_violations(&body), Vec::<String>::new());
 }
 

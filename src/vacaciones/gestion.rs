@@ -5,8 +5,8 @@
 //! - Tabs (40 px, the tab in the URL): Solicitudes (with the pending
 //!   count), Saldos and Calendario.
 //! - Solicitudes: [`super::team_requests`]; Saldos: [`super::team_balances`];
-//!   Calendario: the team's month view of approved absences
-//!   ([`crate::leaves::TeamAbsencesPanel`]) until the calendar (#46).
+//!   Calendario: the team's absences calendar with every leave type
+//!   ([`super::calendar::AbsencesCalendar`], artboard 04, #46).
 //! - "Solicitar por alguien" (both lists): the request drawer with a
 //!   "¿Para quién es la solicitud?" block ([`super::request`]).
 //!
@@ -16,13 +16,13 @@
 
 use leptos::prelude::*;
 
+use super::calendar::{AbsencesCalendar, Scope};
 use super::data::MyBalances;
 use super::page::load_error;
 use super::request::RequestDrawer;
 use super::team::{team_leave_balances, team_leave_requests, TeamBalances, TeamRequest};
 use super::team_balances::TeamBalancesTable;
 use super::team_requests::{ListState, TeamRequestsList};
-use crate::leaves::TeamAbsencesPanel;
 use crate::ui::{use_active_tab, Button, IconName, Skeleton, SkeletonKind, Tab, Tabs};
 
 /// Query parameter of the active tab.
@@ -74,12 +74,7 @@ pub fn AprobacionesPage() -> impl IntoView {
             >
                 {move || match active.get().as_str() {
                     SALDOS => view! { <BalancesTab team refresh/> }.into_any(),
-                    CALENDARIO => view! {
-                        <div data-gestion="calendario" class="mt-6">
-                            <TeamAbsencesPanel/>
-                        </div>
-                    }
-                    .into_any(),
+                    CALENDARIO => view! { <CalendarTab team refresh/> }.into_any(),
                     _ => view! { <RequestsTab requests team state refresh/> }.into_any(),
                 }}
             </div>
@@ -166,6 +161,34 @@ fn RequestsTab(
                     view! { {header(team)} {list} }
                 })}
             </Transition>
+        </section>
+    }
+}
+
+/// Calendario: header with "Solicitar por alguien" and the team's
+/// calendar; a request made here re-fetches the month.
+#[component]
+fn CalendarTab(
+    team: Resource<Result<TeamBalances, ServerFnError>>,
+    refresh: RwSignal<i64>,
+) -> impl IntoView {
+    let header = move |team: Option<TeamBalances>| {
+        view! {
+            <ListHeader
+                id="gestion-cal-title"
+                title="Calendario de ausencias"
+                subtitle="Quién falta cada día y por qué. Revisalo antes de aprobar para no dejar un área sin cobertura."
+                team
+                refresh
+            />
+        }
+    };
+    view! {
+        <section data-gestion="calendario" aria-labelledby="gestion-cal-title">
+            <Transition fallback=move || header(None)>
+                {move || Suspend::new(async move { header(team.await.ok()) })}
+            </Transition>
+            <AbsencesCalendar scope=Scope::Team refresh/>
         </section>
     }
 }

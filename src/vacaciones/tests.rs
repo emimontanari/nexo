@@ -709,30 +709,30 @@ async fn requests_table_lists_requests_or_the_empty_state(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn calendar_tab_links_the_team_view_only_for_approvers(pool: sqlx::PgPool) {
+async fn calendar_tab_shows_the_company_calendar_to_everyone(pool: sqlx::PgPool) {
     user_with_legajo(&pool, "paula@nexo.test", "Paula", Role::Employee).await;
     user_with_legajo(&pool, "lider@nexo.test", "Lidia", Role::Leader).await;
     let app = app(pool.clone());
 
-    let employee = login(&app, "paula@nexo.test").await;
-    let (status, body) = page(&app, "/panel/vacaciones?tab=calendario", &employee).await;
-    assert_eq!(status, StatusCode::OK);
-    let tabs = open_tags(&body, r#"role="tab""#);
-    assert_eq!(attr(tabs[1], "aria-selected"), Some("true"));
-    let panel = open_tags(&body, r#"role="tabpanel""#)[0];
-    assert_eq!(attr(panel, "aria-labelledby"), Some("tab-tab-calendario"));
-    assert!(!body.contains("Mis saldos"), "only the active panel");
-    let panel = region(&body, r#"data-vacaciones="calendario""#);
-    assert!(panel.contains(">El calendario llega pronto<"), "{panel}");
-    assert!(!panel.contains("/panel/aprobaciones"), "{panel}");
-    assert_eq!(nesting_violations(&body), Vec::<String>::new());
-
-    let leader = login(&app, "lider@nexo.test").await;
-    let (_, body) = page(&app, "/panel/vacaciones?tab=calendario", &leader).await;
-    let panel = region(&body, r#"data-vacaciones="calendario""#);
-    let link = open_tags(panel, r#"href="/panel/aprobaciones?tab=calendario""#);
-    assert_eq!(link.len(), 1, "{panel}");
-    assert!(panel.contains("Ver ausencias del equipo"), "{panel}");
+    for email in ["paula@nexo.test", "lider@nexo.test"] {
+        let session = login(&app, email).await;
+        let (status, body) = page(&app, "/panel/vacaciones?tab=calendario", &session).await;
+        assert_eq!(status, StatusCode::OK);
+        let tabs = open_tags(&body, r#"role="tab""#);
+        assert_eq!(attr(tabs[1], "aria-selected"), Some("true"));
+        let panel = open_tags(&body, r#"role="tabpanel""#)[0];
+        assert_eq!(attr(panel, "aria-labelledby"), Some("tab-tab-calendario"));
+        assert!(!body.contains("Mis saldos"), "only the active panel");
+        let panel = region(&body, r#"data-vacaciones="calendario""#);
+        assert!(
+            panel.contains(">Calendario de ausencias</h2>"),
+            "{email}: {panel}"
+        );
+        assert!(!panel.contains("El calendario llega pronto"), "{email}");
+        let grid = region(&body, r#"data-calendario="grid""#);
+        assert!(grid.contains(">Lidia Prueba</p>") && grid.contains(">Paula Prueba</p>"));
+        assert_eq!(nesting_violations(&body), Vec::<String>::new());
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]

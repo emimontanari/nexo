@@ -27,7 +27,7 @@ use super::avatar::{Avatar, AvatarSize};
 use super::button::{Button, ButtonSize, ButtonVariant, IconButton};
 use super::card::StatusTone;
 use super::form::field_id;
-use super::icon::IconName;
+use super::icon::{Icon, IconName};
 
 /// One row of a [`CalendarGrid`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,8 +71,34 @@ impl CalendarPerson {
 pub struct CalendarCell {
     /// Color of the cell.
     pub tone: StatusTone,
-    /// Visible text ("Vacaciones", "09:00 - 18:00", "Descanso").
+    /// Visible text ("Vacaciones", "09:00 - 18:00", "Descanso"); a bar
+    /// shows it on its first day only.
     pub label: String,
+    /// Part of a bar that spans several days; `None`: a chip of its own.
+    pub bar: Option<CalendarBar>,
+    /// Not settled yet ("En proceso"): dashed border and stripes.
+    pub pending: bool,
+    /// What a screen reader (and the tooltip) says instead of `label`.
+    pub description: Option<String>,
+}
+
+/// Where a day sits in a bar: its first and/or last day get rounded ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CalendarBar {
+    pub first: bool,
+    pub last: bool,
+}
+
+impl CalendarBar {
+    /// Value of `data-bar`.
+    pub const fn slug(self) -> &'static str {
+        match (self.first, self.last) {
+            (true, true) => "single",
+            (true, false) => "first",
+            (false, true) => "last",
+            (false, false) => "middle",
+        }
+    }
 }
 
 impl CalendarCell {
@@ -81,7 +107,28 @@ impl CalendarCell {
         Self {
             tone,
             label: label.into(),
+            bar: None,
+            pending: false,
+            description: None,
         }
+    }
+
+    /// Makes the cell one day of a bar (`first` / `last`: its ends).
+    pub fn bar(mut self, first: bool, last: bool) -> Self {
+        self.bar = Some(CalendarBar { first, last });
+        self
+    }
+
+    /// Marks it as not settled yet.
+    pub fn pending(mut self) -> Self {
+        self.pending = true;
+        self
+    }
+
+    /// Adds the spoken text (and tooltip).
+    pub fn described(mut self, text: impl Into<String>) -> Self {
+        self.description = Some(text.into());
+        self
     }
 }
 
@@ -247,6 +294,55 @@ const fn tone_classes(tone: StatusTone) -> &'static str {
     }
 }
 
+/// Border, background and text of a bar or swatch in `tone`; pending
+/// ones get a dashed border and stripes (literal, so Tailwind finds them).
+pub const fn bar_tone_classes(tone: StatusTone, pending: bool) -> &'static str {
+    match (tone, pending) {
+        (StatusTone::Success, false) => "border-success bg-success-subtle text-success-fg",
+        (StatusTone::Warning, false) => "border-warning bg-warning-subtle text-warning-fg",
+        (StatusTone::Danger, false) => "border-danger bg-danger-subtle text-danger-fg",
+        (StatusTone::Info, false) => "border-info bg-info-subtle text-info-fg",
+        (StatusTone::Neutral, false) => "border-neutral bg-neutral-subtle text-neutral-fg",
+        (StatusTone::Done, false) => "border-done bg-done-subtle text-done-fg",
+        (StatusTone::Success, true) => "border-dashed border-success bg-success-subtle text-success-fg bg-[repeating-linear-gradient(135deg,var(--color-success-subtle)_0_5px,var(--color-surface)_5px_10px)]",
+        (StatusTone::Warning, true) => "border-dashed border-warning bg-warning-subtle text-warning-fg bg-[repeating-linear-gradient(135deg,var(--color-warning-subtle)_0_5px,var(--color-surface)_5px_10px)]",
+        (StatusTone::Danger, true) => "border-dashed border-danger bg-danger-subtle text-danger-fg bg-[repeating-linear-gradient(135deg,var(--color-danger-subtle)_0_5px,var(--color-surface)_5px_10px)]",
+        (StatusTone::Info, true) => "border-dashed border-info bg-info-subtle text-info-fg bg-[repeating-linear-gradient(135deg,var(--color-info-subtle)_0_5px,var(--color-surface)_5px_10px)]",
+        (StatusTone::Neutral, true) => "border-dashed border-neutral bg-neutral-subtle text-neutral-fg bg-[repeating-linear-gradient(135deg,var(--color-neutral-subtle)_0_5px,var(--color-surface)_5px_10px)]",
+        (StatusTone::Done, true) => "border-dashed border-done bg-done-subtle text-done-fg bg-[repeating-linear-gradient(135deg,var(--color-done-subtle)_0_5px,var(--color-surface)_5px_10px)]",
+    }
+}
+
+/// Ends of a bar day: rounded and bordered where the bar starts or stops.
+const fn bar_end_classes(bar: CalendarBar) -> &'static str {
+    match (bar.first, bar.last) {
+        (true, true) => "mx-[3px] justify-center rounded-control border-x",
+        (true, false) => "ml-[3px] rounded-l-control border-l pl-1.5",
+        (false, true) => "mr-[3px] rounded-r-control border-r",
+        (false, false) => "",
+    }
+}
+
+/// One-letter weekday names, Monday first (dense header).
+const WEEKDAYS_LETTER: [&str; 7] = ["L", "M", "M", "J", "V", "S", "D"];
+
+/// Month names with a capital ("Diciembre").
+pub fn month_title(day: NaiveDate) -> String {
+    let name = MONTHS[month_index(day)];
+    let mut chars = name.chars();
+    let first = chars.next().map(|c| c.to_uppercase().collect::<String>());
+    format!(
+        "{}{} {}",
+        first.unwrap_or_default(),
+        chars.as_str(),
+        day.year()
+    )
+}
+
+fn is_weekend(day: NaiveDate) -> bool {
+    weekday_index(day) >= 5
+}
+
 /// Person × day grid.
 #[component]
 pub fn CalendarGrid<F>(
@@ -274,6 +370,17 @@ pub fn CalendarGrid<F>(
     /// Base of the generated ids; generated when absent.
     #[prop(optional, into)]
     id: Option<String>,
+    /// Month planner layout: 32 px day columns in a fixed `colgroup`, a
+    /// month row over the day row, sticky headers, tinted weekends and
+    /// the period label between the arrows.
+    #[prop(optional)]
+    dense: bool,
+    /// Extra controls at the right of the navigation (search, filters).
+    #[prop(optional, into)]
+    toolbar: Option<ViewFn>,
+    /// Shown instead of the rows when there are no people.
+    #[prop(optional, into)]
+    empty: Option<ViewFn>,
 ) -> impl IntoView
 where
     F: Fn(&CalendarPerson, NaiveDate) -> Option<CalendarCell> + Send + Sync + 'static,
@@ -282,7 +389,18 @@ where
     let period_id = format!("{id}-period");
     let cell = Arc::new(cell);
     let days = Memo::new(move |_| period_days(period, anchor.get()));
-    let label = Memo::new(move |_| period_label(period, anchor.get()));
+    let label = Memo::new(move |_| {
+        let anchor = anchor.get();
+        if !dense {
+            return period_label(period, anchor);
+        }
+        let days = period_days(period, anchor);
+        let title = match (period, days.first()) {
+            (CalendarPeriod::Month, Some(&first)) => month_title(first),
+            _ => period_label(period, anchor),
+        };
+        format!("{title} · {} días", days.len())
+    });
     let (prev_label, next_label) = match period {
         CalendarPeriod::Week => ("Semana anterior", "Semana siguiente"),
         CalendarPeriod::Month => ("Mes anterior", "Mes siguiente"),
@@ -293,44 +411,23 @@ where
         move || {
             let days = days.get();
             let people = people.get();
-            let header = days
-            .iter()
-            .map(|&day| {
-                let is_today = day == today;
-                let spoken = if is_today {
-                    format!("Hoy, {}", long_date(day))
-                } else {
-                    long_date(day)
-                };
-                let colors = if is_today {
-                    "bg-brand-50 text-brand-600"
-                } else {
-                    "text-ink-muted"
-                };
-                view! {
-                    <th
-                        scope="col"
-                        data-day=day.format("%Y-%m-%d").to_string()
-                        data-today=is_today.then_some("")
-                        aria-current=is_today.then_some("date")
-                        class=format!("min-w-24 px-2 py-2 text-center text-xs font-semibold {colors}")
-                    >
-                        <span aria-hidden="true" class="block">{WEEKDAYS_SHORT[weekday_index(day)]}</span>
-                        <span aria-hidden="true" class="block text-sm">{day.day()}</span>
-                        <span class="sr-only">{spoken}</span>
-                    </th>
-                }
-            })
-            .collect_view();
-            let corner = format!("{} ({})", people_label, people.len());
+            let header = if dense {
+                dense_header(&days, today, &people_label, people.len()).into_any()
+            } else {
+                plain_header(&days, today, &people_label, people.len()).into_any()
+            };
             let rows = if people.is_empty() {
+                let content = match empty.as_ref() {
+                    Some(empty) => empty.run(),
+                    None => "No hay personas para mostrar".into_any(),
+                };
                 Either::Left(view! {
                     <tr>
                         <td
                             colspan=(days.len() + 1).to_string()
                             class="border-t border-line px-4 py-8 text-center text-sm text-ink-muted"
                         >
-                            "No hay personas para mostrar"
+                            {content}
                         </td>
                     </tr>
                 })
@@ -338,24 +435,35 @@ where
                 Either::Right(
                     people
                         .iter()
-                        .map(|person| person_row(person, &days, today, cell.as_ref()))
+                        .map(|person| person_row(person, &days, today, cell.as_ref(), dense))
                         .collect_view(),
                 )
             };
+            let (class, style) = if dense {
+                (
+                    "table-fixed border-separate border-spacing-0 text-sm",
+                    Some(format!("width: {}px", PEOPLE_PX + DAY_PX * days.len())),
+                )
+            } else {
+                ("w-full border-separate border-spacing-0 text-sm", None)
+            };
+            let columns = dense.then(|| {
+                let days = days
+                    .iter()
+                    .map(|_| view! { <col style=format!("width: {DAY_PX}px")/> })
+                    .collect_view();
+                view! {
+                    <colgroup>
+                        <col style=format!("width: {PEOPLE_PX}px")/>
+                        {days}
+                    </colgroup>
+                }
+            });
             view! {
-                <table aria-describedby=period_id.clone() class="w-full border-separate border-spacing-0 text-sm">
+                <table aria-describedby=period_id.clone() class=class style=style>
                     <caption class="sr-only">{caption.clone()}</caption>
-                    <thead>
-                        <tr class="bg-surface-muted">
-                            <th
-                                scope="col"
-                                class="sticky left-0 z-10 min-w-56 border-r border-line bg-surface-muted px-4 py-3 text-left text-xs font-semibold text-ink-muted"
-                            >
-                                {corner}
-                            </th>
-                            {header}
-                        </tr>
-                    </thead>
+                    {columns}
+                    <thead>{header}</thead>
                     <tbody>{rows}</tbody>
                 </table>
             }
@@ -383,39 +491,242 @@ where
             </ul>
         }
     });
-    view! {
-        <div class="overflow-hidden rounded-card border border-line bg-surface">
-            <div class="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
+    let previous = move |_| anchor.update(|day| *day = shift_period(period, *day, false));
+    let following = move |_| anchor.update(|day| *day = shift_period(period, *day, true));
+    let navigation = if dense {
+        view! {
+            <div class="flex flex-wrap items-center gap-2 p-3">
                 <IconButton
                     icon=IconName::ChevronLeft
                     label=prev_label
-                    size=ButtonSize::Sm
-                    on:click=move |_| anchor.update(|day| *day = shift_period(period, *day, false))
+                    variant=ButtonVariant::Text
+                    on:click=previous
                 />
+                <p
+                    id=period_id.clone()
+                    aria-live="polite"
+                    class="inline-flex items-center gap-2 px-2 text-base font-semibold text-ink"
+                >
+                    <Icon name=IconName::Calendar size=16 class="text-brand-600"/>
+                    <span>{move || label.get()}</span>
+                </p>
                 <IconButton
                     icon=IconName::ChevronRight
                     label=next_label
-                    size=ButtonSize::Sm
-                    on:click=move |_| anchor.update(|day| *day = shift_period(period, *day, true))
+                    variant=ButtonVariant::Text
+                    on:click=following
                 />
+                <Button variant=ButtonVariant::Outline on:click=move |_| anchor.set(today)>
+                    "Hoy"
+                </Button>
+                <span aria-hidden="true" class="flex-1"></span>
+                {toolbar.map(|toolbar| toolbar.run())}
+            </div>
+        }
+        .into_any()
+    } else {
+        view! {
+            <div class="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
+                <IconButton icon=IconName::ChevronLeft label=prev_label size=ButtonSize::Sm on:click=previous/>
+                <IconButton icon=IconName::ChevronRight label=next_label size=ButtonSize::Sm on:click=following/>
                 <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on:click=move |_| anchor.set(today)>
                     "Hoy"
                 </Button>
                 <h2 id=period_id.clone() aria-live="polite" class="ml-2 text-base font-semibold text-ink">
                     {move || label.get()}
                 </h2>
+                {toolbar.map(|toolbar| toolbar.run())}
             </div>
-            <div
-                role="region"
-                aria-label=caption.clone()
-                tabindex="0"
-                class="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
-            >
+        }
+        .into_any()
+    };
+    let (card, region) = if dense {
+        (
+            "overflow-hidden rounded-card border border-line bg-surface shadow-card",
+            "max-h-[515px] overflow-auto border-t border-line focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600",
+        )
+    } else {
+        (
+            "overflow-hidden rounded-card border border-line bg-surface",
+            "overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600",
+        )
+    };
+    view! {
+        <div class=card>
+            {navigation}
+            <div role="region" aria-label=caption.clone() tabindex="0" class=region>
                 {grid}
             </div>
             {legend}
         </div>
     }
+}
+
+/// Width of the people column and of a day column in the dense layout.
+const PEOPLE_PX: usize = 216;
+const DAY_PX: usize = 32;
+
+/// "lunes 30 de noviembre", or "Hoy, …" for today.
+fn spoken_day(day: NaiveDate, today: NaiveDate) -> String {
+    if day == today {
+        format!("Hoy, {}", long_date(day))
+    } else {
+        long_date(day)
+    }
+}
+
+/// One header row: the people column and a column per day (weekday and
+/// day number).
+fn plain_header(
+    days: &[NaiveDate],
+    today: NaiveDate,
+    people_label: &str,
+    count: usize,
+) -> impl IntoView {
+    let cells = days
+        .iter()
+        .map(|&day| {
+            let is_today = day == today;
+            let colors = if is_today {
+                "bg-brand-50 text-brand-600"
+            } else {
+                "text-ink-muted"
+            };
+            view! {
+                <th
+                    scope="col"
+                    data-day=day.format("%Y-%m-%d").to_string()
+                    data-today=is_today.then_some("")
+                    aria-current=is_today.then_some("date")
+                    class=format!("min-w-24 px-2 py-2 text-center text-xs font-semibold {colors}")
+                >
+                    <span aria-hidden="true" class="block">{WEEKDAYS_SHORT[weekday_index(day)]}</span>
+                    <span aria-hidden="true" class="block text-sm">{day.day()}</span>
+                    <span class="sr-only">{spoken_day(day, today)}</span>
+                </th>
+            }
+        })
+        .collect_view();
+    view! {
+        <tr class="bg-surface-muted">
+            <th
+                scope="col"
+                class="sticky left-0 z-10 min-w-56 border-r border-line bg-surface-muted px-4 py-3 text-left text-xs font-semibold text-ink-muted"
+            >
+                {format!("{people_label} ({count})")}
+            </th>
+            {cells}
+        </tr>
+    }
+}
+
+/// Two sticky header rows: the people column (with the count) and the
+/// month over a 32 px column per day (weekday letter and day number).
+fn dense_header(
+    days: &[NaiveDate],
+    today: NaiveDate,
+    people_label: &str,
+    count: usize,
+) -> impl IntoView {
+    let month = days
+        .first()
+        .map(|&day| month_title(day))
+        .unwrap_or_default();
+    let cells = days
+        .iter()
+        .map(|&day| {
+            let is_today = day == today;
+            let weekend = is_weekend(day);
+            let (colors, number) = if is_today {
+                (
+                    "bg-brand-50 text-brand-700 shadow-[inset_0_-2px_0_var(--color-brand-600)]",
+                    "text-brand-700",
+                )
+            } else if weekend {
+                ("bg-surface-muted text-ink-muted", "text-ink-muted")
+            } else {
+                ("bg-surface-muted text-ink-muted", "text-ink")
+            };
+            view! {
+                <th
+                    scope="col"
+                    data-day=day.format("%Y-%m-%d").to_string()
+                    data-today=is_today.then_some("")
+                    data-weekend=weekend.then_some("")
+                    aria-current=is_today.then_some("date")
+                    class=format!("sticky top-7 z-20 h-11 w-8 p-0 text-center text-xs font-semibold {colors}")
+                >
+                    <span aria-hidden="true" class="block">{WEEKDAYS_LETTER[weekday_index(day)]}</span>
+                    <b aria-hidden="true" class=format!("block text-sm {number}")>{day.day()}</b>
+                    <span class="sr-only">{spoken_day(day, today)}</span>
+                </th>
+            }
+        })
+        .collect_view();
+    view! {
+        <tr>
+            <th
+                scope="col"
+                rowspan="2"
+                class="sticky top-0 left-0 z-30 w-54 border-r border-line bg-surface-muted pr-3 pl-4 text-left text-base font-semibold text-ink"
+            >
+                {format!("{people_label} ")}
+                <small class="text-sm font-normal text-ink-muted">{format!("({count})")}</small>
+            </th>
+            <th
+                scope="colgroup"
+                colspan=days.len().to_string()
+                class="sticky top-0 z-20 h-7 bg-surface-muted px-2 pt-1.5 text-left text-sm font-semibold text-ink"
+            >
+                {month}
+            </th>
+        </tr>
+        <tr>{cells}</tr>
+    }
+}
+
+/// What a day of a person shows: a chip of its own, or one day of a bar
+/// (label and spoken text on its first day only).
+fn cell_view(content: CalendarCell) -> AnyView {
+    let Some(bar) = content.bar else {
+        let title = content.label.clone();
+        return view! {
+            <span
+                data-tone=content.tone.slug()
+                title=title
+                class=format!(
+                    "block truncate rounded-control px-2 py-1 text-xs font-medium {}",
+                    tone_classes(content.tone),
+                )
+            >
+                {content.label}
+            </span>
+        }
+        .into_any();
+    };
+    let spoken = content.description.filter(|_| bar.first);
+    let hidden = spoken.is_some().then_some("true");
+    let title = spoken.clone();
+    let label = bar.first.then(|| {
+        view! { <span aria-hidden=hidden class="relative z-1">{content.label}</span> }
+    });
+    view! {
+        <span
+            data-tone=content.tone.slug()
+            data-bar=bar.slug()
+            data-pending=content.pending.then_some("")
+            title=title
+            class=format!(
+                "flex h-7.5 min-w-0 items-center border-y text-xs font-semibold whitespace-nowrap {} {}",
+                bar_tone_classes(content.tone, content.pending),
+                bar_end_classes(bar),
+            )
+        >
+            {label}
+            {spoken.map(|text| view! { <span class="sr-only">{text}</span> })}
+        </span>
+    }
+    .into_any()
 }
 
 /// One person: sticky name cell and one cell per day.
@@ -424,6 +735,7 @@ fn person_row<F>(
     days: &[NaiveDate],
     today: NaiveDate,
     cell: &F,
+    dense: bool,
 ) -> impl IntoView
 where
     F: Fn(&CalendarPerson, NaiveDate) -> Option<CalendarCell>,
@@ -437,39 +749,53 @@ where
         .iter()
         .map(|&day| {
             let is_today = day == today;
-            let content = cell(person, day).map(|content| {
-                let title = content.label.clone();
-                view! {
-                    <span
-                        data-tone=content.tone.slug()
-                        title=title
-                        class=format!(
-                            "block truncate rounded-control px-2 py-1 text-xs font-medium {}",
-                            tone_classes(content.tone),
-                        )
-                    >
-                        {content.label}
-                    </span>
-                }
-            });
-            let tint = if is_today { " bg-brand-50" } else { "" };
+            let weekend = dense && is_weekend(day);
+            let content = cell(person, day);
+            // A day that continues a bar drops the line between the cells.
+            let joined = content
+                .as_ref()
+                .and_then(|content| content.bar)
+                .is_some_and(|bar| !bar.first);
+            let class = if dense {
+                let tint = if is_today {
+                    " bg-brand-50"
+                } else if weekend {
+                    " bg-canvas"
+                } else {
+                    ""
+                };
+                let join = if joined { " border-l-transparent" } else { "" };
+                format!("h-12 w-8 border-t border-l border-line p-0 text-center align-middle{tint}{join}")
+            } else {
+                let tint = if is_today { " bg-brand-50" } else { "" };
+                format!("h-14 max-w-32 border-t border-l border-line p-1 align-middle{tint}")
+            };
             view! {
                 <td
                     data-today=is_today.then_some("")
-                    class=format!("h-14 max-w-32 border-t border-l border-line p-1 align-middle{tint}")
+                    data-weekend=weekend.then_some("")
+                    class=class
                 >
-                    {content}
+                    {content.map(cell_view)}
                 </td>
             }
         })
         .collect_view();
+    let (header, gap) = if dense {
+        (
+            "sticky left-0 z-10 h-12 w-54 bg-surface border-r border-t border-line pr-3 pl-4 text-left font-normal",
+            "flex min-w-0 items-center gap-2",
+        )
+    } else {
+        (
+            "sticky left-0 z-10 bg-surface border-r border-t border-line px-4 py-2 text-left font-normal",
+            "flex items-center gap-3",
+        )
+    };
     view! {
         <tr class="bg-surface">
-            <th
-                scope="row"
-                class="sticky left-0 z-10 bg-surface border-r border-t border-line px-4 py-2 text-left font-normal"
-            >
-                <div class="flex items-center gap-3">
+            <th scope="row" class=header>
+                <div class=gap>
                     <Avatar
                         name=person.name.clone()
                         src=person.src.clone().unwrap_or_default()
@@ -750,6 +1076,191 @@ mod tests {
             legend.contains(">Vacaciones<") && legend.contains(">Turno<"),
             "{legend}"
         );
+    }
+
+    /// December 2026 in the dense layout: Ana is away 21–27 (pending, in
+    /// one bar), Bruno on the 7th (one-day bar); a search in the toolbar.
+    fn mes(people: Vec<CalendarPerson>) -> String {
+        render(move || {
+            view! {
+                <CalendarGrid
+                    people=people
+                    anchor=RwSignal::new(date(2026, 12, 4))
+                    today=date(2026, 12, 4)
+                    period=CalendarPeriod::Month
+                    dense=true
+                    cell=|p: &CalendarPerson, day: NaiveDate| match (p.key.as_str(), day.day()) {
+                        ("p1", 21..=27) => Some(
+                            CalendarCell::new(StatusTone::Info, "Vacaciones")
+                                .bar(day.day() == 21, day.day() == 27)
+                                .pending()
+                                .described("Vacaciones, en proceso, 21–27 dic 2026"),
+                        ),
+                        ("p2", 7) => Some(
+                            CalendarCell::new(StatusTone::Warning, "PE")
+                                .bar(true, true)
+                                .described("Permiso especial, aprobada, 7 dic 2026"),
+                        ),
+                        _ => None,
+                    }
+                    toolbar=|| view! { <input data-test="buscar"/> }
+                    empty=|| view! { <p data-test="vacio">"Nadie coincide"</p> }
+                    caption="Ausencias"
+                    people_label="Personas"
+                    id="aus"
+                />
+            }
+        })
+    }
+
+    #[test]
+    fn dense_month_has_two_header_rows_and_fixed_32px_columns() {
+        let html = mes(equipo());
+
+        // 216 px people column plus 31 days of 32 px.
+        let table = tags_with(&html, "<table")[0];
+        assert_has_classes(attr(table, "class").unwrap(), "table-fixed");
+        assert_eq!(attr(table, "style"), Some("width: 1208px;"));
+        let cols = tags_with(&html, "<col ");
+        assert_eq!(cols.len(), 32, "{html}");
+        assert_eq!(attr(cols[0], "style"), Some("width: 216px;"));
+        assert!(cols[1..]
+            .iter()
+            .all(|c| attr(c, "style") == Some("width: 32px;")));
+
+        let rows: Vec<&str> = html.split("<tr").skip(1).collect();
+        let corner = tags_with(rows[0], "<th ")[0];
+        assert_eq!(attr(corner, "rowspan"), Some("2"));
+        assert_has_classes(attr(corner, "class").unwrap(), "sticky left-0 top-0");
+        assert!(rows[0].contains("Personas <small") && rows[0].contains(">(2)</small>"));
+        let month = tags_with(rows[0], r#"scope="colgroup""#)[0];
+        assert_eq!(attr(month, "colspan"), Some("31"));
+        assert!(rows[0].contains(">Diciembre 2026</th>"), "{}", rows[0]);
+        let days = tags_with(rows[1], "data-day=");
+        assert_eq!(days.len(), 31);
+        assert_has_classes(attr(days[0], "class").unwrap(), "sticky top-7 w-8");
+        let tuesday = &rows[1][rows[1].find(days[0]).unwrap()..rows[1].find(days[1]).unwrap()];
+        assert!(
+            tuesday.contains(">M</span>") && tuesday.contains(">1</b>"),
+            "{tuesday}"
+        );
+        assert!(
+            tuesday.contains(">martes 1 de diciembre</span>"),
+            "{tuesday}"
+        );
+
+        // Today and weekends, in the header and in every row.
+        let today = tags_with(&html, r#"aria-current="date""#);
+        assert_eq!(today.len(), 1);
+        assert_eq!(attr(today[0], "data-day"), Some("2026-12-04"));
+        assert_has_classes(
+            attr(today[0], "class").unwrap(),
+            "bg-brand-50 text-brand-700",
+        );
+        let weekend = tags_with(&html, "data-weekend");
+        // 8 weekend days (5, 6, 12, 13, 19, 20, 26, 27) × (header + 2 rows).
+        assert_eq!(weekend.len(), 24, "{html}");
+        assert!(weekend
+            .iter()
+            .filter(|t| t.starts_with("<td"))
+            .all(|t| has(t, "bg-canvas")));
+        let cells = tags_with(&html, "<td");
+        assert_eq!(cells.len(), 62);
+        assert!(cells.iter().all(|c| has(c, "h-12 w-8 border-t border-l")));
+
+        // Toolbar: previous, label, next, Hoy, then the caller's controls.
+        let label = tags_with(&html, r#"id="aus-period""#)[0];
+        assert!(label.starts_with("<p"), "{label}");
+        assert!(
+            html.contains(">Diciembre 2026 · 31 días</span></p>"),
+            "{html}"
+        );
+        let at = |marker: &str| html.find(marker).unwrap_or_else(|| panic!("{marker}"));
+        assert!(at("Mes anterior") < at("aus-period"));
+        assert!(at("aus-period") < at("Mes siguiente"));
+        assert!(at("Mes siguiente") < at(">Hoy<"));
+        assert!(at(">Hoy<") < at(r#"data-test="buscar""#));
+        let region = tags_with(&html, r#"role="region""#)[0];
+        assert_has_classes(attr(region, "class").unwrap(), "overflow-auto");
+    }
+
+    fn has(tag: &str, classes: &str) -> bool {
+        let class = attr(tag, "class").unwrap_or_default();
+        classes
+            .split_whitespace()
+            .all(|c| class.split_whitespace().any(|have| have == c))
+    }
+
+    #[test]
+    fn bars_span_days_with_rounded_ends_and_pending_stripes() {
+        let html = mes(equipo());
+
+        let bars = tags_with(&html, "data-bar=");
+        assert_eq!(bars.len(), 8, "7 days of Ana, 1 of Bruno: {html}");
+        let parts: Vec<&str> = bars.iter().map(|b| attr(b, "data-bar").unwrap()).collect();
+        assert_eq!(
+            parts,
+            ["first", "middle", "middle", "middle", "middle", "middle", "last", "single"]
+        );
+        assert!(has(
+            bars[0],
+            "rounded-l-control border-l bg-info-subtle text-info-fg border-info border-dashed"
+        ));
+        assert!(has(bars[6], "rounded-r-control border-r border-dashed"));
+        assert!(!has(bars[3], "border-l") && !has(bars[3], "border-r"));
+        assert!(bars[..7]
+            .iter()
+            .all(|b| attr(b, "data-pending") == Some("")));
+        assert!(has(
+            bars[7],
+            "rounded-control border-x bg-warning-subtle border-warning"
+        ));
+        assert!(!has(bars[7], "border-dashed") && attr(bars[7], "data-pending").is_none());
+
+        // The label and the spoken text only on the first day.
+        let first = &html[html.find(bars[0]).unwrap()..html.find(bars[1]).unwrap()];
+        assert!(
+            first.contains(r#"aria-hidden="true" class="relative z-1">Vacaciones</span>"#),
+            "{first}"
+        );
+        assert!(first
+            .contains(r#"<span class="sr-only">Vacaciones, en proceso, 21–27 dic 2026</span>"#));
+        assert_eq!(
+            attr(bars[0], "title"),
+            Some("Vacaciones, en proceso, 21–27 dic 2026")
+        );
+        let middle = &html[html.find(bars[1]).unwrap()..html.find(bars[2]).unwrap()];
+        assert!(
+            !middle.contains("Vacaciones") && attr(bars[1], "title").is_none(),
+            "{middle}"
+        );
+        assert!(html.contains(">PE</span>"), "{html}");
+
+        // A day that continues a bar drops the line between the two cells.
+        let td = |bar: &str| {
+            let at = html.find(bar).unwrap();
+            let open = html[..at].rfind("<td").unwrap();
+            &html[open..open + html[open..].find('>').unwrap() + 1]
+        };
+        assert!(!has(td(bars[0]), "border-l-transparent"));
+        assert!(has(td(bars[1]), "border-l-transparent"));
+        assert!(has(td(bars[6]), "border-l-transparent"));
+    }
+
+    #[test]
+    fn dense_grid_shows_the_callers_empty_view() {
+        let html = mes(Vec::new());
+        let empty = tags_with(&html, "colspan=\"32\"");
+        assert_eq!(empty.len(), 1, "{html}");
+        assert!(
+            html.contains(r#"<p data-test="vacio">Nadie coincide</p>"#),
+            "{html}"
+        );
+        assert!(!html.contains("No hay personas para mostrar"));
+        assert!(html.contains(">(0)</small>"));
+        // Without one, the default text.
+        let html = semana(CalendarPeriod::Week);
+        assert!(!html.contains("data-bar"), "chips keep their style");
     }
 
     #[test]

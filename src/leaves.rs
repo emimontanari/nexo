@@ -1,11 +1,12 @@
 //! Vacaciones y permisos: time-off requests with a yearly vacation balance,
-//! an approval workflow with strict permission rules, and a team month view
-//! of approved absences.
+//! an approval workflow with strict permission rules, and the approved
+//! absences of a month in the caller's scope ([`team_absences`]). The
+//! absences calendar of both Calendario tabs lives in
+//! [`crate::vacaciones`].
 
 use chrono::{Datelike, NaiveDate};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// A time-off type from the catalog (seeded by migration 0005).
@@ -155,12 +156,13 @@ pub async fn team_absences(
 // ---------------------------------------------------------------------------
 
 /// The first day of a "YYYY-MM" month string, or `None` when malformed.
-fn month_first_day(value: &str) -> Option<NaiveDate> {
+#[cfg(feature = "ssr")]
+pub(crate) fn month_first_day(value: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(&format!("{}-01", value.trim()), "%Y-%m-%d").ok()
 }
 
 /// The last day of the month containing `first`.
-fn month_last_day(first: NaiveDate) -> Option<NaiveDate> {
+pub(crate) fn month_last_day(first: NaiveDate) -> Option<NaiveDate> {
     let (year, month) = (first.year(), first.month());
     let next_first = if month == 12 {
         NaiveDate::from_ymd_opt(year + 1, 1, 1)?
@@ -168,28 +170,6 @@ fn month_last_day(first: NaiveDate) -> Option<NaiveDate> {
         NaiveDate::from_ymd_opt(year, month + 1, 1)?
     };
     next_first.pred_opt()
-}
-
-/// Groups approved absences per calendar day of the shown month, expanding
-/// multi-day requests across every day they cover.
-fn group_by_day(
-    absences: &[LeaveRequestView],
-    first: NaiveDate,
-    last: NaiveDate,
-) -> Option<Vec<(NaiveDate, Vec<String>)>> {
-    let mut grouped: BTreeMap<NaiveDate, Vec<String>> = BTreeMap::new();
-    for absence in absences {
-        let mut day = absence.start_date.max(first);
-        let until = absence.end_date.min(last);
-        while day <= until {
-            grouped.entry(day).or_default().push(format!(
-                "{} — {}",
-                absence.requester_name, absence.leave_type_name
-            ));
-            day = day.checked_add_days(chrono::Days::new(1))?;
-        }
-    }
-    Some(grouped.into_iter().collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -668,112 +648,6 @@ pub use crate::vacaciones::VacacionesPage;
 /// "Gestión" (`/panel/aprobaciones`) lives in [`crate::vacaciones`]; this
 /// path keeps the route of `crate::app` working.
 pub use crate::vacaciones::AprobacionesPage;
-
-/// The team's approved absences of a month, grouped by day, with the
-/// month picker (the Calendario tab of Gestión until the calendar, #46,
-/// exists). Its Suspense awaits a Resource, so the server streams the data.
-#[component]
-pub(crate) fn TeamAbsencesPanel() -> impl IntoView {
-    // "" means "the current month" until the server answers with options.
-    let month = RwSignal::new(String::new());
-    // `(requested month, (options, absences))`.
-    let absences = Resource::new(
-        move || month.get(),
-        |requested| async move {
-            let result = team_absences(requested.clone()).await;
-            (requested, result)
-        },
-    );
-    view! {
-        <Suspense fallback=move || {
-            view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-        }>
-            {move || {
-                Suspend::new(async move {
-                    let (requested, result) = absences.await;
-                    match result {
-                        Ok((months, absences)) => view! {
-                            <TeamMonthView month months absences requested/>
-                        }
-                        .into_any(),
-                        Err(err) => view! {
-                            <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                {err.to_string()}
-                            </p>
-                        }
-                        .into_any(),
-                    }
-                })
-                .into_any()
-            }}
-        </Suspense>
-    }
-}
-
-/// The month picker plus the day-grouped absence list.
-#[component]
-fn TeamMonthView(
-    month: RwSignal<String>,
-    months: Vec<String>,
-    absences: Vec<LeaveRequestView>,
-    requested: String,
-) -> impl IntoView {
-    // The month actually shown: the requested one, or the current month
-    // (first option) while the page is still on its initial "" value.
-    let shown = if requested.is_empty() {
-        months.first().cloned().unwrap_or_default()
-    } else {
-        requested
-    };
-    let groups = month_first_day(&shown)
-        .and_then(|first| {
-            month_last_day(first).and_then(|last| group_by_day(&absences, first, last))
-        })
-        .unwrap_or_default();
-    let empty = groups.is_empty();
-
-    view! {
-        <div class="rounded-xl border border-slate-200 bg-white p-5">
-            <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
-                <h2 class="text-lg font-semibold">"Ausencias del equipo"</h2>
-                <select
-                    on:change=move |ev| month.set(event_target_value(&ev))
-                    class="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                >
-                    {months.iter().map(|option| view! {
-                        <option value=option.clone() selected=*option == shown>
-                            {option.clone()}
-                        </option>
-                    }).collect_view()}
-                </select>
-            </div>
-            {if empty {
-                view! {
-                    <p class="text-sm text-slate-500">"Sin ausencias aprobadas este mes."</p>
-                }
-                .into_any()
-            } else {
-                view! {
-                    <ul class="space-y-3">
-                        <For each=move || groups.clone() key=|(day, _)| *day let:group>
-                            <li>
-                                <div class="text-sm font-semibold text-slate-500">
-                                    {group.0.format("%d/%m/%Y").to_string()}
-                                </div>
-                                <ul class="mt-1 space-y-1">
-                                    {group.1.iter().map(|who| view! {
-                                        <li class="text-sm text-slate-700">{who.clone()}</li>
-                                    }).collect_view()}
-                                </ul>
-                            </li>
-                        </For>
-                    </ul>
-                }
-                .into_any()
-            }}
-        </div>
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Tests
