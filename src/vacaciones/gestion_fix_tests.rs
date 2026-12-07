@@ -241,7 +241,7 @@ fn decided_detail() -> super::detail::RequestDetail {
             name: "Rita Prueba".into(),
             area: "Ventas".into(),
         }),
-        available_days: None,
+        balance: None,
         can_decide: false,
         can_cancel: false,
         as_admin: false,

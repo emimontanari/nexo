@@ -3,7 +3,6 @@
 //! surface — HTTP server-fn endpoints and rendered HTML — plus the stored
 //! audit fields the spec itself is about (S5).
 
-use chrono::Datelike;
 use leptos::prelude::*;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
@@ -13,7 +12,7 @@ use crate::tenant::DEMO_ORG_ID;
 use super::absences::{AbsenceCalendar, AreaAbsences, AreaOverlaps, OverlapSummary};
 use super::gestion_tests::{auth, org_b_request, status_of, team};
 use super::team::{TeamLeaveRequests, TeamRequestsCsv};
-use super::tests::{app, day, form_body, insert_request, login, post, type_id};
+use super::tests::{app, day, form_body, insert_request, login, pday, period, post, type_id};
 use crate::leaves::{
     CancelLeaveRequest, DecideLeave, LeaveRequestView, LeaveSummary, MyLeaveRequests,
     MyLeaveSummary, PendingApprovals,
@@ -56,7 +55,8 @@ async fn set_department(pool: &sqlx::PgPool, employee: Uuid, department: Uuid) {
 /// A pending vacation of `employee` from 2 March, `days` calendar days.
 async fn pending_vacation(pool: &sqlx::PgPool, employee: Uuid, days: u32) -> Uuid {
     let vacation = type_id(pool, DEMO_ORG_ID, "vacaciones").await;
-    let start = day(3, 2);
+    // In the vacation period in force, which "Mis saldos" counts.
+    let start = pday(3, 2);
     let end = start + chrono::Duration::days(i64::from(days) - 1);
     insert_request(
         pool,
@@ -274,8 +274,8 @@ async fn http_a_cancelled_request_leaves_every_public_count(pool: sqlx::PgPool) 
     let rita_session = login(&app, "rita@nexo.test").await;
     let lidia_session = login(&app, "lidia@nexo.test").await;
 
-    let month = day(3, 1).format("%Y-%m").to_string();
-    let (start, end) = (day(3, 2).to_string(), day(3, 6).to_string());
+    let month = pday(3, 1).format("%Y-%m").to_string();
+    let (start, end) = (pday(3, 2).to_string(), pday(3, 6).to_string());
 
     // Before the cancel: the request is everywhere it used to be.
     let before: AbsenceCalendar = http_json(
@@ -343,14 +343,14 @@ async fn http_a_cancelled_request_leaves_every_public_count(pool: sqlx::PgPool) 
         overlaps.names
     );
 
-    // "Mis saldos": neither pending nor used; the year is untouched.
+    // "Mis saldos": neither pending nor used; the period is untouched.
     let summary: LeaveSummary = http_json(&app, MyLeaveSummary::PATH, &[], &rita_session).await;
     assert_eq!(
         (summary.pending_days, summary.used_days),
         (0, 0),
         "a cancelled request consumes nothing"
     );
-    assert_eq!(summary.remaining_days, summary.entitlement_days);
+    assert_eq!(summary.remaining_days, summary.available_days);
 
     // The approval queue of Gestión keeps only the real pending one.
     let queue: Vec<LeaveRequestView> =
@@ -375,9 +375,8 @@ async fn http_a_cancelled_request_leaves_every_public_count(pool: sqlx::PgPool) 
     assert!(text.contains("cancelled"), "{text}");
 
     // "Saldos" of Gestión counts her pending days as zero again.
-    let year = day(3, 2).year();
     let leader = auth(&pool, "lidia@nexo.test").await;
-    let balances = super::team::ssr::team_balances(&pool, &leader, year)
+    let balances = super::team::ssr::team_balances(&pool, &leader, period())
         .await
         .unwrap();
     let rita = balances.members.iter().find(|m| m.id == t.rita).unwrap();
@@ -437,7 +436,7 @@ fn own_pending() -> super::detail::RequestDetail {
         reason: None,
         responder: "Lidia Prueba".into(),
         requester: None,
-        available_days: None,
+        balance: None,
         can_decide: false,
         can_cancel: true,
         as_admin: false,

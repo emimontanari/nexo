@@ -36,7 +36,10 @@ pub(super) fn employee_input(first: &str, email: &str) -> EmployeeInput {
         manager_id: None,
         location: None,
         phone: None,
-        hire_date: "2024-03-01".into(),
+        // Mar 1 of the current period's year: 14 days in that period and
+        // nothing earlier to carry (S2, S3 of
+        // `odd/tasks/vacaciones-periodo-lct.md`), whatever today is.
+        hire_date: format!("{}-03-01", period()),
         birth_date: None,
     }
 }
@@ -134,6 +137,18 @@ pub(super) fn year() -> i32 {
     Local::now().date_naive().year()
 }
 
+/// The vacation period in force on the server's date.
+pub(super) fn period() -> i32 {
+    crate::leaves::ssr::current_period(DEMO_ORG_ID)
+}
+
+/// A day of the vacation period in force: October to December of its
+/// year, January to September of the next one.
+pub(super) fn pday(month: u32, day: u32) -> NaiveDate {
+    let year = if month >= 10 { period() } else { period() + 1 };
+    NaiveDate::from_ymd_opt(year, month, day).unwrap()
+}
+
 /// Another organization with its own catalog; returns `(tenant, vacation
 /// type, extra type)`.
 pub(super) async fn org_b(pool: &sqlx::PgPool) -> (Uuid, Uuid, Uuid) {
@@ -156,7 +171,7 @@ fn summary(data: &MyBalances) -> Vec<(&str, bool, Option<i64>, i64, i64)> {
             (
                 b.name.as_str(),
                 b.capped,
-                b.available_days,
+                b.remaining_days,
                 b.used_days,
                 b.pending_days,
             )
@@ -344,39 +359,37 @@ async fn balances_show_available_for_capped_and_used_for_uncapped(pool: sqlx::Pg
     let permiso = type_id(&pool, DEMO_ORG_ID, "permiso").await;
     let mut rows = vec![
         // Vacaciones: 3 approved, 2 pending (not subtracted), 5 rejected.
-        (vacaciones, (day(1, 5), day(1, 7)), "approved"),
-        (vacaciones, (day(2, 2), day(2, 3)), "pending"),
-        (vacaciones, (day(3, 2), day(3, 6)), "rejected"),
+        (vacaciones, (pday(1, 5), pday(1, 7)), "approved"),
+        (vacaciones, (pday(2, 2), pday(2, 3)), "pending"),
+        (vacaciones, (pday(3, 2), pday(3, 6)), "rejected"),
         // Enfermedad: 4 approved; Permiso especial: 1 pending.
-        (enfermedad, (day(4, 6), day(4, 9)), "approved"),
-        (permiso, (day(5, 4), day(5, 4)), "pending"),
+        (enfermedad, (pday(4, 6), pday(4, 9)), "approved"),
+        (permiso, (pday(5, 4), pday(5, 4)), "pending"),
     ];
-    // Last year's approved vacation does not count this year.
-    let last_year = |m, d| NaiveDate::from_ymd_opt(year() - 1, m, d).unwrap();
-    rows.push((
-        vacaciones,
-        (last_year(12, 1), last_year(12, 10)),
-        "approved",
-    ));
+    // The previous period's approved vacation does not count in this one.
+    let previous = |m, d| NaiveDate::from_ymd_opt(period() - 1, m, d).unwrap();
+    rows.push((vacaciones, (previous(12, 1), previous(12, 10)), "approved"));
     for (leave_type, dates, status) in rows {
         insert_request(&pool, DEMO_ORG_ID, me, leave_type, dates, status, None).await;
     }
 
-    let data = ssr::balances(&pool, DEMO_ORG_ID, me, year()).await.unwrap();
+    let data = ssr::balances(&pool, DEMO_ORG_ID, me, period())
+        .await
+        .unwrap();
 
-    assert_eq!(data.year, year());
+    assert_eq!(data.period, period());
     assert_eq!(
         summary(&data),
         vec![
-            ("Vacaciones", true, Some(12), 3, 2),
+            ("Vacaciones", true, Some(11), 3, 2),
             ("Enfermedad", false, None, 4, 0),
             ("Permiso especial", false, None, 0, 1),
         ],
-        "capped first; available = 15 − 3 approved, pending not subtracted"
+        "capped first; available = 14 − 3 approved, pending not subtracted"
     );
     let codes: Vec<&str> = data.balances.iter().map(|b| b.code.as_str()).collect();
     assert_eq!(codes, ["vacaciones", "enfermedad", "permiso"]);
-    assert!(data.balances.iter().all(|b| b.entitlement_days == 15));
+    assert!(data.balances.iter().all(|b| b.available_days == 14));
 
     // An entitlement override moves the available days, nothing else.
     sqlx::query(
@@ -385,13 +398,15 @@ async fn balances_show_available_for_capped_and_used_for_uncapped(pool: sqlx::Pg
     )
     .bind(DEMO_ORG_ID)
     .bind(me)
-    .bind(year())
+    .bind(period())
     .execute(&pool)
     .await
     .unwrap();
-    let data = ssr::balances(&pool, DEMO_ORG_ID, me, year()).await.unwrap();
+    let data = ssr::balances(&pool, DEMO_ORG_ID, me, period())
+        .await
+        .unwrap();
     assert_eq!(summary(&data)[0], ("Vacaciones", true, Some(17), 3, 2));
-    assert_eq!(data.balances[0].entitlement_days, 20);
+    assert_eq!(data.balances[0].available_days, 20);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -404,7 +419,7 @@ async fn balances_count_only_the_tenant_catalog_and_rows(pool: sqlx::PgPool) {
         b,
         me,
         b_vacation,
-        (day(1, 5), day(1, 9)),
+        (pday(1, 5), pday(1, 9)),
         "approved",
         None,
     )
@@ -414,7 +429,7 @@ async fn balances_count_only_the_tenant_catalog_and_rows(pool: sqlx::PgPool) {
         b,
         me,
         b_extra,
-        (day(2, 2), day(2, 3)),
+        (pday(2, 2), pday(2, 3)),
         "pending",
         None,
     )
@@ -424,18 +439,20 @@ async fn balances_count_only_the_tenant_catalog_and_rows(pool: sqlx::PgPool) {
         DEMO_ORG_ID,
         me,
         b_vacation,
-        (day(3, 2), day(3, 3)),
+        (pday(3, 2), pday(3, 3)),
         "approved",
         None,
     )
     .await;
 
-    let data = ssr::balances(&pool, DEMO_ORG_ID, me, year()).await.unwrap();
+    let data = ssr::balances(&pool, DEMO_ORG_ID, me, period())
+        .await
+        .unwrap();
 
     assert_eq!(
         summary(&data),
         vec![
-            ("Vacaciones", true, Some(15), 0, 0),
+            ("Vacaciones", true, Some(14), 0, 0),
             ("Enfermedad", false, None, 0, 0),
             ("Permiso especial", false, None, 0, 0),
         ],
@@ -443,7 +460,7 @@ async fn balances_count_only_the_tenant_catalog_and_rows(pool: sqlx::PgPool) {
     );
 
     // B sees exactly its own catalog.
-    let data = ssr::balances(&pool, b, me, year()).await.unwrap();
+    let data = ssr::balances(&pool, b, me, period()).await.unwrap();
     let names: Vec<&str> = data.balances.iter().map(|b| b.name.as_str()).collect();
     assert_eq!(names, ["Vacaciones B", "Sabático B"]);
 }
@@ -487,7 +504,7 @@ async fn page_has_tabs_a_card_per_type_and_a_closed_drawer(pool: sqlx::PgPool) {
         DEMO_ORG_ID,
         me,
         enfermedad,
-        (day(1, 5), day(1, 7)),
+        (pday(1, 5), pday(1, 7)),
         "approved",
         None,
     )
@@ -497,7 +514,7 @@ async fn page_has_tabs_a_card_per_type_and_a_closed_drawer(pool: sqlx::PgPool) {
         DEMO_ORG_ID,
         me,
         vacaciones,
-        (day(2, 2), day(2, 5)),
+        (pday(2, 2), pday(2, 5)),
         "approved",
         None,
     )
@@ -507,7 +524,7 @@ async fn page_has_tabs_a_card_per_type_and_a_closed_drawer(pool: sqlx::PgPool) {
         DEMO_ORG_ID,
         me,
         vacaciones,
-        (day(3, 2), day(3, 3)),
+        (pday(3, 2), pday(3, 3)),
         "pending",
         None,
     )
@@ -538,7 +555,7 @@ async fn page_has_tabs_a_card_per_type_and_a_closed_drawer(pool: sqlx::PgPool) {
     let panel = open_tags(&body, r#"role="tabpanel""#)[0];
     assert_eq!(attr(panel, "aria-labelledby"), Some("tab-tab-solicitudes"));
 
-    // One 147 px card per type of the tenant, capped first.
+    // One card per type of the tenant (147 px at least), capped first.
     let track = region(&body, r#"data-vacaciones="saldos""#);
     assert_eq!(
         attr(open_tags(track, "<ul")[0], "aria-label"),
@@ -552,14 +569,21 @@ async fn page_has_tabs_a_card_per_type_and_a_closed_drawer(pool: sqlx::PgPool) {
     assert_eq!(codes, ["vacaciones", "enfermedad", "permiso"]);
     for card in &cards {
         assert!(card.starts_with("<li"), "{card}");
-        for class in ["h-[147px]", "snap-start", "rounded-card", "shadow-card"] {
+        for class in ["min-h-[147px]", "snap-start", "rounded-card", "shadow-card"] {
             assert!(has_class(card, class), "{class} in {card}");
         }
     }
-    // Vacaciones: 15 − 4 approved = 11 available (the 2 pending stay).
+    // Vacaciones: 14 − 4 approved = 10 available (the 2 pending stay),
+    // and the period it counts.
     let vac = region(track, r#"data-balance="vacaciones""#);
     assert!(vac.contains(">Vacaciones</h3>"), "{vac}");
-    assert!(vac.contains(">11</b>"), "{vac}");
+    assert!(vac.contains(">10</b>"), "{vac}");
+    let line = format!(
+        ">Período {} · hasta el 30 sep {}</p>",
+        period(),
+        period() + 1
+    );
+    assert!(vac.contains(&line), "{vac}");
     assert!(vac.contains(">días</span>"), "{vac}");
     assert!(vac.contains(">Disponible</p>"), "{vac}");
     let info = open_tags(vac, r#"aria-label="Reglas de Vacaciones""#);
@@ -568,7 +592,7 @@ async fn page_has_tabs_a_card_per_type_and_a_closed_drawer(pool: sqlx::PgPool) {
     // Enfermedad: no cap, shows what was used.
     let enf = region(track, r#"data-balance="enfermedad""#);
     assert!(enf.contains(">3</b>"), "{enf}");
-    assert!(enf.contains(">Utilizado este año</p>"), "{enf}");
+    assert!(enf.contains(">Utilizado en el período</p>"), "{enf}");
     // Three types fit: both arrows stay hidden.
     let carousel = region(&body, r#"data-vacaciones="carrusel""#);
     for arrow in open_tags(carousel, "data-carousel=") {

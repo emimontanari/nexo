@@ -8,20 +8,20 @@ use super::team::{
     self, ssr, BulkDecideLeaves, CreateLeaveRequestFor, TeamLeaveRequests, TeamRequestsCsv,
 };
 use super::tests::{
-    app, day, form_body, insert_request, login, org_b, page, post, region, resolved_resources,
-    suspense_boundaries, type_id, user_with_legajo,
+    app, day, form_body, insert_request, login, org_b, page, pday, period, post, region,
+    resolved_resources, suspense_boundaries, type_id, user_with_legajo,
 };
 use crate::auth::{AuthUser, Role};
 use crate::leaves::LeaveRequestInput;
 use crate::tenant::DEMO_ORG_ID;
 use crate::test_support::{attr, has_class, nesting_violations, open_tags};
 use axum::http::StatusCode;
-use chrono::Datelike;
 use leptos::server_fn::ServerFn;
 use uuid::Uuid;
 
 const DENIED: &str = "No tenés permisos para esta acción.";
-const NO_BALANCE: &str = "Saldo insuficiente: la solicitud supera los días disponibles del año.";
+const NO_BALANCE: &str =
+    "Saldo insuficiente: la solicitud supera los días disponibles del período.";
 
 /// Demo organization: an admin, leader Lidia with reports Rita and Raúl,
 /// leader Otto with report Olga. Legajo ids.
@@ -405,26 +405,26 @@ async fn bulk_approve_decides_each_row_and_never_overdraws(pool: sqlx::PgPool) {
     let t = team(&pool).await;
     let vacation = type_id(&pool, DEMO_ORG_ID, "vacaciones").await;
     let permiso = type_id(&pool, DEMO_ORG_ID, "permiso").await;
-    // Rita: 13 of 15 days used.
+    // Rita: 12 of her 14 days of the period in force used.
     insert_request(
         &pool,
         DEMO_ORG_ID,
         t.rita,
         vacation,
-        (day(1, 2), day(1, 14)),
+        (pday(1, 2), pday(1, 13)),
         "approved",
         None,
     )
     .await;
     let mut rows = Vec::new();
     for (employee, kind, (from, to), status) in [
-        (t.rita, vacation, (day(3, 2), day(3, 3)), "pending"), // 15: fits
-        (t.rita, vacation, (day(4, 6), day(4, 6)), "pending"), // 16: over
-        (t.rita, permiso, (day(4, 7), day(4, 7)), "pending"),  // no balance
-        (t.raul, vacation, (day(5, 4), day(5, 5)), "pending"),
-        (t.raul, vacation, (day(6, 1), day(6, 1)), "approved"), // resolved
-        (t.olga, vacation, (day(6, 2), day(6, 2)), "pending"),  // not hers
-        (t.lidia, vacation, (day(6, 3), day(6, 3)), "pending"), // her own
+        (t.rita, vacation, (pday(3, 2), pday(3, 3)), "pending"), // 14: fits
+        (t.rita, vacation, (pday(4, 6), pday(4, 6)), "pending"), // 15: over
+        (t.rita, permiso, (pday(4, 7), pday(4, 7)), "pending"),  // no balance
+        (t.raul, vacation, (pday(5, 4), pday(5, 5)), "pending"),
+        (t.raul, vacation, (pday(6, 1), pday(6, 1)), "approved"), // resolved
+        (t.olga, vacation, (pday(6, 2), pday(6, 2)), "pending"),  // not hers
+        (t.lidia, vacation, (pday(6, 3), pday(6, 3)), "pending"), // her own
     ] {
         rows.push(
             insert_request(&pool, DEMO_ORG_ID, employee, kind, (from, to), status, None).await,
@@ -464,10 +464,10 @@ async fn bulk_approve_decides_each_row_and_never_overdraws(pool: sqlx::PgPool) {
     for (id, expected) in rows.iter().zip(statuses) {
         assert_eq!(status_of(&pool, *id).await, expected);
     }
-    let summary = crate::leaves::ssr::summary(&pool, DEMO_ORG_ID, t.rita, day(1, 1).year())
+    let summary = crate::leaves::ssr::summary(&pool, DEMO_ORG_ID, t.rita, period())
         .await
         .unwrap();
-    assert_eq!((summary.used_days, summary.remaining_days), (15, 0));
+    assert_eq!((summary.used_days, summary.remaining_days), (14, 0));
 
     // Rejecting in bulk: the same rules, no balance involved.
     let result = ssr::bulk_decide(&pool, &leader, &ids[1..2], false)
@@ -524,7 +524,7 @@ async fn seeded(pool: &sqlx::PgPool) -> (Team, [Uuid; 3]) {
         DEMO_ORG_ID,
         t.rita,
         vacation,
-        (day(2, 2), day(2, 4)),
+        (pday(2, 2), pday(2, 4)),
         "pending",
         Some("gestion-stream"),
     )
@@ -535,7 +535,7 @@ async fn seeded(pool: &sqlx::PgPool) -> (Team, [Uuid; 3]) {
         DEMO_ORG_ID,
         t.raul,
         vacation,
-        (day(1, 5), day(1, 6)),
+        (pday(1, 5), pday(1, 6)),
         "approved",
         None,
     )
@@ -623,11 +623,11 @@ async fn solicitudes_tab_lists_the_team_with_its_controls(pool: sqlx::PgPool) {
     // "Fechas": start → end.
     let rita_row = row(rita);
     let start = rita_row
-        .find(&format!(">{}<", short(day(2, 2))))
+        .find(&format!(">{}<", short(pday(2, 2))))
         .expect("start");
     let arrow = rita_row.find(r#"data-icon="arrow-right""#).expect("arrow");
     let end = rita_row
-        .find(&format!(">{}<", short(day(2, 4))))
+        .find(&format!(">{}<", short(pday(2, 4))))
         .expect("end");
     assert!(start < arrow && arrow < end, "{rita_row}");
     assert!(!body.contains(r#"role="dialog""#), "detail closed");
@@ -649,14 +649,14 @@ async fn saldos_and_calendario_tabs_show_the_team(pool: sqlx::PgPool) {
     assert_eq!(rows.len(), 6, "two people × three types: {table}");
     assert!(!table.contains("Olga"));
     let rita = region(table, &format!(r#"data-row-key="{}-vacaciones""#, t.rita));
-    // 15 entitled, none approved, 3 pending (pending never deducts).
+    // 14 for the period, none approved, 3 pending (pending never deducts).
     let cells: Vec<&str> = rita.split("<td").skip(1).collect();
     assert!(cells[2].contains(">0 días<"), "{rita}");
-    assert!(cells[3].contains(">15 días<"), "{rita}");
+    assert!(cells[3].contains(">14 días<"), "{rita}");
     assert!(cells[4].contains(">3 días<"), "{rita}");
     let raul = region(table, &format!(r#"data-row-key="{}-vacaciones""#, t.raul));
     assert!(
-        raul.contains(">2 días<") && raul.contains(">13 días<"),
+        raul.contains(">2 días<") && raul.contains(">12 días<"),
         "{raul}"
     );
     let sick = region(table, &format!(r#"data-row-key="{}-enfermedad""#, t.rita));

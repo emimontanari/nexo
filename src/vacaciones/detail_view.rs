@@ -20,7 +20,7 @@ use leptos::prelude::*;
 
 use super::absences::{AreaOverlaps, OverlapSummary};
 use super::detail::{leave_request_detail, RequestDetail};
-use super::format::{days, dmy};
+use super::format::{carried_line, days, dmy, period_line};
 use super::period::PeriodTiles;
 use super::request::{callout, error_text, overlap_text};
 use super::requests::status;
@@ -240,6 +240,23 @@ fn card(key: &'static str, label: &'static str, value: AnyView) -> AnyView {
     .into_any()
 }
 
+/// "Saldo disponible": the days left of the period, the part carried
+/// from the previous one (when there is any) and the period.
+fn saldo(balance: crate::leaves::LeaveSummary) -> AnyView {
+    let carried = (balance.carried_left_days > 0).then(|| {
+        let line = carried_line(balance.carried_left_days, balance.carried_older);
+        view! { <span class="block text-xs text-ink-muted">{line}</span> }
+    });
+    view! {
+        <span class="block font-semibold">{days(balance.remaining_days)}</span>
+        {carried}
+        <span class="block text-xs text-ink-muted">
+            {period_line(balance.period, balance.period_end)}
+        </span>
+    }
+    .into_any()
+}
+
 fn bold(text: String) -> AnyView {
     view! { <span class="font-semibold">{text}</span> }.into_any()
 }
@@ -283,8 +300,8 @@ fn cards(detail: &RequestDetail) -> impl IntoView {
         ),
         card("tiempo", "Tiempo solicitado", bold(days(detail.days))),
     ]);
-    if let Some(available) = detail.available_days {
-        cards.push(card("saldo", "Saldo disponible", bold(days(available))));
+    if let Some(balance) = detail.balance.clone() {
+        cards.push(card("saldo", "Saldo disponible", saldo(balance)));
     }
     let (start, end) = (detail.start_date, detail.end_date);
     let period = view! { <PeriodTiles start end/> }.into_any();

@@ -1,5 +1,6 @@
-//! Vacaciones y permisos: time-off requests with a yearly vacation balance,
-//! an approval workflow with strict permission rules, and the approved
+//! Vacaciones y permisos: time-off requests with a vacation balance per
+//! vacation period ([`policy`], [`carry`], [`balance`]), an approval
+//! workflow with strict permission rules, and the approved
 //! absences of a month in the caller's scope ([`team_absences`]). The
 //! absences calendar of both Calendario tabs lives in
 //! [`crate::vacaciones`].
@@ -8,6 +9,19 @@ use chrono::{Datelike, NaiveDate};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+#[cfg(all(test, feature = "ssr"))]
+mod approval_tests;
+#[cfg(feature = "ssr")]
+pub mod balance;
+#[cfg(all(test, feature = "ssr"))]
+mod balance_tests;
+pub mod carry;
+#[cfg(all(test, feature = "ssr"))]
+mod carry_tests;
+pub mod policy;
+#[cfg(all(test, feature = "ssr"))]
+mod policy_tests;
 
 /// A time-off type from the catalog (seeded by migration 0005).
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -38,13 +52,32 @@ pub struct LeaveRequestView {
     pub requester_name: String,
 }
 
-/// The vacation balance of one employee for one year.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// The vacation balance of one employee for one vacation period (S1–S3
+/// of `odd/tasks/vacaciones-periodo-lct.md`, rules in [`policy`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeaveSummary {
-    pub entitlement_days: i64,
+    /// The period P: from its start (Oct 1 of P by law) to `period_end`.
+    pub period: i32,
+    pub period_end: NaiveDate,
+    /// Days for P by seniority, the proportional rule or RR.HH.'s row.
+    pub base_days: i64,
+    /// Unused days of earlier periods added to P, as the policy's
+    /// carry-over rule allows ([`policy::CarryOver`]).
+    pub carried_days: i64,
+    /// `base_days + carried_days`.
+    pub available_days: i64,
+    /// Approved deducting days charged to P.
     pub used_days: i64,
+    /// Pending deducting days charged to P (not subtracted).
     pub pending_days: i64,
+    /// `available_days - used_days`.
     pub remaining_days: i64,
+    /// The part of `remaining_days` still carried from earlier periods
+    /// (carry-over is consumed first, oldest first).
+    pub carried_left_days: i64,
+    /// Some of `carried_left_days` come from before P-1 ("de períodos
+    /// anteriores" rather than "del período anterior").
+    pub carried_older: bool,
 }
 
 /// Form input for a new request (all strings; validated server-side).
@@ -67,7 +100,7 @@ pub async fn leave_types() -> Result<Vec<LeaveType>, ServerFnError> {
     db::list_types(&pool, user.tenant_id).await
 }
 
-/// The signed-in employee's balance for the current year.
+/// The signed-in employee's balance for the vacation period in force.
 #[server]
 pub async fn my_leave_summary() -> Result<LeaveSummary, ServerFnError> {
     use crate::auth::ssr::{pool, require_user};
@@ -76,7 +109,8 @@ pub async fn my_leave_summary() -> Result<LeaveSummary, ServerFnError> {
     let user = require_user().await?;
     let pool = pool().await?;
     let employee_id = db::linked_employee_id(&user)?;
-    db::summary(&pool, user.tenant_id, employee_id, db::current_year()).await
+    let period = db::current_period(user.tenant_id);
+    db::summary(&pool, user.tenant_id, employee_id, period).await
 }
 
 /// The signed-in employee's own requests, newest first.
@@ -199,7 +233,7 @@ pub mod ssr {
     use crate::auth::{AuthUser, Role};
     use chrono::{Datelike, Local, NaiveDate};
     use leptos::prelude::*;
-    use sqlx::{PgConnection, PgExecutor, PgPool};
+    use sqlx::{PgConnection, PgPool};
     use uuid::Uuid;
 
     /// The shared request SELECT: a request joined with its type and requester.
@@ -236,9 +270,14 @@ pub mod ssr {
         (end - start).num_days() + 1
     }
 
-    /// The current calendar year (server-side; the wasm build has no clock).
-    pub fn current_year() -> i32 {
-        Local::now().date_naive().year()
+    /// The server's date (the wasm build has no reliable clock).
+    pub fn today() -> NaiveDate {
+        Local::now().date_naive()
+    }
+
+    /// The vacation period in force today under `tenant_id`'s policy.
+    pub fn current_period(tenant_id: Uuid) -> i32 {
+        super::policy::policy_for(tenant_id).current_period(today())
     }
 
     /// Whether `approver` holds authority over a request of someone whose
@@ -312,90 +351,16 @@ pub mod ssr {
         Ok(())
     }
 
-    /// The year's entitlement: the tenant's override row or the 15-day
-    /// default.
-    pub async fn entitlement<'e>(
-        conn: impl PgExecutor<'e>,
-        tenant_id: Uuid,
-        employee_id: Uuid,
-        year: i32,
-    ) -> Result<i64, ServerFnError> {
-        let days: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(\
-                 (SELECT days FROM leave_entitlements \
-                  WHERE tenant_id = $1 AND employee_id = $2 AND year = $3), 15)::bigint",
-        )
-        .bind(tenant_id)
-        .bind(employee_id)
-        .bind(year)
-        .fetch_one(conn)
-        .await?;
-        Ok(days)
-    }
-
-    /// Days of the tenant's requests with `status` whose type (from the same
-    /// tenant's catalog) deducts and whose start falls in `year` (shared core
-    /// of used/pending).
-    async fn deducting_days<'e>(
-        conn: impl PgExecutor<'e>,
-        tenant_id: Uuid,
-        employee_id: Uuid,
-        status: &str,
-        year: i32,
-    ) -> Result<i64, ServerFnError> {
-        let days: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(lr.end_date - lr.start_date + 1), 0)::bigint \
-             FROM leave_requests lr \
-             JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
-             WHERE lr.tenant_id = $1 AND lr.employee_id = $2 AND lr.status = $3 \
-               AND lt.deducts_balance \
-               AND EXTRACT(YEAR FROM lr.start_date) = $4",
-        )
-        .bind(tenant_id)
-        .bind(employee_id)
-        .bind(status)
-        .bind(year)
-        .fetch_one(conn)
-        .await?;
-        Ok(days)
-    }
-
-    /// Days approved this year (only deducting types count).
-    pub async fn used_days<'e>(
-        conn: impl PgExecutor<'e>,
-        tenant_id: Uuid,
-        employee_id: Uuid,
-        year: i32,
-    ) -> Result<i64, ServerFnError> {
-        deducting_days(conn, tenant_id, employee_id, "approved", year).await
-    }
-
-    /// Days pending this year (only deducting types count).
-    pub async fn pending_days(
-        pool: &PgPool,
-        tenant_id: Uuid,
-        employee_id: Uuid,
-        year: i32,
-    ) -> Result<i64, ServerFnError> {
-        deducting_days(pool, tenant_id, employee_id, "pending", year).await
-    }
-
-    /// The employee's balance for one year, counting only the tenant's rows.
+    /// The employee's balance for vacation period `period`, counting only
+    /// the tenant's rows ([`super::balance::period_summary`]).
     pub async fn summary(
         pool: &PgPool,
         tenant_id: Uuid,
         employee_id: Uuid,
-        year: i32,
+        period: i32,
     ) -> Result<LeaveSummary, ServerFnError> {
-        let entitlement_days = entitlement(pool, tenant_id, employee_id, year).await?;
-        let used = used_days(pool, tenant_id, employee_id, year).await?;
-        let pending = pending_days(pool, tenant_id, employee_id, year).await?;
-        Ok(LeaveSummary {
-            entitlement_days,
-            used_days: used,
-            pending_days: pending,
-            remaining_days: entitlement_days - used,
-        })
+        let mut conn = pool.acquire().await?;
+        super::balance::period_summary(&mut conn, tenant_id, employee_id, period).await
     }
 
     /// Validates input and inserts a PENDING request into `tenant_id`; the
@@ -465,7 +430,7 @@ pub mod ssr {
     /// Decides a request under the approval rules: the requester can never
     /// decide their own request (even as admin), and anyone else must hold
     /// [`has_decision_authority`]. Approvals of deducting types also
-    /// check the yearly balance. Only requests of the approver's tenant are
+    /// check the balance of the vacation period of their start date. Only requests of the approver's tenant are
     /// visible: another tenant's id behaves exactly like a nonexistent one.
     /// Only a pending request can be decided, once: the write is conditional
     /// on it still being pending, so of two concurrent decisions exactly one
@@ -543,17 +508,17 @@ pub mod ssr {
             return Err(ServerFnError::new(REQUEST_ALREADY_DECIDED));
         }
 
-        // The approved days (now including this request) must fit the
-        // year's entitlement; otherwise the transaction rolls back and the
-        // request stays pending.
+        // The approved days of the request's period (now including it)
+        // must fit its available days, carry-over included; otherwise the
+        // transaction rolls back and the request stays pending.
         if consumes {
-            let year = start.year();
-            let used = used_days(&mut *tx, tenant_id, requester_id, year).await?;
-            let entitlement = entitlement(&mut *tx, tenant_id, requester_id, year).await?;
-            if used > entitlement {
+            let period = super::policy::policy_for(tenant_id).period_of(start);
+            let balance =
+                super::balance::period_summary(&mut tx, tenant_id, requester_id, period).await?;
+            if balance.used_days > balance.available_days {
                 tx.rollback().await?;
                 return Err(ServerFnError::new(
-                    "Saldo insuficiente: la solicitud supera los días disponibles del año.",
+                    "Saldo insuficiente: la solicitud supera los días disponibles del período.",
                 ));
             }
         }
@@ -768,7 +733,6 @@ pub(crate) mod tests {
     use crate::employees::ssr as legajo;
     use crate::employees::EmployeeInput;
     use crate::tenant::DEMO_ORG_ID;
-    use chrono::Datelike;
     use chrono::{Days, Local, NaiveDate};
     use uuid::Uuid;
 
@@ -788,7 +752,9 @@ pub(crate) mod tests {
             manager_id: manager.map(|id| id.to_string()),
             location: None,
             phone: None,
-            hire_date: "2024-03-01".into(),
+            // Mar 1 of the current period's year: 14 days in it and nothing
+            // earlier to carry, whatever today is.
+            hire_date: format!("{}-03-01", period()),
             birth_date: None,
         }
     }
@@ -834,9 +800,25 @@ pub(crate) mod tests {
         }
     }
 
-    /// Today's date (the balance math is per current year).
+    /// Today's date.
     fn today() -> NaiveDate {
         Local::now().date_naive()
+    }
+
+    /// The vacation period in force today, and the one of `date`.
+    fn period() -> i32 {
+        ssr::current_period(DEMO_ORG_ID)
+    }
+
+    fn period_of(date: NaiveDate) -> i32 {
+        super::policy::policy_for(DEMO_ORG_ID).period_of(date)
+    }
+
+    /// A day of the vacation period in force: October to December of its
+    /// year, January to September of the next one.
+    fn pday(month: u32, day: u32) -> NaiveDate {
+        let year = if month >= 10 { period() } else { period() + 1 };
+        NaiveDate::from_ymd_opt(year, month, day).unwrap()
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -873,13 +855,14 @@ pub(crate) mod tests {
 
         ssr::decide(&pool, &manager_user, id, true).await.unwrap();
 
-        // The spec's exact case: 15 - 3 = 12.
-        let summary = ssr::summary(&pool, DEMO_ORG_ID, report, start.year())
+        // 14 days in the first period (S2 of
+        // `odd/tasks/vacaciones-periodo-lct.md`): 14 - 3 = 11.
+        let summary = ssr::summary(&pool, DEMO_ORG_ID, report, period_of(start))
             .await
             .unwrap();
-        assert_eq!(summary.entitlement_days, 15, "default entitlement");
+        assert_eq!(summary.available_days, 14, "entitlement by seniority");
         assert_eq!(summary.used_days, 3);
-        assert_eq!(summary.remaining_days, 12);
+        assert_eq!(summary.remaining_days, 11);
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1028,9 +1011,8 @@ pub(crate) mod tests {
         .unwrap();
         let manager_user = linked_user(&pool, "jefe@nexo.dev", manager, Role::Leader).await;
 
-        // 14 vacation days already approved this year (Jan 2 through Jan 15),
-        // against the default entitlement of 15.
-        let year = today().year();
+        // 12 vacation days of the period in force already approved, against
+        // its 14.
         let (vacation_type,): (Uuid,) = sqlx::query_as(
             "SELECT id FROM leave_types WHERE tenant_id = $1 AND code = 'vacaciones'",
         )
@@ -1046,8 +1028,8 @@ pub(crate) mod tests {
         .bind(DEMO_ORG_ID)
         .bind(report)
         .bind(vacation_type)
-        .bind(NaiveDate::from_ymd_opt(year, 1, 2).unwrap())
-        .bind(NaiveDate::from_ymd_opt(year, 1, 15).unwrap())
+        .bind(pday(10, 2))
+        .bind(pday(10, 13))
         .execute(&pool)
         .await
         .unwrap();
@@ -1114,14 +1096,14 @@ pub(crate) mod tests {
         .unwrap();
         ssr::decide(&pool, &manager_user, id, true).await.unwrap();
 
-        let summary = ssr::summary(&pool, DEMO_ORG_ID, report, start.year())
+        let summary = ssr::summary(&pool, DEMO_ORG_ID, report, period_of(start))
             .await
             .unwrap();
         assert_eq!(
             summary.used_days, 0,
             "non-deducting types must not consume balance"
         );
-        assert_eq!(summary.remaining_days, summary.entitlement_days);
+        assert_eq!(summary.remaining_days, summary.available_days);
     }
 
     // -----------------------------------------------------------------------
@@ -1434,8 +1416,8 @@ pub(crate) mod tests {
         .unwrap();
         let manager_user = linked_user(&pool, "jefe@nexo.dev", manager, Role::Leader).await;
         let b = create_org_b(&pool, None).await;
-        let year = today().year();
-        let jan = |d| NaiveDate::from_ymd_opt(year, 1, d).unwrap();
+        let year = period();
+        let jan = |d| pday(1, d);
 
         // B rows pointing at A's employee: an approved and a pending
         // deducting request, and a 5-day entitlement override…
@@ -1483,17 +1465,17 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(
             (
-                summary.entitlement_days,
+                summary.available_days,
                 summary.used_days,
                 summary.pending_days,
                 summary.remaining_days
             ),
-            (15, 0, 0, 15),
+            (14, 0, 0, 14),
             "B's rows must not touch A's balance"
         );
 
         // The approval balance check uses the same tenant-scoped numbers:
-        // 14 days fit the default 15 (B's override of 5 would reject them).
+        // 14 days fit A's 14 (B's override of 5 would reject them).
         let start = today();
         let end = start.checked_add_days(Days::new(13)).unwrap();
         let id = ssr::create(
@@ -1505,10 +1487,10 @@ pub(crate) mod tests {
         .await
         .unwrap();
         ssr::decide(&pool, &manager_user, id, true).await.unwrap();
-        let summary = ssr::summary(&pool, DEMO_ORG_ID, report, start.year())
+        let summary = ssr::summary(&pool, DEMO_ORG_ID, report, period_of(start))
             .await
             .unwrap();
-        assert_eq!((summary.used_days, summary.remaining_days), (14, 1));
+        assert_eq!((summary.used_days, summary.remaining_days), (14, 0));
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1665,11 +1647,11 @@ pub(crate) mod tests {
         .unwrap();
         let leader = linked_user(&pool, "jefe@nexo.dev", manager, Role::Leader).await;
         let admin = linked_user(&pool, "admin-a@nexo.dev", admin_emp, Role::Admin).await;
-        let year = today().year();
-        let day = |month, d| NaiveDate::from_ymd_opt(year, month, d).unwrap();
+        let year = period();
+        let day = pday;
         let a_type = demo_vacation_type(&pool).await;
 
-        // Two pending 10-day vacations: each fits the default 15 days on
+        // Two pending 10-day vacations: each fits the period's 14 days on
         // its own, both together do not.
         let january = (day(1, 2), day(1, 11));
         let february = (day(2, 2), day(2, 11));
@@ -1690,7 +1672,7 @@ pub(crate) mod tests {
         let mut expected = vec![
             "ok".to_string(),
             outcome::<()>(Err(leptos::prelude::ServerFnError::new(
-                "Saldo insuficiente: la solicitud supera los días disponibles del año.",
+                "Saldo insuficiente: la solicitud supera los días disponibles del período.",
             ))),
         ];
         outcomes.sort();
@@ -1701,7 +1683,7 @@ pub(crate) mod tests {
         let summary = ssr::summary(&pool, DEMO_ORG_ID, report, year)
             .await
             .unwrap();
-        assert_eq!((summary.used_days, summary.remaining_days), (10, 5));
+        assert_eq!((summary.used_days, summary.remaining_days), (10, 4));
         let statuses: Vec<String> = sqlx::query_scalar(
             "SELECT status FROM leave_requests WHERE id = ANY($1) ORDER BY status",
         )

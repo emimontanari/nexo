@@ -124,7 +124,8 @@ fn ListHeader(
 fn OnBehalf(team: TeamBalances, refresh: RwSignal<i64>) -> impl IntoView {
     let open = RwSignal::new(false);
     let data = MyBalances {
-        year: team.year,
+        period: team.period,
+        period_end: team.period_end,
         balances: Vec::new(),
     };
     view! {

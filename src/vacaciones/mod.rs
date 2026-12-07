@@ -59,6 +59,8 @@ pub use gestion::AprobacionesPage;
 pub use page::VacacionesPage;
 
 #[cfg(all(test, feature = "ssr"))]
+mod balance_view_tests;
+#[cfg(all(test, feature = "ssr"))]
 mod calendar_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod cancel_tests;

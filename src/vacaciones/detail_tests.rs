@@ -10,7 +10,9 @@ use super::detail_view::{
 use super::gestion_tests::{auth, org_b_request, pending, status_of, team};
 use super::request::error_text;
 use super::team::BulkDecideLeaves;
-use super::tests::{app, day, form_body, insert_request, login, post, region, type_id, PASSWORD};
+use super::tests::{
+    app, day, form_body, insert_request, login, pday, post, region, type_id, PASSWORD,
+};
 use crate::auth::{AuthUser, Role};
 use crate::tenant::DEMO_ORG_ID;
 use crate::test_support::{attr, has_class, nesting_violations, open_tags};
@@ -19,6 +21,14 @@ use chrono::NaiveDate;
 use leptos::prelude::*;
 use leptos::server_fn::ServerFn;
 use uuid::Uuid;
+
+/// "Saldo disponible" of an approver's detail.
+fn remaining(detail: &RequestDetail) -> Option<i64> {
+    detail
+        .balance
+        .as_ref()
+        .map(|balance| balance.remaining_days)
+}
 
 fn outcome(result: Result<RequestDetail, ServerFnError>) -> Result<RequestDetail, String> {
     result.map_err(|err| error_text(&err))
@@ -30,7 +40,7 @@ async fn detail_as(pool: &sqlx::PgPool, email: &str, id: &str) -> Result<Request
 }
 
 /// Rita's pending vacation (2 to 4 March, with a comment) after 2
-/// approved days this year: 13 left.
+/// approved days in the same vacation period: 12 of her 14 left.
 async fn rita_request(pool: &sqlx::PgPool, rita: Uuid) -> Uuid {
     let vacation = type_id(pool, DEMO_ORG_ID, "vacaciones").await;
     insert_request(
@@ -38,7 +48,7 @@ async fn rita_request(pool: &sqlx::PgPool, rita: Uuid) -> Uuid {
         DEMO_ORG_ID,
         rita,
         vacation,
-        (day(1, 5), day(1, 6)),
+        (pday(1, 5), pday(1, 6)),
         "approved",
         None,
     )
@@ -48,7 +58,7 @@ async fn rita_request(pool: &sqlx::PgPool, rita: Uuid) -> Uuid {
         DEMO_ORG_ID,
         rita,
         vacation,
-        (day(3, 2), day(3, 4)),
+        (pday(3, 2), pday(3, 4)),
         "pending",
         Some("Viaje familiar"),
     )
@@ -85,12 +95,12 @@ async fn detail_opens_for_the_person_their_leader_and_admins(pool: sqlx::PgPool)
     assert_eq!(own.id.to_string(), id);
     assert_eq!(own.leave_type_name, "Vacaciones");
     assert_eq!(own.status, "pending");
-    assert_eq!((own.start_date, own.end_date), (day(3, 2), day(3, 4)));
+    assert_eq!((own.start_date, own.end_date), (pday(3, 2), pday(3, 4)));
     assert_eq!(own.days, 3);
     assert_eq!(own.reason.as_deref(), Some("Viaje familiar"));
     assert_eq!(own.responder, "Lidia Prueba", "pending: their leader");
     assert_eq!(own.requester, None);
-    assert_eq!(own.available_days, None);
+    assert_eq!(own.balance, None);
     assert!(!own.can_decide && !own.as_admin);
 
     // Their leader: who asked, the balance left, may decide.
@@ -101,14 +111,14 @@ async fn detail_opens_for_the_person_their_leader_and_admins(pool: sqlx::PgPool)
     };
     let leader = detail_as(&pool, "lidia@nexo.test", &id).await.unwrap();
     assert_eq!(leader.requester.as_ref(), Some(&rita));
-    assert_eq!(leader.available_days, Some(13));
+    assert_eq!(remaining(&leader), Some(12));
     assert_eq!(leader.responder, "Lidia Prueba");
     assert!(leader.can_decide && !leader.as_admin);
 
     // An admin who does not lead her: same data, decides as admin.
     let admin = detail_as(&pool, "admin@nexo.test", &id).await.unwrap();
     assert_eq!(admin.requester.as_ref(), Some(&rita));
-    assert_eq!(admin.available_days, Some(13));
+    assert_eq!(remaining(&admin), Some(12));
     assert!(admin.can_decide && admin.as_admin);
 
     // An admin who leads the person is not "as admin" (Ada leads Lidia).
@@ -135,7 +145,7 @@ async fn detail_opens_for_the_person_their_leader_and_admins(pool: sqlx::PgPool)
         .await
         .unwrap();
     assert_eq!(mine.requester, None);
-    assert_eq!(mine.available_days, None);
+    assert_eq!(mine.balance, None);
     assert!(!mine.can_decide && !mine.as_admin);
 }
 
@@ -198,7 +208,7 @@ async fn endpoint_keeps_approver_fields_out_of_the_persons_payload(pool: sqlx::P
     let (status, _, text) = post(&app, LeaveRequestDetail::PATH, &body, Some(&rita)).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     assert!(text.contains(r#""requester":null"#), "{text}");
-    assert!(text.contains(r#""available_days":null"#), "{text}");
+    assert!(text.contains(r#""balance":null"#), "{text}");
     assert!(!text.contains("Analista"), "{text}");
     let own: RequestDetail = leptos::serde_json::from_str(&text).unwrap();
     assert!(!own.can_decide);
@@ -206,7 +216,7 @@ async fn endpoint_keeps_approver_fields_out_of_the_persons_payload(pool: sqlx::P
     let lidia = login(&app, "lidia@nexo.test").await;
     let (status, _, text) = post(&app, LeaveRequestDetail::PATH, &body, Some(&lidia)).await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    assert!(text.contains(r#""available_days":13"#), "{text}");
+    assert!(text.contains(r#""remaining_days":12"#), "{text}");
     assert!(text.contains("Analista"), "{text}");
 
     // A colleague: the generic error, nothing of the request.
@@ -241,7 +251,7 @@ async fn responder_is_the_decider_else_the_leader_else_hr(pool: sqlx::PgPool) {
     assert_eq!(decided.status, "approved");
     assert_eq!(decided.responder, "Ada Prueba");
     assert!(!decided.can_decide, "already decided");
-    assert_eq!(decided.available_days, Some(10), "now deducted");
+    assert_eq!(remaining(&decided), Some(9), "now deducted");
 
     // Decided by an admin account without a legajo: Recursos Humanos.
     let hr_user = user_without_legajo(&pool, "rrhh@nexo.test", Role::Admin).await;
@@ -289,7 +299,7 @@ async fn responder_is_the_decider_else_the_leader_else_hr(pool: sqlx::PgPool) {
     let sick = detail_as(&pool, "lidia@nexo.test", &sick.to_string())
         .await
         .unwrap();
-    assert_eq!(sick.available_days, None);
+    assert_eq!(sick.balance, None);
     assert!(sick.requester.is_some() && sick.can_decide);
 }
 
@@ -438,7 +448,18 @@ fn sample(approver: bool) -> RequestDetail {
             name: "Rita Prueba".into(),
             area: "Operaciones".into(),
         }),
-        available_days: approver.then_some(13),
+        balance: approver.then(|| crate::leaves::LeaveSummary {
+            period: 2026,
+            period_end: date(2027, 9, 30),
+            base_days: 10,
+            carried_days: 4,
+            available_days: 14,
+            used_days: 1,
+            pending_days: 3,
+            remaining_days: 13,
+            carried_left_days: 3,
+            carried_older: false,
+        }),
         can_decide: approver,
         as_admin: false,
         can_cancel: !approver,
@@ -533,6 +554,14 @@ fn approver_sees_every_card_in_order_and_decides_from_the_footer() {
         );
         assert!(block.contains(value), "{value}: {block}");
     }
+    // The balance's period and the part carried over (S1, S3 of
+    // `odd/tasks/vacaciones-periodo-lct.md`): 13 left of 10 + 4, 3 carried.
+    let saldo = region(&html, r#"data-detalle="saldo""#);
+    assert!(saldo.contains(">3 del período anterior</span>"), "{saldo}");
+    assert!(
+        saldo.contains("Período 2026 · hasta el 30 sep 2027"),
+        "{saldo}"
+    );
     let who = region(&html, r#"data-detalle="solicitado-por""#);
     assert!(
         who.contains(">Operaciones</p>") && who.contains(">RP<"),

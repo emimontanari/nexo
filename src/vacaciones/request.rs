@@ -175,7 +175,7 @@ pub(super) fn RequestDrawer(
     team: Option<TeamBalances>,
 ) -> impl IntoView {
     let form = form.unwrap_or_else(RequestForm::new);
-    let year = data.year;
+    let year = data.period;
     let behalf = team.is_some();
     let own = StoredValue::new(data.balances);
     let team = StoredValue::new(team.map(|team| team.members).unwrap_or_default());
@@ -455,6 +455,7 @@ mod tests {
     use super::super::data::LeaveBalance;
     use super::*;
     use crate::test_support::{attr, has_class, nesting_violations, open_tags};
+    use chrono::NaiveDate;
 
     fn data() -> MyBalances {
         let balance = |code: &str, name: &str, capped: bool| LeaveBalance {
@@ -463,13 +464,18 @@ mod tests {
             icon: "calendar-days".into(),
             archived: false,
             capped,
-            entitlement_days: 15,
-            available_days: capped.then_some(9),
+            base_days: 15,
+            carried_days: 0,
+            available_days: 15,
+            remaining_days: capped.then_some(9),
+            carried_left_days: 0,
+            carried_older: false,
             used_days: 3,
             pending_days: 0,
         };
         MyBalances {
-            year: 2026,
+            period: 2026,
+            period_end: NaiveDate::from_ymd_opt(2027, 9, 30).unwrap(),
             balances: vec![
                 balance("vacaciones", "Vacaciones", true),
                 balance("enfermedad", "Enfermedad", false),
@@ -571,7 +577,7 @@ mod tests {
         assert!(html.contains(">Corregí la fecha de fin para enviar la solicitud.</p>"));
         assert!(html.contains(">5/250</p>"), "{html}");
         assert!(
-            html.contains(">Se descuentan días corridos de tu saldo 2026.</p>"),
+            html.contains(">Se descuentan días corridos de tu saldo del período 2026.</p>"),
             "{html}"
         );
     }
@@ -717,14 +723,19 @@ mod tests {
                 icon: "tree-palm".into(),
                 archived: false,
                 capped: true,
-                entitlement_days: 15,
-                available_days: Some(available),
+                base_days: 15,
+                carried_days: 0,
+                available_days: 15,
+                remaining_days: Some(available),
+                carried_left_days: 0,
+                carried_older: false,
                 used_days: 15 - available,
                 pending_days: 0,
             }],
         };
         TeamBalances {
-            year: 2026,
+            period: 2026,
+            period_end: NaiveDate::from_ymd_opt(2027, 9, 30).unwrap(),
             members: vec![member("Rita Ríos", 4), member("Raúl Paz", 11)],
         }
     }
@@ -745,7 +756,8 @@ mod tests {
             let open = RwSignal::new(true);
             let refresh = RwSignal::new(0);
             let data = MyBalances {
-                year: 2026,
+                period: 2026,
+                period_end: NaiveDate::from_ymd_opt(2027, 9, 30).unwrap(),
                 balances: Vec::new(),
             };
             view! { <RequestDrawer open data refresh form team/> }
@@ -779,7 +791,7 @@ mod tests {
             html.contains(">Vacaciones · 11 días disponibles</option>"),
             "{html}"
         );
-        assert!(html.contains(">Se descuentan días corridos de su saldo 2026.</p>"));
+        assert!(html.contains(">Se descuentan días corridos de su saldo del período 2026.</p>"));
         assert!(
             html.contains(">El saldo restante será de 4 días · Vuelve el lunes 4 de enero.</p>")
         );
@@ -812,7 +824,8 @@ mod tests {
             form.person.set(team.members[0].id.to_string());
             let (open, refresh) = (RwSignal::new(true), RwSignal::new(0));
             let data = MyBalances {
-                year: 2026,
+                period: 2026,
+                period_end: NaiveDate::from_ymd_opt(2027, 9, 30).unwrap(),
                 balances: Vec::new(),
             };
             view! { <RequestDrawer open data refresh form team/> }

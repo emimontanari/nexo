@@ -14,7 +14,7 @@ use super::team::{
 };
 use super::team_requests::{outcome_line, ListState, TeamRequestsList, Tone};
 use super::tests::{
-    app, day, form_body, insert_request, login, org_b, page, post, region, type_id,
+    app, form_body, insert_request, login, org_b, page, pday, post, region, type_id,
     user_with_legajo, PASSWORD,
 };
 use crate::auth::Role;
@@ -112,7 +112,7 @@ async fn world(pool: &sqlx::PgPool, app: &axum::Router) -> World {
             DEMO_ORG_ID,
             who,
             v,
-            (day(2, n), day(2, n)),
+            (pday(2, n), pday(2, n)),
             status,
             None,
         )
@@ -570,7 +570,7 @@ async fn probe_select_all_disabled_without_decidable_rows(pool: sqlx::PgPool) {
         DEMO_ORG_ID,
         t.olga,
         v,
-        (day(3, 3), day(3, 3)),
+        (pday(3, 3), pday(3, 3)),
         "approved",
         None,
     )
@@ -580,7 +580,7 @@ async fn probe_select_all_disabled_without_decidable_rows(pool: sqlx::PgPool) {
         DEMO_ORG_ID,
         t.olga,
         v,
-        (day(3, 4), day(3, 4)),
+        (pday(3, 4), pday(3, 4)),
         "cancelled",
         None,
     )

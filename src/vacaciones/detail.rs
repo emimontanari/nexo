@@ -53,9 +53,10 @@ pub struct RequestDetail {
     pub responder: String,
     /// Approver view only.
     pub requester: Option<Requester>,
-    /// Approver view, capped types only: the person's remaining days of
-    /// the request's year (approved days deducted, pending not).
-    pub available_days: Option<i64>,
+    /// Approver view, capped types only: the person's balance for the
+    /// vacation period of the request's start ("Saldo disponible" is its
+    /// remaining days: approved days deducted, pending not).
+    pub balance: Option<crate::leaves::LeaveSummary>,
     /// The viewer may approve or reject it now (approver view, pending).
     pub can_decide: bool,
     /// The viewer asked for it and may still cancel it (pending).
@@ -78,7 +79,7 @@ pub async fn leave_request_detail(id: String) -> Result<RequestDetail, ServerFnE
 pub mod ssr {
     use super::{RequestDetail, Requester, HR, NOT_FOUND};
     use crate::auth::{AuthUser, Role};
-    use chrono::{Datelike, NaiveDate};
+    use chrono::NaiveDate;
     use leptos::prelude::*;
     use sqlx::PgPool;
     use uuid::Uuid;
@@ -145,11 +146,12 @@ pub mod ssr {
         let approver = !owner;
 
         let responder = responder(pool, user.tenant_id, &row).await?;
-        let available_days = if approver && row.deducts_balance {
-            let year = row.start_date.year();
+        let balance = if approver && row.deducts_balance {
+            let policy = crate::leaves::policy::policy_for(user.tenant_id);
+            let period = policy.period_of(row.start_date);
             let summary =
-                crate::leaves::ssr::summary(pool, user.tenant_id, row.employee_id, year).await?;
-            Some(summary.remaining_days)
+                crate::leaves::ssr::summary(pool, user.tenant_id, row.employee_id, period).await?;
+            Some(summary)
         } else {
             None
         };
@@ -166,7 +168,7 @@ pub mod ssr {
                 name: row.employee_name.clone(),
                 area: row.area.clone(),
             }),
-            available_days,
+            balance,
             can_decide,
             can_cancel,
             as_admin: can_decide && admin && !leads,
