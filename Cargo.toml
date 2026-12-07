@@ -60,6 +60,17 @@ ssr = [
     "leptos_router/ssr",
 ]
 
+# Keep debug info small in dev/test builds (the test profile inherits from dev).
+# Leptos view types are huge, so with full debug info the lib test binary's
+# DWARF passed 4 GiB and failed to link on Linux (rust-lld: relocation
+# R_X86_64_32 out of range in .debug_info). Line tables still give file:line
+# in panics and backtraces; dependencies get no debug info at all.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # Defines a size-optimized profile for the WASM bundle in release mode
 [profile.wasm-release]
 inherits = "release"
