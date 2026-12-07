@@ -195,6 +195,66 @@ pub fn check(leave_type: &str, start: &str, end: &str) -> Check {
     }
 }
 
+/// The callout above the drawer's submit once the dates are valid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestSummary {
+    /// "Estás solicitando 7 días corridos".
+    pub title: String,
+    /// What is left of the balance (with a cap) and the way back.
+    pub detail: String,
+    /// More days than the balance has (an error box; the server decides).
+    pub over: bool,
+}
+
+/// The summary of a request from `start` to `end` (ISO; `None` while they
+/// are incomplete or inverted): the days asked for, what is left of the
+/// balance of a capped type (or that it is exceeded) and the way back.
+pub fn request_summary(
+    balance: Option<&LeaveBalance>,
+    start: &str,
+    end: &str,
+) -> Option<RequestSummary> {
+    let (from, to) = (parse(start)?, parse(end)?);
+    if to < from {
+        return None;
+    }
+    let count = (to - from).num_days() + 1;
+    let corridos = if count == 1 {
+        "día corrido"
+    } else {
+        "días corridos"
+    };
+    let mut parts = Vec::new();
+    let mut over = false;
+    if let Some(available) = balance.filter(|b| b.capped).and_then(|b| b.available_days) {
+        let left = available - count;
+        over = left < 0;
+        parts.push(if over {
+            format!("Supera tu saldo disponible de {}", days(available))
+        } else {
+            format!("El saldo restante será de {}", days(left))
+        });
+    }
+    if let Some(back) = back_on(to) {
+        parts.push(format!(
+            "Volvés el {} {} de {}",
+            weekday(back.weekday()),
+            back.day(),
+            MONTHS_LONG[back.month0() as usize]
+        ));
+    }
+    Some(RequestSummary {
+        title: format!("Estás solicitando {count} {corridos}"),
+        detail: format!("{}.", parts.join(" · ")),
+        over,
+    })
+}
+
+/// "28/12": day and month of the área overlap notice.
+pub fn day_month(date: NaiveDate) -> String {
+    format!("{}/{}", date.day(), date.month())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,5 +396,53 @@ mod tests {
             state.note,
             "Pedís 1 día corrido. Volvés el lunes 7 de diciembre."
         );
+    }
+
+    #[test]
+    fn request_summary_merges_count_balance_and_way_back() {
+        let summary = |balance: Option<&LeaveBalance>, start, end| {
+            request_summary(balance, start, end).map(|s| (s.title, s.detail, s.over))
+        };
+        let capped = balance(true);
+        // 7 of 9 available days.
+        assert_eq!(
+            summary(Some(&capped), "2026-12-28", "2027-01-03"),
+            Some((
+                "Estás solicitando 7 días corridos".to_owned(),
+                "El saldo restante será de 2 días · Volvés el lunes 4 de enero.".to_owned(),
+                false
+            ))
+        );
+        // All of them: 0 left. More: over the balance (informational).
+        assert_eq!(
+            summary(Some(&capped), "2026-12-01", "2026-12-09").map(|s| s.1),
+            Some("El saldo restante será de 0 días · Volvés el jueves 10 de diciembre.".to_owned())
+        );
+        assert_eq!(
+            summary(Some(&capped), "2026-12-01", "2026-12-20"),
+            Some((
+                "Estás solicitando 20 días corridos".to_owned(),
+                "Supera tu saldo disponible de 9 días · Volvés el lunes 21 de diciembre."
+                    .to_owned(),
+                true
+            ))
+        );
+        // Without a cap (or no type yet): the count and the way back.
+        let open = balance(false);
+        assert_eq!(
+            summary(Some(&open), "2026-12-04", "2026-12-04"),
+            Some((
+                "Estás solicitando 1 día corrido".to_owned(),
+                "Volvés el lunes 7 de diciembre.".to_owned(),
+                false
+            ))
+        );
+        assert_eq!(
+            summary(None, "2026-12-04", "2026-12-04").map(|s| s.0),
+            Some("Estás solicitando 1 día corrido".to_owned())
+        );
+        // Incomplete or inverted dates: nothing to sum up.
+        assert_eq!(summary(Some(&capped), "", "2026-12-04"), None);
+        assert_eq!(summary(Some(&capped), "2026-12-04", "2026-12-01"), None);
     }
 }

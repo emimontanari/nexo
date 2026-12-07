@@ -709,7 +709,7 @@ async fn requests_table_lists_requests_or_the_empty_state(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn calendar_tab_shows_the_company_calendar_to_everyone(pool: sqlx::PgPool) {
+async fn calendar_tab_shows_the_area_calendar_to_everyone(pool: sqlx::PgPool) {
     user_with_legajo(&pool, "paula@nexo.test", "Paula", Role::Employee).await;
     user_with_legajo(&pool, "lider@nexo.test", "Lidia", Role::Leader).await;
     let app = app(pool.clone());
@@ -725,12 +725,24 @@ async fn calendar_tab_shows_the_company_calendar_to_everyone(pool: sqlx::PgPool)
         assert!(!body.contains("Mis saldos"), "only the active panel");
         let panel = region(&body, r#"data-vacaciones="calendario""#);
         assert!(
-            panel.contains(">Calendario de ausencias</h2>"),
+            panel.contains(">Calendario de tu área</h2>"),
             "{email}: {panel}"
         );
         assert!(!panel.contains("El calendario llega pronto"), "{email}");
+        // Neither has an área (S7): each sees only themselves, and without
+        // requests the default filter leaves the grid empty.
         let grid = region(&body, r#"data-calendario="grid""#);
-        assert!(grid.contains(">Lidia Prueba</p>") && grid.contains(">Paula Prueba</p>"));
+        assert!(
+            grid.contains(">No tenés un área asignada: ves solo tus ausencias.</p>"),
+            "{email}: {grid}"
+        );
+        assert!(grid.contains("No hay solicitudes en este mes. "), "{grid}");
+        let other = if email.starts_with("paula") {
+            "Lidia Prueba"
+        } else {
+            "Paula Prueba"
+        };
+        assert!(!body.contains(other), "{email}: {other} is not in the área");
         assert_eq!(nesting_violations(&body), Vec::<String>::new());
     }
 }

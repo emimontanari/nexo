@@ -1,10 +1,11 @@
-//! Absences calendar tests (#46, S6): the privacy matrix of both server
-//! fns over HTTP (what the serialized payload carries), the month bounds,
+//! Absences calendar tests (#46, S6, S7): the área scope and privacy
+//! matrix of both server fns over HTTP (what the serialized payload
+//! carries), the área overlaps of the request drawer, the month bounds,
 //! and both Calendario tabs through the real router.
 
 use super::absences::{
-    clip, ssr, Absence, AbsenceCalendar, AbsenceDetail, AbsentPerson, CompanyAbsences,
-    TeamAbsenceCalendar,
+    clip, ssr, Absence, AbsenceCalendar, AbsentPerson, AreaAbsences, AreaOverlaps, LeaveKind,
+    OverlapSummary, TeamAbsenceCalendar,
 };
 use super::tests::{
     app, form_body, insert_request, login, org_b, page, post, region, resolved_resources,
@@ -20,8 +21,10 @@ use uuid::Uuid;
 
 const DENIED: &str = "No tenés permisos para esta acción.";
 
-/// Demo organization: admin Ada; leader Lidia with reports Rita and Raúl;
-/// leader Otto with report Olga; Pablo, an employee with no reports.
+/// Demo organization: admin Ada (no área); leader Lidia with reports Rita
+/// and Raúl; leader Otto with report Olga; Pablo, an employee with no
+/// reports. Áreas: Ventas (Lidia, Rita, Raúl, Pablo) and Compras (Otto,
+/// Olga).
 struct Org {
     rita: Uuid,
     raul: Uuid,
@@ -38,6 +41,25 @@ async fn set_manager(pool: &sqlx::PgPool, employee: Uuid, manager: Uuid) {
         .unwrap();
 }
 
+/// A new department `name` of `tenant`; returns its id.
+async fn department(pool: &sqlx::PgPool, tenant: Uuid, name: &str) -> Uuid {
+    sqlx::query_scalar("INSERT INTO departments (tenant_id, name) VALUES ($1, $2) RETURNING id")
+        .bind(tenant)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn set_department(pool: &sqlx::PgPool, employee: Uuid, department: Uuid) {
+    sqlx::query("UPDATE employees SET department_id = $2 WHERE id = $1")
+        .bind(employee)
+        .bind(department)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 async fn org(pool: &sqlx::PgPool) -> Org {
     let admin = user_with_legajo(pool, "admin@nexo.test", "Ada", Role::Admin).await;
     let lidia = user_with_legajo(pool, "lidia@nexo.test", "Lidia", Role::Leader).await;
@@ -48,6 +70,18 @@ async fn org(pool: &sqlx::PgPool) -> Org {
     let pablo = user_with_legajo(pool, "pablo@nexo.test", "Pablo", Role::Employee).await;
     for (report, manager) in [(rita, lidia), (raul, lidia), (olga, otto), (lidia, admin)] {
         set_manager(pool, report, manager).await;
+    }
+    let ventas = department(pool, DEMO_ORG_ID, "Ventas").await;
+    let compras = department(pool, DEMO_ORG_ID, "Compras").await;
+    for (employee, area) in [
+        (lidia, ventas),
+        (rita, ventas),
+        (raul, ventas),
+        (pablo, ventas),
+        (otto, compras),
+        (olga, compras),
+    ] {
+        set_department(pool, employee, area).await;
     }
     Org {
         rita,
@@ -134,13 +168,18 @@ async fn march(pool: &sqlx::PgPool, o: &Org) -> March {
     )
     .await;
     let pablo_pending = request(pool, o.pablo, "permiso", (m(15), m(15)), "pending", None).await;
-    // Another organization's approved absence the same month.
+    // Another organization's approved absence the same month, in an área
+    // of the same name.
     let (tenant, vacation, _) = org_b(pool).await;
+    let ventas_b = department(pool, tenant, "Ventas").await;
     let bruno: Uuid = sqlx::query_scalar(
-        "INSERT INTO employees (tenant_id, first_name, last_name, email, position, hire_date) \
-         VALUES ($1, 'Bruno', 'Bravo', 'bruno@orgb.test', 'Ventas', '2023-01-02') RETURNING id",
+        "INSERT INTO employees \
+         (tenant_id, first_name, last_name, email, position, department_id, hire_date) \
+         VALUES ($1, 'Bruno', 'Bravo', 'bruno@orgb.test', 'Ventas', $2, '2023-01-02') \
+         RETURNING id",
     )
     .bind(tenant)
+    .bind(ventas_b)
     .fetch_one(pool)
     .await
     .unwrap();
@@ -187,16 +226,20 @@ async fn auth(pool: &sqlx::PgPool, email: &str) -> AuthUser {
     }
 }
 
-fn detail(code: &str, name: &str, pending: bool) -> Option<AbsenceDetail> {
-    Some(AbsenceDetail {
+fn kind(code: &str, name: &str) -> Option<LeaveKind> {
+    Some(LeaveKind {
         code: code.into(),
         name: name.into(),
-        pending,
     })
 }
 
-fn absence(start: NaiveDate, end: NaiveDate, detail: Option<AbsenceDetail>) -> Absence {
-    Absence { start, end, detail }
+fn absence(start: NaiveDate, end: NaiveDate, pending: bool, kind: Option<LeaveKind>) -> Absence {
+    Absence {
+        start,
+        end,
+        pending,
+        kind,
+    }
 }
 
 /// The absences of `id` in `calendar`.
@@ -217,26 +260,35 @@ fn names(calendar: &AbsenceCalendar) -> Vec<&str> {
 }
 
 // ---------------------------------------------------------------------------
-// Privacy matrix
+// Área scope and privacy matrix
 // ---------------------------------------------------------------------------
 
-/// The serialized company calendar of March 2030 for `email`.
-async fn company_over_http(app: &axum::Router, email: &str) -> String {
+/// The serialized área calendar of March 2030 for `email`.
+async fn area_over_http(app: &axum::Router, email: &str) -> String {
     let session = login(app, email).await;
     let body = form_body(&[("month", "2030-03")]);
-    let (status, _, text) = post(app, CompanyAbsences::PATH, &body, Some(&session)).await;
+    let (status, _, text) = post(app, AreaAbsences::PATH, &body, Some(&session)).await;
     assert_eq!(status, StatusCode::OK, "{email}: {text}");
     text
 }
 
+/// The área calendar of March 2030 for `email`.
+async fn area_calendar(pool: &sqlx::PgPool, email: &str) -> AbsenceCalendar {
+    let user = auth(pool, email).await;
+    ssr::calendar(pool, &user, ssr::Scope::Area, "2030-03", date(2030, 3, 9))
+        .await
+        .unwrap()
+}
+
 #[sqlx::test(migrations = "./migrations")]
-async fn colleagues_only_receive_ausente_in_the_payload(pool: sqlx::PgPool) {
+async fn colleagues_see_their_area_with_status_but_no_type(pool: sqlx::PgPool) {
     let o = org(&pool).await;
     let r = march(&pool, &o).await;
     let app = app(pool.clone());
 
-    let text = company_over_http(&app, "pablo@nexo.test").await;
-    // No leave type, status, comment or request id of anyone else.
+    let text = area_over_http(&app, "pablo@nexo.test").await;
+    // No leave type, comment or request id of anyone else, and nobody of
+    // another área or tenant (Bruno's área has the same name).
     for leaked in [
         "Enfermedad",
         "enfermedad",
@@ -245,78 +297,102 @@ async fn colleagues_only_receive_ausente_in_the_payload(pool: sqlx::PgPool) {
         "rita-secreto",
         "olga-secreto",
         "approved",
+        "rejected",
         "status",
         "reason",
+        "Olga",
+        "Otto",
+        "Ada Prueba",
+        "Compras",
+        "Bruno",
     ] {
         assert!(!text.contains(leaked), "{leaked} leaked: {text}");
     }
     for id in [
         r.rita_sick,
         r.rita_pending,
+        r.raul_rejected,
         r.olga_before,
         r.olga_after,
+        r.olga_april,
         r.pablo_pending,
     ] {
         assert!(!text.contains(&id.to_string()), "request id leaked: {text}");
     }
-    // Rita's approved absence and Olga's two as bare ranges; Pablo's own
-    // request with its type and status.
-    assert_eq!(text.matches(r#""detail":null"#).count(), 3, "{text}");
-    assert_eq!(text.matches(r#""pending":true"#).count(), 1, "{text}");
+    // Rita's two absences without type but with their status; Pablo's
+    // own request with its type.
+    assert_eq!(text.matches(r#""kind":null"#).count(), 2, "{text}");
+    assert_eq!(text.matches(r#""pending":true"#).count(), 2, "{text}");
+    assert_eq!(text.matches(r#""pending":false"#).count(), 1, "{text}");
     assert!(
         text.contains(r#""name":"Permiso especial""#),
         "own type: {text}"
     );
     assert!(
-        text.contains("2030-03-02") && text.contains("2030-02-26"),
-        "{text}"
-    );
-    assert!(
-        !text.contains("2030-03-20"),
+        text.contains("2030-03-20"),
         "a colleague's pending request: {text}"
     );
-    assert!(!text.contains("Bruno"), "another tenant: {text}");
 
-    let calendar = ssr::calendar(
-        &pool,
-        &auth(&pool, "pablo@nexo.test").await,
-        ssr::Scope::Company,
-        "2030-03",
-        date(2030, 3, 9),
-    )
-    .await
-    .unwrap();
+    let calendar = area_calendar(&pool, "pablo@nexo.test").await;
+    assert_eq!(calendar.area.as_deref(), Some("Ventas"));
+    assert_eq!(
+        names(&calendar),
+        ["Lidia Prueba", "Pablo Prueba", "Raúl Prueba", "Rita Prueba"]
+    );
     assert_eq!(
         of(&calendar, o.rita),
-        [absence(date(2030, 3, 2), date(2030, 3, 4), None)]
-    );
-    assert_eq!(of(&calendar, o.raul), [], "rejected requests never show");
-    assert_eq!(
-        of(&calendar, o.olga),
         [
-            absence(date(2030, 2, 26), date(2030, 3, 2), None),
-            absence(date(2030, 3, 30), date(2030, 4, 3), None),
+            absence(date(2030, 3, 2), date(2030, 3, 4), false, None),
+            absence(date(2030, 3, 20), date(2030, 3, 22), true, None),
         ]
     );
+    assert_eq!(of(&calendar, o.raul), [], "rejected requests never show");
     assert_eq!(
         of(&calendar, o.pablo),
         [absence(
             date(2030, 3, 15),
             date(2030, 3, 15),
-            detail("permiso", "Permiso especial", true)
+            true,
+            kind("permiso", "Permiso especial")
         )]
     );
-    assert_eq!(person(&calendar, o.rita).area, "Analista");
+    assert_eq!(person(&calendar, o.rita).area, "Ventas");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn viewers_without_area_see_only_themselves(pool: sqlx::PgPool) {
+    let o = org(&pool).await;
+    march(&pool, &o).await;
+    let app = app(pool.clone());
+
+    // Ada (admin) has no área: in Mis vacaciones she sees only herself.
+    let text = area_over_http(&app, "admin@nexo.test").await;
+    for leaked in ["Rita", "Olga", "Pablo", "Bruno", "Enfermedad"] {
+        assert!(!text.contains(leaked), "{leaked} leaked: {text}");
+    }
+    let calendar = area_calendar(&pool, "admin@nexo.test").await;
+    assert_eq!(calendar.area, None);
+    assert_eq!(names(&calendar), ["Ada Prueba"]);
+
+    // Otto's área is Compras: his report Olga, with her types.
+    let calendar = area_calendar(&pool, "otto@nexo.test").await;
+    assert_eq!(calendar.area.as_deref(), Some("Compras"));
+    assert_eq!(names(&calendar), ["Olga Prueba", "Otto Prueba"]);
     assert_eq!(
-        names(&calendar),
+        of(&calendar, o.olga),
         [
-            "Ada Prueba",
-            "Lidia Prueba",
-            "Olga Prueba",
-            "Otto Prueba",
-            "Pablo Prueba",
-            "Raúl Prueba",
-            "Rita Prueba",
+            absence(
+                date(2030, 2, 26),
+                date(2030, 3, 2),
+                false,
+                kind("permiso", "Permiso especial")
+            ),
+            absence(
+                date(2030, 3, 30),
+                date(2030, 4, 3),
+                false,
+                kind("vacaciones", "Vacaciones")
+            ),
         ]
     );
 }
@@ -327,7 +403,7 @@ async fn leaders_see_types_of_their_reports_only(pool: sqlx::PgPool) {
     march(&pool, &o).await;
     let app = app(pool.clone());
 
-    let text = company_over_http(&app, "lidia@nexo.test").await;
+    let text = area_over_http(&app, "lidia@nexo.test").await;
     assert!(
         text.contains(r#""name":"Enfermedad""#),
         "a report's type: {text}"
@@ -338,61 +414,56 @@ async fn leaders_see_types_of_their_reports_only(pool: sqlx::PgPool) {
     );
     assert!(
         !text.contains(r#""code":"permiso""#),
-        "Olga's and Pablo's types: {text}"
+        "Pablo's type: {text}"
     );
+    assert!(!text.contains("Olga"), "another área: {text}");
 
-    let lidia = auth(&pool, "lidia@nexo.test").await;
-    let calendar = ssr::calendar(
-        &pool,
-        &lidia,
-        ssr::Scope::Company,
-        "2030-03",
-        date(2030, 3, 9),
-    )
-    .await
-    .unwrap();
+    let calendar = area_calendar(&pool, "lidia@nexo.test").await;
     assert_eq!(
         of(&calendar, o.rita),
         [
             absence(
                 date(2030, 3, 2),
                 date(2030, 3, 4),
-                detail("enfermedad", "Enfermedad", false)
+                false,
+                kind("enfermedad", "Enfermedad")
             ),
             absence(
                 date(2030, 3, 20),
                 date(2030, 3, 22),
-                detail("vacaciones", "Vacaciones", true)
+                true,
+                kind("vacaciones", "Vacaciones")
             ),
         ]
     );
-    assert!(
-        of(&calendar, o.olga).iter().all(|a| a.detail.is_none()),
-        "another team"
-    );
     assert_eq!(
         of(&calendar, o.pablo),
-        [],
-        "not a report: no pending requests"
+        [absence(date(2030, 3, 15), date(2030, 3, 15), true, None)],
+        "not a report: the status, not the type"
     );
 
     // Gestión: the reports only, with every detail.
+    let lidia = auth(&pool, "lidia@nexo.test").await;
     let team = ssr::calendar(&pool, &lidia, ssr::Scope::Team, "2030-03", date(2030, 3, 9))
         .await
         .unwrap();
+    assert_eq!(team.area, None);
     assert_eq!(names(&team), ["Raúl Prueba", "Rita Prueba"]);
     assert_eq!(of(&team, o.rita), of(&calendar, o.rita));
     assert_eq!(of(&team, o.raul), []);
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn admins_see_every_type_and_other_tenants_nothing(pool: sqlx::PgPool) {
+async fn admins_see_every_type_of_the_tenant_in_gestion(pool: sqlx::PgPool) {
     let o = org(&pool).await;
     march(&pool, &o).await;
     let app = app(pool.clone());
 
-    let text = company_over_http(&app, "admin@nexo.test").await;
-    assert!(!text.contains(r#""detail":null"#), "{text}");
+    let session = login(&app, "admin@nexo.test").await;
+    let body = form_body(&[("month", "2030-03")]);
+    let (status, _, text) = post(&app, TeamAbsenceCalendar::PATH, &body, Some(&session)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(!text.contains(r#""kind":null"#), "{text}");
     assert!(
         !text.contains("Bruno") && !text.contains("Vacaciones B"),
         "{text}"
@@ -400,39 +471,40 @@ async fn admins_see_every_type_and_other_tenants_nothing(pool: sqlx::PgPool) {
     assert!(!text.contains("secreto"), "comments never travel: {text}");
 
     let admin = auth(&pool, "admin@nexo.test").await;
-    for scope in [ssr::Scope::Company, ssr::Scope::Team] {
-        let calendar = ssr::calendar(&pool, &admin, scope, "2030-03", date(2030, 3, 9))
-            .await
-            .unwrap();
-        assert_eq!(calendar.people.len(), 7, "{scope:?}: the tenant");
-        assert_eq!(
-            of(&calendar, o.olga),
-            [
-                absence(
-                    date(2030, 2, 26),
-                    date(2030, 3, 2),
-                    detail("permiso", "Permiso especial", false)
-                ),
-                absence(
-                    date(2030, 3, 30),
-                    date(2030, 4, 3),
-                    detail("vacaciones", "Vacaciones", false)
-                ),
-            ]
-        );
-        assert_eq!(
-            of(&calendar, o.pablo),
-            [absence(
-                date(2030, 3, 15),
-                date(2030, 3, 15),
-                detail("permiso", "Permiso especial", true)
-            )]
-        );
-    }
+    let calendar = ssr::calendar(&pool, &admin, ssr::Scope::Team, "2030-03", date(2030, 3, 9))
+        .await
+        .unwrap();
+    assert_eq!(calendar.people.len(), 7, "the tenant");
+    assert_eq!(
+        of(&calendar, o.olga),
+        [
+            absence(
+                date(2030, 2, 26),
+                date(2030, 3, 2),
+                false,
+                kind("permiso", "Permiso especial")
+            ),
+            absence(
+                date(2030, 3, 30),
+                date(2030, 4, 3),
+                false,
+                kind("vacaciones", "Vacaciones")
+            ),
+        ]
+    );
+    assert_eq!(
+        of(&calendar, o.pablo),
+        [absence(
+            date(2030, 3, 15),
+            date(2030, 3, 15),
+            true,
+            kind("permiso", "Permiso especial")
+        )]
+    );
+    assert_eq!(of(&calendar, o.raul), [], "rejected requests never show");
 
     // Team calendar over HTTP: leaders and admins only.
     let session = login(&app, "pablo@nexo.test").await;
-    let body = form_body(&[("month", "2030-03")]);
     let (status, _, text) = post(&app, TeamAbsenceCalendar::PATH, &body, Some(&session)).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
     assert!(text.contains(DENIED), "{text}");
@@ -478,7 +550,7 @@ async fn month_bounds_keep_crossing_absences_and_clip_them(pool: sqlx::PgPool) {
     );
     assert_eq!(
         clip(
-            &absence(date(2030, 4, 1), date(2030, 4, 2), None),
+            &absence(date(2030, 4, 1), date(2030, 4, 2), false, None),
             first,
             last
         ),
@@ -512,6 +584,134 @@ async fn month_bounds_keep_crossing_absences_and_clip_them(pool: sqlx::PgPool) {
             calendar.people.iter().all(|p| p.absences.is_empty()),
             "{month:?}"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Área overlaps (request drawer)
+// ---------------------------------------------------------------------------
+
+/// `(names, approved, pending)` of an overlap summary.
+fn counts(summary: &OverlapSummary) -> (Vec<&str>, u32, u32) {
+    (
+        summary.names.iter().map(String::as_str).collect(),
+        summary.approved,
+        summary.pending,
+    )
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn area_overlaps_count_the_area_with_inclusive_bounds(pool: sqlx::PgPool) {
+    let o = org(&pool).await;
+    march(&pool, &o).await;
+    let pablo = auth(&pool, "pablo@nexo.test").await;
+    let ask = |start: &'static str, end: &'static str| {
+        let (pool, pablo) = (pool.clone(), pablo.clone());
+        async move { ssr::overlaps(&pool, &pablo, "", start, end).await.unwrap() }
+    };
+
+    // The whole month: Rita's approved and pending requests; his own
+    // request, Raúl's rejected one, Olga (Compras) and Bruno (another
+    // tenant) are not counted.
+    let month = ask("2030-03-01", "2030-03-31").await;
+    assert_eq!(counts(&month), (vec!["Rita Prueba"], 1, 1));
+    assert_eq!(
+        (month.start, month.end, month.person.as_str()),
+        (date(2030, 3, 1), date(2030, 3, 31), "")
+    );
+    // Bounds are inclusive: the last day of one, the first of the other.
+    assert_eq!(
+        counts(&ask("2030-03-04", "2030-03-04").await),
+        (vec!["Rita Prueba"], 1, 0)
+    );
+    assert_eq!(
+        counts(&ask("2030-03-20", "2030-03-20").await),
+        (vec!["Rita Prueba"], 0, 1)
+    );
+    assert_eq!(
+        counts(&ask("2030-03-05", "2030-03-19").await),
+        (vec![], 0, 0)
+    );
+    // Nobody of Ventas but Pablo the 15th; Raúl's rejected days are free.
+    assert_eq!(
+        counts(&ask("2030-03-10", "2030-03-15").await),
+        (vec![], 0, 0)
+    );
+
+    // Rita sees Pablo's pending request.
+    let rita = auth(&pool, "rita@nexo.test").await;
+    let summary = ssr::overlaps(&pool, &rita, "", "2030-03-01", "2030-03-31")
+        .await
+        .unwrap();
+    assert_eq!(counts(&summary), (vec!["Pablo Prueba"], 0, 1));
+
+    // No área: nobody to collide with.
+    let ada = auth(&pool, "admin@nexo.test").await;
+    let summary = ssr::overlaps(&pool, &ada, "", "2030-03-01", "2030-03-31")
+        .await
+        .unwrap();
+    assert_eq!(counts(&summary), (vec![], 0, 0));
+
+    // Malformed or inverted dates are refused.
+    for (start, end) in [("2030-03-10", "2030-03-01"), ("marzo", "2030-03-01")] {
+        assert!(ssr::overlaps(&pool, &pablo, "", start, end).await.is_err());
+    }
+
+    // Over HTTP: names and counts only.
+    let app = app(pool.clone());
+    let session = login(&app, "pablo@nexo.test").await;
+    let body = form_body(&[
+        ("start", "2030-03-01"),
+        ("end", "2030-03-31"),
+        ("employee_id", ""),
+    ]);
+    let (status, _, text) = post(&app, AreaOverlaps::PATH, &body, Some(&session)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("Rita Prueba"), "{text}");
+    for leaked in [
+        "Enfermedad",
+        "enfermedad",
+        "acaciones",
+        "secreto",
+        "Olga",
+        "Bruno",
+        "status",
+    ] {
+        assert!(!text.contains(leaked), "{leaked} leaked: {text}");
+    }
+    assert!(!text.contains(&o.rita.to_string()), "{text}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn area_overlaps_on_behalf_use_the_persons_area(pool: sqlx::PgPool) {
+    let o = org(&pool).await;
+    march(&pool, &o).await;
+    let (rita, olga) = (o.rita.to_string(), o.olga.to_string());
+    let ask = |email: &'static str, person: String| {
+        let pool = pool.clone();
+        async move {
+            let user = auth(&pool, email).await;
+            ssr::overlaps(&pool, &user, &person, "2030-03-01", "2030-03-31").await
+        }
+    };
+
+    // Lidia for Rita: Rita's área without Rita.
+    let summary = ask("lidia@nexo.test", rita.clone()).await.unwrap();
+    assert_eq!(counts(&summary), (vec!["Pablo Prueba"], 0, 1));
+    assert_eq!(summary.person, rita);
+    // The admin for Olga: Compras, where nobody else asked.
+    let summary = ask("admin@nexo.test", olga.clone()).await.unwrap();
+    assert_eq!(counts(&summary), (vec![], 0, 0));
+
+    // Someone the viewer does not manage, or an employee asking for
+    // someone else: the permission error.
+    for (email, person) in [
+        ("lidia@nexo.test", olga.clone()),
+        ("pablo@nexo.test", rita.clone()),
+        ("lidia@nexo.test", "no-es-un-id".to_owned()),
+    ] {
+        let err = ask(email, person).await.unwrap_err();
+        assert!(err.to_string().contains(DENIED), "{email}: {err}");
     }
 }
 
@@ -598,7 +798,7 @@ fn month_name() -> String {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn colleagues_calendar_tab_shows_ausente_and_their_own_types(pool: sqlx::PgPool) {
+async fn colleagues_calendar_tab_shows_their_area_by_status(pool: sqlx::PgPool) {
     this_month(&pool).await;
     let app = app(pool.clone());
     let session = login(&app, "pablo@nexo.test").await;
@@ -609,61 +809,125 @@ async fn colleagues_calendar_tab_shows_ausente_and_their_own_types(pool: sqlx::P
     let tabs = open_tags(&body, r#"role="tab""#);
     assert_eq!(attr(tabs[1], "aria-selected"), Some("true"));
     assert!(!body.contains("Mis saldos"), "only the active panel");
-    // Neither the HTML nor the streamed data carry a colleague's type.
-    for leaked in ["Enfermedad", "enfermedad", "rita-secreto", "Feriado"] {
+    // Neither the HTML nor the streamed data carry a colleague's type or
+    // anyone of another área.
+    for leaked in [
+        "Enfermedad",
+        "enfermedad",
+        r#""code":"vacaciones""#,
+        "rita-secreto",
+        "Olga",
+        "Compras",
+        "Feriado",
+    ] {
         assert!(!body.contains(leaked), "{leaked} in the page");
     }
 
     let panel = region(&body, r#"data-vacaciones="calendario""#);
-    assert!(panel.contains(">Calendario de ausencias</h2>"), "{panel}");
+    assert!(panel.contains(">Calendario de tu área</h2>"), "{panel}");
+    assert!(
+        panel.contains(">Consultá las ausencias de tu área y planificá tus días.</p>"),
+        "{panel}"
+    );
     let grid = region(&body, r#"data-calendario="grid""#);
     let search = open_tags(grid, r#"id="vac-cal-buscar""#);
     assert_eq!(attr(search[0], "placeholder"), Some("Buscar persona"));
-    assert!(grid.contains(">Todas las áreas</option>") && grid.contains(">Analista</option>"));
-    assert!(grid.contains(">(7)</small>"), "everyone in the tenant");
+    assert!(grid.contains(">Tu área: Ventas</p>"), "{grid}");
+    assert!(
+        open_tags(grid, r#"id="vac-cal-area""#).is_empty(),
+        "no área filter"
+    );
+    // "Mostrar solo personas con solicitudes", on by default: Lidia and
+    // Raúl (only a rejected request) are hidden.
+    let switch = open_tags(grid, r#"role="switch""#);
+    assert_eq!(switch.len(), 1, "{grid}");
+    assert_eq!(attr(switch[0], "id"), Some("vac-cal-activas"));
+    assert_eq!(attr(switch[0], "aria-checked"), Some("true"));
+    assert!(grid.contains(">Mostrar solo personas con solicitudes</label>"));
+    assert!(grid.contains(">(2)</small>"), "Rita and Pablo: {grid}");
+    assert!(
+        !grid.contains(">Lidia Prueba</p>") && !grid.contains(">Raúl Prueba</p>"),
+        "{grid}"
+    );
     assert_eq!(open_tags(grid, r#"scope="colgroup""#).len(), 1);
     assert_eq!(open_tags(grid, "aria-current=\"date\"").len(), 1, "today");
 
-    // Rita: her approved absence as "Ausente"; her pending one is not sent.
+    // Rita: approved in green, requested in blue and dashed; no type.
     let rita = row(grid, "Rita Prueba");
     assert_eq!(
         bars(rita),
         [
-            ("neutral", "first", false),
-            ("neutral", "middle", false),
-            ("neutral", "last", false)
+            ("success", "first", false),
+            ("success", "middle", false),
+            ("success", "last", false),
+            ("info", "first", true),
+            ("info", "middle", true),
+            ("info", "last", true),
         ]
     );
-    assert!(rita.contains(">Ausente</span>"), "{rita}");
-    let spoken = format!("Ausente, {}", super::format::date_range(this(2), this(4)));
-    assert!(
-        rita.contains(&format!(r#"<span class="sr-only">{spoken}</span>"#)),
-        "{rita}"
-    );
-    let olga = row(grid, "Olga Prueba");
-    assert_eq!(bars(olga), [("neutral", "single", false)]);
-    assert!(olga.contains(">AUS</span>"), "{olga}");
-    // Pablo's own request: its type, in process.
+    assert_eq!(rita.matches(">Ausente</span>").count(), 2, "{rita}");
+    let range = super::format::date_range;
+    for spoken in [
+        format!("Ausente, aprobada, {}", range(this(2), this(4))),
+        format!("Ausente, solicitada, {}", range(this(20), this(22))),
+    ] {
+        assert!(
+            rita.contains(&format!(r#"<span class="sr-only">{spoken}</span>"#)),
+            "{spoken}: {rita}"
+        );
+    }
+    // Pablo's own request: its type as the label, blue because requested.
     let pablo = row(grid, "Pablo Prueba");
-    assert_eq!(bars(pablo), [("warning", "single", true)]);
+    assert_eq!(bars(pablo), [("info", "single", true)]);
     assert!(pablo.contains(">PE</span>"), "{pablo}");
     let own = format!(
-        "Permiso especial, en proceso, {}",
-        super::format::date_range(this(15), this(15))
+        "Permiso especial, solicitada, {}",
+        range(this(15), this(15))
     );
     assert!(pablo.contains(&own), "{pablo}");
 
-    // The legend lists only what is on screen.
+    // The legend: both states, and only the types the viewer was sent.
     let legend = region(&body, r#"data-calendario="leyenda""#);
+    let states = open_tags(legend, "data-estado=");
+    let states: Vec<_> = states
+        .iter()
+        .map(|s| {
+            (
+                attr(s, "data-estado").unwrap(),
+                attr(s, "data-tone").unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(states, [("solicitada", "info"), ("aprobada", "success")]);
+    assert!(legend.contains(">Solicitada</span>") && legend.contains(">Aprobada</span>"));
     assert!(legend.contains(">Permiso especial</span>") && legend.contains(">PE</small>"));
-    assert!(legend.contains(">En proceso</span>") && legend.contains(">Ausente</span>"));
-    assert!(
-        !legend.contains(">Aprobada</span>") && !legend.contains("Vacaciones"),
-        "{legend}"
-    );
+    assert!(!legend.contains("Vacaciones"), "{legend}");
     assert!(
         legend.contains(&format!(">3 ausencias en {}</p>", month_name())),
         "{legend}"
+    );
+
+    // Without an área: only oneself, and why.
+    let session = login(&app, "admin@nexo.test").await;
+    let (_, body) = page(&app, "/panel/vacaciones?tab=calendario", &session).await;
+    let grid = region(&body, r#"data-calendario="grid""#);
+    assert!(
+        grid.contains(">No tenés un área asignada: ves solo tus ausencias.</p>"),
+        "{grid}"
+    );
+    assert!(
+        grid.contains(">(0)</small>") && !grid.contains("Rita"),
+        "{grid}"
+    );
+    assert!(grid.contains("No hay solicitudes en este mes. "), "{grid}");
+    assert!(
+        grid.contains("Mostrar a todas las personas</button>"),
+        "{grid}"
+    );
+    let legend = region(&body, r#"data-calendario="leyenda""#);
+    assert!(
+        !legend.contains(r#"aria-label="Tipos de licencia""#),
+        "no types to show: {legend}"
     );
 }
 
@@ -688,6 +952,10 @@ async fn gestion_calendar_tab_shows_the_team_with_every_type(pool: sqlx::PgPool)
 
     let grid = region(&body, r#"data-calendario="grid""#);
     assert!(grid.contains(">(2)</small>"), "Lidia's reports: {grid}");
+    assert!(
+        open_tags(grid, r#"role="switch""#).is_empty(),
+        "Gestión lists everyone: {grid}"
+    );
     assert!(!grid.contains("Olga") && !grid.contains("Pablo"), "{grid}");
     assert!(has_class(
         open_tags(grid, r#"id="gestion-cal-buscar""#)[0],
@@ -697,15 +965,24 @@ async fn gestion_calendar_tab_shows_the_team_with_every_type(pool: sqlx::PgPool)
     assert_eq!(
         bars(rita),
         [
-            ("danger", "first", false),
-            ("danger", "middle", false),
-            ("danger", "last", false),
+            ("success", "first", false),
+            ("success", "middle", false),
+            ("success", "last", false),
             ("info", "first", true),
             ("info", "middle", true),
             ("info", "last", true),
         ]
     );
     assert!(rita.contains(">Enfermedad</span>") && rita.contains(">Vacaciones</span>"));
+    let range = super::format::date_range;
+    assert!(rita.contains(&format!(
+        "Enfermedad, aprobada, {}",
+        range(this(2), this(4))
+    )));
+    assert!(rita.contains(&format!(
+        "Vacaciones, solicitada, {}",
+        range(this(20), this(22))
+    )));
     assert!(!rita.contains("rita-secreto"), "{rita}");
     assert_eq!(bars(row(grid, "Raúl Prueba")), []);
 
@@ -718,12 +995,28 @@ async fn gestion_calendar_tab_shows_the_team_with_every_type(pool: sqlx::PgPool)
     ] {
         assert!(legend.contains(item), "{item}: {legend}");
     }
-    assert!(legend.contains(">Aprobada</span>") && legend.contains(">En proceso</span>"));
-    assert!(!legend.contains(">Ausente</span>"), "{legend}");
+    assert!(legend.contains(">Solicitada</span>") && legend.contains(">Aprobada</span>"));
+    assert!(
+        !legend.contains(">Ausente</span>") && !legend.contains("En proceso"),
+        "{legend}"
+    );
     assert!(
         legend.contains(&format!(">2 solicitudes en {}</p>", month_name())),
         "{legend}"
     );
+
+    // The admin: the tenant, with the área filter.
+    let session = login(&app, "admin@nexo.test").await;
+    let (_, body) = page(&app, "/panel/aprobaciones?tab=calendario", &session).await;
+    let grid = region(&body, r#"data-calendario="grid""#);
+    assert!(grid.contains(">(7)</small>"), "{grid}");
+    assert_eq!(open_tags(grid, r#"id="gestion-cal-area""#).len(), 1);
+    assert!(grid.contains(">Ventas</option>") && grid.contains(">Compras</option>"));
+    assert_eq!(
+        bars(row(grid, "Olga Prueba")),
+        [("success", "single", false)]
+    );
+    assert!(!grid.contains("Tu área"), "{grid}");
 
     // Employees get the guard's error and no data.
     let session = login(&app, "rita@nexo.test").await;
@@ -742,7 +1035,7 @@ async fn both_calendars_stream_the_data_of_every_suspense(pool: sqlx::PgPool) {
     let session = login(&app, "lidia@nexo.test").await;
 
     for (path, marker) in [
-        ("/panel/vacaciones?tab=calendario", "Olga Prueba"),
+        ("/panel/vacaciones?tab=calendario", "Pablo Prueba"),
         ("/panel/aprobaciones?tab=calendario", "Enfermedad"),
     ] {
         let (_, body) = page(&app, path, &session).await;
@@ -769,9 +1062,10 @@ fn bars_are_cut_at_the_month_edges() {
         absence(
             date(2030, 2, 26),
             date(2030, 3, 2),
-            detail("permiso", "Permiso especial", false),
+            false,
+            kind("permiso", "Permiso especial"),
         ),
-        absence(date(2030, 3, 30), date(2030, 4, 3), None),
+        absence(date(2030, 3, 30), date(2030, 4, 3), true, None),
     ];
     let cell = |d: u32| absence_cell(&absences, date(2030, 3, d), first, last);
     let ends = |d: u32| cell(d).and_then(|c| c.bar).map(|b| (b.first, b.last));
@@ -789,14 +1083,20 @@ fn bars_are_cut_at_the_month_edges() {
         Some("Permiso especial, aprobada, 26 feb – 2 mar 2030")
     );
     assert!(!start.pending);
+    assert_eq!(
+        start.tone,
+        crate::ui::StatusTone::Success,
+        "approved: green"
+    );
     let away = cell(30).unwrap();
     assert_eq!(
-        (away.label.as_str(), away.tone),
-        ("AUS", crate::ui::StatusTone::Neutral)
+        (away.label.as_str(), away.tone, away.pending),
+        ("AUS", crate::ui::StatusTone::Info, true),
+        "requested: blue and dashed"
     );
     assert_eq!(
         away.description.as_deref(),
-        Some("Ausente, 30 mar – 3 abr 2030")
+        Some("Ausente, solicitada, 30 mar – 3 abr 2030")
     );
     assert_eq!(super::absences::short_code("Vacaciones"), "VAC");
     assert_eq!(super::absences::short_code("Días de examen"), "DE");

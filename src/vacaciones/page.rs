@@ -91,22 +91,20 @@ fn RequestsPanel() -> impl IntoView {
     }
 }
 
-/// Calendario: the company's absences calendar ([`AbsencesCalendar`]).
-/// Colleagues show up as "Ausente"; the server only sends the types the
-/// viewer may see (S6).
+/// Calendario: the absences calendar of the viewer's área
+/// ([`AbsencesCalendar`]): requested and approved days of everyone in it;
+/// the server only sends the types the viewer may see (S6, S7).
 #[component]
 fn CalendarPanel() -> impl IntoView {
     view! {
         <section data-vacaciones="calendario" aria-labelledby="vac-cal-title">
             <div class="mt-6">
                 <h2 id="vac-cal-title" class="text-2xl font-semibold text-ink">
-                    "Calendario de ausencias"
+                    "Calendario de tu área"
                 </h2>
-                <p class="text-ink-muted">
-                    "Quién falta cada día en la empresa. De tus compañeros ves que están ausentes, no el motivo."
-                </p>
+                <p class="text-ink-muted">"Consultá las ausencias de tu área y planificá tus días."</p>
             </div>
-            <AbsencesCalendar scope=Scope::Company/>
+            <AbsencesCalendar scope=Scope::Area/>
         </section>
     }
 }

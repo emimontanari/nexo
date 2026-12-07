@@ -13,8 +13,10 @@
 
 use leptos::prelude::*;
 
+use super::absences::AreaOverlaps;
+use super::absences::OverlapSummary;
 use super::data::MyBalances;
-use super::format::{check, type_help, type_option};
+use super::format::{check, day_month, request_summary, type_help, type_option};
 use super::team::{CreateLeaveRequestFor, TeamBalances};
 use crate::leaves::{CreateLeaveRequest, LeaveRequestInput};
 use crate::ui::{
@@ -40,6 +42,8 @@ pub(super) struct RequestForm {
     /// ISO date (`aaaa-mm-dd`).
     pub end: RwSignal<String>,
     pub comment: RwSignal<String>,
+    /// The server's answer about the área's requests in the range.
+    pub overlap: RwSignal<Option<OverlapSummary>>,
 }
 
 impl RequestForm {
@@ -50,6 +54,7 @@ impl RequestForm {
             start: RwSignal::new(String::new()),
             end: RwSignal::new(String::new()),
             comment: RwSignal::new(String::new()),
+            overlap: RwSignal::new(None),
         }
     }
 
@@ -84,6 +89,71 @@ fn about_them(text: String, behalf: bool) -> String {
     } else {
         text
     }
+}
+
+/// "2 personas de tu área ya pidieron días entre el 28/12 y el 3/1 (1
+/// aprobada, 1 solicitada): Rita Ríos y Raúl Paz." ("de su área" on
+/// someone's behalf); `None` when nobody else asked. The counts are
+/// requests; no leave type is known or said (S6).
+pub(super) fn overlap_text(summary: &OverlapSummary, behalf: bool) -> Option<String> {
+    let people = summary.names.len();
+    if people == 0 {
+        return None;
+    }
+    let (who, asked) = if people == 1 {
+        ("persona", "pidió")
+    } else {
+        ("personas", "pidieron")
+    };
+    let whose = if behalf { "su" } else { "tu" };
+    let when = if summary.start == summary.end {
+        format!("el {}", day_month(summary.start))
+    } else {
+        format!(
+            "entre el {} y el {}",
+            day_month(summary.start),
+            day_month(summary.end)
+        )
+    };
+    let count = |n: u32, one: &str, many: &str| {
+        (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }))
+    };
+    let states: Vec<String> = [
+        count(summary.approved, "aprobada", "aprobadas"),
+        count(summary.pending, "solicitada", "solicitadas"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let names = match summary.names.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} y {last}", rest.join(", ")),
+        None => String::new(),
+    };
+    Some(format!(
+        "{people} {who} de {whose} área ya {asked} días {when} ({}): {names}.",
+        states.join(", ")
+    ))
+}
+
+/// An info (or error) box above the submit, as Humand's drawer shows them.
+fn callout(name: &'static str, danger: bool, title: Option<String>, text: String) -> AnyView {
+    let (tone, colors) = if danger {
+        ("danger", "bg-danger-subtle text-danger-fg")
+    } else {
+        ("info", "bg-info-subtle text-info-fg")
+    };
+    view! {
+        <div
+            data-callout=name
+            data-tone=tone
+            class=format!("rounded-control px-3 py-2 text-left text-sm {colors}")
+        >
+            {title.map(|title| view! { <p class="font-semibold">{title}</p> })}
+            <p>{text}</p>
+        </div>
+    }
+    .into_any()
 }
 
 /// The request drawer; `open` is shared with the Solicitar button.
@@ -135,6 +205,46 @@ pub(super) fn RequestDrawer(
     let pending = Signal::derive(move || create.pending().get() || create_for.pending().get());
     let state =
         Memo::new(move |_| check(&form.leave_type.get(), &form.start.get(), &form.end.get()));
+
+    // S7: who of the área already asked for these dates (informational,
+    // never blocks). Asked once per (person, start, end); the answer is
+    // shown only while it is about the dates on screen.
+    let overlaps = ServerAction::<AreaOverlaps>::new();
+    let asked = Memo::new(move |_| {
+        let (start, end) = (form.start.get(), form.end.get());
+        let person = if behalf {
+            form.person.get()
+        } else {
+            String::new()
+        };
+        let ready =
+            request_summary(None, &start, &end).is_some() && (!behalf || !person.is_empty());
+        ready.then_some((person, start, end))
+    });
+    Effect::new(move |_| {
+        if let Some((employee_id, start, end)) = asked.get() {
+            overlaps.dispatch(AreaOverlaps {
+                start,
+                end,
+                employee_id,
+            });
+        }
+    });
+    Effect::new(move |_| {
+        if let Some(Ok(summary)) = overlaps.value().get() {
+            form.overlap.set(Some(summary));
+        }
+    });
+    let overlap_notice = move || {
+        let (person, start, end) = asked.get()?;
+        let summary = form.overlap.get()?;
+        let day = |value: &str| chrono::NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d").ok();
+        let current = summary.person == person
+            && Some(summary.start) == day(&start)
+            && Some(summary.end) == day(&end);
+        let text = overlap_text(&summary, behalf).filter(|_| current)?;
+        Some(callout("solapamiento", false, None, text))
+    };
 
     // Sent: close, clear, re-fetch; forget the result so it fires once.
     Effect::new(move |_| {
@@ -238,6 +348,32 @@ pub(super) fn RequestDrawer(
     let start_error = Signal::derive(move || state.get().start_error);
     let end_error = Signal::derive(move || state.get().end_error);
     let sendable = Signal::derive(move || valid() && !pending.get());
+    // Valid: the request in an info box (an error box over the balance);
+    // otherwise what is missing.
+    let summary = move || {
+        let current = valid()
+            .then(|| {
+                let code = form.leave_type.get();
+                let (start, end) = (form.start.get(), form.end.get());
+                balances
+                    .with(|all| request_summary(all.iter().find(|b| b.code == code), &start, &end))
+            })
+            .flatten();
+        match current {
+            Some(summary) => callout(
+                "resumen",
+                summary.over,
+                Some(about_them(summary.title, behalf)),
+                about_them(summary.detail, behalf),
+            ),
+            None => view! {
+                <p class="text-center text-sm text-ink-muted">
+                    {about_them(state.get().note, behalf)}
+                </p>
+            }
+            .into_any(),
+        }
+    };
 
     view! {
         <Drawer open=open on_close=close title=title id=id on_submit=submit>
@@ -295,9 +431,8 @@ pub(super) fn RequestDrawer(
                                 </p>
                             })
                     }}
-                    <p class="text-center text-sm text-ink-muted" aria-live="polite">
-                        {move || about_them(state.get().note, behalf)}
-                    </p>
+                    <div aria-live="polite" class="flex flex-col gap-2">{summary}</div>
+                    <div data-vacaciones="solapamiento" aria-live="polite">{overlap_notice}</div>
                     <DrawerSubmit valid=sendable>
                         {move || if pending.get() { "Enviando…" } else { "Enviar solicitud" }}
                     </DrawerSubmit>
@@ -309,6 +444,7 @@ pub(super) fn RequestDrawer(
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
+    use super::super::absences::OverlapSummary;
     use super::super::data::LeaveBalance;
     use super::*;
     use crate::test_support::{attr, has_class, nesting_violations, open_tags};
@@ -334,6 +470,12 @@ mod tests {
 
     /// The drawer, open, with the fields set to `values`.
     fn render(values: [&'static str; 4]) -> String {
+        render_with(values, None)
+    }
+
+    /// The drawer, open, with the fields set to `values` and the área
+    /// overlaps the server answered.
+    fn render_with(values: [&'static str; 4], overlap: Option<OverlapSummary>) -> String {
         Owner::new().with(move || {
             let form = RequestForm::new();
             for (field, value) in [form.leave_type, form.start, form.end, form.comment]
@@ -342,6 +484,7 @@ mod tests {
             {
                 field.set(value.to_owned());
             }
+            form.overlap.set(overlap);
             let open = RwSignal::new(true);
             let refresh = RwSignal::new(0);
             view! { <RequestDrawer open data=data() refresh form/> }
@@ -431,11 +574,118 @@ mod tests {
         let submit = open_tags(&html, r#"type="submit""#)[0];
         assert!(!submit.contains(" disabled"), "{submit}");
         assert!(has_class(submit, "bg-brand-600"), "{submit}");
-        assert!(html.contains(">Pedís 7 días corridos. Volvés el lunes 4 de enero.</p>"));
+        // The summary callout above the submit, as an info box.
+        let callout = open_tags(&html, r#"data-callout="resumen""#)[0];
+        assert_eq!(attr(callout, "data-tone"), Some("info"), "{callout}");
+        assert!(has_class(callout, "bg-info-subtle"), "{callout}");
+        assert!(
+            html.contains(">Estás solicitando 7 días corridos</p>"),
+            "{html}"
+        );
+        assert!(html.contains(">Volvés el lunes 4 de enero.</p>"), "{html}");
+        assert!(!html.contains("Pedís"), "{html}");
+        let footer_order = [
+            html.find(r#"data-callout="resumen""#).unwrap(),
+            html.find(r#"data-vacaciones="solapamiento""#).unwrap(),
+            html.find(r#"type="submit""#).unwrap(),
+        ];
+        assert!(footer_order.is_sorted(), "callouts above the submit");
         assert!(
             html.contains(">No descuenta de tu saldo anual.</p>"),
             "{html}"
         );
+    }
+
+    fn summary(names: &[&str], approved: u32, pending: u32) -> OverlapSummary {
+        let day = |y, m, d| chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        OverlapSummary {
+            start: day(2026, 12, 28),
+            end: day(2027, 1, 3),
+            person: String::new(),
+            names: names.iter().map(|n| (*n).to_owned()).collect(),
+            approved,
+            pending,
+        }
+    }
+
+    #[test]
+    fn overlap_text_counts_people_and_states() {
+        assert_eq!(
+            overlap_text(&summary(&["Rita Ríos", "Raúl Paz"], 1, 1), false).as_deref(),
+            Some(
+                "2 personas de tu área ya pidieron días entre el 28/12 y el 3/1 \
+                 (1 aprobada, 1 solicitada): Rita Ríos y Raúl Paz."
+            )
+        );
+        let mut one_day = summary(&["Rita Ríos"], 0, 2);
+        one_day.end = one_day.start;
+        assert_eq!(
+            overlap_text(&one_day, false).as_deref(),
+            Some("1 persona de tu área ya pidió días el 28/12 (2 solicitadas): Rita Ríos.")
+        );
+        assert_eq!(
+            overlap_text(&summary(&["Ana", "Bea", "Ciro"], 3, 0), true).as_deref(),
+            Some(
+                "3 personas de su área ya pidieron días entre el 28/12 y el 3/1 \
+                 (3 aprobadas): Ana, Bea y Ciro."
+            )
+        );
+        assert_eq!(overlap_text(&summary(&[], 0, 0), false), None);
+    }
+
+    #[test]
+    fn drawer_shows_the_area_notice_for_the_chosen_dates() {
+        let values = ["vacaciones", "2026-12-28", "2027-01-03", ""];
+        let html = render_with(values, Some(summary(&["Rita Ríos", "Raúl Paz"], 1, 1)));
+
+        assert_eq!(nesting_violations(&html), Vec::<String>::new());
+        let region = open_tags(&html, r#"data-vacaciones="solapamiento""#)[0];
+        assert_eq!(attr(region, "aria-live"), Some("polite"), "{region}");
+        let notice = open_tags(&html, r#"data-callout="solapamiento""#)[0];
+        assert!(has_class(notice, "bg-info-subtle"), "{notice}");
+        assert!(
+            html.contains(
+                "2 personas de tu área ya pidieron días entre el 28/12 y el 3/1 \
+                 (1 aprobada, 1 solicitada): Rita Ríos y Raúl Paz.</p>"
+            ),
+            "{html}"
+        );
+        // Informational: sending stays enabled.
+        assert!(!open_tags(&html, r#"type="submit""#)[0].contains(" disabled"));
+
+        // An answer about other dates (the user changed them) is not shown.
+        let html = render_with(
+            ["vacaciones", "2026-12-29", "2027-01-03", ""],
+            Some(summary(&["Rita Ríos"], 1, 0)),
+        );
+        assert!(open_tags(&html, r#"data-callout="solapamiento""#).is_empty());
+        assert_eq!(
+            open_tags(&html, r#"data-vacaciones="solapamiento""#).len(),
+            1
+        );
+        // Nobody else: no notice.
+        let html = render_with(values, Some(summary(&[], 0, 0)));
+        assert!(open_tags(&html, r#"data-callout="solapamiento""#).is_empty());
+    }
+
+    #[test]
+    fn over_the_balance_shows_an_error_callout_but_can_be_sent() {
+        let html = render(["vacaciones", "2026-12-01", "2026-12-20", ""]);
+
+        let callout = open_tags(&html, r#"data-callout="resumen""#)[0];
+        assert_eq!(attr(callout, "data-tone"), Some("danger"), "{callout}");
+        assert!(has_class(callout, "bg-danger-subtle"), "{callout}");
+        assert!(
+            html.contains(">Estás solicitando 20 días corridos</p>"),
+            "{html}"
+        );
+        assert!(
+            html.contains(
+                ">Supera tu saldo disponible de 9 días · Volvés el lunes 21 de diciembre.</p>"
+            ),
+            "{html}"
+        );
+        assert!(!open_tags(&html, r#"type="submit""#)[0].contains(" disabled"));
     }
 
     #[test]
@@ -519,7 +769,9 @@ mod tests {
             "{html}"
         );
         assert!(html.contains(">Se descuentan días corridos de su saldo 2026.</p>"));
-        assert!(html.contains(">Pide 7 días corridos. Vuelve el lunes 4 de enero.</p>"));
+        assert!(
+            html.contains(">El saldo restante será de 4 días · Vuelve el lunes 4 de enero.</p>")
+        );
         assert!(!open_tags(&html, r#"type="submit""#)[0].contains(" disabled"));
 
         // Dates without a person: still disabled.
