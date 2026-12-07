@@ -7,15 +7,23 @@
 //! Decisions, single or bulk, go through [`BulkDecideLeaves`]: the server
 //! applies the rules of one decision to every row and the outcome line
 //! reports each kind of result.
+//!
+//! Only rows the viewer can decide (`can_decide`) are selectable and ever
+//! sent; a selection that outlives a re-fetch is pruned to them. The
+//! viewer's own pending request offers "Cancelar solicitud" in its menu,
+//! which opens the drawer's confirmation.
+
+use std::collections::BTreeSet;
 
 use leptos::prelude::*;
 
-use super::detail_view::{DetailState, RequestDetailDrawer, VIEW};
+use super::detail_view::{DetailState, VIEW};
 use super::format::{days, short_date};
 use super::period::DateRange;
 use super::request::error_text;
+use super::requests::CANCEL;
 use super::team::{
-    visible, BulkDecideLeaves, RequestQuery, TeamRequest, SORT_REQUESTED, SORT_STATUS,
+    visible, BulkDecideLeaves, BulkOutcome, RequestQuery, TeamRequest, SORT_REQUESTED, SORT_STATUS,
 };
 use crate::ui::{
     BulkActionBar, Button, ButtonSize, ButtonVariant, Column, DataTable, EmptyState, IconName,
@@ -26,15 +34,25 @@ use crate::ui::{
 /// Id of the list card ("Volver arriba" target).
 pub(super) const LIST_ID: &str = "gestion-lista";
 
-/// Table state that outlives a re-fetch (decisions bump `refresh`).
+/// Table state that outlives a re-fetch (decisions bump `refresh`): it is
+/// created by the page, above the Suspense that rebuilds the list, so the
+/// list, the drawer and their async answers never touch state of a list
+/// instance that a refresh disposed.
 #[derive(Clone, Copy)]
 pub(super) struct ListState {
     pub search: RwSignal<String>,
     pub status: RwSignal<String>,
     pub sort: RwSignal<Option<SortState>>,
+    /// Selected keys. Keys of rows that are no longer decidable (or not
+    /// on screen) may stay in it: nothing writes it while the list is
+    /// built; [`effective_selection`] is what counts.
     pub selection: Selection,
-    /// The last decision's outcome line (`Err`: the call failed).
-    pub outcome: RwSignal<Option<Result<String, String>>>,
+    /// The last decision's (or export's) outcome line.
+    pub outcome: RwSignal<Option<OutcomeLine>>,
+    /// `(search, status)` the outcome line was given for ([`Self::report`]).
+    pub outcome_for: StoredValue<(String, String)>,
+    /// The "Detalle de la solicitud" drawer (rendered by the page).
+    pub detail: DetailState,
 }
 
 impl ListState {
@@ -45,7 +63,39 @@ impl ListState {
             sort: RwSignal::new(Some(SortState::ascending(SORT_STATUS))),
             selection: Selection::new(),
             outcome: RwSignal::new(None),
+            outcome_for: StoredValue::new((String::new(), String::new())),
+            detail: DetailState::new(),
         }
+    }
+
+    /// Shows `line` for the search and filter on screen now.
+    /// An answer that lands after the page was left finds it disposed and
+    /// is dropped.
+    pub fn report(self, line: OutcomeLine) {
+        let query = (
+            self.search.try_get_untracked(),
+            self.status.try_get_untracked(),
+        );
+        let (Some(search), Some(status)) = query else {
+            return;
+        };
+        self.outcome_for.set_value((search, status));
+        self.outcome.set(Some(line));
+    }
+
+    /// The outcome line, only while the search and filter are the ones it
+    /// was given for (tracked).
+    pub fn shown_outcome(self) -> Option<OutcomeLine> {
+        let query = (self.search.get(), self.status.get());
+        let current = self.outcome_for.with_value(|given| *given == query);
+        self.outcome.get().filter(|_| current)
+    }
+
+    /// A new search or filter: forget the selection (a bulk action never
+    /// touches rows that are no longer on screen) and the last outcome.
+    pub fn query_changed(self) {
+        self.selection.clear();
+        self.outcome.set(None);
     }
 
     /// What the table shows (the CSV exports the same).
@@ -57,6 +107,134 @@ impl ListState {
             sort: sort.as_ref().map(|s| s.key.clone()).unwrap_or_default(),
             descending: sort.is_some_and(|s| s.direction == SortDirection::Descending),
         }
+    }
+}
+
+/// Reason of a disabled row checkbox.
+pub(super) const NOT_DECIDABLE: &str = "No se puede decidir esta solicitud";
+/// Id of the one hidden node holding [`NOT_DECIDABLE`].
+pub(super) const REASON_ID: &str = "gestion-motivo-no-decidible";
+
+/// How the outcome line reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tone {
+    /// Everything sent was applied (neutral).
+    Done,
+    /// Some applied, some not (warning).
+    Partial,
+    /// Nothing applied, or the call failed (danger, an alert).
+    Failed,
+}
+
+/// The line under the toolbar after a decision or an export.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct OutcomeLine {
+    pub tone: Tone,
+    pub text: String,
+}
+
+impl OutcomeLine {
+    pub fn new(tone: Tone, text: impl Into<String>) -> Self {
+        Self {
+            tone,
+            text: text.into(),
+        }
+    }
+}
+
+/// The line of a decision's answer: the summary when all or some rows
+/// were applied; "No se pudo aprobar ninguna solicitud: <motivos>" when
+/// none was.
+pub(super) fn outcome_line(outcome: &BulkOutcome) -> OutcomeLine {
+    let failed = outcome
+        .rows
+        .iter()
+        .filter(|row| row.error.is_some())
+        .count();
+    if failed == 0 {
+        return OutcomeLine::new(Tone::Done, outcome.summary());
+    }
+    if failed < outcome.rows.len() {
+        return OutcomeLine::new(Tone::Partial, outcome.summary());
+    }
+    let mut reasons: Vec<&str> = Vec::new();
+    for error in outcome.rows.iter().filter_map(|row| row.error.as_deref()) {
+        if !reasons.contains(&error) {
+            reasons.push(error);
+        }
+    }
+    let verb = if outcome.approve {
+        "aprobar"
+    } else {
+        "rechazar"
+    };
+    OutcomeLine::new(
+        Tone::Failed,
+        format!(
+            "No se pudo {verb} ninguna solicitud: {}",
+            reasons.join(" · ")
+        ),
+    )
+}
+
+/// Ids of the rows the viewer can decide now.
+pub(super) fn decidable_ids(rows: &[TeamRequest]) -> BTreeSet<String> {
+    rows.iter()
+        .filter(|row| row.can_decide)
+        .map(|row| row.request.id.to_string())
+        .collect()
+}
+
+/// The selected ids that count: rows on screen (`shown`) the viewer can
+/// decide, in table order. Bar count, highlight and bulk sends use it.
+pub(super) fn effective_selection(keys: &BTreeSet<String>, shown: &[TeamRequest]) -> Vec<String> {
+    shown
+        .iter()
+        .filter(|row| row.can_decide)
+        .map(|row| row.request.id.to_string())
+        .filter(|id| keys.contains(id))
+        .collect()
+}
+
+/// `ids` without the ones the viewer cannot decide.
+pub(super) fn sendable(ids: Vec<String>, decidable: &BTreeSet<String>) -> Vec<String> {
+    ids.into_iter()
+        .filter(|id| decidable.contains(id))
+        .collect()
+}
+
+/// Applies a decision's answer: the outcome line, and on an answer the
+/// `sent` ids leave the selection (the rest stays). A failed call (e.g.
+/// over the maximum) keeps the selection.
+pub(super) fn settle(state: ListState, sent: &[String], done: Result<BulkOutcome, ServerFnError>) {
+    match done {
+        Ok(outcome) => {
+            state.report(outcome_line(&outcome));
+            state
+                .selection
+                .retain(|key| !sent.iter().any(|id| id == key));
+        }
+        Err(err) => state.report(OutcomeLine::new(Tone::Failed, error_text(&err))),
+    }
+}
+
+/// What a row menu item does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RowAction {
+    View,
+    Cancel,
+    /// Approve (`true`) or reject.
+    Decide(bool),
+}
+
+/// The action of the row menu item `key` (an unknown key only opens the
+/// detail, never decides).
+pub(super) fn row_action(key: &str) -> RowAction {
+    match key {
+        CANCEL => RowAction::Cancel,
+        "aprobar" => RowAction::Decide(true),
+        "rechazar" => RowAction::Decide(false),
+        _ => RowAction::View,
     }
 }
 
@@ -113,9 +291,17 @@ fn columns() -> Vec<Column<TeamRequest>> {
 }
 
 /// The row menu of a team request: the detail always, the decisions
-/// only while the viewer may take them (pending, not their own).
+/// only while the viewer may take them (pending, not their own), and
+/// the cancel of the viewer's own pending request.
 pub(super) fn row_items(r: &TeamRequest) -> Vec<MenuItem> {
     let mut items = vec![MenuItem::new(VIEW, "Ver detalle").with_icon(IconName::Eye)];
+    if r.can_cancel {
+        items.push(
+            MenuItem::new(CANCEL, "Cancelar solicitud")
+                .with_icon(IconName::X)
+                .danger(),
+        );
+    }
     if r.can_decide {
         items.push(MenuItem::new("aprobar", "Aprobar").with_icon(IconName::Check));
         items.push(
@@ -153,76 +339,98 @@ pub(super) fn TeamRequestsList(
     state: ListState,
     refresh: RwSignal<i64>,
 ) -> impl IntoView {
+    let selection = state.selection;
+    // Nothing below writes a signal while the list is built: a refresh
+    // rebuilds it inside a Suspense, and a write here would re-run effects
+    // of the previous, already disposed, list. Stale selected keys are
+    // filtered by `chosen` instead.
+    let decidable = StoredValue::new(decidable_ids(&rows));
     let all = StoredValue::new(rows);
     let shown = Signal::derive(move || {
         let query = state.query();
         all.with_value(|rows| visible(rows, &query))
     });
     let count = Signal::derive(move || shown.with(Vec::len));
-    let selection = state.selection;
+    let chosen = Signal::derive(move || {
+        let keys: BTreeSet<String> = selection.keys().into_iter().collect();
+        shown.with(|rows| effective_selection(&keys, rows))
+    });
+    let chosen_count = Signal::derive(move || chosen.with(Vec::len));
     let decide = ServerAction::<BulkDecideLeaves>::new();
     let result = decide.value();
     let busy = decide.pending();
+    // The ids of the decision in flight.
+    let sent = StoredValue::new(Vec::<String>::new());
 
-    // A new search or filter forgets the selection: a bulk action never
-    // touches rows that are no longer on screen.
-    Effect::new(move |seen: Option<()>| {
-        state.search.track();
-        state.status.track();
-        if seen.is_some() {
-            selection.clear();
-        }
-    });
-
-    // A finished decision: report it, forget the selection, re-fetch.
+    // A finished decision: report it and unselect what was sent (both on
+    // page-owned state), then re-fetch. `refresh` is strictly last: it is
+    // what later disposes this list.
     Effect::new(move |_| {
         if let Some(done) = result.get() {
             result.set(None);
-            state.outcome.set(Some(match done {
-                Ok(outcome) => Ok(outcome.summary()),
-                Err(err) => Err(error_text(&err)),
-            }));
-            selection.clear();
+            sent.with_value(|ids| settle(state, ids, done));
             refresh.set(refresh.get_untracked() + 1);
         }
     });
     let send = move |ids: Vec<String>, approve: bool| {
+        let ids = decidable.with_value(|decidable| sendable(ids, decidable));
         if ids.is_empty() || busy.get_untracked() {
             return;
         }
+        sent.set_value(ids.clone());
         decide.dispatch(BulkDecideLeaves {
             ids,
             approve: approve.to_string(),
         });
     };
 
-    let detail = DetailState::new();
+    let detail = state.detail;
     let key = |r: &TeamRequest| r.request.id.to_string();
-    let mut table_columns = vec![selection.column(shown, key, |r: &TeamRequest| {
-        format!("la solicitud de {}", r.request.requester_name)
-    })];
+    let mut table_columns = vec![selection.column_when(
+        shown,
+        key,
+        |r: &TeamRequest| format!("la solicitud de {}", r.request.requester_name),
+        |r: &TeamRequest| r.can_decide,
+        NOT_DECIDABLE,
+        REASON_ID,
+    )];
+    let highlight = Callback::new(move |key: String| {
+        decidable.with_value(|ids| ids.contains(&key)) && selection.is_selected(&key)
+    });
     table_columns.extend(columns());
-    let actions = RowActions::new(row_items, move |row: String, action: String| {
-        if action == VIEW {
-            detail.open(row);
-        } else {
-            send(vec![row], action == "aprobar");
-        }
-    })
+    let actions = RowActions::new(
+        row_items,
+        move |row: String, action: String| match row_action(&action) {
+            RowAction::View => detail.open(row),
+            RowAction::Cancel => detail.open_cancelling(row),
+            RowAction::Decide(approve) => send(vec![row], approve),
+        },
+    )
     .label(|r: &TeamRequest| format!("Acciones de la solicitud de {}", r.request.requester_name));
 
-    let outcome = move || {
-        state.outcome.get().map(|line| {
-            let (class, text) = match line {
-                Ok(text) => ("bg-surface-muted text-ink", text),
-                Err(text) => ("bg-danger-subtle text-danger-fg", text),
-            };
-            view! {
-                <p data-gestion="resultado" class=format!("mx-3 mb-3 rounded-control px-3 py-2 text-sm {class}")>
-                    {text}
-                </p>
-            }
-        })
+    // All applied: neutral; some: warning (both in the polite region);
+    // none: danger, as an alert of its own.
+    let line = move |failed: bool| {
+        state
+            .shown_outcome()
+            .filter(|line| (line.tone == Tone::Failed) == failed)
+            .map(|line| {
+                let (tone, class) = match line.tone {
+                    Tone::Done => ("ok", "bg-surface-muted text-ink"),
+                    Tone::Partial => ("parcial", "bg-warning-subtle text-warning-fg"),
+                    Tone::Failed => ("error", "bg-danger-subtle text-danger-fg"),
+                };
+                view! {
+                    <p
+                        data-gestion="resultado"
+                        data-tono=tone
+                        role=failed.then_some("alert")
+                        class=format!("mx-3 mb-3 rounded-control px-3 py-2 text-sm {class}")
+                    >
+                        {line.text}
+                    </p>
+                }
+            })
     };
 
     view! {
@@ -247,12 +455,16 @@ pub(super) fn TeamRequestsList(
                 <super::export::DownloadCsv state/>
             </div>
             <div class="px-3 empty:hidden">
-                <BulkActionBar selection=selection count_text=Callback::new(selected_requests)>
+                <BulkActionBar
+                    selection=selection
+                    count=chosen_count
+                    count_text=Callback::new(selected_requests)
+                >
                     <Button
                         size=ButtonSize::Sm
                         icon=IconName::Check
                         disabled=busy
-                        on:click=move |_| send(selection.keys(), true)
+                        on:click=move |_| send(chosen.get_untracked(), true)
                     >
                         "Aprobar"
                     </Button>
@@ -261,13 +473,14 @@ pub(super) fn TeamRequestsList(
                         variant=ButtonVariant::Outline
                         icon=IconName::X
                         disabled=busy
-                        on:click=move |_| send(selection.keys(), false)
+                        on:click=move |_| send(chosen.get_untracked(), false)
                     >
                         "Rechazar"
                     </Button>
                 </BulkActionBar>
             </div>
-            <div role="status" aria-live="polite" class="mt-3 empty:hidden">{outcome}</div>
+            <div role="status" aria-live="polite" class="mt-3 empty:hidden">{move || line(false)}</div>
+            <div class="mt-3 empty:hidden">{move || line(true)}</div>
             <DataTable
                 rows=shown
                 columns=table_columns
@@ -277,7 +490,7 @@ pub(super) fn TeamRequestsList(
                 sort=state.sort
                 on_sort=move |next: SortState| state.sort.set(Some(next))
                 row_actions=actions
-                highlighted=selection.highlight()
+                highlighted=highlight
                 class="rounded-none border-x-0 border-b-0"
             >
                 <TableEmpty slot>
@@ -290,6 +503,5 @@ pub(super) fn TeamRequestsList(
             </DataTable>
         </div>
         <LoadMoreFooter shown=count total=count on_load_more=|()| {} top_id=LIST_ID/>
-        <RequestDetailDrawer state=detail refresh/>
     }
 }

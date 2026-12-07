@@ -116,14 +116,15 @@ pub async fn pending_approvals() -> Result<Vec<LeaveRequestView>, ServerFnError>
     db::pending_queue(&pool, &user).await
 }
 
-/// Approves or rejects a request. Only an admin or the requester's manager
-/// may decide, and never the requester themselves.
+/// Approves or rejects a request. Only an admin or the Leader who manages
+/// the requester may decide, and never the requester themselves.
 #[server]
 pub async fn decide_leave(id: String, approve: String) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
     use crate::leaves::ssr as db;
 
-    let user = require_user().await?;
+    let user = require_any_role(&[Role::Leader]).await?;
     let pool = pool().await?;
     let Some(id) = Uuid::parse_str(id.trim()).ok() else {
         return Err(ServerFnError::new("Id inválido."));
@@ -238,6 +239,36 @@ pub mod ssr {
     /// The current calendar year (server-side; the wasm build has no clock).
     pub fn current_year() -> i32 {
         Local::now().date_naive().year()
+    }
+
+    /// Whether `approver` holds authority over a request of someone whose
+    /// manager is `requester_manager` (the request must already be read
+    /// within the approver's tenant): an admin, or a Leader linked to a
+    /// legajo that is that manager. A user without a legajo never leads
+    /// anyone, and an Employee who appears as someone's manager decides
+    /// nothing (S1 of `odd/tasks/gestion-aprobaciones-fixes.md`).
+    pub fn has_decision_authority(approver: &AuthUser, requester_manager: Option<Uuid>) -> bool {
+        match approver.role {
+            Role::Admin => true,
+            Role::Leader => approver
+                .employee_id
+                .is_some_and(|me| Some(me) == requester_manager),
+            Role::Employee => false,
+        }
+    }
+
+    /// Whether `approver` may approve or reject the request now: it is
+    /// pending, it is not their own and they hold authority over it. The
+    /// list and detail payloads use it, so they match [`decide`].
+    pub fn can_decide(
+        approver: &AuthUser,
+        requester_id: Uuid,
+        requester_manager: Option<Uuid>,
+        status: &str,
+    ) -> bool {
+        status == "pending"
+            && approver.employee_id != Some(requester_id)
+            && has_decision_authority(approver, requester_manager)
     }
 
     /// The employee id linked to `user`; time off requires a legajo.
@@ -432,8 +463,8 @@ pub mod ssr {
     }
 
     /// Decides a request under the approval rules: the requester can never
-    /// decide their own request (even as admin), and anyone else must be an
-    /// admin or the requester's manager. Approvals of deducting types also
+    /// decide their own request (even as admin), and anyone else must hold
+    /// [`has_decision_authority`]. Approvals of deducting types also
     /// check the yearly balance. Only requests of the approver's tenant are
     /// visible: another tenant's id behaves exactly like a nonexistent one.
     /// Only a pending request can be decided, once: the write is conditional
@@ -474,9 +505,10 @@ pub mod ssr {
             return Err(ServerFnError::new("No podés resolver tu propia solicitud."));
         }
 
-        // Admins decide anything; everyone else must be the requester's
-        // manager (a leader from another team is denied here).
-        if approver.role != Role::Admin && approver.employee_id != requester_manager {
+        // Admins decide anything; otherwise only a Leader who is the
+        // requester's manager (another team's leader, an unlinked user and
+        // an Employee listed as manager are denied here).
+        if !has_decision_authority(approver, requester_manager) {
             return Err(ServerFnError::new("No tenés permisos para esta acción."));
         }
 
@@ -1798,6 +1830,176 @@ pub(crate) mod tests {
         }
         assert_eq!(after, before, "a denied decision must not write");
         assert_eq!(request_count(&pool).await, 3);
+    }
+
+    /// A stored user of `tenant_id` with no legajo.
+    async fn unlinked(pool: &sqlx::PgPool, tenant_id: Uuid, role: Role) -> AuthUser {
+        let email = format!("sin-legajo-{}-{tenant_id}@nexo.dev", role.as_str());
+        let (id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO users (tenant_id, email, password_hash, role) \
+             VALUES ($1, $2, 'x', $3) RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(&email)
+        .bind(role.as_str())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        AuthUser {
+            id,
+            tenant_id,
+            email,
+            role,
+            employee_id: None,
+            employee_full_name: None,
+        }
+    }
+
+    /// S1 of `odd/tasks/gestion-aprobaciones-fixes.md`: only an admin of
+    /// the tenant, or a Leader who is the requester's direct manager,
+    /// decides. Every denial leaves the stored row exactly as it was.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn deciding_needs_an_admin_or_the_leader_who_manages(pool: sqlx::PgPool) {
+        let save = |first: &'static str, email: &'static str, manager: Option<Uuid>| {
+            let pool = pool.clone();
+            async move {
+                legajo::save(
+                    &pool,
+                    DEMO_ORG_ID,
+                    None,
+                    &employee_input(first, "Prueba", email, manager),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let orphan = save("Olga", "olga@nexo.dev", None).await;
+        let plain_boss = save("Pablo", "pablo@nexo.dev", None).await;
+        let led_by_plain = save("Rosa", "rosa@nexo.dev", Some(plain_boss)).await;
+        let lead = save("Lucas", "lucas@nexo.dev", None).await;
+        let led = save("Rita", "rita@nexo.dev", Some(lead)).await;
+        let other_lead = save("Beto", "beto@nexo.dev", None).await;
+        let admin_emp = save("Clara", "clara@nexo.dev", None).await;
+
+        let plain_boss_user =
+            linked_user(&pool, "pablo-u@nexo.dev", plain_boss, Role::Employee).await;
+        let leader = linked_user(&pool, "lucas-u@nexo.dev", lead, Role::Leader).await;
+        let other_leader = linked_user(&pool, "beto-u@nexo.dev", other_lead, Role::Leader).await;
+        let admin = linked_user(&pool, "clara-u@nexo.dev", admin_emp, Role::Admin).await;
+        let b = create_org_b(&pool, None).await;
+        let foreign_admin = unlinked(&pool, b.tenant_id, Role::Admin).await;
+        let unlinked_leader = unlinked(&pool, DEMO_ORG_ID, Role::Leader).await;
+        let unlinked_employee = unlinked(&pool, DEMO_ORG_ID, Role::Employee).await;
+
+        let day = (today(), today());
+        let kind = demo_vacation_type(&pool).await;
+        let pending =
+            |employee: Uuid| insert_request(&pool, DEMO_ORG_ID, employee, kind, day, "pending");
+        let orphan_req = pending(orphan).await;
+        let plain_req = pending(led_by_plain).await;
+        let led_req = pending(led).await;
+        let led_req_for_admin = pending(led).await;
+
+        // Denials: (who, request, why).
+        let no_permission = outcome::<()>(Err(denied()));
+        let not_found = outcome::<()>(Err(leptos::prelude::ServerFnError::new(
+            "La solicitud no existe.",
+        )));
+        let cases = [
+            (
+                unlinked_leader,
+                orphan_req,
+                &no_permission,
+                "líder sin legajo",
+            ),
+            (
+                unlinked_employee,
+                orphan_req,
+                &no_permission,
+                "colaborador sin legajo",
+            ),
+            (
+                plain_boss_user.clone(),
+                plain_req,
+                &no_permission,
+                "colaborador que es jefe",
+            ),
+            (
+                other_leader.clone(),
+                led_req,
+                &no_permission,
+                "líder de otro equipo",
+            ),
+            (
+                foreign_admin.clone(),
+                led_req,
+                &not_found,
+                "admin de otra empresa",
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (caller, id, expected, label) in &cases {
+            for approve in [true, false] {
+                let before = request_snapshot(&pool, *id).await;
+                let answer = outcome(ssr::decide(&pool, caller, *id, approve).await);
+                let after = request_snapshot(&pool, *id).await;
+                if &answer != *expected || after != before {
+                    wrong.push(format!("{label} approve={approve}: {answer}"));
+                }
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new(), "every denial must hold");
+
+        // The list and detail payloads tell the same: `can_decide` only
+        // where the server would accept the decision.
+        let offers = |caller: AuthUser, id: Uuid| {
+            let pool = pool.clone();
+            async move {
+                let listed = crate::vacaciones::team::ssr::requests(&pool, &caller)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(|row| row.request.id == id && row.can_decide);
+                let detail =
+                    crate::vacaciones::detail::ssr::detail(&pool, &caller, &id.to_string())
+                        .await
+                        .is_ok_and(|detail| detail.can_decide);
+                (listed, detail)
+            }
+        };
+        for (caller, id, _, label) in cases {
+            assert_eq!(offers(caller, id).await, (false, false), "{label}");
+        }
+        assert_eq!(offers(leader.clone(), led_req).await, (true, true));
+        assert_eq!(offers(admin.clone(), orphan_req).await, (true, true));
+
+        // The Leader who manages the person, and an admin of the tenant.
+        assert_eq!(
+            outcome(ssr::decide(&pool, &leader, led_req, true).await),
+            "ok"
+        );
+        assert_eq!(
+            outcome(ssr::decide(&pool, &admin, led_req_for_admin, false).await),
+            "ok"
+        );
+        assert_eq!(
+            outcome(ssr::decide(&pool, &admin, orphan_req, true).await),
+            "ok"
+        );
+        let status = |id: Uuid| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, String>("SELECT status FROM leave_requests WHERE id = $1")
+                    .bind(id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(status(led_req).await, "approved");
+        assert_eq!(status(led_req_for_admin).await, "rejected");
+        assert_eq!(status(orphan_req).await, "approved");
+        assert_eq!(status(plain_req).await, "pending");
     }
 
     /// The permission error `decide` returns to a caller without authority.

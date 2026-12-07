@@ -748,6 +748,7 @@ pub(super) fn row(name: &str, status: &str, can_decide: bool) -> team::TeamReque
         email: "x@nexo.test".into(),
         area: "Ventas".into(),
         can_decide,
+        can_cancel: false,
     }
 }
 
@@ -763,8 +764,10 @@ fn selected_rows_show_the_bulk_bar() {
     ];
     let html = Owner::new().with(|| {
         let state = ListState::new();
+        // Two decidable rows (a resolved one would be pruned, S2 of
+        // `gestion-aprobaciones-fixes.md`).
         state.selection.toggle(&rows[0].request.id.to_string());
-        state.selection.toggle(&rows[2].request.id.to_string());
+        state.selection.toggle(&rows[1].request.id.to_string());
         let refresh = RwSignal::new(0);
         view! { <TeamRequestsList rows=rows.clone() state refresh/> }
             .into_view()

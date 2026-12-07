@@ -2,8 +2,8 @@
 //! laid out after `design/vacaciones-humand/03-gestion-lider.html` with
 //! the kit of [`crate::ui`].
 //!
-//! - Tabs (40 px, the tab in the URL): Solicitudes (with the pending
-//!   count), Saldos and Calendario.
+//! - Tabs (40 px, the tab in the URL): Solicitudes (with the count of
+//!   requests the viewer can decide), Saldos and Calendario.
 //! - Solicitudes: [`super::team_requests`]; Saldos: [`super::team_balances`];
 //!   Calendario: the team's absences calendar with every leave type
 //!   ([`super::calendar::AbsencesCalendar`], artboard 04, #46).
@@ -18,6 +18,7 @@ use leptos::prelude::*;
 
 use super::calendar::{AbsencesCalendar, Scope};
 use super::data::MyBalances;
+use super::detail_view::RequestDetailDrawer;
 use super::page::load_error;
 use super::request::RequestDrawer;
 use super::team::{team_leave_balances, team_leave_requests, TeamBalances, TeamRequest};
@@ -51,7 +52,19 @@ pub fn AprobacionesPage() -> impl IntoView {
     let refresh = RwSignal::new(0i64);
     let requests = Resource::new(move || refresh.get(), |_| team_leave_requests());
     let team = Resource::new(move || refresh.get(), |_| team_leave_balances());
+    // Owned here, above the Suspense that rebuilds the list on every
+    // refresh: the selection, the outcome line and the detail drawer.
     let state = ListState::new();
+    // A new search or filter forgets the selection and the last outcome.
+    // The effect lives with the page, not with a list instance, so a
+    // rebuild never loses it.
+    Effect::new(move |seen: Option<()>| {
+        state.search.track();
+        state.status.track();
+        if seen.is_some() {
+            state.query_changed();
+        }
+    });
     let active = use_active_tab(TAB_PARAM, &tabs(None));
     let tab_list = move |pending: Option<u32>| {
         view! { <Tabs tabs=tabs(pending) label=TITLE param=TAB_PARAM panel_id=PANEL_ID/> }
@@ -61,8 +74,9 @@ pub fn AprobacionesPage() -> impl IntoView {
             <h1 class="sr-only">{TITLE}</h1>
             <Transition fallback=move || tab_list(None)>
                 {move || Suspend::new(async move {
+                    // What the viewer can decide now (never their own).
                     let pending = requests.await.ok().map(|rows| {
-                        rows.iter().filter(|r| r.request.status == "pending").count() as u32
+                        rows.iter().filter(|r| r.can_decide).count() as u32
                     });
                     tab_list(pending)
                 })}
@@ -78,6 +92,7 @@ pub fn AprobacionesPage() -> impl IntoView {
                     _ => view! { <RequestsTab requests team state refresh/> }.into_any(),
                 }}
             </div>
+            <RequestDetailDrawer state=state.detail refresh/>
         </div>
     }
 }

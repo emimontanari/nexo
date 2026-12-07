@@ -30,6 +30,8 @@ pub struct TeamRequest {
     /// The viewer may approve or reject it now (pending, not their own,
     /// and theirs to decide).
     pub can_decide: bool,
+    /// It is the viewer's own pending request, which only they may cancel.
+    pub can_cancel: bool,
 }
 
 /// Search, status filter and order of the team table (the CSV export
@@ -46,7 +48,8 @@ pub struct RequestQuery {
     /// (pending, approved, rejected, cancelled), newest first within a
     /// status.
     pub sort: String,
-    /// Reverses the order.
+    /// Reverses the order (by status: the order of the groups only, each
+    /// one stays newest first).
     pub descending: bool,
 }
 
@@ -92,7 +95,8 @@ fn status_rank(status: &str) -> u8 {
     match status {
         "pending" => 0,
         "approved" => 1,
-        _ => 2,
+        "rejected" => 2,
+        _ => 3,
     }
 }
 
@@ -114,11 +118,13 @@ pub fn visible(rows: &[TeamRequest], query: &RequestQuery) -> Vec<TeamRequest> {
     // Ascending: oldest request first, or pending first.
     if query.sort == SORT_REQUESTED {
         shown.sort_by_key(|row| row.request.requested_on);
+        if query.descending {
+            shown.reverse();
+        }
+    } else if query.descending {
+        shown.sort_by_key(|row| std::cmp::Reverse(status_rank(&row.request.status)));
     } else {
         shown.sort_by_key(|row| status_rank(&row.request.status));
-    }
-    if query.descending {
-        shown.reverse();
     }
     shown
 }
@@ -324,8 +330,8 @@ pub mod ssr {
     ) -> Result<Vec<TeamRequest>, ServerFnError> {
         let rows = crate::leaves::ssr::team_requests(pool, user).await?;
         let requesters: Vec<Uuid> = rows.iter().map(|row| row.requester_id).collect();
-        let people: Vec<(Uuid, String, String)> = sqlx::query_as(
-            "SELECT e.id, e.email, COALESCE(d.name, e.position) \
+        let people: Vec<(Uuid, String, String, Option<Uuid>)> = sqlx::query_as(
+            "SELECT e.id, e.email, COALESCE(d.name, e.position), e.manager_id \
              FROM employees e \
              LEFT JOIN departments d ON d.id = e.department_id AND d.tenant_id = e.tenant_id \
              WHERE e.tenant_id = $1 AND e.id = ANY($2)",
@@ -337,19 +343,27 @@ pub mod ssr {
         Ok(rows
             .into_iter()
             .map(|request| {
-                let (email, area) = people
+                let (email, area, manager) = people
                     .iter()
-                    .find(|(id, _, _)| *id == request.requester_id)
-                    .map(|(_, email, area)| (email.clone(), area.clone()))
+                    .find(|(id, _, _, _)| *id == request.requester_id)
+                    .map(|(_, email, area, manager)| (email.clone(), area.clone(), *manager))
                     .unwrap_or_default();
-                // The scope already holds the authority (admin or manager).
-                let can_decide =
-                    request.status == "pending" && user.employee_id != Some(request.requester_id);
+                // The rule `decide` enforces, so the table never offers
+                // what the server refuses.
+                let can_decide = crate::leaves::ssr::can_decide(
+                    user,
+                    request.requester_id,
+                    manager,
+                    &request.status,
+                );
+                let can_cancel =
+                    request.status == "pending" && user.employee_id == Some(request.requester_id);
                 TeamRequest {
                     request,
                     email,
                     area,
                     can_decide,
+                    can_cancel,
                 }
             })
             .collect())

@@ -65,6 +65,10 @@ mod cancel_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod detail_tests;
 #[cfg(all(test, feature = "ssr"))]
+mod gestion_fix_probes;
+#[cfg(all(test, feature = "ssr"))]
+mod gestion_fix_tests;
+#[cfg(all(test, feature = "ssr"))]
 mod gestion_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod tests;
