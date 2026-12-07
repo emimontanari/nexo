@@ -5,11 +5,15 @@
 
 use crate::ui::IconName;
 
-/// Icon of a type that never chose one (the column default).
-pub const DEFAULT_ICON: &str = "calendar-days";
+/// Icon of a type that never chose one (the column default of migration
+/// 0013): the first of [`LEAVE_ICONS`].
+pub const DEFAULT_ICON: &str = LEAVE_ICONS[0].0;
 
-/// Every icon a leave type may use, in picker order: `(slug, glyph,
-/// accessible name)`.
+/// What [`leave_icon`] draws for a slug outside the set: the default's.
+const DEFAULT_GLYPH: IconName = LEAVE_ICONS[0].1;
+
+/// Every icon a leave type may use, in picker order (the default first):
+/// `(slug, glyph, accessible name)`.
 pub const LEAVE_ICONS: &[(&str, IconName, &str)] = &[
     ("calendar-days", IconName::CalendarDays, "Calendario"),
     ("tree-palm", IconName::TreePalm, "Palmera"),
@@ -36,7 +40,7 @@ pub fn leave_icon(slug: &str) -> IconName {
         .iter()
         .find(|(allowed, ..)| *allowed == slug)
         .map(|(_, glyph, _)| *glyph)
-        .unwrap_or(IconName::CalendarDays)
+        .unwrap_or(DEFAULT_GLYPH)
 }
 
 #[cfg(test)]
@@ -55,6 +59,8 @@ mod tests {
             assert_eq!(leave_icon(slug), *glyph);
         }
         assert!(is_leave_icon(DEFAULT_ICON));
+        // The migration's column default.
+        assert_eq!(DEFAULT_ICON, "calendar-days");
     }
 
     #[test]
@@ -62,6 +68,7 @@ mod tests {
         for slug in ["", "bell", "Tree-Palm", "tree-palm ", "<svg>"] {
             assert!(!is_leave_icon(slug), "{slug:?}");
             assert_eq!(leave_icon(slug), IconName::CalendarDays, "{slug:?}");
+            assert_eq!(leave_icon(slug), leave_icon(DEFAULT_ICON), "{slug:?}");
         }
     }
 }

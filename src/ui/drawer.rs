@@ -6,7 +6,9 @@
 //!   scrolling body and a footer slot ([`DrawerFooter`]) fixed at the
 //!   bottom. It is a modal dialog (`role="dialog"`, `aria-modal`,
 //!   `aria-labelledby` its title). Escape, the close button and a click on
-//!   the overlay call `on_close`. While open, Tab and Shift+Tab stay inside
+//!   the overlay call `on_close`; Escape works even when the focus has left
+//!   the panel (e.g. to `<body>`, when a focused button becomes disabled),
+//!   and Tab then brings the focus back in. While open, Tab and Shift+Tab stay inside
 //!   the panel, the page behind does not scroll, and the focus moves to the
 //!   first control of the body; on close it returns to the element that
 //!   had it before (usually the button that opened the drawer). Closed, it
@@ -129,6 +131,7 @@ pub fn Drawer(
         }
         _ => {}
     };
+    keys_from_outside(open, panel, on_close);
     move || {
         open.get().then(|| {
             let content = view! {
@@ -280,6 +283,30 @@ fn tab_wrap(shift: bool, inside: bool, at_first: bool, at_last: bool) -> Option<
     }
 }
 
+/// What a key pressed while the focus is outside the panel does.
+#[derive(Debug, PartialEq, Eq)]
+enum OutsideKey {
+    /// Escape: close.
+    Close,
+    /// Tab: bring the focus back into the panel.
+    Trap,
+}
+
+/// The window-level fallback for keys the dialog never receives, because
+/// the focus left the panel (e.g. a focused submit that became disabled
+/// drops it to `<body>`). `None` when the drawer is closed or the dialog's
+/// own handler gets the key.
+fn outside_key(key: &str, open: bool, inside: bool) -> Option<OutsideKey> {
+    if !open || inside {
+        return None;
+    }
+    match key {
+        "Escape" => Some(OutsideKey::Close),
+        "Tab" => Some(OutsideKey::Trap),
+        _ => None,
+    }
+}
+
 /// Keeps Tab and Shift+Tab inside `panel`.
 fn trap_tab(panel: &web_sys::Element, ev: &web_sys::KeyboardEvent) {
     let Some(first) = panel.query_selector(FOCUSABLE).ok().flatten() else {
@@ -365,6 +392,36 @@ fn manage_focus_and_scroll(open: Signal<bool>, panel: NodeRef<html::Div>) {
         if locked.swap(false, Ordering::Relaxed) {
             lock_scroll(false);
         }
+    });
+}
+
+/// Keys pressed while the focus is outside the panel never reach the
+/// dialog's own handler (e.g. after a focused submit became disabled and
+/// dropped the focus to `<body>`): while open, a window listener still
+/// closes on Escape and brings the focus back in on Tab. Registered from an
+/// effect, so it only exists in the browser (nothing is created during the
+/// server render), and removed with the drawer.
+fn keys_from_outside(open: Signal<bool>, panel: NodeRef<html::Div>, on_close: Callback<()>) {
+    Effect::new(move |_| {
+        let listener = window_event_listener(leptos::ev::keydown, move |ev| {
+            let Some(panel) = panel.get_untracked() else {
+                return;
+            };
+            let inside = ev
+                .target()
+                .and_then(|target| target.dyn_into::<web_sys::Node>().ok())
+                .is_some_and(|node| panel.contains(Some(&node)));
+            let pressed = web_sys::KeyboardEvent::key(&ev);
+            match outside_key(&pressed, open.get_untracked(), inside) {
+                Some(OutsideKey::Close) => {
+                    ev.prevent_default();
+                    on_close.run(());
+                }
+                Some(OutsideKey::Trap) => trap_tab(&panel, &ev),
+                None => {}
+            }
+        });
+        on_cleanup(move || listener.remove());
     });
 }
 
@@ -652,6 +709,19 @@ mod tests {
         let html = render(|| view! { <DrawerSection>"campo"</DrawerSection> });
         assert!(!html.contains("<h3"), "{html}");
         assert!(!html.contains("aria-labelledby"), "{html}");
+    }
+
+    #[test]
+    fn keys_pressed_outside_the_open_panel_still_close_or_return_to_it() {
+        assert_eq!(outside_key("Escape", true, false), Some(OutsideKey::Close));
+        assert_eq!(outside_key("Tab", true, false), Some(OutsideKey::Trap));
+        // The dialog's own handler takes keys pressed inside it.
+        assert_eq!(outside_key("Escape", true, true), None);
+        assert_eq!(outside_key("Tab", true, true), None);
+        // Closed: the page's keys are its own.
+        assert_eq!(outside_key("Escape", false, false), None);
+        assert_eq!(outside_key("Tab", false, false), None);
+        assert_eq!(outside_key("Enter", true, false), None);
     }
 
     #[test]

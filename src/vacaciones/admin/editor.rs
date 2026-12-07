@@ -6,12 +6,10 @@
 
 use leptos::prelude::*;
 
+use super::errors::{error_field, error_focus, ErrorField};
 use super::icons::{DEFAULT_ICON, LEAVE_ICONS};
 use super::server::{create_leave_type, update_leave_type};
-use super::types::{
-    balance_warning, AdminLeaveType, LeaveTypeInput, ICON_INVALID, NAME_MAX, NAME_REQUIRED,
-    NAME_TAKEN, NAME_TOO_LONG,
-};
+use super::types::{balance_warning, AdminLeaveType, LeaveTypeInput, NAME_MAX, NAME_TOO_LONG};
 use crate::ui::{
     Drawer, DrawerFooter, DrawerSection, DrawerSubmit, Icon, IconName, TextField, Toggle,
 };
@@ -85,15 +83,24 @@ impl EditorState {
         self.reset(Some(kind));
     }
 
-    /// Puts a server error next to its field.
+    /// Puts a server error next to its field, then moves the focus there
+    /// (the submit was disabled while saving, so the focus was lost).
     fn show_error(self, message: String) {
-        if [NAME_REQUIRED, NAME_TOO_LONG, NAME_TAKEN].contains(&message.as_str()) {
-            self.name_error.set(Some(message));
-        } else if message == ICON_INVALID {
-            self.icon_error.set(Some(message));
-        } else {
-            self.form_error.set(Some(message));
+        let target = error_focus(&message);
+        match error_field(&message) {
+            ErrorField::Name => self.name_error.set(Some(message)),
+            ErrorField::Icon => self.icon_error.set(Some(message)),
+            ErrorField::Form => self.form_error.set(Some(message)),
         }
+        // After the re-render (the submit is enabled again).
+        request_animation_frame(move || {
+            let found = document().query_selector(target).ok().flatten();
+            if let Some(element) = found.and_then(|el| {
+                leptos::wasm_bindgen::JsCast::dyn_into::<leptos::web_sys::HtmlElement>(el).ok()
+            }) {
+                let _ = element.focus();
+            }
+        });
     }
 }
 

@@ -13,7 +13,7 @@ use super::server::{
 };
 use crate::ui::{Button, IconName, Skeleton, SkeletonKind, Tab, Tabs};
 
-pub use super::grid::{menu_items, TypeGrid};
+pub use super::grid::{menu_items, on_menu, TypeGrid};
 
 /// Id of the tab panel.
 const PANEL_ID: &str = "licencias-panel";
@@ -24,6 +24,21 @@ const SECTION: &str = "Vacaciones y permisos";
 
 fn tabs() -> Vec<Tab> {
     vec![Tab::new("tipos", "Tipos de licencia")]
+}
+
+/// What can be done to a type from its card. Only [`CatalogAction::Delete`]
+/// destroys anything, and no menu key maps to it: it comes from the "Sí,
+/// eliminar" button of the in-card confirmation alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatalogAction {
+    /// Opens the editor on the type.
+    Edit,
+    Archive,
+    Unarchive,
+    /// Shows the in-card delete confirmation.
+    AskDelete,
+    /// The confirmed delete.
+    Delete,
 }
 
 /// The page's shared state.
@@ -54,10 +69,15 @@ impl CatalogState {
         }
     }
 
-    /// Runs one menu action on `id` (`archivar`, `reactivar`, `eliminar`)
-    /// on the server; success re-fetches the grid, a failure shows above
-    /// it unless a newer action replaced it.
-    pub(super) fn act(self, action: &'static str, id: Uuid) {
+    /// Runs `action` on the server for `id` (archive, reactivate or the
+    /// confirmed delete); success re-fetches the grid, a failure shows
+    /// above it unless a newer action replaced it. The other actions stay
+    /// on the page and do nothing here.
+    pub(super) fn act(self, action: CatalogAction, id: Uuid) {
+        let server = match action {
+            CatalogAction::Archive | CatalogAction::Unarchive | CatalogAction::Delete => action,
+            CatalogAction::Edit | CatalogAction::AskDelete => return,
+        };
         if self.busy.get_untracked() {
             return;
         }
@@ -67,10 +87,11 @@ impl CatalogState {
         self.busy.set(true);
         leptos::task::spawn_local(async move {
             let id = id.to_string();
-            let result = match action {
-                "archivar" => archive_leave_type(id).await,
-                "reactivar" => unarchive_leave_type(id).await,
-                _ => delete_leave_type(id).await,
+            let result = match server {
+                CatalogAction::Archive => archive_leave_type(id).await,
+                CatalogAction::Unarchive => unarchive_leave_type(id).await,
+                CatalogAction::Delete => delete_leave_type(id).await,
+                CatalogAction::Edit | CatalogAction::AskDelete => Ok(()),
             };
             self.busy.set(false);
             if result.is_ok() {

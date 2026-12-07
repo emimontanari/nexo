@@ -19,6 +19,7 @@
 #[cfg(feature = "ssr")]
 pub mod db;
 pub mod editor;
+mod errors;
 mod grid;
 pub mod icons;
 pub mod page;
@@ -28,9 +29,13 @@ pub mod types;
 pub use page::LeaveTypesAdminPage;
 
 #[cfg(all(test, feature = "ssr"))]
+mod action_tests;
+#[cfg(all(test, feature = "ssr"))]
 mod db_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod guard_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod http_probes;
 #[cfg(all(test, feature = "ssr"))]
 mod http_tests;
 #[cfg(all(test, feature = "ssr"))]

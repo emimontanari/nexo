@@ -6,12 +6,39 @@ use leptos::prelude::*;
 use uuid::Uuid;
 
 use super::icons::leave_icon;
-use super::page::{CatalogState, TITLE_ID};
+use super::page::{CatalogAction, CatalogState, TITLE_ID};
 use super::types::{requests_label, AdminLeaveType};
 use crate::ui::{
     Button, ButtonSize, ButtonVariant, EmptyState, Icon, IconName, KebabMenu, MenuItem, StatusPill,
     StatusTone,
 };
+
+/// The menu keys and labels, and the action each one stands for: the only
+/// place a key turns into an action. [`CatalogAction::Delete`] has no key.
+const MENU: [(&str, &str, CatalogAction); 4] = [
+    ("editar", "Editar", CatalogAction::Edit),
+    ("archivar", "Archivar", CatalogAction::Archive),
+    ("reactivar", "Reactivar", CatalogAction::Unarchive),
+    ("eliminar", "Eliminar", CatalogAction::AskDelete),
+];
+
+impl CatalogAction {
+    /// The action of a menu key; an unknown key is no action at all.
+    pub fn from_key(key: &str) -> Option<Self> {
+        MENU.into_iter()
+            .find(|(menu_key, ..)| *menu_key == key)
+            .map(|(.., action)| action)
+    }
+}
+
+/// The menu item of `action` (only the actions [`MENU`] lists have one).
+fn menu_item(action: CatalogAction) -> MenuItem {
+    let (key, label, _) = MENU
+        .into_iter()
+        .find(|(_, _, of)| *of == action)
+        .unwrap_or(MENU[0]);
+    MenuItem::new(key, label)
+}
 
 /// The menu of a card: always "Editar"; "Archivar" or "Reactivar"; and
 /// "Eliminar" only while no request uses the type. The last active type
@@ -24,16 +51,34 @@ pub fn menu_items(kind: &AdminLeaveType, last_active: bool) -> Vec<MenuItem> {
             item
         }
     };
-    let mut items = vec![MenuItem::new("editar", "Editar")];
+    let mut items = vec![menu_item(CatalogAction::Edit)];
     items.push(if kind.archived {
-        MenuItem::new("reactivar", "Reactivar")
+        menu_item(CatalogAction::Unarchive)
     } else {
-        locked(MenuItem::new("archivar", "Archivar"))
+        locked(menu_item(CatalogAction::Archive))
     });
     if kind.requests == 0 {
-        items.push(locked(MenuItem::new("eliminar", "Eliminar").danger()));
+        items.push(locked(menu_item(CatalogAction::AskDelete).danger()));
     }
     items
+}
+
+/// What choosing the menu item `key` on `kind`'s card does. An unknown key
+/// does nothing; "Eliminar" only asks.
+pub fn on_menu(state: CatalogState, kind: &AdminLeaveType, key: &str) {
+    let Some(action) = CatalogAction::from_key(key) else {
+        return;
+    };
+    match action {
+        CatalogAction::Edit => state.editor.open_edit(kind.clone()),
+        CatalogAction::AskDelete => {
+            state.notice.set(None);
+            state.confirm_delete.set(Some(kind.id));
+        }
+        CatalogAction::Archive | CatalogAction::Unarchive | CatalogAction::Delete => {
+            state.act(action, kind.id)
+        }
+    }
 }
 
 /// "¿Eliminar este tipo de licencia?" inside the card (the cancel
@@ -61,7 +106,7 @@ fn delete_confirmation(state: CatalogState, id: Uuid) -> impl IntoView {
                     size=ButtonSize::Sm
                     class="w-full"
                     disabled=busy
-                    on:click=move |_| state.act("eliminar", id)
+                    on:click=move |_| state.act(CatalogAction::Delete, id)
                 >
                     "Sí, eliminar"
                 </Button>
@@ -76,17 +121,8 @@ fn delete_confirmation(state: CatalogState, id: Uuid) -> impl IntoView {
 fn TypeCard(kind: AdminLeaveType, last_active: bool, state: CatalogState) -> impl IntoView {
     let id = kind.id;
     let items = menu_items(&kind, last_active);
-    let editing = kind.clone();
-    let on_select = move |action: String| match action.as_str() {
-        "editar" => state.editor.open_edit(editing.clone()),
-        "eliminar" => {
-            state.notice.set(None);
-            state.confirm_delete.set(Some(id));
-        }
-        "archivar" => state.act("archivar", id),
-        "reactivar" => state.act("reactivar", id),
-        _ => {}
-    };
+    let chosen = kind.clone();
+    let on_select = move |key: String| on_menu(state, &chosen, &key);
     let rule = if kind.deducts_balance {
         "Descuenta saldo"
     } else {
