@@ -69,10 +69,11 @@ pub(super) fn selected_requests(count: usize) -> String {
     }
 }
 
-fn status_pill(status: &str) -> (StatusTone, &'static str) {
+pub(super) fn status_pill(status: &str) -> (StatusTone, &'static str) {
     match status {
         "approved" => (StatusTone::Success, "Aprobada"),
         "rejected" => (StatusTone::Danger, "Rechazada"),
+        "cancelled" => (StatusTone::Neutral, "Cancelada"),
         _ => (StatusTone::Warning, "Pendiente"),
     }
 }
@@ -135,12 +136,13 @@ fn person_line(r: &TeamRequest) -> String {
         .join(" · ")
 }
 
-fn status_options() -> Vec<SelectOption> {
+pub(super) fn status_options() -> Vec<SelectOption> {
     vec![
         SelectOption::new("", "Todos los estados"),
         SelectOption::new("pending", "Pendientes"),
         SelectOption::new("approved", "Aprobadas"),
         SelectOption::new("rejected", "Rechazadas"),
+        SelectOption::new("cancelled", "Canceladas"),
     ]
 }
 

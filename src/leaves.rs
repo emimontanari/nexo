@@ -136,6 +136,20 @@ pub async fn decide_leave(id: String, approve: String) -> Result<(), ServerFnErr
     db::decide(&pool, &user, id, approve).await
 }
 
+/// Cancels the signed-in employee's own pending request. Nobody else may
+/// cancel it (neither their leader nor an admin), and only while it is
+/// still pending. Unknown and other-tenant ids get the same not-found
+/// error as any other request lookup.
+#[server]
+pub async fn cancel_leave_request(id: String) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::{pool, require_user};
+    use crate::leaves::ssr as db;
+
+    let user = require_user().await?;
+    let pool = pool().await?;
+    db::cancel(&pool, &user, &id).await
+}
+
 /// Approved absences overlapping a month ("YYYY-MM"; empty = the current
 /// month), plus the selectable month options. The wasm client has no
 /// reliable clock, so the server hands the `<select>` its values.
@@ -208,6 +222,10 @@ pub mod ssr {
 
     /// The error for deciding a request that is no longer pending.
     const REQUEST_ALREADY_DECIDED: &str = "La solicitud ya fue resuelta.";
+
+    /// The error for cancelling a request that is not the caller's own or
+    /// is no longer pending.
+    const CANNOT_CANCEL: &str = "No podés cancelar esta solicitud.";
 
     /// The single error for a requester without a legajo in the tenant.
     const NO_LINKED_EMPLOYEE: &str = "Tu usuario no tiene un legajo asociado.";
@@ -499,6 +517,55 @@ pub mod ssr {
             }
         }
         tx.commit().await?;
+        Ok(())
+    }
+
+    /// Cancels request `raw_id` for the person who asked for it, while it is
+    /// still pending. Only the requester may cancel: neither their leader
+    /// nor an admin can, so a decision and a cancel never compete for an
+    /// approval. The status check comes after authorization, and the write
+    /// is conditional on the request still being pending, so a decision
+    /// that lands first wins and this one writes nothing. No balance lock:
+    /// a pending request never consumed balance. The canceller and the
+    /// moment are stored like a decision's (`approver_id`, `decided_at`),
+    /// to keep it auditable.
+    pub async fn cancel(pool: &PgPool, user: &AuthUser, raw_id: &str) -> Result<(), ServerFnError> {
+        let not_found = || ServerFnError::new(REQUEST_NOT_FOUND);
+        let id = Uuid::parse_str(raw_id.trim()).map_err(|_| not_found())?;
+        // Another tenant's id behaves exactly like a nonexistent one.
+        let row: Option<(Uuid, String)> = sqlx::query_as(
+            "SELECT lr.employee_id, lr.status FROM leave_requests lr \
+             WHERE lr.id = $1 AND lr.tenant_id = $2",
+        )
+        .bind(id)
+        .bind(user.tenant_id)
+        .fetch_optional(pool)
+        .await?;
+        let Some((requester_id, status)) = row else {
+            return Err(not_found());
+        };
+
+        // Only the person who asked, and only while nothing resolved it.
+        if user.employee_id != Some(requester_id) || status != "pending" {
+            return Err(ServerFnError::new(CANNOT_CANCEL));
+        }
+
+        // Conditional on still pending: a decision that landed since the
+        // read above wins, and this one writes nothing.
+        let cancelled = sqlx::query(
+            "UPDATE leave_requests \
+             SET status = 'cancelled', approver_id = $1, decided_at = now() \
+             WHERE id = $2 AND tenant_id = $3 AND employee_id = $4 AND status = 'pending'",
+        )
+        .bind(user.id)
+        .bind(id)
+        .bind(user.tenant_id)
+        .bind(requester_id)
+        .execute(pool)
+        .await?;
+        if cancelled.rows_affected() == 0 {
+            return Err(ServerFnError::new(CANNOT_CANCEL));
+        }
         Ok(())
     }
 

@@ -82,7 +82,7 @@ fn RequestsPanel() -> impl IntoView {
             <Transition fallback=|| view! { <Skeleton kind=SkeletonKind::Table class="mt-4"/> }>
                 {move || Suspend::new(async move {
                     match requests.await {
-                        Ok(requests) => view! { <MyRequestsTable requests/> }.into_any(),
+                        Ok(requests) => view! { <MyRequestsTable requests refresh/> }.into_any(),
                         Err(err) => load_error(err).into_any(),
                     }
                 })}

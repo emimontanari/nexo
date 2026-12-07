@@ -350,7 +350,13 @@ fn keys(items: &[crate::ui::MenuItem]) -> Vec<(&str, &str)> {
 
 #[test]
 fn row_menus_offer_the_detail_and_decisions_only_when_pending() {
-    assert_eq!(keys(&super::requests::row_items()), [(VIEW, "Ver detalle")]);
+    // The person's own row: the detail; a pending one also offers its
+    // cancellation (see `cancel_tests`).
+    let own = super::gestion_tests::row("Rita Ríos", "approved", false);
+    assert_eq!(
+        keys(&super::requests::row_items(&own.request)),
+        [(VIEW, "Ver detalle")]
+    );
 
     let mut row = super::gestion_tests::row("Rita Ríos", "pending", true);
     assert_eq!(
@@ -435,6 +441,7 @@ fn sample(approver: bool) -> RequestDetail {
         available_days: approver.then_some(13),
         can_decide: approver,
         as_admin: false,
+        can_cancel: !approver,
     }
 }
 
