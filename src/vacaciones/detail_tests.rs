@@ -639,3 +639,32 @@ fn decided_requests_and_errors_show_no_actions() {
     assert!(cards(&html).is_empty());
     assert!(!html.contains("Aprobar</button>"));
 }
+
+// ---------------------------------------------------------------------------
+// Answers of a request that is no longer on screen
+// ---------------------------------------------------------------------------
+
+#[test]
+fn stale_answers_of_a_previous_request_are_not_stored() {
+    use super::detail_view::accept;
+
+    let detail = sample(true);
+    let id = detail.id.to_string();
+    let stale = if id == "a" { "b" } else { "a" };
+
+    // The user already selected another request: neither an error…
+    assert_eq!(
+        accept(stale, Some(&id), Err(ServerFnError::new(NOT_FOUND))),
+        None,
+        "an error of a previous request must not show as the current one's"
+    );
+    // …nor a detail of it is stored.
+    assert_eq!(accept(stale, Some(&id), Ok(detail.clone())), None);
+    // Nobody has a request open: nothing is stored either.
+    assert_eq!(accept(&id, None, Err(ServerFnError::new(NOT_FOUND))), None);
+    assert_eq!(
+        accept(&id, Some(&id), Err(ServerFnError::new(NOT_FOUND))),
+        Some(Err(NOT_FOUND.to_owned()))
+    );
+    assert_eq!(accept(&id, Some(&id), Ok(detail.clone())), Some(Ok(detail)));
+}

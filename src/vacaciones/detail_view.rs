@@ -11,7 +11,7 @@
 use leptos::prelude::*;
 
 use super::absences::{AreaOverlaps, OverlapSummary};
-use super::detail::{LeaveRequestDetail, RequestDetail};
+use super::detail::{leave_request_detail, RequestDetail};
 use super::format::{days, dmy};
 use super::period::PeriodTiles;
 use super::request::{callout, error_text, overlap_text};
@@ -66,6 +66,25 @@ impl DetailState {
     /// Opens the drawer on request `id`.
     pub fn open(self, id: String) {
         self.selected.set(Some(id));
+    }
+}
+
+/// What the drawer stores for the answer of [`leave_request_detail`]:
+/// `Some` only while the answer is about the request still on screen,
+/// asked for by `asked`. Both outcomes are guarded: an error of request A
+/// must never show as the answer of B.
+pub(super) fn accept(
+    asked: &str,
+    current: Option<&str>,
+    result: Result<RequestDetail, ServerFnError>,
+) -> Option<Result<RequestDetail, String>> {
+    if current != Some(asked) {
+        return None;
+    }
+    match result {
+        Ok(detail) if detail.id.to_string() == asked => Some(Ok(detail)),
+        Ok(_) => None,
+        Err(err) => Some(Err(error_text(&err))),
     }
 }
 
@@ -204,30 +223,23 @@ pub(super) fn RequestDetailDrawer(
 ) -> impl IntoView {
     let open = Signal::derive(move || state.selected.with(Option::is_some));
 
-    // Ask the server for the chosen request (effects run in the browser).
-    let fetch = ServerAction::<LeaveRequestDetail>::new();
+    // Ask the server for the chosen request; the answer travels with the
+    // id it was asked for, so a stale one is dropped (effects: browser
+    // only).
     Effect::new(move |_| {
-        if let Some(id) = state.selected.get() {
-            state.loaded.set(None);
-            state.overlap.set(None);
-            state.error.set(None);
-            fetch.dispatch(LeaveRequestDetail { id });
-        }
-    });
-    // Keep only the answer about the request still on screen.
-    Effect::new(move |_| {
-        let Some(result) = fetch.value().get() else {
+        let Some(id) = state.selected.get() else {
             return;
         };
-        let current = state.selected.get_untracked();
-        match result {
-            Ok(detail) if current == Some(detail.id.to_string()) => {
-                state.loaded.set(Some(Ok(detail)));
+        state.loaded.set(None);
+        state.overlap.set(None);
+        state.error.set(None);
+        leptos::task::spawn_local(async move {
+            let result = leave_request_detail(id.clone()).await;
+            let current = state.selected.get_untracked();
+            if let Some(answer) = accept(&id, current.as_deref(), result) {
+                state.loaded.set(Some(answer));
             }
-            Ok(_) => {}
-            Err(err) if current.is_some() => state.loaded.set(Some(Err(error_text(&err)))),
-            Err(_) => {}
-        }
+        });
     });
 
     // S7 for the approver: who of the person's área asked for those days.
