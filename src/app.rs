@@ -11,6 +11,7 @@ use crate::shell::{
     check_admin_access, AdminAccess, AdminDenied, AdminHomePage, ADMIN_USERS_ROUTE,
 };
 use crate::showcase::ComponentsPage;
+use crate::vacaciones::admin::LeaveTypesAdminPage;
 use leptos::prelude::*;
 use leptos_meta::{provide_meta_context, MetaTags, Stylesheet, Title};
 use leptos_router::{
@@ -83,6 +84,7 @@ pub fn App() -> impl IntoView {
                     <ParentRoute path=StaticSegment("admin") view=AdminLayout>
                         <Route path=StaticSegment("") view=AdminHomePage/>
                         <Route path=StaticSegment("usuarios") view=LegajosPage/>
+                        <Route path=StaticSegment("vacaciones") view=LeaveTypesAdminPage/>
                     </ParentRoute>
                 </Routes>
             </main>

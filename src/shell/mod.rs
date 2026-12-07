@@ -14,8 +14,8 @@ pub mod topbar;
 pub use admin::{check_admin_access, AdminAccess, AdminDenied, AdminHomePage, CheckAdminAccess};
 pub use mobile_nav::MobileNav;
 pub use nav::{
-    active_route, items_for, NavGroup, NavItem, ShellKind, ADMIN_HOME, ADMIN_NAV,
-    ADMIN_USERS_ROUTE, COLLAB_NAV, HOME_ROUTE, LEGACY_LEGAJOS_ROUTE, PANEL_HOME,
+    active_route, items_for, NavGroup, NavItem, ShellKind, ADMIN_HOME, ADMIN_LEAVE_ROUTE,
+    ADMIN_NAV, ADMIN_USERS_ROUTE, COLLAB_NAV, HOME_ROUTE, LEGACY_LEGAJOS_ROUTE, PANEL_HOME,
 };
 pub use prefs::ShellPrefs;
 pub use sidebar::{RailToggle, Sidebar};

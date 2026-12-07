@@ -246,14 +246,15 @@ pub mod ssr {
             .ok_or_else(|| ServerFnError::new(NO_LINKED_EMPLOYEE))
     }
 
-    /// The tenant's time-off type catalog ordered by name.
+    /// The tenant's time-off types that can be requested (archived ones
+    /// are left out, S3 of `odd/tasks/tipos-licencia.md`), ordered by name.
     pub async fn list_types(
         pool: &PgPool,
         tenant_id: Uuid,
     ) -> Result<Vec<LeaveType>, ServerFnError> {
         let rows = sqlx::query_as::<_, LeaveType>(
             "SELECT id, code, name, deducts_balance FROM leave_types \
-             WHERE tenant_id = $1 ORDER BY name",
+             WHERE tenant_id = $1 AND archived_at IS NULL ORDER BY name",
         )
         .bind(tenant_id)
         .fetch_all(pool)
@@ -369,7 +370,7 @@ pub mod ssr {
     /// Validates input and inserts a PENDING request into `tenant_id`; the
     /// requester must be an employee of that tenant (another tenant's id gets
     /// the same error as a nonexistent one) and the leave type is looked up
-    /// in that tenant's catalog. Returns its id.
+    /// in that tenant's catalog, and must not be archived. Returns its id.
     pub async fn create(
         pool: &PgPool,
         tenant_id: Uuid,
@@ -386,15 +387,23 @@ pub mod ssr {
         if code.is_empty() {
             return Err(ServerFnError::new("Elegí un tipo de permiso."));
         }
-        let Some((leave_type_id,)): Option<(Uuid,)> =
-            sqlx::query_as("SELECT id FROM leave_types WHERE tenant_id = $1 AND code = $2")
-                .bind(tenant_id)
-                .bind(code)
-                .fetch_optional(pool)
-                .await?
+        let Some((leave_type_id, archived)): Option<(Uuid, bool)> = sqlx::query_as(
+            "SELECT id, archived_at IS NOT NULL FROM leave_types \
+             WHERE tenant_id = $1 AND code = $2",
+        )
+        .bind(tenant_id)
+        .bind(code)
+        .fetch_optional(pool)
+        .await?
         else {
             return Err(ServerFnError::new("Ese tipo de permiso no existe."));
         };
+        // An archived type is no longer offered: no new requests for it.
+        if archived {
+            return Err(ServerFnError::new(
+                crate::vacaciones::admin::types::ARCHIVED_TYPE,
+            ));
+        }
 
         let start = NaiveDate::parse_from_str(input.start_date.trim(), "%Y-%m-%d")
             .map_err(|_| ServerFnError::new("La fecha de inicio debe ser AAAA-MM-DD."))?;

@@ -298,6 +298,8 @@ mod tests {
         LeaveBalance {
             code: "vacaciones".into(),
             name: "Vacaciones".into(),
+            icon: "tree-palm".into(),
+            archived: false,
             capped,
             entitlement_days: 15,
             available_days: capped.then_some(9),

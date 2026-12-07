@@ -195,12 +195,20 @@ mod tests {
         assert_eq!(sessions, 1);
 
         // Later migrations: 0011 invalidates the legacy plaintext-token
-        // sessions and must leave every backfilled data row untouched.
+        // sessions and must leave every backfilled data row untouched. 0013
+        // adds `icon` and `archived_at` to leave_types: its rows keep every
+        // column they had (checked here) and get their icon (below).
         let fingerprint = |table: &'static str| {
             let pool = pool.clone();
+            let row = if table == "leave_types" {
+                "(t.id, t.code, t.name, t.deducts_balance, t.tenant_id)"
+            } else {
+                "t"
+            };
             async move {
                 sqlx::query_as::<_, (i64, Option<String>)>(&format!(
-                    "SELECT COUNT(*), md5(string_agg(t::text, ',' ORDER BY t::text)) FROM {table} t"
+                    "SELECT COUNT(*), md5(string_agg({row}::text, ',' ORDER BY {row}::text)) \
+                     FROM {table} t"
                 ))
                 .fetch_one(&pool)
                 .await
@@ -229,6 +237,20 @@ mod tests {
                 "{table} rows must survive the later migrations unchanged"
             );
         }
+        let icons: Vec<(String, String, bool)> =
+            sqlx::query_as("SELECT code, icon, archived_at IS NULL FROM leave_types ORDER BY code")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            icons,
+            [
+                ("enfermedad".into(), "stethoscope".into(), true),
+                ("permiso".into(), "briefcase".into(), true),
+                ("vacaciones".into(), "tree-palm".into(), true),
+            ],
+            "0013 gives the seeded types their icon and leaves them active"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

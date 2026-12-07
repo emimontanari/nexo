@@ -10,6 +10,7 @@ use leptos::html;
 use leptos::prelude::*;
 use leptos::web_sys;
 
+use super::admin::icons::leave_icon;
 use super::data::{LeaveBalance, MyBalances};
 use super::format::{day_word, rules};
 use super::request::RequestDrawer;
@@ -39,7 +40,8 @@ pub(super) fn BalancesTitle(#[prop(optional)] children: Option<Children>) -> imp
 #[component]
 pub(super) fn BalancesSection(data: MyBalances, refresh: RwSignal<i64>) -> impl IntoView {
     let open = RwSignal::new(false);
-    let can_request = !data.balances.is_empty();
+    // Archived types keep their card but cannot be requested (S3).
+    let can_request = data.balances.iter().any(|balance| !balance.archived);
     let drawer = can_request.then(|| {
         let data = data.clone();
         view! { <RequestDrawer open data refresh/> }
@@ -57,7 +59,7 @@ pub(super) fn BalancesSection(data: MyBalances, refresh: RwSignal<i64>) -> impl 
                 "Solicitar"
             </Button>
         </BalancesTitle>
-        {if can_request {
+        {if !data.balances.is_empty() {
             view! { <BalanceCarousel data/> }.into_any()
         } else {
             view! {
@@ -193,7 +195,8 @@ fn BalanceCarousel(data: MyBalances) -> impl IntoView {
 }
 
 /// One leave type: name, info button, and the available days (capped
-/// types) or the days used this year (uncapped ones). The info button
+/// types) or the days used this year (uncapped ones), after the type's
+/// own icon (S4 of `odd/tasks/tipos-licencia.md`). The info button
 /// swaps the number for the type's rules.
 #[component]
 fn BalanceCard(balance: LeaveBalance, year: i32) -> impl IntoView {
@@ -215,6 +218,7 @@ fn BalanceCard(balance: LeaveBalance, year: i32) -> impl IntoView {
         ),
     };
     let name = balance.name.clone();
+    let glyph = leave_icon(&balance.icon);
     view! {
         <li
             data-balance=balance.code.clone()
@@ -248,7 +252,7 @@ fn BalanceCard(balance: LeaveBalance, year: i32) -> impl IntoView {
             </p>
             <div hidden=move || open.get() class="mt-auto">
                 <p class=format!("flex items-center gap-2 {tone}")>
-                    <Icon name=IconName::CalendarDays size=24 class=icon/>
+                    <Icon name=glyph size=24 class=icon/>
                     <b class="text-[1.75rem] leading-8 font-bold tabular-nums">{value}</b>
                     <span class="mt-0.5 text-base font-semibold">{day_word(value)}</span>
                 </p>
