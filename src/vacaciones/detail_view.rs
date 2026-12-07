@@ -46,18 +46,40 @@ pub(super) fn single_error(outcome: &BulkOutcome) -> Option<String> {
     outcome.rows.first().and_then(|row| row.error.clone())
 }
 
-/// What a cancel answer does with the drawer: `None` when the answer is
-/// about a request that is no longer on screen (it must change nothing),
-/// otherwise `Ok` (close and refresh) or the message to show inline.
+/// What a cancel answer does with the drawer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct CancelOutcome {
+    /// Bump `refresh` (the stored status changed).
+    pub refresh: bool,
+    /// Close the drawer (its request is the one that was cancelled).
+    pub close: bool,
+    /// The message to show inline, if any.
+    pub error: Option<String>,
+}
+
+/// What a cancel answer does with the drawer. A success always refreshes
+/// the list: the stored request changed even if the drawer was closed (or
+/// another request was opened) while the call was in flight. Closing the
+/// drawer and showing a message only happen while the answer is about the
+/// request still on screen; a failure writes nothing, so it never refreshes.
 pub(super) fn cancel_outcome(
     current: Option<&str>,
     asked: &str,
     result: Result<(), ServerFnError>,
-) -> Option<Result<(), String>> {
-    if current != Some(asked) {
-        return None;
+) -> CancelOutcome {
+    let mine = current == Some(asked);
+    match result {
+        Ok(()) => CancelOutcome {
+            refresh: true,
+            close: mine,
+            error: None,
+        },
+        Err(err) => CancelOutcome {
+            refresh: false,
+            close: false,
+            error: mine.then(|| error_text(&err)),
+        },
     }
-    Some(result.map_err(|err| error_text(&err)))
 }
 
 /// What the drawer shows: the chosen request and its loaded detail.
@@ -93,8 +115,10 @@ impl DetailState {
     }
 
     /// Opens the drawer on `id` already asking to confirm its cancellation
-    /// (the row menu's "Cancelar solicitud").
+    /// (the row menu's "Cancelar solicitud"), with no error left from an
+    /// earlier request.
     pub fn open_cancelling(self, id: String) {
+        self.error.set(None);
         self.selected.set(Some(id));
         self.confirm.set(true);
     }
@@ -268,7 +292,7 @@ fn cancel_footer(
                     <div class="rounded-control bg-surface-muted p-3">
                         <p class="font-semibold text-ink">"¿Cancelar esta solicitud?"</p>
                         <p class="text-sm text-ink-muted">
-                            "Se va a avisar a quien la tiene que aprobar."
+                            "La solicitud va a quedar cancelada y no se puede deshacer."
                         </p>
                     </div>
                     <div class="grid grid-cols-2 gap-3">
@@ -428,16 +452,18 @@ pub(super) fn RequestDetailDrawer(
             let result = cancel_leave_request(id.clone()).await;
             cancelling.set(false);
             let current = state.selected.get_untracked();
-            match cancel_outcome(current.as_deref(), &id, result) {
-                None => {}
-                Some(Ok(())) => {
-                    state.confirm.set(false);
-                    state.selected.set(None);
-                    if let Some(refresh) = refresh {
-                        refresh.set(refresh.get_untracked() + 1);
-                    }
+            let outcome = cancel_outcome(current.as_deref(), &id, result);
+            if outcome.refresh {
+                if let Some(refresh) = refresh {
+                    refresh.set(refresh.get_untracked() + 1);
                 }
-                Some(Err(text)) => state.error.set(Some(text)),
+            }
+            if outcome.close {
+                state.confirm.set(false);
+                state.selected.set(None);
+            }
+            if let Some(text) = outcome.error {
+                state.error.set(Some(text));
             }
         });
     });

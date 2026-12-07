@@ -67,3 +67,5 @@ mod detail_tests;
 mod gestion_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod tests;
+#[cfg(all(test, feature = "ssr"))]
+mod verifier_probes;

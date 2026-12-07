@@ -517,7 +517,7 @@ fn choosing_cancel_asks_first_and_offers_only_the_two_answers() {
         "{footer}"
     );
     assert!(
-        footer.contains(">Se va a avisar a quien la tiene que aprobar.</p>"),
+        footer.contains(">La solicitud va a quedar cancelada y no se puede deshacer.</p>"),
         "{footer}"
     );
     assert!(footer.contains(">Sí, cancelar</button>"), "{footer}");
@@ -529,29 +529,84 @@ fn choosing_cancel_asks_first_and_offers_only_the_two_answers() {
 }
 
 #[test]
-fn a_cancel_answer_only_touches_the_request_on_screen() {
+fn a_cancel_that_lands_after_the_drawer_closed_still_refreshes_the_list() {
     use super::detail_view::cancel_outcome;
 
-    // The user already opened another request: neither answer applies.
-    assert_eq!(cancel_outcome(Some("b"), "a", Ok(())), None);
+    // The user closed the drawer (or opened another request) while the call
+    // was in flight: the request did change, so the list must re-fetch —
+    // but the drawer of another request is never closed by this answer.
+    for current in [None, Some("b")] {
+        let outcome = cancel_outcome(current, "a", Ok(()));
+        assert!(outcome.refresh, "{current:?}: the list stays stale");
+        assert!(!outcome.close, "{current:?}: another request's drawer");
+        assert_eq!(outcome.error, None, "{current:?}");
+    }
+
+    // The answer for the request on screen closes it and refreshes.
+    let outcome = cancel_outcome(Some("a"), "a", Ok(()));
+    assert!(outcome.refresh && outcome.close);
+    assert_eq!(outcome.error, None);
+
+    // A failure only shows while its request is on screen, and never
+    // refreshes (nothing was written).
+    let outcome = cancel_outcome(Some("b"), "a", Err(ServerFnError::new(CANNOT_CANCEL)));
+    assert!(!outcome.refresh && !outcome.close);
     assert_eq!(
-        cancel_outcome(
-            Some("b"),
-            "a",
-            Err(leptos::prelude::ServerFnError::new(CANNOT_CANCEL))
-        ),
-        None
+        outcome.error, None,
+        "an answer of another request must not show"
     );
-    // Success closes the drawer; a failure stays inline, with its message.
-    assert_eq!(cancel_outcome(Some("a"), "a", Ok(())), Some(Ok(())));
-    assert_eq!(
-        cancel_outcome(
-            Some("a"),
-            "a",
-            Err(leptos::prelude::ServerFnError::new(CANNOT_CANCEL))
-        ),
-        Some(Err(CANNOT_CANCEL.to_owned()))
-    );
+    let outcome = cancel_outcome(Some("a"), "a", Err(ServerFnError::new(CANNOT_CANCEL)));
+    assert!(!outcome.refresh && !outcome.close);
+    assert_eq!(outcome.error.as_deref(), Some(CANNOT_CANCEL));
+}
+
+#[test]
+fn a_new_cancel_confirmation_forgets_the_previous_error() {
+    Owner::new().with(|| {
+        let state = super::detail_view::DetailState::new();
+        state.error.set(Some(CANNOT_CANCEL.to_owned()));
+
+        state.open_cancelling("a".into());
+
+        assert_eq!(state.selected.get_untracked().as_deref(), Some("a"));
+        assert!(state.confirm.get_untracked());
+        assert_eq!(
+            state.error.get_untracked(),
+            None,
+            "the failure of the previous request must not sit above this one"
+        );
+    });
+}
+
+#[test]
+fn the_menu_never_offers_a_cancel_the_drawer_would_hide() {
+    // The two places decide independently (the row by its status, the
+    // drawer by the server's `can_cancel`): a pending request the owner
+    // sees in the menu must also offer the cancel in its drawer.
+    for status in ["pending", "approved", "rejected", "cancelled"] {
+        let offered = super::requests::row_items(&view(status))
+            .iter()
+            .any(|item| item.label == "Cancelar solicitud");
+        assert_eq!(
+            offered,
+            sample(status, true).can_cancel,
+            "{status}: the menu must not offer what the drawer hides"
+        );
+    }
+
+    // Nobody else's request offers it anywhere: Gestión's menu never does,
+    // and the approver's drawer never renders the affordance.
+    for status in ["pending", "approved", "rejected", "cancelled"] {
+        let row = super::gestion_tests::row("Rita Ríos", status, true);
+        assert!(
+            !super::team_requests::row_items(&row)
+                .iter()
+                .any(|item| item.label == "Cancelar solicitud"),
+            "{status}: the approver never cancels"
+        );
+    }
+    let html = drawer(sample("pending", false), false);
+    assert!(!html.contains("Cancelar solicitud"), "{html}");
 }
 
 #[test]
