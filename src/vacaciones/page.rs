@@ -8,13 +8,12 @@
 use leptos::prelude::*;
 
 use super::balances::{BalancesSection, BalancesTitle, TITLE_ID};
+use super::calendar::{AbsencesCalendar, Scope};
 use super::data::my_leave_balances;
 use super::request::error_text;
 use super::requests::MyRequestsTable;
-use crate::auth::Role;
 use crate::leaves::my_leave_requests;
-use crate::muro::muro_viewer;
-use crate::ui::{use_active_tab, EmptyState, IconName, Skeleton, SkeletonKind, Tab, Tabs};
+use crate::ui::{use_active_tab, Skeleton, SkeletonKind, Tab, Tabs};
 
 /// Query parameter of the active tab.
 const TAB_PARAM: &str = "tab";
@@ -92,59 +91,26 @@ fn RequestsPanel() -> impl IntoView {
     }
 }
 
-/// Calendario: the calendar is not built yet (#46). Leaders and admins
-/// get a link to the team's month view in Aprobaciones, the only absence
-/// view there is; collaborators have no link (Aprobaciones is not theirs).
+/// Calendario: the absences calendar of the viewer's área
+/// ([`AbsencesCalendar`]): requested and approved days of everyone in it;
+/// the server only sends the types the viewer may see (S6, S7).
 #[component]
 fn CalendarPanel() -> impl IntoView {
-    let viewer = Resource::new(|| (), |_| muro_viewer());
     view! {
-        <Suspense fallback=|| view! { <Skeleton kind=SkeletonKind::Card class="mt-6"/> }>
-            {move || Suspend::new(async move {
-                let approver = viewer
-                    .await
-                    .is_ok_and(|viewer| matches!(viewer.role, Role::Admin | Role::Leader));
-                view! { <CalendarSoon approver/> }
-            })}
-        </Suspense>
-    }
-}
-
-#[component]
-fn CalendarSoon(approver: bool) -> impl IntoView {
-    let state = if approver {
-        view! {
-            <EmptyState
-                icon=IconName::CalendarDays
-                title="El calendario llega pronto"
-                description="Mientras tanto, las ausencias aprobadas de tu equipo están en Aprobaciones."
-                action_label="Ver ausencias del equipo"
-                action_href="/panel/aprobaciones"
-            />
-        }
-        .into_any()
-    } else {
-        view! {
-            <EmptyState
-                icon=IconName::CalendarDays
-                title="El calendario llega pronto"
-                description="Mientras tanto, seguí tus pedidos en la pestaña Solicitudes."
-            />
-        }
-        .into_any()
-    };
-    view! {
-        <div
-            data-vacaciones="calendario"
-            class="mt-6 rounded-card border border-line bg-surface shadow-card"
-        >
-            {state}
-        </div>
+        <section data-vacaciones="calendario" aria-labelledby="vac-cal-title">
+            <div class="mt-6">
+                <h2 id="vac-cal-title" class="text-2xl font-semibold text-ink">
+                    "Calendario de tu área"
+                </h2>
+                <p class="text-ink-muted">"Consultá las ausencias de tu área y planificá tus días."</p>
+            </div>
+            <AbsencesCalendar scope=Scope::Area/>
+        </section>
     }
 }
 
 /// A load failure inside a section.
-fn load_error(err: ServerFnError) -> impl IntoView {
+pub(super) fn load_error(err: ServerFnError) -> impl IntoView {
     view! {
         <p role="alert" class="mt-4 rounded-card bg-danger-subtle px-4 py-3 text-sm text-danger-fg">
             {error_text(&err)}

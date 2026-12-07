@@ -1,0 +1,210 @@
+//! "Detalle de la solicitud" (S8 of `odd/tasks/vacaciones-humand.md`):
+//! one request with what its viewer may see.
+//!
+//! Who may open it (checked on the server, within the session's tenant):
+//! the person who asked, their leader (`employees.manager_id`, Leader
+//! role) and admins. Anyone else, another tenant's request, an unknown or
+//! a malformed id get the same [`NOT_FOUND`] error, so the answer never
+//! tells whether the request exists.
+//!
+//! The approver view (leader or admin, not the person) adds who asked and
+//! their remaining balance for capped types. The person's own view never
+//! carries those fields: they stay `None` in the payload.
+
+use chrono::NaiveDate;
+use leptos::prelude::*;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// The one error for a request the viewer may not open (also unknown,
+/// malformed and other tenants' ids).
+pub const NOT_FOUND: &str = "No encontramos esa solicitud.";
+
+/// "Responsable de respuesta" when nobody leads the person (or an admin
+/// without a legajo decided).
+pub const HR: &str = "Recursos Humanos";
+
+/// Who asked (approver view only).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Requester {
+    pub id: Uuid,
+    pub name: String,
+    /// Their department, or their position without one.
+    pub area: String,
+}
+
+/// One request as its detail panel shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestDetail {
+    pub id: Uuid,
+    pub leave_type_name: String,
+    /// `pending`, `approved` or `rejected`.
+    pub status: String,
+    pub start_date: NaiveDate,
+    pub end_date: NaiveDate,
+    /// Calendar days, both ends included.
+    pub days: i64,
+    /// The day it was asked for (database clock).
+    pub requested_on: NaiveDate,
+    /// The comment for whoever approves, if any.
+    pub reason: Option<String>,
+    /// "Responsable de respuesta": who decided it when stored, otherwise
+    /// the person's leader, otherwise [`HR`].
+    pub responder: String,
+    /// Approver view only.
+    pub requester: Option<Requester>,
+    /// Approver view, capped types only: the person's remaining days of
+    /// the request's year (approved days deducted, pending not).
+    pub available_days: Option<i64>,
+    /// The viewer may approve or reject it now (approver view, pending).
+    pub can_decide: bool,
+    /// The viewer decides as an admin who does not lead the person.
+    pub as_admin: bool,
+}
+
+/// The detail of request `id` for the session's user.
+#[server]
+pub async fn leave_request_detail(id: String) -> Result<RequestDetail, ServerFnError> {
+    use crate::auth::ssr::{pool, require_user};
+
+    let user = require_user().await?;
+    let pool = pool().await?;
+    ssr::detail(&pool, &user, &id).await
+}
+
+#[cfg(feature = "ssr")]
+pub mod ssr {
+    use super::{RequestDetail, Requester, HR, NOT_FOUND};
+    use crate::auth::{AuthUser, Role};
+    use chrono::{Datelike, NaiveDate};
+    use leptos::prelude::*;
+    use sqlx::PgPool;
+    use uuid::Uuid;
+
+    /// A request with its type and the person who asked, read within one
+    /// tenant.
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: Uuid,
+        leave_type_name: String,
+        deducts_balance: bool,
+        status: String,
+        start_date: NaiveDate,
+        end_date: NaiveDate,
+        requested_on: NaiveDate,
+        reason: Option<String>,
+        employee_id: Uuid,
+        employee_name: String,
+        area: String,
+        manager_id: Option<Uuid>,
+        approver_id: Option<Uuid>,
+    }
+
+    fn not_found() -> ServerFnError {
+        ServerFnError::new(NOT_FOUND)
+    }
+
+    /// The detail of request `raw_id` for `user` (see the module docs).
+    pub async fn detail(
+        pool: &PgPool,
+        user: &AuthUser,
+        raw_id: &str,
+    ) -> Result<RequestDetail, ServerFnError> {
+        let id = Uuid::parse_str(raw_id.trim()).map_err(|_| not_found())?;
+        let row = sqlx::query_as::<_, Row>(
+            "SELECT lr.id, lt.name AS leave_type_name, lt.deducts_balance, lr.status, \
+                    lr.start_date, lr.end_date, lr.created_at::date AS requested_on, \
+                    lr.reason, e.id AS employee_id, \
+                    (e.first_name || ' ' || e.last_name) AS employee_name, \
+                    COALESCE(d.name, e.position) AS area, e.manager_id, lr.approver_id \
+             FROM leave_requests lr \
+             JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
+             JOIN employees e ON e.id = lr.employee_id AND e.tenant_id = lr.tenant_id \
+             LEFT JOIN departments d ON d.id = e.department_id AND d.tenant_id = e.tenant_id \
+             WHERE lr.id = $1 AND lr.tenant_id = $2",
+        )
+        .bind(id)
+        .bind(user.tenant_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(not_found)?;
+
+        // Who may open it: the person, their leader, an admin. Anyone
+        // else gets the error of an unknown id.
+        let me = user.employee_id;
+        let owner = me == Some(row.employee_id);
+        let leads = me.is_some() && me == row.manager_id;
+        let admin = user.role == Role::Admin;
+        let leader = user.role == Role::Leader && leads;
+        if !(owner || leader || admin) {
+            return Err(not_found());
+        }
+        // The person's own view carries no approver-only data.
+        let approver = !owner;
+
+        let responder = responder(pool, user.tenant_id, &row).await?;
+        let available_days = if approver && row.deducts_balance {
+            let year = row.start_date.year();
+            let summary =
+                crate::leaves::ssr::summary(pool, user.tenant_id, row.employee_id, year).await?;
+            Some(summary.remaining_days)
+        } else {
+            None
+        };
+        let can_decide = approver && row.status == "pending";
+        Ok(RequestDetail {
+            id: row.id,
+            days: crate::leaves::ssr::days_between(row.start_date, row.end_date),
+            requester: approver.then(|| Requester {
+                id: row.employee_id,
+                name: row.employee_name.clone(),
+                area: row.area.clone(),
+            }),
+            available_days,
+            can_decide,
+            as_admin: can_decide && admin && !leads,
+            responder,
+            leave_type_name: row.leave_type_name,
+            status: row.status,
+            start_date: row.start_date,
+            end_date: row.end_date,
+            requested_on: row.requested_on,
+            reason: row.reason,
+        })
+    }
+
+    /// "Responsable de respuesta": the decider of a decided request when
+    /// stored (their legajo's name; an account without one is HR), else
+    /// the person's leader, else HR.
+    async fn responder(pool: &PgPool, tenant: Uuid, row: &Row) -> Result<String, ServerFnError> {
+        if row.status != "pending" {
+            if let Some(approver) = row.approver_id {
+                let decider: Option<(Option<String>,)> = sqlx::query_as(
+                    "SELECT (e.first_name || ' ' || e.last_name) \
+                     FROM users u \
+                     LEFT JOIN employees e ON e.id = u.employee_id AND e.tenant_id = u.tenant_id \
+                     WHERE u.id = $1 AND u.tenant_id = $2",
+                )
+                .bind(approver)
+                .bind(tenant)
+                .fetch_optional(pool)
+                .await?;
+                if let Some((name,)) = decider {
+                    return Ok(name.unwrap_or_else(|| HR.to_owned()));
+                }
+            }
+        }
+        let Some(manager) = row.manager_id else {
+            return Ok(HR.to_owned());
+        };
+        let name: Option<String> = sqlx::query_scalar(
+            "SELECT first_name || ' ' || last_name FROM employees \
+             WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(manager)
+        .bind(tenant)
+        .fetch_optional(pool)
+        .await?;
+        Ok(name.unwrap_or_else(|| HR.to_owned()))
+    }
+}

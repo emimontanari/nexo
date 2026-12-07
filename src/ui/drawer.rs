@@ -136,7 +136,7 @@ pub fn Drawer(
                     <div class="flex flex-col gap-6">{children()}</div>
                 </div>
                 {footer.clone().map(|footer| view! {
-                    <footer class="shrink-0 border-t border-line bg-surface px-6 py-4">
+                    <footer class="shrink-0 border-t border-line bg-surface px-6 py-4 empty:hidden">
                         {footer()}
                     </footer>
                 })}
@@ -505,6 +505,8 @@ mod tests {
             attr(footer[0], "class").unwrap(),
             "shrink-0 border-t border-line bg-surface",
         );
+        // A footer whose content is conditional collapses when it is empty.
+        assert_has_classes(attr(footer[0], "class").unwrap(), "empty:hidden");
         let at = |needle: &str| {
             html.find(needle)
                 .unwrap_or_else(|| panic!("{needle}: {html}"))

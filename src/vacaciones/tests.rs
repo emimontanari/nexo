@@ -20,13 +20,13 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 /// Password shared by every seeded user.
-const PASSWORD: &str = "vacaciones-pass-123";
+pub(super) const PASSWORD: &str = "vacaciones-pass-123";
 
 // ---------------------------------------------------------------------------
 // Seeding
 // ---------------------------------------------------------------------------
 
-fn employee_input(first: &str, email: &str) -> EmployeeInput {
+pub(super) fn employee_input(first: &str, email: &str) -> EmployeeInput {
     EmployeeInput {
         first_name: first.into(),
         last_name: "Prueba".into(),
@@ -42,7 +42,12 @@ fn employee_input(first: &str, email: &str) -> EmployeeInput {
 }
 
 /// A demo-organization user with a legajo of its own; returns the legajo.
-async fn user_with_legajo(pool: &sqlx::PgPool, email: &str, first: &str, role: Role) -> Uuid {
+pub(super) async fn user_with_legajo(
+    pool: &sqlx::PgPool,
+    email: &str,
+    first: &str,
+    role: Role,
+) -> Uuid {
     let employee_id = legajo::save(pool, DEMO_ORG_ID, None, &employee_input(first, email))
         .await
         .unwrap();
@@ -63,7 +68,7 @@ async fn user_with_legajo(pool: &sqlx::PgPool, email: &str, first: &str, role: R
 }
 
 /// The id of `code` in the catalog of `tenant_id`.
-async fn type_id(pool: &sqlx::PgPool, tenant_id: Uuid, code: &str) -> Uuid {
+pub(super) async fn type_id(pool: &sqlx::PgPool, tenant_id: Uuid, code: &str) -> Uuid {
     sqlx::query_scalar("SELECT id FROM leave_types WHERE tenant_id = $1 AND code = $2")
         .bind(tenant_id)
         .bind(code)
@@ -73,7 +78,7 @@ async fn type_id(pool: &sqlx::PgPool, tenant_id: Uuid, code: &str) -> Uuid {
 }
 
 /// Adds a leave type to the catalog of `tenant_id`; returns its id.
-async fn add_type(
+pub(super) async fn add_type(
     pool: &sqlx::PgPool,
     tenant_id: Uuid,
     code: &str,
@@ -94,7 +99,7 @@ async fn add_type(
 }
 
 /// Inserts a request row directly (any tenant, any status).
-async fn insert_request(
+pub(super) async fn insert_request(
     pool: &sqlx::PgPool,
     tenant_id: Uuid,
     employee_id: Uuid,
@@ -121,17 +126,17 @@ async fn insert_request(
 }
 
 /// A day of the server's current year.
-fn day(month: u32, day: u32) -> NaiveDate {
+pub(super) fn day(month: u32, day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(year(), month, day).unwrap()
 }
 
-fn year() -> i32 {
+pub(super) fn year() -> i32 {
     Local::now().date_naive().year()
 }
 
 /// Another organization with its own catalog; returns `(tenant, vacation
 /// type, extra type)`.
-async fn org_b(pool: &sqlx::PgPool) -> (Uuid, Uuid, Uuid) {
+pub(super) async fn org_b(pool: &sqlx::PgPool) -> (Uuid, Uuid, Uuid) {
     let tenant_id: Uuid = sqlx::query_scalar(
         "INSERT INTO organizations (name, slug) VALUES ('Org B', 'org-b') RETURNING id",
     )
@@ -163,11 +168,11 @@ fn summary(data: &MyBalances) -> Vec<(&str, bool, Option<i64>, i64, i64)> {
 // HTTP helpers
 // ---------------------------------------------------------------------------
 
-fn app(pool: sqlx::PgPool) -> axum::Router {
+pub(super) fn app(pool: sqlx::PgPool) -> axum::Router {
     crate::router::build_router(pool, get_configuration(None).unwrap().leptos_options)
 }
 
-fn form_body(pairs: &[(&str, &str)]) -> String {
+pub(super) fn form_body(pairs: &[(&str, &str)]) -> String {
     pairs
         .iter()
         .map(|(key, value)| {
@@ -188,14 +193,14 @@ fn form_body(pairs: &[(&str, &str)]) -> String {
         .join("&")
 }
 
-async fn text(response: axum::http::Response<Body>) -> String {
+pub(super) async fn text(response: axum::http::Response<Body>) -> String {
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
 /// POSTs a form to a server-function endpoint; returns the status, the
 /// `Set-Cookie` header and the body.
-async fn post(
+pub(super) async fn post(
     app: &axum::Router,
     path: &str,
     body: &str,
@@ -222,7 +227,7 @@ async fn post(
 }
 
 /// Signs `email` in through the login server fn; returns the session token.
-async fn login(app: &axum::Router, email: &str) -> String {
+pub(super) async fn login(app: &axum::Router, email: &str) -> String {
     let body = form_body(&[("email", email), ("password", PASSWORD)]);
     let (status, cookie, text) = post(app, crate::auth::Login::PATH, &body, None).await;
     assert_eq!(status, StatusCode::OK, "login for {email}: {text}");
@@ -235,7 +240,7 @@ async fn login(app: &axum::Router, email: &str) -> String {
 }
 
 /// GETs a page as a browser does; returns status and body.
-async fn page(app: &axum::Router, path: &str, session: &str) -> (StatusCode, String) {
+pub(super) async fn page(app: &axum::Router, path: &str, session: &str) -> (StatusCode, String) {
     let request = Request::builder()
         .method("GET")
         .uri(path)
@@ -250,7 +255,7 @@ async fn page(app: &axum::Router, path: &str, session: &str) -> (StatusCode, Str
 
 /// The element that opens with the first tag containing `marker`, up to
 /// its matching close (nesting-aware for the same tag name).
-fn region<'a>(html: &'a str, marker: &str) -> &'a str {
+pub(super) fn region<'a>(html: &'a str, marker: &str) -> &'a str {
     let tag = open_tags(html, marker)
         .into_iter()
         .next()
@@ -294,13 +299,13 @@ fn region<'a>(html: &'a str, marker: &str) -> &'a str {
 }
 
 /// Whether the opening tag has the boolean attribute `name`.
-fn has_flag(tag: &str, name: &str) -> bool {
+pub(super) fn has_flag(tag: &str, name: &str) -> bool {
     tag.split(|c: char| c.is_whitespace() || c == '>')
         .any(|part| part == name || part.starts_with(&format!("{name}=")))
 }
 
 /// JSON payloads streamed for the client's resources.
-fn resolved_resources(body: &str) -> Vec<&str> {
+pub(super) fn resolved_resources(body: &str) -> Vec<&str> {
     body.split("__RESOLVED_RESOURCES[")
         .skip(1)
         .filter_map(|rest| rest.split_once("] = \""))
@@ -316,7 +321,7 @@ fn resolved_resources(body: &str) -> Vec<&str> {
 }
 
 /// Suspense boundaries of the page (Leptos' `<!--s-…-o-->` markers).
-fn suspense_boundaries(body: &str) -> usize {
+pub(super) fn suspense_boundaries(body: &str) -> usize {
     body.split("<!--s-")
         .skip(1)
         .filter(|rest| {
@@ -668,13 +673,14 @@ async fn requests_table_lists_requests_or_the_empty_state(pool: sqlx::PgPool) {
         .skip(1)
         .map(|rest| &rest[..rest.find("</th>").unwrap()])
         .collect();
-    assert_eq!(headers.len(), 5, "{section}");
+    assert_eq!(headers.len(), 6, "{section}");
     for (header, label) in headers.iter().zip([
         "Tipo de licencia",
         "Estado",
         "Solicitada el",
         "Fechas",
         "Duración",
+        "Acciones",
     ]) {
         assert!(header.contains(label), "{label} in {header}");
     }
@@ -693,9 +699,25 @@ async fn requests_table_lists_requests_or_the_empty_state(pool: sqlx::PgPool) {
     for label in [">Pendiente<", ">Aprobada<", ">Rechazada<"] {
         assert!(section.contains(label), "{label}");
     }
-    assert!(section.contains(">28 dic 2026 – 3 ene 2027<"), "{section}");
-    assert!(section.contains(">11–12 ene 2027<"), "{section}");
+    // "Fechas": start → end (one date for a single day).
+    for (start, end) in [
+        ("28 dic 2026", "3 ene 2027"),
+        ("11 ene 2027", "12 ene 2027"),
+    ] {
+        let at = section.find(&format!(">{start}<")).expect(start);
+        let rest = &section[at..];
+        let arrow = rest.find(r#"data-icon="arrow-right""#).expect("arrow");
+        assert!(arrow < rest.find(&format!(">{end}<")).expect(end), "{rest}");
+    }
     assert!(section.contains(">20 ene 2027<"), "{section}");
+    assert_eq!(section.matches(r#"data-icon="arrow-right""#).count(), 2);
+    // Every row has its menu ("Ver detalle"); the drawer starts closed.
+    let menus = open_tags(section, r#"aria-haspopup="menu""#);
+    assert_eq!(menus.len(), 3, "{section}");
+    for menu in &menus {
+        assert_eq!(attr(menu, "aria-label"), Some("Acciones de la solicitud"));
+    }
+    assert!(!body.contains(r#"role="dialog""#), "drawer closed");
     assert!(section.contains(">7 días<"), "{section}");
     assert!(section.contains(">2 días<"), "{section}");
     assert!(section.contains(">1 día<"), "{section}");
@@ -704,30 +726,42 @@ async fn requests_table_lists_requests_or_the_empty_state(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn calendar_tab_links_the_team_view_only_for_approvers(pool: sqlx::PgPool) {
+async fn calendar_tab_shows_the_area_calendar_to_everyone(pool: sqlx::PgPool) {
     user_with_legajo(&pool, "paula@nexo.test", "Paula", Role::Employee).await;
     user_with_legajo(&pool, "lider@nexo.test", "Lidia", Role::Leader).await;
     let app = app(pool.clone());
 
-    let employee = login(&app, "paula@nexo.test").await;
-    let (status, body) = page(&app, "/panel/vacaciones?tab=calendario", &employee).await;
-    assert_eq!(status, StatusCode::OK);
-    let tabs = open_tags(&body, r#"role="tab""#);
-    assert_eq!(attr(tabs[1], "aria-selected"), Some("true"));
-    let panel = open_tags(&body, r#"role="tabpanel""#)[0];
-    assert_eq!(attr(panel, "aria-labelledby"), Some("tab-tab-calendario"));
-    assert!(!body.contains("Mis saldos"), "only the active panel");
-    let panel = region(&body, r#"data-vacaciones="calendario""#);
-    assert!(panel.contains(">El calendario llega pronto<"), "{panel}");
-    assert!(!panel.contains("/panel/aprobaciones"), "{panel}");
-    assert_eq!(nesting_violations(&body), Vec::<String>::new());
-
-    let leader = login(&app, "lider@nexo.test").await;
-    let (_, body) = page(&app, "/panel/vacaciones?tab=calendario", &leader).await;
-    let panel = region(&body, r#"data-vacaciones="calendario""#);
-    let link = open_tags(panel, r#"href="/panel/aprobaciones""#);
-    assert_eq!(link.len(), 1, "{panel}");
-    assert!(panel.contains("Ver ausencias del equipo"), "{panel}");
+    for email in ["paula@nexo.test", "lider@nexo.test"] {
+        let session = login(&app, email).await;
+        let (status, body) = page(&app, "/panel/vacaciones?tab=calendario", &session).await;
+        assert_eq!(status, StatusCode::OK);
+        let tabs = open_tags(&body, r#"role="tab""#);
+        assert_eq!(attr(tabs[1], "aria-selected"), Some("true"));
+        let panel = open_tags(&body, r#"role="tabpanel""#)[0];
+        assert_eq!(attr(panel, "aria-labelledby"), Some("tab-tab-calendario"));
+        assert!(!body.contains("Mis saldos"), "only the active panel");
+        let panel = region(&body, r#"data-vacaciones="calendario""#);
+        assert!(
+            panel.contains(">Calendario de tu área</h2>"),
+            "{email}: {panel}"
+        );
+        assert!(!panel.contains("El calendario llega pronto"), "{email}");
+        // Neither has an área (S7): each sees only themselves, and without
+        // requests the default filter leaves the grid empty.
+        let grid = region(&body, r#"data-calendario="grid""#);
+        assert!(
+            grid.contains(">No tenés un área asignada: ves solo tus ausencias.</p>"),
+            "{email}: {grid}"
+        );
+        assert!(grid.contains("No hay solicitudes en este mes. "), "{grid}");
+        let other = if email.starts_with("paula") {
+            "Lidia Prueba"
+        } else {
+            "Paula Prueba"
+        };
+        assert!(!body.contains(other), "{email}: {other} is not in the área");
+        assert_eq!(nesting_violations(&body), Vec::<String>::new());
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]

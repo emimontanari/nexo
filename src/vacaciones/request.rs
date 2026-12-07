@@ -4,11 +4,20 @@
 //! [`crate::leaves::create_leave_request`]; on success it closes, clears
 //! and bumps `refresh` (balances and table re-fetch); a server error stays
 //! inline in the drawer.
+//!
+//! With `team` ("Solicitar por alguien" in Gestión) it opens with "¿Para
+//! quién es la solicitud?", limited to the people the viewer manages; the
+//! type list shows that person's balances, the texts speak of them and it
+//! sends through [`CreateLeaveRequestFor`]. The request starts pending
+//! and is decided like any other.
 
 use leptos::prelude::*;
 
+use super::absences::AreaOverlaps;
+use super::absences::OverlapSummary;
 use super::data::MyBalances;
-use super::format::{check, type_help, type_option};
+use super::format::{check, day_month, request_summary, type_help, type_option};
+use super::team::{CreateLeaveRequestFor, TeamBalances};
 use crate::leaves::{CreateLeaveRequest, LeaveRequestInput};
 use crate::ui::{
     DateField, Drawer, DrawerFooter, DrawerSection, DrawerSubmit, SelectField, SelectOption,
@@ -17,32 +26,46 @@ use crate::ui::{
 
 /// Id of the dialog (its title is `<id>-title`).
 pub(super) const DRAWER_ID: &str = "vacaciones-solicitud";
+/// Id of the "Solicitar por alguien" dialog.
+pub(super) const BEHALF_DRAWER_ID: &str = "gestion-por-alguien";
 /// Longest comment, as the artboard counts it.
 const COMMENT_MAX: usize = 250;
 
 /// The values of the drawer's fields.
 #[derive(Clone, Copy)]
 pub(super) struct RequestForm {
+    /// Legajo id of the person it is for (only with `team`).
+    pub person: RwSignal<String>,
     pub leave_type: RwSignal<String>,
     /// ISO date (`aaaa-mm-dd`), as the date input gives it.
     pub start: RwSignal<String>,
     /// ISO date (`aaaa-mm-dd`).
     pub end: RwSignal<String>,
     pub comment: RwSignal<String>,
+    /// The server's answer about the área's requests in the range.
+    pub overlap: RwSignal<Option<OverlapSummary>>,
 }
 
 impl RequestForm {
     pub fn new() -> Self {
         Self {
+            person: RwSignal::new(String::new()),
             leave_type: RwSignal::new(String::new()),
             start: RwSignal::new(String::new()),
             end: RwSignal::new(String::new()),
             comment: RwSignal::new(String::new()),
+            overlap: RwSignal::new(None),
         }
     }
 
     fn clear(self) {
-        for field in [self.leave_type, self.start, self.end, self.comment] {
+        for field in [
+            self.person,
+            self.leave_type,
+            self.start,
+            self.end,
+            self.comment,
+        ] {
             field.set(String::new());
         }
     }
@@ -56,6 +79,88 @@ pub(super) fn error_text(err: &ServerFnError) -> String {
     }
 }
 
+/// A text of the drawer about someone else: "Pedís … Volvés" becomes
+/// "Pide … Vuelve" and "tu saldo", "su saldo".
+fn about_them(text: String, behalf: bool) -> String {
+    if behalf {
+        text.replace("Pedís", "Pide")
+            .replace("Volvés", "Vuelve")
+            .replace("tu saldo", "su saldo")
+    } else {
+        text
+    }
+}
+
+/// "2 personas de tu área ya pidieron días entre el 28/12 y el 3/1 (1
+/// aprobada, 1 solicitada): Rita Ríos y Raúl Paz." ("de su área" on
+/// someone's behalf); `None` when nobody else asked. The counts are
+/// requests; no leave type is known or said (S6).
+pub(super) fn overlap_text(summary: &OverlapSummary, behalf: bool) -> Option<String> {
+    let people = summary.names.len();
+    if people == 0 {
+        return None;
+    }
+    let (who, asked) = if people == 1 {
+        ("persona", "pidió")
+    } else {
+        ("personas", "pidieron")
+    };
+    let whose = if behalf { "su" } else { "tu" };
+    let when = if summary.start == summary.end {
+        format!("el {}", day_month(summary.start))
+    } else {
+        format!(
+            "entre el {} y el {}",
+            day_month(summary.start),
+            day_month(summary.end)
+        )
+    };
+    let count = |n: u32, one: &str, many: &str| {
+        (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }))
+    };
+    let states: Vec<String> = [
+        count(summary.approved, "aprobada", "aprobadas"),
+        count(summary.pending, "solicitada", "solicitadas"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let names = match summary.names.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} y {last}", rest.join(", ")),
+        None => String::new(),
+    };
+    Some(format!(
+        "{people} {who} de {whose} área ya {asked} días {when} ({}): {names}.",
+        states.join(", ")
+    ))
+}
+
+/// An info (or error) box above the submit, as Humand's drawer shows them.
+pub(super) fn callout(
+    name: &'static str,
+    danger: bool,
+    title: Option<String>,
+    text: String,
+) -> AnyView {
+    let (tone, colors) = if danger {
+        ("danger", "bg-danger-subtle text-danger-fg")
+    } else {
+        ("info", "bg-info-subtle text-info-fg")
+    };
+    view! {
+        <div
+            data-callout=name
+            data-tone=tone
+            class=format!("rounded-control px-3 py-2 text-left text-sm {colors}")
+        >
+            {title.map(|title| view! { <p class="font-semibold">{title}</p> })}
+            <p>{text}</p>
+        </div>
+    }
+    .into_any()
+}
+
 /// The request drawer; `open` is shared with the Solicitar button.
 #[component]
 pub(super) fn RequestDrawer(
@@ -65,20 +170,91 @@ pub(super) fn RequestDrawer(
     /// The fields' values (fresh and empty when absent).
     #[prop(optional)]
     form: Option<RequestForm>,
+    /// Request on behalf of one of these people (their balances).
+    #[prop(optional)]
+    team: Option<TeamBalances>,
 ) -> impl IntoView {
     let form = form.unwrap_or_else(RequestForm::new);
     let year = data.year;
-    let balances = StoredValue::new(data.balances);
+    let behalf = team.is_some();
+    let own = StoredValue::new(data.balances);
+    let team = StoredValue::new(team.map(|team| team.members).unwrap_or_default());
+    // The balances the type list shows: the viewer's, or the chosen
+    // person's (none until someone is chosen).
+    let balances = Memo::new(move |_| {
+        if !behalf {
+            return own.get_value();
+        }
+        let person = form.person.get();
+        team.with_value(|members| {
+            members
+                .iter()
+                .find(|member| member.id.to_string() == person)
+                .map(|member| member.balances.clone())
+                .unwrap_or_default()
+        })
+    });
     let create = ServerAction::<CreateLeaveRequest>::new();
-    let result = create.value();
-    let pending = create.pending();
+    let create_for = ServerAction::<CreateLeaveRequestFor>::new();
+    let result = Signal::derive(move || {
+        if behalf {
+            create_for.value().get()
+        } else {
+            create.value().get()
+        }
+    });
+    let forget = move || {
+        create.value().set(None);
+        create_for.value().set(None);
+    };
+    let pending = Signal::derive(move || create.pending().get() || create_for.pending().get());
     let state =
         Memo::new(move |_| check(&form.leave_type.get(), &form.start.get(), &form.end.get()));
+
+    // S7: who of the área already asked for these dates (informational,
+    // never blocks). Asked once per (person, start, end); the answer is
+    // shown only while it is about the dates on screen.
+    let overlaps = ServerAction::<AreaOverlaps>::new();
+    let asked = Memo::new(move |_| {
+        let (start, end) = (form.start.get(), form.end.get());
+        let person = if behalf {
+            form.person.get()
+        } else {
+            String::new()
+        };
+        let ready =
+            request_summary(None, &start, &end).is_some() && (!behalf || !person.is_empty());
+        ready.then_some((person, start, end))
+    });
+    Effect::new(move |_| {
+        if let Some((employee_id, start, end)) = asked.get() {
+            overlaps.dispatch(AreaOverlaps {
+                start,
+                end,
+                employee_id,
+            });
+        }
+    });
+    Effect::new(move |_| {
+        if let Some(Ok(summary)) = overlaps.value().get() {
+            form.overlap.set(Some(summary));
+        }
+    });
+    let overlap_notice = move || {
+        let (person, start, end) = asked.get()?;
+        let summary = form.overlap.get()?;
+        let day = |value: &str| chrono::NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d").ok();
+        let current = summary.person == person
+            && Some(summary.start) == day(&start)
+            && Some(summary.end) == day(&end);
+        let text = overlap_text(&summary, behalf).filter(|_| current)?;
+        Some(callout("solapamiento", false, None, text))
+    };
 
     // Sent: close, clear, re-fetch; forget the result so it fires once.
     Effect::new(move |_| {
         if let Some(Ok(_)) = result.get() {
-            result.set(None);
+            forget();
             form.clear();
             open.set(false);
             refresh.set(refresh.get_untracked() + 1);
@@ -87,50 +263,128 @@ pub(super) fn RequestDrawer(
 
     let close = Callback::new(move |()| {
         open.set(false);
-        result.set(None);
+        forget();
     });
+    let valid = move || state.get().valid && (!behalf || !form.person.get().is_empty());
     let submit = Callback::new(move |()| {
-        if !state.get_untracked().valid || pending.get_untracked() {
+        if !valid() || pending.get_untracked() {
             return;
         }
         let comment = form.comment.get_untracked();
-        create.dispatch(CreateLeaveRequest {
-            input: LeaveRequestInput {
-                leave_type_code: form.leave_type.get_untracked(),
-                start_date: form.start.get_untracked(),
-                end_date: form.end.get_untracked(),
-                reason: (!comment.trim().is_empty()).then_some(comment),
-            },
-        });
+        let input = LeaveRequestInput {
+            leave_type_code: form.leave_type.get_untracked(),
+            start_date: form.start.get_untracked(),
+            end_date: form.end.get_untracked(),
+            reason: (!comment.trim().is_empty()).then_some(comment),
+        };
+        if behalf {
+            create_for.dispatch(CreateLeaveRequestFor {
+                employee_id: form.person.get_untracked(),
+                input,
+            });
+        } else {
+            create.dispatch(CreateLeaveRequest { input });
+        }
     });
     let help = move || {
-        form.leave_type.with(|code| {
-            balances.with_value(|all| type_help(all.iter().find(|b| b.code == *code), year))
-        })
+        let code = form.leave_type.get();
+        let text = balances.with(|all| type_help(all.iter().find(|b| b.code == code), year));
+        about_them(text, behalf)
     };
-    let options = move || {
-        balances.with_value(|all| {
+    let type_select = move || {
+        let options = balances.with(|all| {
             all.iter()
                 .map(|b| SelectOption::new(b.code.clone(), type_option(b)))
                 .collect::<Vec<_>>()
+        });
+        view! {
+            <SelectField
+                label="¿Qué vas a pedir?"
+                hide_label=true
+                value=form.leave_type
+                options=options
+                placeholder="Elegí un tipo de licencia"
+                required=true
+                id="vac-tipo-campo"
+            />
+        }
+    };
+    let person_block = move || {
+        behalf.then(|| {
+            let people = team.with_value(|members| {
+                members
+                    .iter()
+                    .map(|m| {
+                        SelectOption::new(m.id.to_string(), format!("{} · {}", m.name, m.area))
+                    })
+                    .collect::<Vec<_>>()
+            });
+            view! {
+                <DrawerSection title="¿Para quién es la solicitud?" id="vac-persona">
+                    <SelectField
+                        label="¿Para quién es la solicitud?"
+                        hide_label=true
+                        value=form.person
+                        options=people
+                        placeholder="Elegí una persona de tu equipo"
+                        required=true
+                        id="vac-persona-campo"
+                    />
+                </DrawerSection>
+            }
         })
+    };
+    let (title, id) = if behalf {
+        ("Solicitar por alguien", BEHALF_DRAWER_ID)
+    } else {
+        ("Nueva solicitud", DRAWER_ID)
+    };
+    let (start_help, end_help) = if behalf {
+        (
+            "Su primer día de ausencia.",
+            "Su último día de ausencia. Vuelve el día hábil siguiente.",
+        )
+    } else {
+        (
+            "Tu primer día de ausencia.",
+            "Tu último día de ausencia. Volvés el día hábil siguiente.",
+        )
     };
     let start_error = Signal::derive(move || state.get().start_error);
     let end_error = Signal::derive(move || state.get().end_error);
-    let sendable = Signal::derive(move || state.get().valid && !pending.get());
+    let sendable = Signal::derive(move || valid() && !pending.get());
+    // Valid: the request in an info box (an error box over the balance);
+    // otherwise what is missing.
+    let summary = move || {
+        let current = valid()
+            .then(|| {
+                let code = form.leave_type.get();
+                let (start, end) = (form.start.get(), form.end.get());
+                balances
+                    .with(|all| request_summary(all.iter().find(|b| b.code == code), &start, &end))
+            })
+            .flatten();
+        match current {
+            Some(summary) => callout(
+                "resumen",
+                summary.over,
+                Some(about_them(summary.title, behalf)),
+                about_them(summary.detail, behalf),
+            ),
+            None => view! {
+                <p class="text-center text-sm text-ink-muted">
+                    {about_them(state.get().note, behalf)}
+                </p>
+            }
+            .into_any(),
+        }
+    };
 
     view! {
-        <Drawer open=open on_close=close title="Nueva solicitud" id=DRAWER_ID on_submit=submit>
+        <Drawer open=open on_close=close title=title id=id on_submit=submit>
+            {person_block}
             <DrawerSection title="¿Qué vas a pedir?" id="vac-tipo">
-                <SelectField
-                    label="¿Qué vas a pedir?"
-                    hide_label=true
-                    value=form.leave_type
-                    options=options()
-                    placeholder="Elegí un tipo de licencia"
-                    required=true
-                    id="vac-tipo-campo"
-                />
+                {type_select}
                 <p class="text-sm text-ink-muted" aria-live="polite">{help}</p>
             </DrawerSection>
             <DrawerSection title="¿Qué día empezás?" id="vac-desde">
@@ -139,7 +393,7 @@ pub(super) fn RequestDrawer(
                     hide_label=true
                     value=form.start
                     required=true
-                    help="Tu primer día de ausencia."
+                    help=start_help
                     error=start_error
                     id="vac-desde-campo"
                 />
@@ -150,7 +404,7 @@ pub(super) fn RequestDrawer(
                     hide_label=true
                     value=form.end
                     required=true
-                    help="Tu último día de ausencia. Volvés el día hábil siguiente."
+                    help=end_help
                     error=end_error
                     id="vac-hasta-campo"
                 />
@@ -182,9 +436,8 @@ pub(super) fn RequestDrawer(
                                 </p>
                             })
                     }}
-                    <p class="text-center text-sm text-ink-muted" aria-live="polite">
-                        {move || state.get().note}
-                    </p>
+                    <div aria-live="polite" class="flex flex-col gap-2">{summary}</div>
+                    <div data-vacaciones="solapamiento" aria-live="polite">{overlap_notice}</div>
                     <DrawerSubmit valid=sendable>
                         {move || if pending.get() { "Enviando…" } else { "Enviar solicitud" }}
                     </DrawerSubmit>
@@ -196,6 +449,7 @@ pub(super) fn RequestDrawer(
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
+    use super::super::absences::OverlapSummary;
     use super::super::data::LeaveBalance;
     use super::*;
     use crate::test_support::{attr, has_class, nesting_violations, open_tags};
@@ -221,6 +475,12 @@ mod tests {
 
     /// The drawer, open, with the fields set to `values`.
     fn render(values: [&'static str; 4]) -> String {
+        render_with(values, None)
+    }
+
+    /// The drawer, open, with the fields set to `values` and the área
+    /// overlaps the server answered.
+    fn render_with(values: [&'static str; 4], overlap: Option<OverlapSummary>) -> String {
         Owner::new().with(move || {
             let form = RequestForm::new();
             for (field, value) in [form.leave_type, form.start, form.end, form.comment]
@@ -229,6 +489,7 @@ mod tests {
             {
                 field.set(value.to_owned());
             }
+            form.overlap.set(overlap);
             let open = RwSignal::new(true);
             let refresh = RwSignal::new(0);
             view! { <RequestDrawer open data=data() refresh form/> }
@@ -318,11 +579,118 @@ mod tests {
         let submit = open_tags(&html, r#"type="submit""#)[0];
         assert!(!submit.contains(" disabled"), "{submit}");
         assert!(has_class(submit, "bg-brand-600"), "{submit}");
-        assert!(html.contains(">Pedís 7 días corridos. Volvés el lunes 4 de enero.</p>"));
+        // The summary callout above the submit, as an info box.
+        let callout = open_tags(&html, r#"data-callout="resumen""#)[0];
+        assert_eq!(attr(callout, "data-tone"), Some("info"), "{callout}");
+        assert!(has_class(callout, "bg-info-subtle"), "{callout}");
+        assert!(
+            html.contains(">Estás solicitando 7 días corridos</p>"),
+            "{html}"
+        );
+        assert!(html.contains(">Volvés el lunes 4 de enero.</p>"), "{html}");
+        assert!(!html.contains("Pedís"), "{html}");
+        let footer_order = [
+            html.find(r#"data-callout="resumen""#).unwrap(),
+            html.find(r#"data-vacaciones="solapamiento""#).unwrap(),
+            html.find(r#"type="submit""#).unwrap(),
+        ];
+        assert!(footer_order.is_sorted(), "callouts above the submit");
         assert!(
             html.contains(">No descuenta de tu saldo anual.</p>"),
             "{html}"
         );
+    }
+
+    fn summary(names: &[&str], approved: u32, pending: u32) -> OverlapSummary {
+        let day = |y, m, d| chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        OverlapSummary {
+            start: day(2026, 12, 28),
+            end: day(2027, 1, 3),
+            person: String::new(),
+            names: names.iter().map(|n| (*n).to_owned()).collect(),
+            approved,
+            pending,
+        }
+    }
+
+    #[test]
+    fn overlap_text_counts_people_and_states() {
+        assert_eq!(
+            overlap_text(&summary(&["Rita Ríos", "Raúl Paz"], 1, 1), false).as_deref(),
+            Some(
+                "2 personas de tu área ya pidieron días entre el 28/12 y el 3/1 \
+                 (1 aprobada, 1 solicitada): Rita Ríos y Raúl Paz."
+            )
+        );
+        let mut one_day = summary(&["Rita Ríos"], 0, 2);
+        one_day.end = one_day.start;
+        assert_eq!(
+            overlap_text(&one_day, false).as_deref(),
+            Some("1 persona de tu área ya pidió días el 28/12 (2 solicitadas): Rita Ríos.")
+        );
+        assert_eq!(
+            overlap_text(&summary(&["Ana", "Bea", "Ciro"], 3, 0), true).as_deref(),
+            Some(
+                "3 personas de su área ya pidieron días entre el 28/12 y el 3/1 \
+                 (3 aprobadas): Ana, Bea y Ciro."
+            )
+        );
+        assert_eq!(overlap_text(&summary(&[], 0, 0), false), None);
+    }
+
+    #[test]
+    fn drawer_shows_the_area_notice_for_the_chosen_dates() {
+        let values = ["vacaciones", "2026-12-28", "2027-01-03", ""];
+        let html = render_with(values, Some(summary(&["Rita Ríos", "Raúl Paz"], 1, 1)));
+
+        assert_eq!(nesting_violations(&html), Vec::<String>::new());
+        let region = open_tags(&html, r#"data-vacaciones="solapamiento""#)[0];
+        assert_eq!(attr(region, "aria-live"), Some("polite"), "{region}");
+        let notice = open_tags(&html, r#"data-callout="solapamiento""#)[0];
+        assert!(has_class(notice, "bg-info-subtle"), "{notice}");
+        assert!(
+            html.contains(
+                "2 personas de tu área ya pidieron días entre el 28/12 y el 3/1 \
+                 (1 aprobada, 1 solicitada): Rita Ríos y Raúl Paz.</p>"
+            ),
+            "{html}"
+        );
+        // Informational: sending stays enabled.
+        assert!(!open_tags(&html, r#"type="submit""#)[0].contains(" disabled"));
+
+        // An answer about other dates (the user changed them) is not shown.
+        let html = render_with(
+            ["vacaciones", "2026-12-29", "2027-01-03", ""],
+            Some(summary(&["Rita Ríos"], 1, 0)),
+        );
+        assert!(open_tags(&html, r#"data-callout="solapamiento""#).is_empty());
+        assert_eq!(
+            open_tags(&html, r#"data-vacaciones="solapamiento""#).len(),
+            1
+        );
+        // Nobody else: no notice.
+        let html = render_with(values, Some(summary(&[], 0, 0)));
+        assert!(open_tags(&html, r#"data-callout="solapamiento""#).is_empty());
+    }
+
+    #[test]
+    fn over_the_balance_shows_an_error_callout_but_can_be_sent() {
+        let html = render(["vacaciones", "2026-12-01", "2026-12-20", ""]);
+
+        let callout = open_tags(&html, r#"data-callout="resumen""#)[0];
+        assert_eq!(attr(callout, "data-tone"), Some("danger"), "{callout}");
+        assert!(has_class(callout, "bg-danger-subtle"), "{callout}");
+        assert!(
+            html.contains(">Estás solicitando 20 días corridos</p>"),
+            "{html}"
+        );
+        assert!(
+            html.contains(
+                ">Supera tu saldo disponible de 9 días · Volvés el lunes 21 de diciembre.</p>"
+            ),
+            "{html}"
+        );
+        assert!(!open_tags(&html, r#"type="submit""#)[0].contains(" disabled"));
     }
 
     #[test]
@@ -331,5 +699,88 @@ mod tests {
             error_text(&ServerFnError::new("Ese tipo de permiso no existe.")),
             "Ese tipo de permiso no existe."
         );
+    }
+
+    fn team() -> TeamBalances {
+        let member = |name: &str, available: i64| super::super::team::MemberBalances {
+            id: uuid::Uuid::new_v4(),
+            name: name.into(),
+            email: "x@nexo.test".into(),
+            area: "Ventas".into(),
+            balances: vec![LeaveBalance {
+                code: "vacaciones".into(),
+                name: "Vacaciones".into(),
+                capped: true,
+                entitlement_days: 15,
+                available_days: Some(available),
+                used_days: 15 - available,
+                pending_days: 0,
+            }],
+        };
+        TeamBalances {
+            year: 2026,
+            members: vec![member("Rita Ríos", 4), member("Raúl Paz", 11)],
+        }
+    }
+
+    fn render_for(person: Option<usize>, values: [&'static str; 3]) -> String {
+        Owner::new().with(move || {
+            let team = team();
+            let form = RequestForm::new();
+            if let Some(index) = person {
+                form.person.set(team.members[index].id.to_string());
+            }
+            for (field, value) in [form.leave_type, form.start, form.end]
+                .into_iter()
+                .zip(values)
+            {
+                field.set(value.to_owned());
+            }
+            let open = RwSignal::new(true);
+            let refresh = RwSignal::new(0);
+            let data = MyBalances {
+                year: 2026,
+                balances: Vec::new(),
+            };
+            view! { <RequestDrawer open data refresh form team/> }
+                .into_view()
+                .to_html()
+        })
+    }
+
+    #[test]
+    fn on_behalf_asks_for_whom_first_and_shows_their_balance() {
+        let html = render_for(None, ["", "", ""]);
+        assert_eq!(nesting_violations(&html), Vec::<String>::new());
+        let dialog = open_tags(&html, r#"role="dialog""#)[0];
+        assert_eq!(attr(dialog, "id"), Some(BEHALF_DRAWER_ID));
+        assert!(html.contains(">Solicitar por alguien</h2>"), "{html}");
+        let first = html
+            .find(">¿Para quién es la solicitud?</h3>")
+            .expect("person block");
+        assert!(first < html.find(">¿Qué vas a pedir?</h3>").unwrap());
+        assert!(html.contains(">Rita Ríos · Ventas</option>"), "{html}");
+        assert!(html.contains(">Raúl Paz · Ventas</option>"), "{html}");
+        assert!(
+            !html.contains("días disponibles"),
+            "no types before a person"
+        );
+        assert!(html.contains(">Su primer día de ausencia.</p>"), "{html}");
+
+        // A person chosen: their balance; complete dates enable sending.
+        let html = render_for(Some(1), ["vacaciones", "2026-12-28", "2027-01-03"]);
+        assert!(
+            html.contains(">Vacaciones · 11 días disponibles</option>"),
+            "{html}"
+        );
+        assert!(html.contains(">Se descuentan días corridos de su saldo 2026.</p>"));
+        assert!(
+            html.contains(">El saldo restante será de 4 días · Vuelve el lunes 4 de enero.</p>")
+        );
+        assert!(!open_tags(&html, r#"type="submit""#)[0].contains(" disabled"));
+
+        // Dates without a person: still disabled.
+        let html = render_for(None, ["vacaciones", "2026-12-28", "2027-01-03"]);
+        assert!(open_tags(&html, r#"type="submit""#)[0].contains(" disabled"));
     }
 }

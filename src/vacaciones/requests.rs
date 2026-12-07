@@ -1,21 +1,30 @@
 //! "Mis solicitudes": the signed-in employee's requests in a full-width
 //! [`DataTable`] (64 px rows), newest first; "Solicitada el" flips the
-//! order. An empty state stands in the table when there are none.
+//! order. An empty state stands in the table when there are none. Each
+//! row's menu opens its "Detalle de la solicitud" ([`RequestDetailDrawer`],
+//! S8): the person's own view, without actions.
 
 use leptos::prelude::*;
 
-use super::format::{date_range, days, short_date};
+use super::detail_view::{DetailState, RequestDetailDrawer, VIEW};
+use super::format::{days, short_date};
+use super::period::DateRange;
 use crate::leaves::LeaveRequestView;
 use crate::ui::{
-    Column, DataTable, EmptyState, IconName, SortDirection, SortState, StatusPill, StatusTone,
-    TableEmpty,
+    Column, DataTable, EmptyState, IconName, MenuItem, RowActions, SortDirection, SortState,
+    StatusPill, StatusTone, TableEmpty,
 };
 
 /// Sort key of "Solicitada el".
 const REQUESTED: &str = "solicitada";
 
+/// The row menu of the person's own request.
+pub(super) fn row_items() -> Vec<MenuItem> {
+    vec![MenuItem::new(VIEW, "Ver detalle").with_icon(IconName::Eye)]
+}
+
 /// Pill of a request status.
-fn status(status: &str) -> (StatusTone, &'static str) {
+pub(super) fn status(status: &str) -> (StatusTone, &'static str) {
     match status {
         "approved" => (StatusTone::Success, "Aprobada"),
         "rejected" => (StatusTone::Danger, "Rechazada"),
@@ -43,11 +52,7 @@ fn columns() -> Vec<Column<LeaveRequestView>> {
         })
         .sortable(REQUESTED),
         Column::new("Fechas", |r: &LeaveRequestView| {
-            view! {
-                <span class="whitespace-nowrap tabular-nums">
-                    {date_range(r.start_date, r.end_date)}
-                </span>
-            }
+            view! { <DateRange start=r.start_date end=r.end_date/> }
         }),
         Column::new("Duración", |r: &LeaveRequestView| {
             view! { <span class="whitespace-nowrap tabular-nums">{days(r.days)}</span> }
@@ -71,6 +76,16 @@ pub(super) fn MyRequestsTable(requests: Vec<LeaveRequestView>) -> impl IntoView 
         }
         rows
     });
+    let detail = DetailState::new();
+    let actions = RowActions::new(
+        |_: &LeaveRequestView| row_items(),
+        move |row: String, action: String| {
+            if action == VIEW {
+                detail.open(row);
+            }
+        },
+    )
+    .label(|_: &LeaveRequestView| "Acciones de la solicitud".to_owned());
     view! {
         <div data-vacaciones="tabla">
             <DataTable
@@ -81,6 +96,7 @@ pub(super) fn MyRequestsTable(requests: Vec<LeaveRequestView>) -> impl IntoView 
                 id="vacaciones-solicitudes"
                 sort=sort
                 on_sort=move |next: SortState| sort.set(Some(next))
+                row_actions=actions
                 class="mt-4 shadow-card"
             >
                 <TableEmpty slot>
@@ -91,6 +107,7 @@ pub(super) fn MyRequestsTable(requests: Vec<LeaveRequestView>) -> impl IntoView 
                     />
                 </TableEmpty>
             </DataTable>
+            <RequestDetailDrawer state=detail/>
         </div>
     }
 }
