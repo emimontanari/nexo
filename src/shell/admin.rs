@@ -13,7 +13,7 @@
 //! - [`AdminHomePage`] is the console landing: one card per section of
 //!   [`ADMIN_NAV`].
 
-use super::nav::{ADMIN_NAV, ADMIN_USERS_ROUTE};
+use super::nav::{ADMIN_LEAVE_ROUTE, ADMIN_NAV, ADMIN_USERS_ROUTE};
 use crate::auth::AuthUser;
 use crate::ui::{HubCard, PageHeader};
 use leptos::prelude::*;
@@ -69,6 +69,7 @@ pub fn AdminDenied(
 fn section_description(route: &str) -> &'static str {
     match route {
         ADMIN_USERS_ROUTE => "Legajos del personal: altas, ediciones y desactivaciones.",
+        ADMIN_LEAVE_ROUTE => "Tipos de licencia: cuáles se piden, su ícono y si descuentan saldo.",
         _ => "",
     }
 }

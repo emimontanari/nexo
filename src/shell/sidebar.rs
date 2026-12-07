@@ -286,6 +286,15 @@ mod tests {
     use crate::shell::nav::{items_for, ADMIN_NAV, COLLAB_NAV};
     use crate::test_support::{attr, has_class, open_tags as tags_with};
 
+    /// The groups the collaborator navigation uses, in sidebar order (the
+    /// admin-only ones never render there).
+    fn collab_groups() -> Vec<NavGroup> {
+        NavGroup::ALL
+            .into_iter()
+            .filter(|group| COLLAB_NAV.iter().any(|item| item.group == *group))
+            .collect()
+    }
+
     /// Renders the admin navigation (every entry) with the given
     /// preferences, on `/panel/noticias`.
     fn render_nav(rail: bool, collapsed: Vec<NavGroup>, id_prefix: &'static str) -> String {
@@ -302,7 +311,7 @@ mod tests {
     fn expanded_groups_are_open_disclosures() {
         let html = render_nav(false, Vec::new(), "nav");
 
-        for group in NavGroup::ALL {
+        for group in collab_groups() {
             let header = tags_with(&html, &format!(r#"id="nav-grupo-{}""#, group.slug()))[0];
             assert!(header.starts_with(r#"<button type="button""#), "{header}");
             assert_eq!(attr(header, "aria-expanded"), Some("true"), "{header}");
@@ -314,7 +323,7 @@ mod tests {
         }
         assert_eq!(
             html.matches(r#"data-icon="chevron-down""#).count(),
-            NavGroup::ALL.len()
+            collab_groups().len()
         );
         for link in tags_with(&html, "<a ") {
             assert_eq!(
@@ -325,7 +334,7 @@ mod tests {
         }
         assert_eq!(
             html.matches(r#"<span class="truncate">"#).count(),
-            NavGroup::ALL.len() + COLLAB_NAV.len()
+            collab_groups().len() + COLLAB_NAV.len()
         );
         assert!(!html.contains("sr-only"), "{html}");
     }
@@ -372,7 +381,7 @@ mod tests {
         // Only the (hidden) group titles keep the truncating label.
         assert_eq!(
             html.matches(r#"<span class="truncate">"#).count(),
-            NavGroup::ALL.len()
+            collab_groups().len()
         );
     }
 
@@ -454,7 +463,7 @@ mod tests {
             "24 px entry icons: {html}"
         );
         // Group titles: AA-contrast ink (ink-muted, not ink-subtle).
-        for group in NavGroup::ALL {
+        for group in collab_groups() {
             let header = tags_with(&html, &format!(r#"id="nav-grupo-{}""#, group.slug()))[0];
             assert!(has_class(header, "text-ink-muted"), "{header}");
             assert!(!has_class(header, "text-ink-subtle"), "{header}");

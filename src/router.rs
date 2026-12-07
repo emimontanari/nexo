@@ -1449,7 +1449,14 @@ mod tests {
                 .any(|class| class == "w-sidebar"),
             "{root}"
         );
-        for group in crate::shell::NavGroup::ALL {
+        // Every group the collaborator navigation uses (the admin-only
+        // ones never render here).
+        let groups = crate::shell::NavGroup::ALL.into_iter().filter(|group| {
+            crate::shell::COLLAB_NAV
+                .iter()
+                .any(|item| item.group == *group)
+        });
+        for group in groups {
             let header_id = format!("nav-grupo-{}", group.slug());
             let list_id = format!("{header_id}-lista");
             let headers = open_tags(aside, &format!(r#"id="{header_id}""#));
@@ -1629,6 +1636,7 @@ mod tests {
             (employee, "/panel/noticias", "/panel", true, false),
             (admin, "/admin", "/admin", false, true),
             (admin, "/admin/usuarios", "/admin", false, true),
+            (admin, "/admin/vacaciones", "/admin", false, true),
         ] {
             let session = login(app.clone(), email).await;
             let (status, _, body) = page_get(app.clone(), path, Some(&session)).await;
@@ -1703,7 +1711,7 @@ mod tests {
     /// Notice every admin-only page shows to a leader or an employee.
     const DENIED: &str = "No tenés permisos para esta acción.";
     /// Every `/admin` URL the console serves.
-    const ADMIN_URLS: [&str; 2] = ["/admin", "/admin/usuarios"];
+    const ADMIN_URLS: [&str; 3] = ["/admin", "/admin/usuarios", "/admin/vacaciones"];
 
     /// The element (`<p …>…</p>`) that carries the denied notice.
     fn denied_notice(body: &str) -> Option<&str> {
@@ -1745,11 +1753,23 @@ mod tests {
             assert!(!aside.contains("bg-sidebar-collab"), "{path}: {aside}");
             assert!(has_class(root, "w-sidebar"), "{path}: {root}");
             let hrefs: Vec<String> = links(aside).into_iter().map(|(href, _)| href).collect();
-            assert_eq!(hrefs, ["/admin/usuarios"], "{path}: admin entries");
-            let header = open_tags(aside, r#"id="nav-grupo-personas""#);
-            assert_eq!(header.len(), 1, "{path}: grouped under Personas");
-            assert_eq!(attr(header[0], "aria-expanded"), Some("true"));
-            assert!(aside.contains(">Usuarios</span>"), "{path}: {aside}");
+            assert_eq!(
+                hrefs,
+                ["/admin/usuarios", "/admin/vacaciones"],
+                "{path}: admin entries"
+            );
+            for (group, label) in [
+                ("personas", "Usuarios"),
+                ("tiempo", "Vacaciones y permisos"),
+            ] {
+                let header = open_tags(aside, &format!(r#"id="nav-grupo-{group}""#));
+                assert_eq!(header.len(), 1, "{path}: grouped under {group}");
+                assert_eq!(attr(header[0], "aria-expanded"), Some("true"));
+                assert!(
+                    aside.contains(&format!(">{label}</span>")),
+                    "{path}: {aside}"
+                );
+            }
 
             // Top bar: organization + "Admin" badge, one logout control.
             let bar = top_bar(&body);
@@ -1771,7 +1791,12 @@ mod tests {
             .map(|(href, _)| href)
             .collect();
         assert_eq!(current, ["/admin/usuarios"], "current entry");
-        assert_eq!(sidebar(&body).matches("bg-sidebar-admin-active").count(), 1);
+        // One pill (idle entries only carry the `hover:` variant).
+        let pills = open_tags(sidebar(&body), "<a ")
+            .into_iter()
+            .filter(|tag| has_class(tag, "bg-sidebar-admin-active"))
+            .count();
+        assert_eq!(pills, 1);
 
         let (_, _, body) = page_get(app.clone(), "/admin", Some(&admin)).await;
         assert!(
@@ -1787,9 +1812,14 @@ mod tests {
             .into_iter()
             .filter(|tag| has_class(tag, "rounded-card"))
             .collect();
-        assert_eq!(hub.len(), 1, "one hub card per admin section");
+        assert_eq!(hub.len(), 2, "one hub card per admin section");
         assert_eq!(attr(hub[0], "href"), Some("/admin/usuarios"));
+        assert_eq!(attr(hub[1], "href"), Some("/admin/vacaciones"));
         assert!(main.contains(">Usuarios</span>"), "hub card title");
+        assert!(
+            main.contains(">Vacaciones y permisos</span>"),
+            "hub card title"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

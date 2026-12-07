@@ -292,8 +292,10 @@ pub(super) fn RequestDrawer(
         about_them(text, behalf)
     };
     let type_select = move || {
+        // Archived types keep their card but are not offered (S3).
         let options = balances.with(|all| {
             all.iter()
+                .filter(|b| !b.archived)
                 .map(|b| SelectOption::new(b.code.clone(), type_option(b)))
                 .collect::<Vec<_>>()
         });
@@ -458,6 +460,8 @@ mod tests {
         let balance = |code: &str, name: &str, capped: bool| LeaveBalance {
             code: code.into(),
             name: name.into(),
+            icon: "calendar-days".into(),
+            archived: false,
             capped,
             entitlement_days: 15,
             available_days: capped.then_some(9),
@@ -710,6 +714,8 @@ mod tests {
             balances: vec![LeaveBalance {
                 code: "vacaciones".into(),
                 name: "Vacaciones".into(),
+                icon: "tree-palm".into(),
+                archived: false,
                 capped: true,
                 entitlement_days: 15,
                 available_days: Some(available),
@@ -782,5 +788,37 @@ mod tests {
         // Dates without a person: still disabled.
         let html = render_for(None, ["vacaciones", "2026-12-28", "2027-01-03"]);
         assert!(open_tags(&html, r#"type="submit""#)[0].contains(" disabled"));
+    }
+
+    #[test]
+    fn archived_types_are_not_offered_for_oneself_or_someone_else() {
+        // Own request: the archived card's type is not an option.
+        let html = Owner::new().with(|| {
+            let mut data = data();
+            data.balances[1].archived = true;
+            let (open, refresh) = (RwSignal::new(true), RwSignal::new(0));
+            view! { <RequestDrawer open data refresh/> }
+                .into_view()
+                .to_html()
+        });
+        assert!(html.contains(r#"<option value="vacaciones">"#), "{html}");
+        assert!(!html.contains(r#"value="enfermedad""#), "{html}");
+
+        // On someone's behalf: their archived balances are not options.
+        let html = Owner::new().with(|| {
+            let mut team = team();
+            team.members[0].balances[0].archived = true;
+            let form = RequestForm::new();
+            form.person.set(team.members[0].id.to_string());
+            let (open, refresh) = (RwSignal::new(true), RwSignal::new(0));
+            let data = MyBalances {
+                year: 2026,
+                balances: Vec::new(),
+            };
+            view! { <RequestDrawer open data refresh form team/> }
+                .into_view()
+                .to_html()
+        });
+        assert!(!html.contains(r#"value="vacaciones""#), "{html}");
     }
 }

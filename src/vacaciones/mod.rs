@@ -37,6 +37,7 @@
 //! (S4 of `odd/tasks/vacaciones-humand.md`).
 
 pub mod absences;
+pub mod admin;
 mod balances;
 mod calendar;
 mod data;

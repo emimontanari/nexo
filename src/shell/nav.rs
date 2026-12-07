@@ -48,12 +48,16 @@ pub const ADMIN_HOME: &str = admin_path!();
 /// Usuarios: the Legajos page, in the admin console since F0-24.
 pub const ADMIN_USERS_ROUTE: &str = admin_path!("usuarios");
 
+/// Vacaciones y permisos: the leave-type catalog (issue #51).
+pub const ADMIN_LEAVE_ROUTE: &str = admin_path!("vacaciones");
+
 /// Where Legajos lived in the collaborator app before F0-24; it now sends
 /// admins to [`ADMIN_USERS_ROUTE`] so old links and bookmarks keep working.
 pub const LEGACY_LEGAJOS_ROUTE: &str = panel_path!("colaboradores");
 
 /// Section of a sidebar, in display order. A shell shows only the groups
-/// its entries use (the admin console, today, only [`NavGroup::Personas`]).
+/// its entries use (the admin console: [`NavGroup::Personas`] and
+/// [`NavGroup::Tiempo`]; the collaborator app: the first three).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavGroup {
     /// Muro, Noticias, Reconocimientos, Celebraciones, Canjes.
@@ -62,14 +66,17 @@ pub enum NavGroup {
     MiTrabajo,
     /// Collaborator app: Mi legajo, Organigrama. Admin console: Usuarios.
     Personas,
+    /// Admin console: Vacaciones y permisos.
+    Tiempo,
 }
 
 impl NavGroup {
     /// Every group, in sidebar order.
-    pub const ALL: [NavGroup; 3] = [
+    pub const ALL: [NavGroup; 4] = [
         NavGroup::Comunicacion,
         NavGroup::MiTrabajo,
         NavGroup::Personas,
+        NavGroup::Tiempo,
     ];
 
     /// Section title shown above the group's entries.
@@ -78,6 +85,7 @@ impl NavGroup {
             NavGroup::Comunicacion => "Comunicación",
             NavGroup::MiTrabajo => "Mi trabajo",
             NavGroup::Personas => "Personas",
+            NavGroup::Tiempo => "Tiempo",
         }
     }
 
@@ -87,6 +95,7 @@ impl NavGroup {
             NavGroup::Comunicacion => "comunicacion",
             NavGroup::MiTrabajo => "mi-trabajo",
             NavGroup::Personas => "personas",
+            NavGroup::Tiempo => "tiempo",
         }
     }
 }
@@ -204,14 +213,24 @@ pub const COLLAB_NAV: &[NavItem] = &[
 
 /// The admin console navigation (README §3.3: Personas, Tiempo,
 /// Comunicación, Cultura, Organización), in display order. Lists only the
-/// sections that have a page today: Personas → Usuarios (the Legajos page).
-pub const ADMIN_NAV: &[NavItem] = &[NavItem {
-    label: "Usuarios",
-    route: ADMIN_USERS_ROUTE,
-    icon: IconName::Users,
-    group: NavGroup::Personas,
-    roles: ADMINS,
-}];
+/// sections that have a page today: Personas → Usuarios (the Legajos
+/// page) and Tiempo → Vacaciones y permisos (the leave-type catalog).
+pub const ADMIN_NAV: &[NavItem] = &[
+    NavItem {
+        label: "Usuarios",
+        route: ADMIN_USERS_ROUTE,
+        icon: IconName::Users,
+        group: NavGroup::Personas,
+        roles: ADMINS,
+    },
+    NavItem {
+        label: "Vacaciones y permisos",
+        route: ADMIN_LEAVE_ROUTE,
+        icon: IconName::Calendar,
+        group: NavGroup::Tiempo,
+        roles: ADMINS,
+    },
+];
 
 /// Which shell a piece of chrome belongs to: the collaborator app or the
 /// admin console. Decides the navigation, the sidebar tone and the switcher
@@ -349,7 +368,10 @@ mod tests {
                 .iter()
                 .map(|item| (item.label, item.route, item.group))
                 .collect::<Vec<_>>(),
-            [("Usuarios", ADMIN_USERS_ROUTE, NavGroup::Personas)]
+            [
+                ("Usuarios", ADMIN_USERS_ROUTE, NavGroup::Personas),
+                ("Vacaciones y permisos", ADMIN_LEAVE_ROUTE, NavGroup::Tiempo),
+            ]
         );
         assert!(ShellKind::Admin.items_for(Role::Leader).is_empty());
         assert!(ShellKind::Admin.items_for(Role::Employee).is_empty());
@@ -358,6 +380,7 @@ mod tests {
             assert_eq!(item.roles, ADMINS, "{item:?}");
         }
         assert_eq!(ADMIN_USERS_ROUTE, "/admin/usuarios");
+        assert_eq!(ADMIN_LEAVE_ROUTE, "/admin/vacaciones");
         assert_eq!(LEGACY_LEGAJOS_ROUTE, "/panel/colaboradores");
     }
 
@@ -455,6 +478,10 @@ mod tests {
         assert_eq!(
             active_route(&admin, "/admin/usuarios/123"),
             Some(ADMIN_USERS_ROUTE)
+        );
+        assert_eq!(
+            active_route(&admin, "/admin/vacaciones"),
+            Some(ADMIN_LEAVE_ROUTE)
         );
         assert_eq!(active_route(&admin, ADMIN_HOME), None);
         assert_eq!(active_route(&admin, "/admin/usuariosx"), None);
