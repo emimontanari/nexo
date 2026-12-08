@@ -128,6 +128,23 @@ pub async fn deactivate_employee(id: String) -> Result<u64, ServerFnError> {
     db::deactivate(&pool, &user, id, crate::leaves::ssr::today()).await
 }
 
+/// How many leave requests of legajo `id` deactivating it would cancel
+/// (admin only, read-only): its confirmation says so first.
+#[server]
+pub async fn future_leave_to_cancel(
+    id: String,
+) -> Result<crate::leaves::offboarding::FutureLeave, ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::employees::ssr as db;
+
+    let user = require_any_role(&[Role::Admin]).await?;
+    let pool = pool().await?;
+    let Some(id) = parse_id(Some(id))? else {
+        return Err(ServerFnError::new("Id inválido."));
+    };
+    db::future_leave(&pool, &user, id, crate::leaves::ssr::today()).await
+}
+
 // Server-only on purpose: its only callers are `#[server]` fn bodies, which
 // the macro compiles only under `ssr` (the hydrate build gets client stubs),
 // so without the cfg it would be dead code in the WASM build.
@@ -417,6 +434,41 @@ pub mod ssr {
         Ok(())
     }
 
+    /// What [`deactivate`] would cancel for legajo `id` of `actor`'s
+    /// tenant on `today` (admins only, read-only): its future leave while
+    /// it is active, nothing once inactive. Another tenant's id is
+    /// rejected like a nonexistent one.
+    pub async fn future_leave(
+        pool: &PgPool,
+        actor: &AuthUser,
+        id: Uuid,
+        today: NaiveDate,
+    ) -> Result<crate::leaves::offboarding::FutureLeave, ServerFnError> {
+        if actor.role != Role::Admin {
+            return Err(ServerFnError::new("No tenés permisos para esta acción."));
+        }
+        let status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM employees WHERE id = $1 AND tenant_id = $2")
+                .bind(id)
+                .bind(actor.tenant_id)
+                .fetch_optional(pool)
+                .await?;
+        match status.as_deref() {
+            None => Err(ServerFnError::new(EMPLOYEE_NOT_FOUND)),
+            Some("inactive") => Ok(Default::default()),
+            Some(_) => {
+                let mut conn = pool.acquire().await?;
+                crate::leaves::offboarding::count_future_requests(
+                    &mut conn,
+                    actor.tenant_id,
+                    id,
+                    today,
+                )
+                .await
+            }
+        }
+    }
+
     /// Deactivates legajo `id` of `actor`'s tenant (admins only). When it
     /// goes from active to inactive, the same transaction cancels its
     /// leave requests that start after `today`
@@ -688,6 +740,8 @@ pub fn LegajosPage() -> impl IntoView {
     }
 }
 
+use crate::leaves::offboarding_view::DeactivateLegajo;
+
 /// Create/edit form for an employee.
 #[component]
 fn EmployeeForm(creating: RwSignal<bool>, editing_id: RwSignal<Option<Uuid>>) -> impl IntoView {
@@ -835,16 +889,9 @@ fn EmployeeForm(creating: RwSignal<bool>, editing_id: RwSignal<Option<Uuid>>) ->
                                 }}
                             </div>
                         </ActionForm>
+                        // Asks first, saying how much leave it cancels (S6).
                         {editing.map(|id| view! {
-                            <ActionForm action=deactivate_action>
-                                <input type="hidden" name="id" value=id.to_string()/>
-                                <button
-                                    type="submit"
-                                    class="text-sm text-red-600 hover:underline"
-                                >
-                                    "Desactivar legajo"
-                                </button>
-                            </ActionForm>
+                            <DeactivateLegajo id action=deactivate_action/>
                         })}
                     </div>
                 }}

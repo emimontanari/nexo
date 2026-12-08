@@ -19,10 +19,12 @@ mod balance_tests;
 pub mod carry;
 #[cfg(all(test, feature = "ssr"))]
 mod carry_tests;
-#[cfg(feature = "ssr")]
 pub mod offboarding;
 #[cfg(all(test, feature = "ssr"))]
 mod offboarding_tests;
+pub mod offboarding_view;
+#[cfg(all(test, feature = "ssr"))]
+mod offboarding_view_tests;
 pub mod policy;
 #[cfg(all(test, feature = "ssr"))]
 mod policy_tests;

@@ -283,3 +283,91 @@ async fn deactivating_an_inactive_person_again_changes_nothing(pool: sqlx::PgPoo
     assert_eq!(employee_status(&pool, ana).await, "inactive");
     assert_eq!(requests_snapshot(&pool, &ids).await, before);
 }
+
+/// What `actor` is told deactivating `id` on [`today`] would cancel.
+async fn to_cancel(
+    pool: &sqlx::PgPool,
+    actor: &AuthUser,
+    id: Uuid,
+) -> Result<super::offboarding::FutureLeave, String> {
+    legajo::future_leave(pool, actor, id, today())
+        .await
+        .map_err(|err| err.to_string())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_confirmation_counts_what_deactivating_cancels(pool: sqlx::PgPool) {
+    let admin = admin_in(&pool, DEMO_ORG_ID).await;
+    let ana = person(&pool, "ana@nexo.dev", date(2020, 3, 2)).await;
+    for (dates, status) in [
+        ((date(2026, 7, 6), date(2026, 7, 10)), "pending"),
+        ((date(2026, 6, 16), date(2026, 6, 16)), "pending"),
+        ((date(2026, 8, 3), date(2026, 8, 7)), "approved"),
+        // Started today or before, or already resolved: not counted.
+        ((date(2026, 6, 15), date(2026, 6, 19)), "approved"),
+        ((date(2026, 6, 15), date(2026, 6, 15)), "pending"),
+        ((date(2025, 11, 3), date(2025, 11, 7)), "approved"),
+        ((date(2026, 9, 7), date(2026, 9, 9)), "rejected"),
+        ((date(2026, 9, 14), date(2026, 9, 16)), "cancelled"),
+    ] {
+        request(&pool, ana, dates, status).await;
+    }
+    // Someone else's future leave is not hers.
+    let bruno = person(&pool, "bruno@nexo.dev", date(2020, 3, 2)).await;
+    request(
+        &pool,
+        bruno,
+        (date(2026, 7, 6), date(2026, 7, 10)),
+        "approved",
+    )
+    .await;
+    let snapshot = |pool: sqlx::PgPool| async move {
+        sqlx::query_scalar::<_, String>(
+            "SELECT json_agg(lr ORDER BY lr.id)::text FROM leave_requests lr",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let before = snapshot(pool.clone()).await;
+
+    let counted = to_cancel(&pool, &admin, ana).await.unwrap();
+    assert_eq!(
+        counted,
+        super::offboarding::FutureLeave {
+            pending: 2,
+            approved: 1
+        }
+    );
+    assert_eq!(snapshot(pool.clone()).await, before, "read-only");
+    assert_eq!(employee_status(&pool, ana).await, "active");
+
+    // Exactly what the deactivation then cancels; nothing is left after.
+    assert_eq!(
+        deactivate(&pool, &admin, ana).await,
+        Ok(counted.total() as u64)
+    );
+    assert_eq!(to_cancel(&pool, &admin, ana).await, Ok(Default::default()));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_an_admin_of_the_company_sees_the_count(pool: sqlx::PgPool) {
+    let admin = admin_in(&pool, DEMO_ORG_ID).await;
+    let ana = person(&pool, "ana@nexo.dev", date(2020, 3, 2)).await;
+    request(&pool, ana, (date(2026, 7, 6), date(2026, 7, 10)), "pending").await;
+    let denied =
+        leptos::prelude::ServerFnError::new("No tenés permisos para esta acción.").to_string();
+    for role in [Role::Leader, Role::Employee] {
+        let caller = AuthUser {
+            role,
+            ..admin.clone()
+        };
+        assert_eq!(to_cancel(&pool, &caller, ana).await, Err(denied.clone()));
+    }
+    let other = super::balance_tests::org_with(&pool, "otra", CarryOver::All).await;
+    let foreign = admin_in(&pool, other).await;
+    for (caller, id) in [(&foreign, ana), (&admin, Uuid::new_v4())] {
+        let refused = to_cancel(&pool, caller, id).await.unwrap_err();
+        assert!(refused.contains("El legajo no existe."), "{refused}");
+    }
+}
