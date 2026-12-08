@@ -16,9 +16,11 @@ Fuera de alcance: Asistencia/fichaje (usa `CURRENT_DATE` de la base; se trata co
 
 ## Tasks
 
-- T1 | S1–S4 | delegado | pendiente — Columna de zona por empresa, "hoy" y fechas mostradas en la zona de la empresa para licencias. Risk: item 1 (migración), item 3 (el "hoy" entra al período vigente, avisos y baja).
+- T1 | S1–S4 | delegado | hecho — Columna de zona por empresa, "hoy" y fechas mostradas en la zona de la empresa para licencias. Risk: item 1 (migración), item 3 (el "hoy" entra al período vigente, avisos y baja).
 
 ## Log
 
 L1 — Pedido del usuario: "b", sobre la propuesta "Zona horaria por empresa. Hoy 'hoy' es la fecha del servidor, que va tres horas adelantada respecto de Argentina. Cerca de la medianoche afecta el aviso de anticipación y qué solicitudes se consideran futuras en una baja."
 L2 — Evidencia previa (chequeos del padre en navegador): el aviso dijo "8 días de anticipación" cuando por calendario local eran 9; "Cancelada por … 08/12/2026" siendo 7/12 en Argentina. Puntos de código relevados: `leaves::ssr::today()` y `Local::now()` en src/leaves.rs y src/vacaciones/absences.rs; `created_at::date` / `cancelled_at::date` en src/leaves.rs y src/vacaciones/detail.rs; `o.created_at::date` en src/leaves/balance.rs.
+L3 — 1989ebe: migración 0015 (organizations.time_zone, por defecto Buenos Aires), acceso único en src/leaves/clock.rs con validación contra pg_timezone_names y vuelta al valor por defecto; "hoy" y las fechas mostradas del módulo de licencias en la zona de la empresa (conversión en Postgres, sin dependencia nueva). Suite 636 + 5 + 6. Revisión nativa aprobada (lineage review-ec276137905f46d3). 9726e06: una zona desconocida se recuerda 60 s (hallazgo R3-001); suite 641 + 5 + 6; evaluación nativa: revisión no requerida.
+L4 — Sin chequeo en navegador: el Docker local perdió el socket del host y la red de la máquina virtual durante la compilación (memoria); recuperarlo requiere reiniciar colima, que corta contenedores ajenos y espera decisión del usuario. El padre reinició por error el servicio docker dentro de la VM, lo que reinició tres contenedores ajenos (volvieron sanos); informado al usuario. Los casos de borde horario quedan cubiertos por pruebas con el instante fijado (01:30Z = día 7 en Buenos Aires).
