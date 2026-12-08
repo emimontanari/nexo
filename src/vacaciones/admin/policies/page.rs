@@ -11,6 +11,7 @@ use leptos::prelude::*;
 use super::balance_card::BalanceCard;
 use super::blocked_card::BlockedCard;
 use super::history_card::HistoryCard;
+use super::holiday_card::HolidayCard;
 use super::quota_card::QuotaCard;
 use super::rules_card::RulesCard;
 use super::server::admin_leave_policy;
@@ -102,6 +103,12 @@ pub struct PolicyState {
     pub quotas: SectionState,
     /// "Fechas bloqueadas" (S7): its saves and deletes.
     pub blocked: SectionState,
+    /// "Feriados" (S8): its saves, deletes and loads.
+    pub holidays: SectionState,
+    /// The year "Feriados" shows, as an offset of the one in force.
+    pub holiday_year: RwSignal<String>,
+    /// What the last "Cargar los nacionales que falten" added.
+    pub holidays_loaded: RwSignal<Option<String>>,
 }
 
 impl PolicyState {
@@ -113,6 +120,9 @@ impl PolicyState {
             zone: SectionState::new(),
             quotas: SectionState::new(),
             blocked: SectionState::new(),
+            holidays: SectionState::new(),
+            holiday_year: RwSignal::new("0".to_owned()),
+            holidays_loaded: RwSignal::new(None),
         }
     }
 }
@@ -138,6 +148,7 @@ pub fn PolicySections(page: PolicyPage, state: PolicyState) -> impl IntoView {
         first_year_since,
         quotas,
         blocked,
+        holidays,
     } = page;
     view! {
         <div data-politicas="secciones" class="mt-6 flex flex-col gap-6">
@@ -153,6 +164,13 @@ pub fn PolicySections(page: PolicyPage, state: PolicyState) -> impl IntoView {
             <RulesCard rules state=state.rules refresh=state.refresh/>
             <QuotaCard quotas state=state.quotas refresh=state.refresh/>
             <BlockedCard blocked state=state.blocked refresh=state.refresh/>
+            <HolidayCard
+                holidays
+                state=state.holidays
+                year=state.holiday_year
+                loaded=state.holidays_loaded
+                refresh=state.refresh
+            />
             <ZoneCard time_zone zones state=state.zone refresh=state.refresh/>
             <HistoryCard history/>
         </div>

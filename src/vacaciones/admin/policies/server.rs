@@ -4,6 +4,7 @@
 
 use leptos::prelude::*;
 
+use super::holiday_types::HolidayInput;
 use super::limits::{AreaQuotaInput, BlockedDateInput};
 use super::types::{PolicyPage, RequestRulesInput};
 
@@ -74,6 +75,40 @@ pub async fn delete_blocked_date(id: String) -> Result<(), ServerFnError> {
     let admin = require_any_role(&[Role::Admin]).await?;
     let pool = pool().await?;
     super::limits_db::delete_blocked(&pool, &admin, &id).await
+}
+
+/// Adds or changes a holiday of the company (S8).
+#[server]
+pub async fn save_holiday(input: HolidayInput) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let pool = pool().await?;
+    super::holiday_db::save(&pool, &admin, &input).await
+}
+
+/// Deletes a holiday of the company (S8).
+#[server]
+pub async fn delete_holiday(id: String) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let pool = pool().await?;
+    super::holiday_db::delete(&pool, &admin, &id).await
+}
+
+/// Adds the national holidays of `year` whose day the company has none
+/// on (S8); answers how many it added.
+#[server]
+pub async fn load_national_holidays(year: i32) -> Result<u32, ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let pool = pool().await?;
+    super::holiday_db::load_missing(&pool, &admin, year).await
 }
 
 /// The company's time zone, in force at once.

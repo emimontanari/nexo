@@ -37,6 +37,7 @@ fn page(pending: Option<BalanceValues>, history: Vec<ChangeEntry>) -> PolicyPage
         history,
         quotas: Vec::new(),
         blocked: Vec::new(),
+        holidays: Default::default(),
     }
 }
 

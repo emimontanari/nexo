@@ -135,6 +135,7 @@ pub async fn load(pool: &PgPool, tenant_id: Uuid) -> Result<PolicyPage, ServerFn
         history: history(&mut conn, tenant_id, &time_zone).await?,
         quotas: super::limits_db::quotas(&mut conn, tenant_id).await?,
         blocked: super::limits_db::blocked(&mut conn, tenant_id).await?,
+        holidays: super::holiday_db::years(&mut conn, tenant_id).await?,
         time_zone,
         zones,
     })
