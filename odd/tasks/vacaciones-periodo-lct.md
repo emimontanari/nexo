@@ -16,13 +16,19 @@ S5 — Avisos, nunca bloqueos: al pedir vacaciones y al aprobarlas se avisa, sin
 
 S6 — Baja de una persona: cuando un legajo pasa a inactivo, sus solicitudes de licencia futuras (pendientes, y aprobadas que todavía no empezaron) se cancelan y dejan de ocupar lugar en el calendario del área; las ya tomadas quedan guardadas en el legajo como historial, junto con el saldo no gozado, porque son la base de la liquidación final (LCT art. 156) que hará el módulo de administración. El legajo se conserva.
 
+S7 — Saldo inicial al empezar a usar Nexo (decisión del usuario, L7): la antigüedad sale de la fecha de ingreso que RR.HH. carga en el legajo, así los días por período coinciden con los que la persona tiene en la realidad. Lo que Nexo no puede saber son los días pendientes que la persona traía de antes: RR.HH. los carga por persona como "días pendientes de períodos anteriores" (editable desde el legajo, solo admin). Ese saldo inicial entra como arrastre al primer período que cuenta para la persona y de ahí en adelante se acumula con la regla de S3. Sin saldo inicial cargado, se arranca en 0 (nunca se inventan días de antes).
+
+S8 — Rastro de la cancelación: cancelar una solicitud (por la propia persona o por baja) guarda quién canceló y cuándo en datos propios y no pisa quién la había aprobado ni cuándo; el detalle de una solicitud cancelada muestra "Cancelada por" y, si había sido aprobada, conserva "Aprobada por". Sirve a la liquidación final.
+
 Fuera de alcance: pantalla de configuración de la política (bloque futuro), liquidación de vacaciones al egreso (art. 156), enfermedad durante las vacaciones, verano una vez cada tres años.
 
 ## Tasks
 
-- T1 | S1, S2, S3, S4 | delegado | pendiente — Política por empresa con valores de ley, período vacacional, días por antigüedad, arrastre y nueva presentación del saldo. Risk: item 3 (contrato de saldos que consumen aprobación, tarjetas, saldos del equipo y detalle).
-- T2 | S5 | delegado | pendiente — Avisos no bloqueantes al pedir y al aprobar.
-- T3 | S6 | delegado | pendiente — Cancelación de solicitudes futuras al dar de baja.
+- T1 | S1, S2, S3, S4 | delegado | hecho — Política por empresa con valores de ley, período vacacional, días por antigüedad, arrastre y nueva presentación del saldo. Risk: item 3 (contrato de saldos que consumen aprobación, tarjetas, saldos del equipo y detalle).
+- T2 | S5 | delegado | hecho — Avisos no bloqueantes al pedir y al aprobar.
+- T3 | S6 | delegado | hecho — Cancelación de solicitudes futuras al dar de baja.
+
+- T4 | S7, S8 | delegado | pendiente — Saldo inicial por persona y rastro propio de la cancelación (migración). Risk: item 1 (columnas nuevas y traslado de datos de cancelaciones existentes), item 3 (el saldo inicial entra al cálculo de saldos).
 
 ## Log
 
@@ -32,3 +38,5 @@ L3 — Relevamiento de la ley (gentle-ai-explore, texto actualizado de la LCT en
 L4 — Decisiones del padre a confirmar por el usuario: el arrastre por defecto es el tope legal de un tercio (el ejemplo "6 de 14" del usuario lo supera; con la ley serían 4); el día hábil para el proporcional se aproxima a lunes–viernes; la baja conserva el historial de lo ya tomado.
 L5 — Decisión del usuario (verbatim): "Pasan todos los días, y se acumulan con los del año nuevo [...] arrastra los 14 más seis y le quedan los veinte días, como en el ejemplo." Reemplaza el tope de un tercio de L4 como valor por defecto; el tercio queda como opción de la política. Sobre la baja: "enero y marzo se cancelan [...] las que ya se tomó se guardan en un legajo [...] esos datos después quedan para la liquidación final que más adelante se va a mandar [al] módulo de administración [...] las vacaciones que no se tomó también se liquidan."
 L6 — Nota legal para el futuro módulo de liquidación (relevamiento L3): al extinguirse el contrato se debe una indemnización equivalente al salario del descanso proporcional a la fracción del año trabajada (art. 156); en la práctica, días de la escala × días trabajados del año ÷ 365, a razón de sueldo ÷ 25 por día (art. 155). Las vacaciones no son compensables en dinero salvo ese caso (art. 162). Cómo se liquidan los días acumulados de períodos anteriores cuando la empresa permite arrastrarlos todos no surge del texto de la ley: es decisión de política de la empresa y debe validarla quien lleve lo laboral.
+L7 — Respuestas del usuario (verbatim): sobre desde cuándo cuenta la acumulación: "ellos van a tener antes un registro y cuando empiecen a usar la aplicación van a cargar desde cuando el empleado está trabajando para dicha empresa. Porque si no [...] la persona va a tener X cantidad de días de vacaciones y la aplicación le va a mostrar otro." Lectura del padre: la antigüedad por fecha de ingreso ya está (S2); para que el número coincida con la realidad falta poder cargar los días pendientes que la persona traía (S7). Sobre guardar aparte quién aprobó lo que se cancela por baja: "si" (S8).
+L8 — Estado: T1–T3 en af1bf5b, bbf68c3, 0de02d7, 72dd91a; revisiones nativas aprobadas (lineages review-37e4396502bbac70, review-87580560a3ef8dec, review-4615da0d29c36d14); verificación independiente de T1 por HTTP sin bloqueantes; chequeo del padre en navegador de saldos, estimación por período, avisos y baja con confirmación. Hallazgo aparte: el formulario "Editar legajo" abre vacío (previo a esta rama), en corrección. Follow-up: "hoy" usa la fecha del servidor (UTC), falta zona horaria por empresa.
