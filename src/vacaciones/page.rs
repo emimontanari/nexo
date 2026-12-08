@@ -62,6 +62,8 @@ fn RequestsPanel() -> impl IntoView {
     // The drawer's estimate in another period, kept above the Suspense
     // that rebuilds the drawer on every refresh.
     provide_context(super::period_estimate::PeriodBalances::new());
+    // The área quota (S6 of `odd/tasks/politicas-empresa.md`), likewise.
+    provide_context(super::quota::QuotaChecks::new());
     let balances = Resource::new(move || refresh.get(), |_| my_leave_balances());
     let requests = Resource::new(move || refresh.get(), |_| my_leave_requests());
     view! {

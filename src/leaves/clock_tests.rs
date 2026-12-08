@@ -193,6 +193,7 @@ async fn the_notice_counts_local_days(pool: sqlx::PgPool) {
     let rules = WarningRules {
         advice: policy::LeavePolicy::default().advice,
         today: clock::today_at(&pool, DEMO_ORG_ID, at(LATE)).await.unwrap(),
+        blocked: Vec::new(),
     };
     let warned = rules.for_dates("2026-12-16", "2026-12-20", true);
     assert!(warned.contains(&notice), "{warned:?}");

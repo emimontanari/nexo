@@ -26,20 +26,44 @@ async fn log(
     changes: &[Change],
 ) -> Result<(), ServerFnError> {
     for (field, from_period, old, new) in changes {
-        sqlx::query(
-            "INSERT INTO leave_policy_changes \
-                 (tenant_id, changed_by, field, effective_from_period, old_value, new_value) \
-             VALUES ($1, $2, $3, $4, $5, $6)",
-        )
-        .bind(user.tenant_id)
-        .bind(user.id)
-        .bind(field)
-        .bind(from_period)
-        .bind(old)
-        .bind(new)
-        .execute(&mut *conn)
-        .await?;
+        log_entry(&mut *conn, user, field, *from_period, old, new).await?;
     }
+    Ok(())
+}
+
+/// Appends one change of a value in force at once to `user`'s tenant
+/// log (the área caps and blocked dates, [`super::limits_db`]).
+pub async fn log_one(
+    conn: &mut PgConnection,
+    user: &AuthUser,
+    field: &str,
+    old: &str,
+    new: &str,
+) -> Result<(), ServerFnError> {
+    log_entry(conn, user, field, None, old, new).await
+}
+
+async fn log_entry(
+    conn: &mut PgConnection,
+    user: &AuthUser,
+    field: &str,
+    from_period: Option<i32>,
+    old: &str,
+    new: &str,
+) -> Result<(), ServerFnError> {
+    sqlx::query(
+        "INSERT INTO leave_policy_changes \
+             (tenant_id, changed_by, field, effective_from_period, old_value, new_value) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(user.tenant_id)
+    .bind(user.id)
+    .bind(field)
+    .bind(from_period)
+    .bind(old)
+    .bind(new)
+    .execute(conn)
+    .await?;
     Ok(())
 }
 

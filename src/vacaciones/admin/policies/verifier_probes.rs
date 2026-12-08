@@ -1316,14 +1316,19 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
             .iter()
             .all(|x| x.starts_with("leave_balance_policies|")
                 || x.starts_with("leave_request_rules|")
-                || x.starts_with("leave_policy_changes|")),
+                || x.starts_with("leave_policy_changes|")
+                // 0017 (área cap and blocked dates) runs in the full run too.
+                || x.as_str() == "departments|max_absent|integer"
+                || x.starts_with("leave_blocked_dates|")),
         "{added:?}"
     );
-    let applied: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(applied, 16);
+    // 0016 ran (0017 and later follow it in the full run).
+    let applied: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 16 AND success")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(applied, 1);
     let t = DEMO_ORG_ID;
     sqlx::query("INSERT INTO leave_request_rules (tenant_id) VALUES ($1)")
         .bind(t)

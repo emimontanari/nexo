@@ -8,13 +8,20 @@
 //!   the page, `save` writes each section under the tenant's policy lock,
 //!   with its change-log rows in the same transaction.
 //! - `page` and its section cards: "Saldo" (versioned by period),
-//!   "Reglas al pedir", "Zona horaria" and "Historial de cambios".
+//!   "Reglas al pedir", "Cupo por área" and "Fechas bloqueadas" (S6, S7;
+//!   [`limits`], `limits_db`), "Zona horaria" and "Historial de cambios".
 
 mod balance_card;
+mod blocked_card;
+mod blocked_form;
 #[cfg(feature = "ssr")]
 pub mod db;
 mod history_card;
+pub mod limits;
+#[cfg(feature = "ssr")]
+pub mod limits_db;
 pub mod page;
+mod quota_card;
 mod rules_card;
 #[cfg(feature = "ssr")]
 pub mod save;
@@ -28,6 +35,8 @@ pub use page::PoliciesPanel;
 mod checks_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod http_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod limits_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod migration_tests;
 #[cfg(all(test, feature = "ssr"))]

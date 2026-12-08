@@ -908,6 +908,13 @@ async fn colleagues_calendar_tab_shows_their_area_by_status(pool: sqlx::PgPool) 
         legend.contains(&format!(">3 ausencias en {}</p>", month_name())),
         "{legend}"
     );
+    // No blocked dates: nothing at all between the types and the total,
+    // not even an empty marker (the markup of the legend before S7).
+    assert!(!legend.contains("bloqueadas"), "{legend}");
+    assert!(
+        legend.contains(r#"</ul><p data-calendario="total""#),
+        "{legend}"
+    );
 
     // Without an área: only oneself, and why.
     let session = login(&app, "admin@nexo.test").await;

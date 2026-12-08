@@ -16,6 +16,9 @@ mod approval_tests;
 pub mod balance;
 #[cfg(all(test, feature = "ssr"))]
 mod balance_tests;
+pub mod blocked;
+#[cfg(all(test, feature = "ssr"))]
+mod blocked_tests;
 pub mod carry;
 #[cfg(all(test, feature = "ssr"))]
 mod carry_tests;
@@ -40,6 +43,9 @@ pub mod policy_store;
 mod policy_store_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod policy_tests;
+pub mod quota;
+#[cfg(all(test, feature = "ssr"))]
+mod quota_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod request_rules_tests;
 pub mod rules;
@@ -475,7 +481,8 @@ pub mod ssr {
     }
 
     /// Refuses a request of a deducting type that breaks a rule the
-    /// company set to "impide pedir" (S3 of `odd/tasks/politicas-empresa.md`),
+    /// company set to "impide pedir" (S3 of `odd/tasks/politicas-empresa.md`)
+    /// or falls on blocked dates at that level (S7),
     /// naming every one ([`super::warnings::blocked_message`]); asked today
     /// in the company's zone, as the approver's detail counts the notice.
     async fn refuse_blocked(
@@ -489,7 +496,11 @@ pub mod ssr {
             .await?
             .advice();
         let today = super::clock::today_in(&mut conn, tenant_id).await?;
-        let found = super::warnings::leave_warnings(&advice, start, end, today, true);
+        // S7: the blocked dates at "impide pedir" refuse it with the rules.
+        let blocked =
+            super::blocked::ssr::blocked_ranges(&mut conn, tenant_id, Some(start), Some(end))
+                .await?;
+        let found = super::warnings::request_warnings(&advice, &blocked, start, end, today, true);
         match super::warnings::blocked_message(&super::warnings::blocking(&advice, &found)) {
             Some(message) => Err(ServerFnError::new(message)),
             None => Ok(()),

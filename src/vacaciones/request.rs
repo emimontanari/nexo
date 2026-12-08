@@ -19,6 +19,7 @@ use super::data::{LeaveBalance, MyBalances};
 use super::format::{check, day_month, request_summary, request_summary_in, type_help};
 use super::format::{type_option, type_option_in};
 use super::period_estimate::{period_of_start, PeriodBalances};
+use super::quota::{quota_ask, QuotaChecks};
 use super::team::{CreateLeaveRequestFor, TeamBalances};
 use super::warnings_view::rule_callouts;
 use crate::leaves::{CreateLeaveRequest, LeaveRequestInput};
@@ -178,7 +179,8 @@ pub(super) fn RequestDrawer(
     team: Option<TeamBalances>,
 ) -> impl IntoView {
     let form = form.unwrap_or_else(RequestForm::new);
-    let (current, period_end, rules) = (data.period, data.period_end, data.warning_rules);
+    let (current, period_end) = (data.period, data.period_end);
+    let rules = StoredValue::new(data.warning_rules);
     let behalf = team.is_some();
     // Kept by the page when it provides one, so a refresh never disposes it.
     let cache = use_context::<PeriodBalances>().unwrap_or_else(PeriodBalances::new);
@@ -270,6 +272,14 @@ pub(super) fn RequestDrawer(
             form.overlap.set(Some(summary));
         }
     });
+    // S6 of `odd/tasks/politicas-empresa.md`: the área quota of the same
+    // (person, start, end), kept by the page; asked while the drawer is
+    // open, again after reopening it, after a refresh or after a failed
+    // request. Only a warning, for every type.
+    let quota = use_context::<QuotaChecks>().unwrap_or_default();
+    Effect::new(move |_| {
+        quota.fetch(quota_ask(open.get(), asked.get(), refresh.get()));
+    });
     let overlap_notice = move || {
         let (person, start, end) = asked.get()?;
         let summary = form.overlap.get()?;
@@ -307,9 +317,14 @@ pub(super) fn RequestDrawer(
         let code = form.leave_type.get();
         // The type's own `deducts_balance`, as the approver's detail.
         let deducts = balances.with(|all| all.iter().any(|b| b.code == code && b.deducts_balance));
-        rules.for_dates(&form.start.get(), &form.end.get(), deducts)
+        let mut found =
+            rules.with_value(|r| r.for_dates(&form.start.get(), &form.end.get(), deducts));
+        found.extend(asked.get().and_then(|key| quota.for_key(&key)));
+        found
     });
-    let blocked = move || found.with(|all| all.iter().any(|w| w.blocks(&rules.advice.blocking)));
+    let blocked = move || {
+        rules.with_value(|r| found.with(|all| all.iter().any(|w| w.blocks(&r.advice.blocking))))
+    };
     let submit = Callback::new(move |()| {
         if !valid() || blocked() || pending.get_untracked() {
             return;
@@ -411,7 +426,7 @@ pub(super) fn RequestDrawer(
             "Tu último día de ausencia. Volvés el día hábil siguiente.",
         )
     };
-    let warnings = move || rule_callouts(&rules.advice, found.get());
+    let warnings = move || rules.with_value(|r| rule_callouts(&r.advice, found.get()));
     let start_error = Signal::derive(move || state.get().start_error);
     let end_error = Signal::derive(move || state.get().end_error);
     let sendable = Signal::derive(move || valid() && !blocked() && !pending.get());
@@ -550,6 +565,7 @@ mod tests {
             warning_rules: crate::leaves::warnings::WarningRules {
                 advice: crate::leaves::policy::LeavePolicy::default().advice,
                 today: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+                blocked: Vec::new(),
             },
         }
     }
@@ -811,6 +827,7 @@ mod tests {
             warning_rules: crate::leaves::warnings::WarningRules {
                 advice: crate::leaves::policy::LeavePolicy::default().advice,
                 today: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+                blocked: Vec::new(),
             },
         }
     }
@@ -837,6 +854,7 @@ mod tests {
                 warning_rules: crate::leaves::warnings::WarningRules {
                     advice: crate::leaves::policy::LeavePolicy::default().advice,
                     today: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+                    blocked: Vec::new(),
                 },
             };
             view! { <RequestDrawer open data refresh form team/> }
@@ -909,6 +927,7 @@ mod tests {
                 warning_rules: crate::leaves::warnings::WarningRules {
                     advice: crate::leaves::policy::LeavePolicy::default().advice,
                     today: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+                    blocked: Vec::new(),
                 },
             };
             view! { <RequestDrawer open data refresh form team/> }

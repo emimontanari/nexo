@@ -28,6 +28,7 @@ fn rules() -> WarningRules {
     WarningRules {
         advice: LeavePolicy::default().advice,
         today: date(2027, 5, 3),
+        blocked: Vec::new(),
     }
 }
 

@@ -35,6 +35,8 @@ fn page(pending: Option<BalanceValues>, history: Vec<ChangeEntry>) -> PolicyPage
             "Europe/Madrid".into(),
         ],
         history,
+        quotas: Vec::new(),
+        blocked: Vec::new(),
     }
 }
 

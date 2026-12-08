@@ -176,10 +176,8 @@ pub mod ssr {
         )
         .await?;
         let (start, end) = policy.period_bounds(period);
-        let warning_rules = crate::leaves::warnings::WarningRules {
-            advice: policy.advice,
-            today: crate::leaves::clock::today_in(&mut conn, tenant_id).await?,
-        };
+        let warning_rules =
+            crate::leaves::blocked::ssr::warning_rules(&mut conn, tenant_id, policy.advice).await?;
         type Row = (Uuid, String, String, String, bool, bool, i64, i64);
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT e.id, lt.code, lt.name, lt.icon, lt.archived_at IS NOT NULL, \
@@ -211,7 +209,7 @@ pub mod ssr {
                     period: summary.period,
                     period_end: summary.period_end,
                     balances: Vec::new(),
-                    warning_rules,
+                    warning_rules: warning_rules.clone(),
                 };
                 (*id, empty)
             })
