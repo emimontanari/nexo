@@ -9,11 +9,13 @@
 //!   área), 32 px days, today and weekends tinted, one bar per absence
 //!   colored by its status: requested in blue and dashed, approved in
 //!   green. The bar's label is the leave type where the viewer may see it
-//!   and "Ausente" otherwise. Holidays are not drawn: Nexo has no holiday
-//!   data (S4). The company's blocked dates hatch their day columns
-//!   ([`super::calendar_blocked`], S7 of `odd/tasks/politicas-empresa.md`);
+//!   and "Ausente" otherwise. The company's blocked dates hatch their day
+//!   columns ([`super::calendar_blocked`], S7 of
+//!   `odd/tasks/politicas-empresa.md`) and its holidays tint theirs
+//!   ([`super::calendar_holidays`], S8);
 //! - the legend card: both states, the types on screen (only for viewers
-//!   who were sent them), the month's blocked dates and its total.
+//!   who were sent them), the month's blocked dates and holidays, and its
+//!   total.
 //!
 //! What a viewer may see is decided by the server
 //! ([`super::absences`]); this view only draws what arrived. Its
@@ -161,8 +163,10 @@ fn MonthView(
         area,
         people,
         blocked,
+        holidays,
     } = calendar;
-    let marks = super::calendar_blocked::marks(&blocked);
+    let mut marks = super::calendar_blocked::marks(&blocked);
+    marks.extend(super::calendar_holidays::marks(&holidays));
     let last = month_last(first);
     let anchor = RwSignal::new(first);
     // Another month on screen: fetch it.
@@ -280,7 +284,7 @@ fn MonthView(
                 marks
             />
         </div>
-        <Legend people shown first last scope blocked/>
+        <Legend people shown first last scope blocked holidays/>
     }
 }
 
@@ -345,8 +349,10 @@ fn Legend(
     last: NaiveDate,
     scope: Scope,
     blocked: Vec<crate::leaves::blocked::BlockedRange>,
+    holidays: Vec<crate::leaves::holidays::Holiday>,
 ) -> impl IntoView {
     let blocked = super::calendar_blocked::blocked_legend(&blocked, first, last);
+    let holidays = super::calendar_holidays::holidays_legend(&holidays);
     let in_month = move |absence: &&Absence| clip(absence, first, last).is_some();
     // Names of the types on screen, sorted.
     let types: BTreeSet<String> = people
@@ -375,11 +381,12 @@ fn Legend(
             </ul>
         }
     });
-    // Blocked dates share the types' slot, so a month without them renders
-    // the legend as before S7, without an empty marker of their own.
-    let types = match blocked {
-        None => types.map(IntoAny::into_any),
-        Some(blocked) => Some((types, blocked).into_any()),
+    // Blocked dates and holidays share the types' slot, so a month without
+    // them renders the legend as before S7, without an empty marker of
+    // their own.
+    let types = match (blocked, holidays) {
+        (None, None) => types.map(IntoAny::into_any),
+        (blocked, holidays) => Some((types, blocked, holidays).into_any()),
     };
     let states = [true, false]
         .into_iter()

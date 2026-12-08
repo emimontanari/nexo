@@ -75,6 +75,9 @@ pub struct AbsenceCalendar {
     /// `odd/tasks/politicas-empresa.md`), by start.
     #[serde(default)]
     pub blocked: Vec<crate::leaves::blocked::BlockedRange>,
+    /// The company's holidays of the month (S8), by date.
+    #[serde(default)]
+    pub holidays: Vec<crate::leaves::holidays::Holiday>,
 }
 
 /// Who of the área already asked for days in a range (request drawer).
@@ -284,12 +287,15 @@ pub mod ssr {
             Some(last),
         )
         .await?;
+        let holidays =
+            crate::leaves::holidays::ssr::between(&mut conn, user.tenant_id, first, last).await?;
         Ok(AbsenceCalendar {
             first,
             today,
             area: area.map(|a| a.1),
             people,
             blocked,
+            holidays,
         })
     }
 

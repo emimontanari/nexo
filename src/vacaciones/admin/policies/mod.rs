@@ -9,7 +9,8 @@
 //!   with its change-log rows in the same transaction.
 //! - `page` and its section cards: "Saldo" (versioned by period),
 //!   "Reglas al pedir", "Cupo por área" and "Fechas bloqueadas" (S6, S7;
-//!   [`limits`], `limits_db`), "Zona horaria" and "Historial de cambios".
+//!   [`limits`], `limits_db`), "Feriados" (S8; [`holiday_types`],
+//!   `holiday_db`), "Zona horaria" and "Historial de cambios".
 
 mod balance_card;
 mod blocked_card;
@@ -17,6 +18,11 @@ mod blocked_form;
 #[cfg(feature = "ssr")]
 pub mod db;
 mod history_card;
+mod holiday_card;
+#[cfg(feature = "ssr")]
+pub mod holiday_db;
+mod holiday_form;
+pub mod holiday_types;
 pub mod limits;
 #[cfg(feature = "ssr")]
 pub mod limits_db;
@@ -33,6 +39,10 @@ pub use page::PoliciesPanel;
 
 #[cfg(all(test, feature = "ssr"))]
 mod checks_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod holiday_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod holiday_view_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod http_tests;
 #[cfg(all(test, feature = "ssr"))]

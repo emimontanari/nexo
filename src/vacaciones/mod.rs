@@ -46,6 +46,7 @@ pub mod admin;
 mod balances;
 mod calendar;
 mod calendar_blocked;
+mod calendar_holidays;
 pub mod cancellation;
 mod data;
 pub mod detail;
@@ -86,6 +87,8 @@ mod gestion_fix_probes;
 mod gestion_fix_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod gestion_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod holiday_calendar_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod lct_probes;
 #[cfg(all(test, feature = "ssr"))]

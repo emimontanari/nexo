@@ -157,6 +157,9 @@ pub struct PolicyPage {
     /// The company's blocked periods (S7), by start.
     #[serde(default)]
     pub blocked: Vec<super::limits::BlockedDateRow>,
+    /// The company's holidays around the year in force (S8).
+    #[serde(default)]
+    pub holidays: super::holiday_types::HolidayYears,
 }
 
 /// How many changes the history shows.
@@ -166,6 +169,9 @@ pub const HISTORY_MAX: i64 = 50;
 pub fn field_label(field: &str, from_period: Option<i32>) -> String {
     if let Some(area) = field.strip_prefix("area_quota:") {
         return format!("Cupo de {area}");
+    }
+    if let Some(label) = super::holiday_types::holiday_field_label(field) {
+        return label;
     }
     let name = match field {
         "carry_over" => "Arrastre de días",
@@ -193,7 +199,8 @@ pub fn value_label(field: &str, value: &str) -> String {
     if field.starts_with("area_quota:") && value.is_empty() {
         return "sin tope".to_owned();
     }
-    if field == "blocked_date" && value.is_empty() {
+    let holiday = field.starts_with(super::holiday_types::HOLIDAY_FIELD);
+    if (field == "blocked_date" || holiday) && value.is_empty() {
         return "—".to_owned();
     }
     let named = match field {
