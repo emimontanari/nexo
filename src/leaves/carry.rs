@@ -87,67 +87,68 @@ impl LeavePolicy {
         })
     }
 
-    /// The opening balance (S7) as the ledger of the first period that
-    /// counts, when `period` is that one or, with `chained`, a later one.
-    /// Its origin is [`OPENING`], older than any period, so it reads "de
-    /// períodos anteriores".
-    fn opening(&self, facts: &PersonFacts, period: i32, chained: bool) -> Ledger {
-        match self.carry_start(facts) {
-            Some(first)
-                if facts.opening_days > 0 && (period == first || chained && period > first) =>
-            {
-                vec![(OPENING, facts.opening_days)]
-            }
-            _ => Vec::new(),
+    /// The opening balance (S7): the ledger of the first period that
+    /// counts. Its origin is [`OPENING`], older than any period, so it
+    /// reads "de períodos anteriores".
+    fn opening(&self, facts: &PersonFacts) -> Ledger {
+        if facts.opening_days > 0 {
+            vec![(OPENING, facts.opening_days)]
+        } else {
+            Vec::new()
         }
     }
 
-    /// The unused days carried into `period` under the policy (S3), plus
-    /// the opening balance (S7). The opening balance is a fact RR.HH.
-    /// loaded, not a carry the rule computes: under every rule it enters
-    /// the first period that counts. Under [`CarryOver::All`] what is left
-    /// of it goes on accumulating; under [`CarryOver::Third`] and
-    /// [`CarryOver::None`] it counts in that first period only (the third
-    /// of P-1 is computed from P-1's base days, never from carried ones).
-    fn carried_into(&self, facts: &PersonFacts, period: i32) -> Ledger {
-        let used = |p: i32| facts.approved.get(&p).copied().unwrap_or(0);
-        match self.carry_over {
-            CarryOver::None => self.opening(facts, period, false),
-            // Nothing computed carries into the first period that counts
-            // (the hire's, the company's first in Nexo or the chosen one).
+    /// The ledger of `period` from the one of `period - 1`, under the
+    /// carry-over rule of `period` (S2 of `odd/tasks/politicas-empresa.md`:
+    /// a rule rules the periods from the one it takes effect in, so a
+    /// change never reaches back). Under [`CarryOver::All`] what P-1 left
+    /// unused (its carry spent first) passes on whole; under
+    /// [`CarryOver::Third`] the third of P-1's own base days, never carried
+    /// ones; under [`CarryOver::None`] nothing.
+    fn carry_step(&self, facts: &PersonFacts, period: i32, mut ledger: Ledger) -> Ledger {
+        let earlier = period - 1;
+        let used = facts.approved.get(&earlier).copied().unwrap_or(0);
+        match self.rules_for(period).carry_over {
+            CarryOver::None => Vec::new(),
             CarryOver::Third => {
-                if self.carry_start(facts).is_none_or(|first| period <= first) {
-                    return self.opening(facts, period, false);
-                }
-                let base = self.base_of(facts, period - 1);
+                let base = self.base_of(facts, earlier);
                 let days = if base > 0 {
-                    (base / 3).min((base - used(period - 1)).max(0))
+                    (base / 3).min((base - used).max(0))
                 } else {
                     0
                 };
                 if days > 0 {
-                    vec![(period - 1, days)]
+                    vec![(earlier, days)]
                 } else {
                     Vec::new()
                 }
             }
-            // From the later of the hire's period and the policy's start,
-            // which starts with the opening balance.
             CarryOver::All => {
-                let Some(first) = self.carry_start(facts) else {
-                    return Vec::new();
-                };
-                let mut ledger = self.opening(facts, period, true);
-                for earlier in first..period {
-                    let uncovered = consume(&mut ledger, used(earlier));
-                    let left = self.base_of(facts, earlier) - uncovered;
-                    if left > 0 {
-                        ledger.push((earlier, left));
-                    }
+                let uncovered = consume(&mut ledger, used);
+                let left = self.base_of(facts, earlier) - uncovered;
+                if left > 0 {
+                    ledger.push((earlier, left));
                 }
                 ledger
             }
         }
+    }
+
+    /// The unused days carried into `period` under the policy (S3), plus
+    /// the opening balance (S7). Nothing computed carries into the first
+    /// period that counts (the hire's, the company's first in Nexo or the
+    /// chosen one): it holds the opening balance, a fact RR.HH. loaded, not
+    /// a carry a rule computes. From there each period follows its own
+    /// rule ([`Self::carry_step`]): under [`CarryOver::All`] what is left
+    /// of the opening balance goes on accumulating; under the other rules
+    /// it counts in that first period only.
+    fn carried_into(&self, facts: &PersonFacts, period: i32) -> Ledger {
+        let Some(first) = self.carry_start(facts).filter(|first| *first <= period) else {
+            return Vec::new();
+        };
+        (first + 1..=period).fold(self.opening(facts), |ledger, next| {
+            self.carry_step(facts, next, ledger)
+        })
     }
 
     /// The balance of `period` from the person's facts (S1–S3).

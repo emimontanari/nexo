@@ -14,7 +14,8 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::carry::PersonFacts;
-use super::policy::{policy_for, CarryOver};
+use super::policy::LeavePolicy;
+use super::policy_store::policy_for;
 use super::LeaveSummary;
 
 /// What is known of each of `employee_ids` in `tenant_id` to balance
@@ -28,12 +29,12 @@ use super::LeaveSummary;
 /// manual days (the column keeps its old name).
 async fn load_facts(
     conn: &mut PgConnection,
+    policy: &LeavePolicy,
     tenant_id: Uuid,
     employee_ids: &[Uuid],
     period: i32,
     until: Option<i32>,
 ) -> Result<HashMap<Uuid, PersonFacts>, ServerFnError> {
-    let policy = policy_for(tenant_id);
     // The company's first day is the day it joined in its own zone (S3 of
     // `odd/tasks/zona-horaria-empresa.md`).
     let zone = super::clock::time_zone_in(&mut *conn, tenant_id).await?;
@@ -57,9 +58,9 @@ async fn load_facts(
         person.opening_days = opening;
     }
     // How far back requests matter: the earliest period that carries over
-    // when every unused day does, otherwise P-1.
+    // when some period carries every unused day, otherwise P-1.
     let mut from = policy.period_bounds(period - 1).0;
-    if policy.carry_over == CarryOver::All {
+    if policy.ever_carries_all() {
         for person in facts.values() {
             if let Some(first) = policy.carry_start(person) {
                 from = from.min(policy.period_bounds(first).0);
@@ -103,16 +104,28 @@ async fn load_facts(
 }
 
 /// The balance of each of `employee_ids` in `tenant_id` for `period`,
-/// under the tenant's policy, in three queries whatever their count; an id
-/// without a legajo in the tenant gets an empty balance.
+/// under the tenant's policy (read once, [`policy_for`]), in a fixed
+/// number of queries whatever their count; an id without a legajo in the
+/// tenant gets an empty balance.
 pub async fn period_summaries(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     employee_ids: &[Uuid],
     period: i32,
 ) -> Result<HashMap<Uuid, LeaveSummary>, ServerFnError> {
-    let policy = policy_for(tenant_id);
-    let facts = load_facts(conn, tenant_id, employee_ids, period, Some(period)).await?;
+    let policy = policy_for(&mut *conn, tenant_id).await?;
+    summaries_under(conn, &policy, tenant_id, employee_ids, period).await
+}
+
+/// [`period_summaries`] under `policy`, already read by the caller.
+pub async fn summaries_under(
+    conn: &mut PgConnection,
+    policy: &LeavePolicy,
+    tenant_id: Uuid,
+    employee_ids: &[Uuid],
+    period: i32,
+) -> Result<HashMap<Uuid, LeaveSummary>, ServerFnError> {
+    let facts = load_facts(conn, policy, tenant_id, employee_ids, period, Some(period)).await?;
     Ok(employee_ids
         .iter()
         .map(|id| {
@@ -149,8 +162,8 @@ pub async fn overdrawn_period(
     period: i32,
     days: i64,
 ) -> Result<Option<i32>, ServerFnError> {
-    let policy = policy_for(tenant_id);
-    let after = load_facts(conn, tenant_id, &[employee_id], period, None)
+    let policy = policy_for(&mut *conn, tenant_id).await?;
+    let after = load_facts(conn, &policy, tenant_id, &[employee_id], period, None)
         .await?
         .remove(&employee_id)
         .unwrap_or_default();

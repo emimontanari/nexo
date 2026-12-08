@@ -191,7 +191,7 @@ async fn the_notice_counts_local_days(pool: sqlx::PgPool) {
 
     // The drawer: the date the server sends for "today".
     let rules = WarningRules {
-        advice: policy::policy_for(DEMO_ORG_ID).advice,
+        advice: policy::LeavePolicy::default().advice,
         today: clock::today_at(&pool, DEMO_ORG_ID, at(LATE)).await.unwrap(),
     };
     let warned = rules.for_dates("2026-12-16", "2026-12-20", true);

@@ -2,15 +2,18 @@
 //! `odd/tasks/vacaciones-periodo-lct.md`): it does not start on a Monday
 //! (LCT art. 151), it is shorter than the shortest stretch, it falls
 //! outside the usual window or it comes with little notice (art. 154).
-//! They inform whoever asks and whoever approves; they never block. Only
-//! types that deduct balance get them. Pure, with the thresholds of
-//! [`RequestAdvice`]: the drawer computes them in the browser from the
-//! rules sent with its data ([`WarningRules`]), the detail on the server.
+//! They inform whoever asks and whoever approves; a rule the company set
+//! to "impide pedir" also refuses the request ([`blocking`], S3 of
+//! `odd/tasks/politicas-empresa.md`). Only types that deduct balance get
+//! them. Pure, with the thresholds of [`RequestAdvice`]: the drawer
+//! computes them in the browser from the rules sent with its data
+//! ([`WarningRules`]), the detail and the request's creation on the
+//! server.
 
 use chrono::{Datelike, NaiveDate, Weekday};
 use serde::{Deserialize, Serialize};
 
-use super::policy::{MonthDay, RequestAdvice};
+use super::policy::{Blocking, MonthDay, RequestAdvice};
 
 /// One warning about a request, with what its text says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,7 +35,7 @@ fn days(n: i64) -> String {
 }
 
 /// "1 de octubre".
-fn month_day(day: MonthDay) -> String {
+pub fn month_day_text(day: MonthDay) -> String {
     const MONTHS: [&str; 12] = [
         "enero",
         "febrero",
@@ -68,8 +71,8 @@ impl LeaveWarning {
             ),
             LeaveWarning::OutsideWindow { from, to } => format!(
                 "Cae fuera del período habitual de vacaciones ({} al {}).",
-                month_day(from),
-                month_day(to)
+                month_day_text(from),
+                month_day_text(to)
             ),
             LeaveWarning::ShortNotice { days: n, usual } => format!(
                 "Se pide con {} de anticipación (lo habitual son {usual}).",
@@ -77,6 +80,41 @@ impl LeaveWarning {
             ),
         }
     }
+}
+
+/// What a refused request says: "No se puede pedir: " and the text of
+/// every blocking rule it breaks.
+pub const BLOCKED_PREFIX: &str = "No se puede pedir:";
+
+impl LeaveWarning {
+    /// Whether the company set this warning's rule to block.
+    pub fn blocks(&self, blocking: &Blocking) -> bool {
+        match self {
+            LeaveWarning::NotMonday => blocking.monday,
+            LeaveWarning::ShortStretch { .. } => blocking.min_stretch,
+            LeaveWarning::OutsideWindow { .. } => blocking.window,
+            LeaveWarning::ShortNotice { .. } => blocking.notice,
+        }
+    }
+}
+
+/// The warnings of `found` whose rule blocks under `advice`, in order.
+pub fn blocking(advice: &RequestAdvice, found: &[LeaveWarning]) -> Vec<LeaveWarning> {
+    found
+        .iter()
+        .filter(|warning| warning.blocks(&advice.blocking))
+        .copied()
+        .collect()
+}
+
+/// The refusal of a request that breaks the `blocking` rules; `None`
+/// when it breaks none.
+pub fn blocked_message(blocking: &[LeaveWarning]) -> Option<String> {
+    if blocking.is_empty() {
+        return None;
+    }
+    let texts: Vec<String> = blocking.iter().map(LeaveWarning::text).collect();
+    Some(format!("{BLOCKED_PREFIX} {}", texts.join(" ")))
 }
 
 /// The warnings of a request from `start` to `end` asked for on
@@ -153,5 +191,15 @@ impl WarningRules {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// The warnings of [`Self::for_dates`] whose rule refuses the request.
+    pub fn blocking_for_dates(
+        &self,
+        start: &str,
+        end: &str,
+        deducts_balance: bool,
+    ) -> Vec<LeaveWarning> {
+        blocking(&self.advice, &self.for_dates(start, end, deducts_balance))
     }
 }

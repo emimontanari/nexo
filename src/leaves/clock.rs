@@ -189,5 +189,7 @@ pub async fn current_period_at(
     at: DateTime<Utc>,
 ) -> Result<i32, ServerFnError> {
     let today = today_at(pool, tenant_id, at).await?;
-    Ok(super::policy::policy_for(tenant_id).current_period(today))
+    // Periods start on the law's day for every company: only the carry-over
+    // and first-year rules are the company's (`politicas-empresa` S2).
+    Ok(super::policy::LeavePolicy::default().current_period(today))
 }
