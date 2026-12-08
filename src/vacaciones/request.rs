@@ -19,7 +19,7 @@ use super::data::{LeaveBalance, MyBalances};
 use super::format::{check, day_month, request_summary, request_summary_in, type_help};
 use super::format::{type_option, type_option_in};
 use super::period_estimate::{period_of_start, PeriodBalances};
-use super::quota::QuotaChecks;
+use super::quota::{quota_ask, QuotaChecks};
 use super::team::{CreateLeaveRequestFor, TeamBalances};
 use super::warnings_view::rule_callouts;
 use crate::leaves::{CreateLeaveRequest, LeaveRequestInput};
@@ -273,13 +273,12 @@ pub(super) fn RequestDrawer(
         }
     });
     // S6 of `odd/tasks/politicas-empresa.md`: the área quota of the same
-    // (person, start, end), asked once and kept by the page; only a
-    // warning, for every type.
+    // (person, start, end), kept by the page; asked while the drawer is
+    // open, again after reopening it, after a refresh or after a failed
+    // request. Only a warning, for every type.
     let quota = use_context::<QuotaChecks>().unwrap_or_default();
     Effect::new(move |_| {
-        if let Some(key) = asked.get() {
-            quota.fetch(key);
-        }
+        quota.fetch(quota_ask(open.get(), asked.get(), refresh.get()));
     });
     let overlap_notice = move || {
         let (person, start, end) = asked.get()?;

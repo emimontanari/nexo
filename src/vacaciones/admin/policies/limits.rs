@@ -17,6 +17,8 @@ pub const QUOTA_INVALID: &str =
     "Poné un número entero de 1 a 1000, o dejalo vacío para no poner tope.";
 /// An área that is not (or no longer) one of the company's.
 pub const AREA_UNKNOWN: &str = "Una de las áreas ya no existe. Volvé a cargar la página.";
+/// A batch of caps that names the same área more than once.
+pub const AREA_REPEATED: &str = "Un área aparece más de una vez. Volvé a cargar la página.";
 /// The longest name of a blocked period.
 pub const NAME_MAX: usize = 60;
 pub const NAME_REQUIRED: &str = "Poné un nombre.";

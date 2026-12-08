@@ -12,8 +12,8 @@ use uuid::Uuid;
 
 use super::super::super::tests::{app, form_body, login, org_b, page, post, user_with_legajo};
 use super::limits::{
-    AreaQuotaRow, BlockedDateRow, AREA_UNKNOWN, BLOCKED_UNKNOWN, DATES_ORDER, DATES_REQUIRED,
-    NAME_REQUIRED, NAME_TOO_LONG, QUOTA_INVALID,
+    AreaQuotaRow, BlockedDateRow, AREA_REPEATED, AREA_UNKNOWN, BLOCKED_UNKNOWN, DATES_ORDER,
+    DATES_REQUIRED, NAME_REQUIRED, NAME_TOO_LONG, QUOTA_INVALID,
 };
 use super::page::{PolicySections, PolicyState};
 use super::server::{AdminLeavePolicy, DeleteBlockedDate, SaveAreaQuotas, SaveBlockedDate};
@@ -190,6 +190,25 @@ async fn caps_are_checked_and_only_real_changes_are_logged(pool: sqlx::PgPool) {
     }
     let (_, _, text) = save(quota_body(Uuid::new_v4(), "2")).await;
     assert!(text.contains(AREA_UNKNOWN), "{text}");
+    // A crafted batch that repeats an área, with different caps or the
+    // same one: refused up front, nothing written.
+    let ventas = department(&pool, DEMO_ORG_ID, "Ventas").await;
+    let before = rows(&pool, DEMO_ORG_ID).await;
+    for caps in [["2", "3"], ["2", "2"], ["", "4"]] {
+        let (ops, ventas) = (ops.to_string(), ventas.to_string());
+        let body = form_body(&[
+            ("quotas[0][id]", ops.as_str()),
+            ("quotas[0][max]", caps[0]),
+            ("quotas[1][id]", ventas.as_str()),
+            ("quotas[1][max]", "5"),
+            ("quotas[2][id]", ops.as_str()),
+            ("quotas[2][max]", caps[1]),
+        ]);
+        let (status, _, text) = save(body).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{caps:?}");
+        assert!(text.contains(AREA_REPEATED), "{caps:?}: {text}");
+        assert_eq!(rows(&pool, DEMO_ORG_ID).await, before, "{caps:?}");
+    }
     assert_eq!(log(&pool, DEMO_ORG_ID).await, Vec::new(), "nothing written");
 
     let (status, _, text) = save(quota_body(ops, " 2 ")).await;

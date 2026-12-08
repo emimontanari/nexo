@@ -10,7 +10,7 @@ use leptos::prelude::*;
 use uuid::Uuid;
 
 use super::data::{LeaveBalance, MyBalances};
-use super::quota::QuotaChecks;
+use super::quota::{after_failure, next_ask, quota_ask, QuotaAsk, QuotaChecks};
 use super::request::{RequestDrawer, RequestForm};
 use super::team::{MemberBalances, TeamBalances};
 use crate::leaves::blocked::BlockedRange;
@@ -174,6 +174,76 @@ fn an_answer_about_other_dates_is_stale() {
         checks.answered(key("2027-11-30"), Some(quota()));
         assert_eq!(checks.for_key(&key("2027-11-30")), None);
         assert_eq!(checks.for_key(&key(END)), None);
+    });
+}
+
+/// The ask about `end` in `round`.
+fn ask(end: &str, round: i64) -> QuotaAsk {
+    ((String::new(), START.to_owned(), end.to_owned()), round)
+}
+
+#[test]
+fn the_quota_is_asked_while_open_once_per_dates_and_round() {
+    let key = ask(END, 0).0;
+    assert_eq!(
+        quota_ask(true, Some(key.clone()), 3),
+        Some((key.clone(), 3))
+    );
+    assert_eq!(quota_ask(false, Some(key.clone()), 3), None, "closed");
+    assert_eq!(quota_ask(true, None, 3), None, "dates not ready");
+
+    // First ask, the same again, other dates, another round.
+    assert_eq!(next_ask(None, Some(ask(END, 0))), (Some(ask(END, 0)), true));
+    let last = ask(END, 0);
+    assert_eq!(
+        next_ask(Some(&last), Some(ask(END, 0))),
+        (Some(ask(END, 0)), false)
+    );
+    let other = ask("2027-11-30", 0);
+    assert_eq!(
+        next_ask(Some(&last), Some(other.clone())),
+        (Some(other), true)
+    );
+    assert_eq!(
+        next_ask(Some(&last), Some(ask(END, 1))),
+        (Some(ask(END, 1)), true)
+    );
+    // Closed (or dates not ready): forgotten, so reopening asks again.
+    assert_eq!(next_ask(Some(&last), None), (None, false));
+
+    // A failure forgets the ask it was about, never a later one.
+    assert_eq!(after_failure(Some(ask(END, 0)), &ask(END, 0)), None);
+    assert_eq!(
+        after_failure(Some(ask(END, 1)), &ask(END, 0)),
+        Some(ask(END, 1))
+    );
+    assert_eq!(after_failure(None, &ask(END, 0)), None);
+}
+
+#[test]
+fn a_failed_or_reopened_quota_is_asked_again() {
+    Owner::new().with(|| {
+        let checks = QuotaChecks::new();
+        assert_eq!(checks.ask(Some(ask(END, 0))), Some(ask(END, 0)));
+        assert_eq!(checks.ask(Some(ask(END, 0))), None, "already asked");
+        // The request failed: the same dates go out again.
+        checks.failed(&ask(END, 0));
+        assert_eq!(checks.ask(Some(ask(END, 0))), Some(ask(END, 0)));
+        checks.answered(ask(END, 0).0, Some(quota()));
+        assert_eq!(checks.for_key(&ask(END, 0).0), Some(quota()));
+        // Closed and reopened: asked again; the last answer stays shown
+        // meanwhile.
+        assert_eq!(checks.ask(None), None);
+        assert_eq!(checks.ask(Some(ask(END, 0))), Some(ask(END, 0)));
+        assert_eq!(checks.for_key(&ask(END, 0).0), Some(quota()));
+        // The page's refresh count changed (a request created or decided).
+        assert_eq!(checks.ask(Some(ask(END, 1))), Some(ask(END, 1)));
+        // A late failure of the earlier round keeps the newer ask.
+        checks.failed(&ask(END, 0));
+        assert_eq!(checks.ask(Some(ask(END, 1))), None);
+        // A fresh answer replaces the shown one.
+        checks.answered(ask(END, 1).0, None);
+        assert_eq!(checks.for_key(&ask(END, 1).0), None);
     });
 }
 

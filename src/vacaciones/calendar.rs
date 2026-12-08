@@ -375,6 +375,12 @@ fn Legend(
             </ul>
         }
     });
+    // Blocked dates share the types' slot, so a month without them renders
+    // the legend as before S7, without an empty marker of their own.
+    let types = match blocked {
+        None => types.map(IntoAny::into_any),
+        Some(blocked) => Some((types, blocked).into_any()),
+    };
     let states = [true, false]
         .into_iter()
         .map(|pending| {
@@ -430,7 +436,6 @@ fn Legend(
         >
             {states}
             {types}
-            {blocked}
             <p data-calendario="total" class="ml-auto text-base text-ink-muted tabular-nums">{total}</p>
         </div>
     }

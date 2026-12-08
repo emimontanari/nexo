@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::limits::{
     blocked_text, parse_quota, quota_code, AreaQuotaInput, AreaQuotaRow, BlockedDateInput,
-    BlockedDateRow, AREA_UNKNOWN, BLOCKED_UNKNOWN,
+    BlockedDateRow, AREA_REPEATED, AREA_UNKNOWN, BLOCKED_UNKNOWN,
 };
 use super::save::log_one;
 use crate::auth::AuthUser;
@@ -68,17 +68,21 @@ pub async fn blocked(
         .collect())
 }
 
-/// The caps of `input` (S6): every área must be one of the tenant's;
-/// only the ones that change are written and logged.
+/// The caps of `input` (S6): every área must be one of the tenant's and
+/// appear once (a batch that repeats one is refused whole); only the ones
+/// that change are written and logged.
 pub async fn save_quotas(
     pool: &PgPool,
     user: &AuthUser,
     input: &[AreaQuotaInput],
 ) -> Result<(), ServerFnError> {
-    let mut wanted = Vec::with_capacity(input.len());
+    let mut wanted: Vec<(Uuid, Option<i32>)> = Vec::with_capacity(input.len());
     for row in input {
         let id = Uuid::parse_str(row.id.trim()).map_err(|_| ServerFnError::new(AREA_UNKNOWN))?;
         let max = parse_quota(&row.max).map_err(ServerFnError::new)?;
+        if wanted.iter().any(|(seen, _)| *seen == id) {
+            return Err(ServerFnError::new(AREA_REPEATED));
+        }
         wanted.push((id, max));
     }
     let mut tx = pool.begin().await?;
@@ -91,13 +95,11 @@ pub async fn save_quotas(
     if wanted.iter().any(|(id, _)| !current.contains_key(id)) {
         return Err(ServerFnError::new(AREA_UNKNOWN));
     }
-    let mut seen = Vec::new();
     for (id, max) in wanted {
         let old = &current[&id];
-        if seen.contains(&id) || old.max == max {
+        if old.max == max {
             continue;
         }
-        seen.push(id);
         sqlx::query("UPDATE departments SET max_absent = $3 WHERE id = $1 AND tenant_id = $2")
             .bind(id)
             .bind(user.tenant_id)
