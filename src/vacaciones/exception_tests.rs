@@ -420,7 +420,17 @@ async fn the_detail_list_and_csv_show_the_exception(pool: sqlx::PgPool) {
         &sessions[0],
     )
     .await;
-    let today = crate::leaves::clock_tests::demo_today();
+    // The day it was loaded: the stored instant in the company's zone,
+    // through the same function the server uses.
+    let at: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT exception_at FROM leave_requests WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let today = crate::leaves::clock::today_at(&pool, DEMO_ORG_ID, at)
+        .await
+        .unwrap();
 
     // The detail, for the admin, the leader and the person.
     for session in &sessions {
@@ -475,5 +485,66 @@ async fn the_detail_list_and_csv_show_the_exception(pool: sqlx::PgPool) {
         lines.iter().filter(|l| l.ends_with(",7,,No")).count(),
         1,
         "{text}"
+    );
+}
+
+/// The card and the list key on the same thing (a reason stored): an
+/// author the company cannot name (an account without a legajo, or a
+/// user that is not the company's) shows as "Recursos Humanos", as the
+/// cancellation trail does.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_author_the_company_cannot_name_shows_as_hr(pool: sqlx::PgPool) {
+    let p = people(&pool).await;
+    monday_blocks(&pool).await;
+    let (tenant_b, ..) = org_b(&pool).await;
+    let app = app(pool.clone());
+    let admin = login(&app, "admin@nexo.test").await;
+    let id = created(&app, &behalf(p.rita, tuesday(), Some("Viaje")), &admin).await;
+    let no_legajo: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (tenant_id, email, password_hash, role) \
+         VALUES ($1, 'rrhh@nexo.test', 'x', 'admin') RETURNING id",
+    )
+    .bind(DEMO_ORG_ID)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let foreign: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (tenant_id, email, password_hash, role) \
+         VALUES ($1, 'boss@b.test', 'x', 'admin') RETURNING id",
+    )
+    .bind(tenant_b)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for author in [no_legajo, foreign] {
+        sqlx::query("UPDATE leave_requests SET exception_by = $2 WHERE id = $1")
+            .bind(id)
+            .bind(author)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let body = form_body(&[("id", &id.to_string())]);
+        let (status, _, text) = post(&app, LeaveRequestDetail::PATH, &body, Some(&admin)).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let shown: leptos::serde_json::Value = leptos::serde_json::from_str(&text).unwrap();
+        assert_eq!(shown["exception"]["by"], super::detail::HR, "{text}");
+        assert_eq!(shown["exception"]["reason"], "Viaje", "{text}");
+    }
+}
+
+/// With no author at all the card still shows, by "Recursos Humanos".
+#[sqlx::test(migrations = "./migrations")]
+async fn the_exception_card_without_an_author_is_by_hr(pool: sqlx::PgPool) {
+    let day = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+    let shown = super::exception::ssr::load(&pool, DEMO_ORG_ID, None, day, "Viaje".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        shown,
+        super::exception::Exception {
+            by: super::detail::HR.to_owned(),
+            on: day,
+            reason: "Viaje".to_owned(),
+        }
     );
 }

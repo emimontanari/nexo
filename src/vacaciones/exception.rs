@@ -26,14 +26,23 @@ pub mod ssr {
     use sqlx::PgPool;
     use uuid::Uuid;
 
-    /// The exception loaded by user `by` of `tenant` on `on`.
+    /// The exception loaded by user `by` of `tenant` on `on`. An author
+    /// the company cannot name (none, a user that is not the tenant's, an
+    /// account without a legajo) is [`HR`], as in the cancellation trail.
     pub async fn load(
         pool: &PgPool,
         tenant: Uuid,
-        by: Uuid,
+        by: Option<Uuid>,
         on: NaiveDate,
         reason: String,
     ) -> Result<Exception, ServerFnError> {
+        let Some(by) = by else {
+            return Ok(Exception {
+                by: HR.to_owned(),
+                on,
+                reason,
+            });
+        };
         let name: Option<Option<String>> = sqlx::query_scalar(
             "SELECT (e.first_name || ' ' || e.last_name) \
              FROM users u \

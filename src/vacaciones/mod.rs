@@ -106,6 +106,8 @@ mod policy_limits_view_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod t2_probes;
 #[cfg(all(test, feature = "ssr"))]
+mod t34_probes;
+#[cfg(all(test, feature = "ssr"))]
 mod t4_probes;
 #[cfg(all(test, feature = "ssr"))]
 mod tests;

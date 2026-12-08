@@ -438,8 +438,9 @@ pub mod ssr {
     /// `odd/tasks/politicas-empresa.md`): with a `grant` (only an admin for
     /// someone else, [`super::exception::grant_for`]), a request that
     /// breaks a blocking rule is created anyway when its reason is valid,
-    /// keeping who, when and why; without one it is refused as always.
-    /// A request nothing blocks ignores the grant.
+    /// keeping who, when and why (the author must be a user of
+    /// `tenant_id`); without one it is refused as always. A request
+    /// nothing blocks ignores the grant.
     pub async fn create_with(
         pool: &PgPool,
         tenant_id: Uuid,
@@ -499,6 +500,23 @@ pub mod ssr {
             )),
         };
         let (exception_reason, exception_by) = exception.unzip();
+        // The author is always a user of the request's company. The
+        // foreign key of migration 0019 only refuses an unknown id, not
+        // another company's; the grant carries the caller's own user, so
+        // this never fails from a session, but the trail is never written
+        // with someone else's.
+        if let Some(by) = exception_by {
+            let ours: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND tenant_id = $2)",
+            )
+            .bind(by)
+            .bind(tenant_id)
+            .fetch_one(pool)
+            .await?;
+            if !ours {
+                return Err(ServerFnError::new(super::exception::EXCEPTION_DENIED));
+            }
+        }
 
         let (id,): (Uuid,) = sqlx::query_as(
             "INSERT INTO leave_requests \

@@ -11,8 +11,8 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::holiday_types::{
-    holiday_field, holiday_text, no_catalog, HolidayInput, HolidayRow, HolidayYears,
-    HOLIDAY_DAY_TAKEN, HOLIDAY_UNKNOWN,
+    day_outside_window, holiday_field, holiday_text, no_catalog, HolidayInput, HolidayRow,
+    HolidayYears, HOLIDAY_DAY_TAKEN, HOLIDAY_UNKNOWN,
 };
 use super::save::log_one;
 use crate::auth::AuthUser;
@@ -93,7 +93,8 @@ async fn locked_row(
 }
 
 /// Adds a holiday (`input.id` empty) or changes one of the tenant's: one
-/// per day.
+/// per day, on a year the card shows ([`years`]: the one in force in the
+/// company's zone, the one before or the next).
 pub async fn save(
     pool: &PgPool,
     user: &AuthUser,
@@ -110,6 +111,15 @@ pub async fn save(
     } else {
         Some(locked_row(&mut tx, tenant_id, &input.id).await?)
     };
+    // Only on a year the card shows, so the holiday can still be edited
+    // or deleted there: a new one is already in the year on screen, an
+    // edit could move it anywhere.
+    let current_year = crate::leaves::clock::today_in(&mut tx, tenant_id)
+        .await?
+        .year();
+    if (new.day.year() - current_year).abs() > 1 {
+        return Err(ServerFnError::new(day_outside_window(current_year)));
+    }
     let except = existing.as_ref().map(|row| row.0);
     if taken(&mut tx, tenant_id, new.day, except).await? {
         return Err(ServerFnError::new(HOLIDAY_DAY_TAKEN));

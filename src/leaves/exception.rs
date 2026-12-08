@@ -16,6 +16,10 @@ pub const NO_EXCEPTION_REASON: &str = "Escribí el motivo de la excepción.";
 pub const EXCEPTION_REASON_TOO_LONG: &str =
     "El motivo de la excepción puede tener hasta 300 caracteres.";
 
+/// The error of a grant whose author is no user of the request's company
+/// (unreachable from a session: the author is the caller).
+pub const EXCEPTION_DENIED: &str = "No tenés permisos para esta acción.";
+
 /// The reason as stored (trimmed), or why it cannot be.
 pub fn exception_reason(raw: &str) -> Result<String, &'static str> {
     let reason = raw.trim();

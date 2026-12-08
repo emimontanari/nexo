@@ -12,8 +12,8 @@ use uuid::Uuid;
 
 use super::super::super::tests::{app, form_body, login, org_b, page, post, user_with_legajo};
 use super::holiday_types::{
-    day_outside, no_catalog, HOLIDAY_DAY_REQUIRED, HOLIDAY_DAY_TAKEN, HOLIDAY_NAME_REQUIRED,
-    HOLIDAY_NAME_TOO_LONG, HOLIDAY_UNKNOWN,
+    day_outside, day_outside_window, no_catalog, HolidayInput, HOLIDAY_DAY_REQUIRED,
+    HOLIDAY_DAY_TAKEN, HOLIDAY_NAME_REQUIRED, HOLIDAY_NAME_TOO_LONG, HOLIDAY_UNKNOWN,
 };
 use super::server::{AdminLeavePolicy, DeleteHoliday, LoadNationalHolidays, SaveHoliday};
 use super::types::{field_label, value_label, OPTION_INVALID};
@@ -451,4 +451,60 @@ async fn the_tab_shows_the_holidays_card_to_admins(pool: sqlx::PgPool) {
     );
     assert!(body.contains(">Aniversario</td>"));
     assert!(!body.contains("window.confirm"));
+}
+
+/// A holiday is only saved on a day the card can show (the year in force
+/// in the company's zone, the one before and the next): an edit that
+/// moves it further is refused, so it never leaves the list unreachable.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_holiday_stays_in_the_years_the_card_shows(pool: sqlx::PgPool) {
+    user_with_legajo(&pool, "admin@nexo.test", "Ada", Role::Admin).await;
+    // The year the server reads, from the same zone function.
+    let year = crate::leaves::clock::today(&pool, DEMO_ORG_ID)
+        .await
+        .unwrap()
+        .year();
+    sqlx::query(
+        "INSERT INTO company_holidays (tenant_id, day, name, kind) \
+         VALUES ($1, make_date($2, 1, 15), 'Aniversario', 'holiday')",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(year)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = app(pool.clone());
+    let admin = login(&app, "admin@nexo.test").await;
+    let id = holiday_id(&pool, DEMO_ORG_ID, &format!("{year}-01-15")).await;
+    let window = day_outside_window(year);
+    assert_eq!(
+        window,
+        format!("Elegí una fecha entre {} y {}.", year - 1, year + 1)
+    );
+    assert!(HolidayInput::is_day_error(&window));
+
+    let before = rows(&pool, DEMO_ORG_ID).await;
+    for (id, year_on_screen, day) in [
+        // An edit moved two years ahead or back, or far away.
+        (id.as_str(), year, format!("{}-01-15", year + 2)),
+        (id.as_str(), year, format!("{}-12-30", year - 2)),
+        (id.as_str(), year, "1999-01-15".to_owned()),
+        // A new one on a year the card does not offer.
+        ("", year + 2, format!("{}-01-16", year + 2)),
+    ] {
+        let call = body(id, year_on_screen, &day, "Aniversario", "holiday");
+        let (status, _, text) = post(&app, SaveHoliday::PATH, &call, Some(&admin)).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{day}: {text}");
+        assert!(text.contains(&window), "{day}: {text}");
+    }
+    assert_eq!(rows(&pool, DEMO_ORG_ID).await, before, "nothing written");
+
+    // The year before and the next are on the card: moving there is fine.
+    for day in [format!("{}-01-14", year + 1), format!("{}-01-14", year - 1)] {
+        let call = body(&id, year, &day, "Aniversario", "holiday");
+        let (status, _, text) = post(&app, SaveHoliday::PATH, &call, Some(&admin)).await;
+        assert_eq!(status, StatusCode::OK, "{day}: {text}");
+        let moved = holiday_id(&pool, DEMO_ORG_ID, &day).await;
+        assert_eq!(moved, id);
+    }
 }

@@ -88,7 +88,10 @@ async fn check_rules(pool: &sqlx::PgPool, id: Uuid) {
         );
         assert_eq!(trail(pool, id).await, (None, None, false));
     }
-    // Another tenant's id is no user: refused by the foreign key.
+    // An id that is no user at all: refused by the foreign key. The key
+    // does not tie the user to the request's tenant (another company's
+    // user would pass here); `create_with` refuses that one
+    // (`exception_tests::an_author_of_another_company_is_refused`).
     assert!(
         !set(
             pool,

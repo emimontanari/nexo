@@ -27,6 +27,16 @@ pub fn day_outside(year: i32) -> String {
     format!("Elegí una fecha de {year}.")
 }
 
+/// A holiday dated outside the years the card shows (`current_year`, the
+/// year in force in the company's zone, the one before and the next).
+pub fn day_outside_window(current_year: i32) -> String {
+    format!(
+        "Elegí una fecha entre {} y {}.",
+        current_year - 1,
+        current_year + 1
+    )
+}
+
 /// A year the national catalog has no list for.
 pub fn no_catalog(year: i32) -> String {
     format!("Todavía no hay lista nacional para {year}: cargalos a mano.")
@@ -110,7 +120,7 @@ impl HolidayInput {
     pub fn is_day_error(message: &str) -> bool {
         message == HOLIDAY_DAY_REQUIRED
             || message == HOLIDAY_DAY_TAKEN
-            || message.starts_with("Elegí una fecha de ")
+            || message.starts_with("Elegí una fecha ")
     }
 }
 

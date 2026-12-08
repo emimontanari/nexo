@@ -232,3 +232,84 @@ async fn the_table_refuses_a_second_entry_a_bad_kind_and_a_bad_name(pool: sqlx::
         .await
         .unwrap();
 }
+
+/// `ssr::between` (what the absence calendars read): the tenant's own
+/// holidays from `from` to `to`, both included, by date, with their kind.
+#[sqlx::test(migrations = "./migrations")]
+async fn between_reads_one_tenants_holidays_in_a_closed_range_by_date(pool: sqlx::PgPool) {
+    use super::holidays::{ssr::between, Holiday};
+
+    let other: Uuid = sqlx::query_scalar(
+        "INSERT INTO organizations (name, slug) VALUES ('Otra', 'otra') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    // 2030 has no national list: only these rows. Inserted out of order.
+    for (tenant, day, name, kind) in [
+        (DEMO_ORG_ID, date(2030, 3, 20), "Veinte", "holiday"),
+        (DEMO_ORG_ID, date(2030, 3, 1), "Uno", "non_working"),
+        (DEMO_ORG_ID, date(2030, 3, 10), "Diez", "holiday"),
+        (other, date(2030, 3, 5), "Ajeno cinco", "holiday"),
+        (other, date(2030, 3, 10), "Ajeno diez", "non_working"),
+    ] {
+        sqlx::query(
+            "INSERT INTO company_holidays (tenant_id, day, name, kind) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(tenant)
+        .bind(day)
+        .bind(name)
+        .bind(kind)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let holiday = |day: NaiveDate, name: &str, kind: HolidayKind| Holiday {
+        day,
+        name: name.to_owned(),
+        kind,
+    };
+    let (uno, diez, veinte) = (
+        holiday(date(2030, 3, 1), "Uno", HolidayKind::NonWorking),
+        holiday(date(2030, 3, 10), "Diez", HolidayKind::Holiday),
+        holiday(date(2030, 3, 20), "Veinte", HolidayKind::Holiday),
+    );
+    let read = |tenant: Uuid, from: NaiveDate, to: NaiveDate| {
+        let pool = pool.clone();
+        async move {
+            let mut conn = pool.acquire().await.unwrap();
+            between(&mut conn, tenant, from, to).await.unwrap()
+        }
+    };
+
+    // Both ends included, by date, whatever the insertion order.
+    assert_eq!(
+        read(DEMO_ORG_ID, date(2030, 3, 1), date(2030, 3, 20)).await,
+        vec![uno.clone(), diez.clone(), veinte.clone()]
+    );
+    assert_eq!(
+        read(DEMO_ORG_ID, date(2030, 3, 10), date(2030, 3, 10)).await,
+        vec![diez.clone()]
+    );
+    // Just inside the ends: the ends are left out.
+    assert_eq!(
+        read(DEMO_ORG_ID, date(2030, 3, 2), date(2030, 3, 19)).await,
+        vec![diez.clone()]
+    );
+    assert_eq!(
+        read(DEMO_ORG_ID, date(2030, 3, 21), date(2030, 12, 31)).await,
+        Vec::<Holiday>::new()
+    );
+    // Each tenant reads only its own.
+    assert_eq!(
+        read(other, date(2030, 3, 1), date(2030, 3, 20)).await,
+        vec![
+            holiday(date(2030, 3, 5), "Ajeno cinco", HolidayKind::Holiday),
+            holiday(date(2030, 3, 10), "Ajeno diez", HolidayKind::NonWorking),
+        ]
+    );
+    assert_eq!(
+        read(Uuid::new_v4(), date(2030, 1, 1), date(2030, 12, 31)).await,
+        Vec::<Holiday>::new()
+    );
+}

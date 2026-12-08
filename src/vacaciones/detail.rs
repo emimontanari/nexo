@@ -238,19 +238,22 @@ pub mod ssr {
             ),
             _ => None,
         };
-        // S9: loaded as RR.HH.'s exception (the three are set together).
-        let exception = match (row.exception_by, row.exception_on) {
-            (Some(by), Some(on)) => Some(
+        // S9: loaded as RR.HH.'s exception. A stored reason is what marks
+        // it, as in the Gestión list and the CSV (migration 0019 sets the
+        // three columns together); it is loaded when the request is
+        // created, so its day falls back to the day it was asked for.
+        let exception = match row.exception_reason.clone() {
+            Some(reason) => Some(
                 crate::vacaciones::exception::ssr::load(
                     pool,
                     user.tenant_id,
-                    by,
-                    on,
-                    row.exception_reason.clone().unwrap_or_default(),
+                    row.exception_by,
+                    row.exception_on.unwrap_or(row.requested_on),
+                    reason,
                 )
                 .await?,
             ),
-            _ => None,
+            None => None,
         };
         Ok(RequestDetail {
             id: row.id,
