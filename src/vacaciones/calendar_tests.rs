@@ -802,6 +802,13 @@ fn month_name() -> String {
 #[sqlx::test(migrations = "./migrations")]
 async fn colleagues_calendar_tab_shows_their_area_by_status(pool: sqlx::PgPool) {
     this_month(&pool).await;
+    // A month without holidays (S8 of `odd/tasks/politicas-empresa.md`
+    // preloads the national ones): the calendar draws none and its legend
+    // keeps the markup it had before them.
+    sqlx::query("DELETE FROM company_holidays")
+        .execute(&pool)
+        .await
+        .unwrap();
     let app = app(pool.clone());
     let session = login(&app, "pablo@nexo.test").await;
 
