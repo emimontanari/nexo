@@ -51,6 +51,9 @@ pub struct MyBalances {
     /// One per leave type of the tenant (archived ones only when used in
     /// the period): capped types first, then by name.
     pub balances: Vec<LeaveBalance>,
+    /// The request drawer's warnings (S5): the company's thresholds and
+    /// the server's date.
+    pub warning_rules: crate::leaves::warnings::WarningRules,
 }
 
 /// The signed-in employee's balance for each leave type of their tenant.
@@ -66,20 +69,22 @@ pub async fn my_leave_balances() -> Result<MyBalances, ServerFnError> {
     ssr::balances(&pool, user.tenant_id, employee_id, period).await
 }
 
-/// The balances of `employee_id` (empty: the viewer) for vacation period
-/// `period`, for the request drawer's estimate when the chosen start date
-/// falls in a period other than the one in force. Someone else's only for
-/// whoever may request on their behalf (their leader, or an admin).
+/// The balances of `employee_id` (empty or their own id: the viewer) for
+/// vacation period `period`, for the request drawer's estimate when the
+/// chosen start date falls in a period other than the one in force.
+/// Someone else's only for whoever may request on their behalf (their
+/// leader, or an admin). The period travels as text and is validated
+/// here: a malformed one gets the same error as one out of range.
 #[server]
 pub async fn leave_balances_in_period(
     employee_id: String,
-    period: i32,
+    period: String,
 ) -> Result<MyBalances, ServerFnError> {
     use crate::auth::ssr::{pool, require_user};
 
     let user = require_user().await?;
     let pool = pool().await?;
-    ssr::balances_in_period(&pool, &user, &employee_id, period).await
+    ssr::balances_in_period(&pool, &user, &employee_id, &period).await
 }
 
 #[cfg(feature = "ssr")]
@@ -109,13 +114,20 @@ pub mod ssr {
         pool: &PgPool,
         user: &crate::auth::AuthUser,
         employee_id: &str,
-        period: i32,
+        period: &str,
     ) -> Result<MyBalances, ServerFnError> {
         let current = crate::leaves::ssr::current_period(user.tenant_id);
-        if !(current - 50..=current + 50).contains(&period) {
+        let Some(period) = period
+            .trim()
+            .parse::<i32>()
+            .ok()
+            .filter(|period| (current - 50..=current + 50).contains(period))
+        else {
             return Err(ServerFnError::new("Período inválido."));
-        }
-        let target = if employee_id.trim().is_empty() {
+        };
+        // Their own id, sent explicitly, is asking for oneself.
+        let own = Uuid::parse_str(employee_id.trim()).is_ok_and(|id| Some(id) == user.employee_id);
+        let target = if employee_id.trim().is_empty() || own {
             crate::leaves::ssr::linked_employee_id(user)?
         } else {
             // The scope of a request on someone's behalf: a Leader's
@@ -153,7 +165,12 @@ pub mod ssr {
         let summaries =
             crate::leaves::balance::period_summaries(&mut conn, tenant_id, employee_ids, period)
                 .await?;
-        let (start, end) = crate::leaves::policy::policy_for(tenant_id).period_bounds(period);
+        let policy = crate::leaves::policy::policy_for(tenant_id);
+        let (start, end) = policy.period_bounds(period);
+        let warning_rules = crate::leaves::warnings::WarningRules {
+            advice: policy.advice,
+            today: crate::leaves::ssr::today(),
+        };
         type Row = (Uuid, String, String, String, bool, bool, i64, i64);
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT e.id, lt.code, lt.name, lt.icon, lt.archived_at IS NOT NULL, \
@@ -185,6 +202,7 @@ pub mod ssr {
                     period: summary.period,
                     period_end: summary.period_end,
                     balances: Vec::new(),
+                    warning_rules,
                 };
                 (*id, empty)
             })

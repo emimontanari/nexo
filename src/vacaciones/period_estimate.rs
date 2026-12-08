@@ -65,7 +65,7 @@ impl PeriodBalances {
         self.asked.set(Some(key.clone()));
         leptos::task::spawn_local(async move {
             let (person, period, _) = key.clone();
-            let answer = super::data::leave_balances_in_period(person, period)
+            let answer = super::data::leave_balances_in_period(person, period.to_string())
                 .await
                 .map(|data| data.balances)
                 .map_err(|err| super::request::error_text(&err));

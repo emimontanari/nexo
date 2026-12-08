@@ -1,6 +1,8 @@
 //! The "Detalle de la solicitud" drawer (S8): stacked grey cards with a
 //! small label and a bold value; for the approver of a pending request,
-//! the área overlap notice and Rechazar / Aprobar in the footer.
+//! the área overlap notice, the request's warnings (S5 of
+//! `odd/tasks/vacaciones-periodo-lct.md`) and Rechazar / Aprobar in the
+//! footer.
 //!
 //! Opening a row's "Ver detalle" sets [`DetailState::selected`]; an
 //! effect (browser only) asks [`LeaveRequestDetail`] for it, so the server
@@ -25,6 +27,7 @@ use super::period::PeriodTiles;
 use super::request::{callout, error_text, overlap_text};
 use super::requests::status;
 use super::team::{BulkDecideLeaves, BulkOutcome};
+use super::warnings_view::warnings_callout;
 use crate::leaves::cancel_leave_request;
 use crate::ui::{
     Button, ButtonSize, ButtonVariant, Drawer, DrawerFooter, PersonCell, Skeleton, SkeletonKind,
@@ -348,12 +351,15 @@ fn decision_footer(
         )
     });
     let error = error_line(state);
+    // S5: what the request does not follow, as the server computed it.
+    let warnings = warnings_callout(detail.warnings.clone());
     view! {
         <div class="flex flex-col gap-3">
             {error}
             <div data-vacaciones="solapamiento" aria-live="polite" class="empty:hidden">
                 {move || overlap_notice(state)}
             </div>
+            {warnings}
             {admin}
             <div class="grid grid-cols-2 gap-3">
                 <Button

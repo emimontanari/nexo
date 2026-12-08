@@ -92,6 +92,8 @@ pub struct TeamBalances {
     pub period: i32,
     pub period_end: NaiveDate,
     pub members: Vec<MemberBalances>,
+    /// The request drawer's warnings (S5), as [`super::data::MyBalances`].
+    pub warning_rules: crate::leaves::warnings::WarningRules,
 }
 
 fn status_rank(status: &str) -> u8 {
@@ -432,11 +434,16 @@ pub mod ssr {
                 balances,
             });
         }
-        let (_, period_end) = policy_for(user.tenant_id).period_bounds(period);
+        let policy = policy_for(user.tenant_id);
+        let (_, period_end) = policy.period_bounds(period);
         Ok(TeamBalances {
             period,
             period_end,
             members,
+            warning_rules: crate::leaves::warnings::WarningRules {
+                advice: policy.advice,
+                today: crate::leaves::ssr::today(),
+            },
         })
     }
 

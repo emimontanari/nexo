@@ -63,6 +63,11 @@ pub struct RequestDetail {
     pub can_cancel: bool,
     /// The viewer decides as an admin who does not lead the person.
     pub as_admin: bool,
+    /// Approver view of a pending request of a type that deducts balance:
+    /// its warnings (S5 of `odd/tasks/vacaciones-periodo-lct.md`), with
+    /// the day it was asked for as the notice's reference. They never
+    /// block the decision.
+    pub warnings: Vec<crate::leaves::warnings::LeaveWarning>,
 }
 
 /// The detail of request `id` for the session's user.
@@ -160,6 +165,19 @@ pub mod ssr {
         let can_decide =
             crate::leaves::ssr::can_decide(user, row.employee_id, row.manager_id, &row.status);
         let can_cancel = owner && row.status == "pending";
+        // S5: an approver of a pending request sees its warnings, with the
+        // day it was asked for as the reference of the notice.
+        let warnings = if approver && row.status == "pending" {
+            crate::leaves::warnings::leave_warnings(
+                &crate::leaves::policy::policy_for(user.tenant_id).advice,
+                row.start_date,
+                row.end_date,
+                row.requested_on,
+                row.deducts_balance,
+            )
+        } else {
+            Vec::new()
+        };
         Ok(RequestDetail {
             id: row.id,
             days: crate::leaves::ssr::days_between(row.start_date, row.end_date),
@@ -179,6 +197,7 @@ pub mod ssr {
             end_date: row.end_date,
             requested_on: row.requested_on,
             reason: row.reason,
+            warnings,
         })
     }
 

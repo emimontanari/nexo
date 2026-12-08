@@ -440,6 +440,7 @@ fn own_pending() -> super::detail::RequestDetail {
         can_decide: false,
         can_cancel: true,
         as_admin: false,
+        warnings: Vec::new(),
     }
 }
 

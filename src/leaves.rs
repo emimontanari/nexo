@@ -19,9 +19,16 @@ mod balance_tests;
 pub mod carry;
 #[cfg(all(test, feature = "ssr"))]
 mod carry_tests;
+#[cfg(feature = "ssr")]
+pub mod offboarding;
+#[cfg(all(test, feature = "ssr"))]
+mod offboarding_tests;
 pub mod policy;
 #[cfg(all(test, feature = "ssr"))]
 mod policy_tests;
+pub mod warnings;
+#[cfg(all(test, feature = "ssr"))]
+mod warnings_tests;
 
 /// A time-off type from the catalog (seeded by migration 0005).
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -461,9 +468,9 @@ pub mod ssr {
         approve: bool,
     ) -> Result<(), ServerFnError> {
         let tenant_id = approver.tenant_id;
-        type Row = (NaiveDate, bool, Uuid, Option<Uuid>, String);
+        type Row = (NaiveDate, NaiveDate, bool, Uuid, Option<Uuid>, String);
         let row: Option<Row> = sqlx::query_as(
-            "SELECT lr.start_date, lt.deducts_balance, \
+            "SELECT lr.start_date, lr.end_date, lt.deducts_balance, \
                     e.id, e.manager_id, lr.status \
              FROM leave_requests lr \
              JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
@@ -474,7 +481,7 @@ pub mod ssr {
         .bind(tenant_id)
         .fetch_optional(pool)
         .await?;
-        let Some((start, deducts, requester_id, requester_manager, status)) = row else {
+        let Some((start, end, deducts, requester_id, requester_manager, status)) = row else {
             return Err(ServerFnError::new(REQUEST_NOT_FOUND));
         };
 
@@ -523,13 +530,16 @@ pub mod ssr {
         }
 
         // The approved days of the request's period (now including it)
-        // must fit its days, carry-over included, and so must every later
-        // period with approved days (they carry less now); otherwise the
-        // transaction rolls back and the request stays pending.
+        // must fit its days, carry-over included, and no later period with
+        // approved days may end up short, or shorter than it already was,
+        // because it carries less now; otherwise the transaction rolls
+        // back and the request stays pending.
         if consumes {
             let period = super::policy::policy_for(tenant_id).period_of(start);
+            let days = days_between(start, end);
             let short =
-                super::balance::overdrawn_period(&mut tx, tenant_id, requester_id, period).await?;
+                super::balance::overdrawn_period(&mut tx, tenant_id, requester_id, period, days)
+                    .await?;
             if let Some(short) = short {
                 tx.rollback().await?;
                 return Err(ServerFnError::new(if short == period {

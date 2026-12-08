@@ -212,14 +212,31 @@ fn carry_over_counts_from_the_company_first_period_in_nexo() {
 }
 
 #[test]
-fn the_company_start_leaves_third_and_none_alone() {
+fn nothing_carries_into_the_carry_over_start_under_third_either() {
+    let third = rule(CarryOver::Third);
+    // The company joined Nexo during 2026: what 2025 left is not known.
     let late = since(six_unused(), date(2026, 11, 15));
-    assert_eq!(
-        p2026(&rule(CarryOver::Third), &late),
-        (14, 4, 18, 18, 4, false)
-    );
+    assert_eq!(p2026(&third, &late), (14, 0, 14, 14, 0, false));
     assert_eq!(
         p2026(&rule(CarryOver::None), &late),
         (14, 0, 14, 14, 0, false)
     );
+    // Hired in 2017 (21 days), the company since 2026: nothing invented
+    // from 2025, as with every unused day.
+    let veteran = since(facts(date(2017, 3, 1), &[], &[]), date(2026, 10, 2));
+    assert_eq!(p2026(&third, &veteran), (21, 0, 21, 21, 0, false));
+    assert_eq!(p2026(&LeavePolicy::default(), &veteran).1, 0);
+    // The next period gets its third as usual: 21 / 3.
+    assert_eq!(third.summary(2027, &veteran).carried_days, 7);
+    // A start period the company chose, later than the hire's.
+    let chosen = LeavePolicy {
+        carry_over_from: CarryOverStart::Period(2026),
+        ..third
+    };
+    assert_eq!(p2026(&chosen, &six_unused()).1, 0);
+    let earlier = LeavePolicy {
+        carry_over_from: CarryOverStart::Period(2025),
+        ..rule(CarryOver::Third)
+    };
+    assert_eq!(p2026(&earlier, &six_unused()).1, 4);
 }

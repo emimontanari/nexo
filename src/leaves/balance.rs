@@ -125,24 +125,37 @@ pub async fn period_summary(
         .ok_or_else(|| ServerFnError::new("Saldo no disponible."))
 }
 
-/// The first period, `period` itself or a later one that already has
-/// approved deducting days, whose approved days exceed its total days
-/// with `employee_id`'s requests as they stand: approving days in P
-/// shrinks what P+1, P+2… carry (S3).
+/// What an approval of `days` days in `period`, already written, leaves
+/// short with `employee_id`'s requests as they stand: `period` itself
+/// when its approved days exceed its total days, otherwise the first
+/// later period with approved days that the approval leaves overdrawn,
+/// or more overdrawn than it was without it (approving days in P shrinks
+/// what P+1, P+2… carry, S3). A later period already short by as much
+/// before the approval (e.g. RR.HH. lowered its days) does not refuse an
+/// approval that does not change it.
 pub async fn overdrawn_period(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     employee_id: Uuid,
     period: i32,
+    days: i64,
 ) -> Result<Option<i32>, ServerFnError> {
     let policy = policy_for(tenant_id);
-    let facts = load_facts(conn, tenant_id, &[employee_id], period, None)
+    let after = load_facts(conn, tenant_id, &[employee_id], period, None)
         .await?
         .remove(&employee_id)
         .unwrap_or_default();
-    let later = facts.approved.keys().copied().filter(|p| *p > period);
-    Ok(std::iter::once(period).chain(later).find(|p| {
-        let balance = policy.summary(*p, &facts);
-        balance.used_days > balance.total_days
-    }))
+    let mut before = after.clone();
+    if let Some(approved) = before.approved.get_mut(&period) {
+        *approved -= days;
+    }
+    let short = |facts: &PersonFacts, p: i32| {
+        let balance = policy.summary(p, facts);
+        (balance.used_days - balance.total_days).max(0)
+    };
+    if short(&after, period) > 0 {
+        return Ok(Some(period));
+    }
+    let mut later = after.approved.keys().copied().filter(|p| *p > period);
+    Ok(later.find(|p| short(&after, *p) > short(&before, *p)))
 }

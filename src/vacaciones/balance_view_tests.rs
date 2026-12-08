@@ -139,6 +139,10 @@ fn team_balances_show_the_same_breakdown() {
             area: "Ventas".into(),
             balances: vec![vacation(14, 6, 17)],
         }],
+        warning_rules: crate::leaves::warnings::WarningRules {
+            advice: crate::leaves::policy::LeavePolicy::default().advice,
+            today: chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+        },
     };
     let html = Owner::new().with(move || view! { <TeamBalancesTable team/> }.into_view().to_html());
     assert_eq!(nesting_violations(&html), Vec::<String>::new());

@@ -465,6 +465,7 @@ fn sample(status: &str, owner: bool) -> super::detail::RequestDetail {
         can_decide: !owner && status == "pending",
         as_admin: false,
         can_cancel: owner && status == "pending",
+        warnings: Vec::new(),
     }
 }
 

@@ -13,6 +13,8 @@
 //! - [`data`]: the read-only balances server fn, scoped to the session's
 //!   tenant.
 //! - [`format`]: Spanish dates and durations, and the drawer's validation.
+//! - [`warnings_view`]: the warnings callout of a vacation request (S5 of
+//!   `odd/tasks/vacaciones-periodo-lct.md`), in the drawer and the detail.
 //!
 //! "Gestión" (`/panel/aprobaciones`, artboard `03-gestion-lider.html`):
 //! [`gestion`] (tabs and panels), [`team_requests`] (the team table with
@@ -54,6 +56,7 @@ mod requests;
 pub mod team;
 mod team_balances;
 mod team_requests;
+mod warnings_view;
 
 pub use data::*;
 pub use gestion::AprobacionesPage;
@@ -74,8 +77,12 @@ mod gestion_fix_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod gestion_tests;
 #[cfg(all(test, feature = "ssr"))]
+mod lct_probes;
+#[cfg(all(test, feature = "ssr"))]
 mod period_estimate_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod tests;
 #[cfg(all(test, feature = "ssr"))]
 mod verifier_probes;
+#[cfg(all(test, feature = "ssr"))]
+mod warnings_tests;

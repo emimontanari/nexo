@@ -112,9 +112,11 @@ pub async fn save_employee(
     db::save(&pool, user.tenant_id, id, &input).await
 }
 
-/// Soft-deactivates an employee (admin only; records are never deleted).
+/// Soft-deactivates an employee (admin only; records are never deleted)
+/// and cancels their leave requests that have not started yet; returns
+/// how many (`ssr::deactivate`).
 #[server]
-pub async fn deactivate_employee(id: String) -> Result<(), ServerFnError> {
+pub async fn deactivate_employee(id: String) -> Result<u64, ServerFnError> {
     use crate::auth::ssr::{pool, require_any_role};
     use crate::employees::ssr as db;
 
@@ -123,8 +125,7 @@ pub async fn deactivate_employee(id: String) -> Result<(), ServerFnError> {
     let Some(id) = parse_id(Some(id))? else {
         return Err(ServerFnError::new("Id inválido."));
     };
-    db::set_status(&pool, user.tenant_id, id, "inactive").await?;
-    Ok(())
+    db::deactivate(&pool, &user, id, crate::leaves::ssr::today()).await
 }
 
 // Server-only on purpose: its only callers are `#[server]` fn bodies, which
@@ -414,6 +415,53 @@ pub mod ssr {
             return Err(ServerFnError::new(EMPLOYEE_NOT_FOUND));
         }
         Ok(())
+    }
+
+    /// Deactivates legajo `id` of `actor`'s tenant (admins only). When it
+    /// goes from active to inactive, the same transaction cancels its
+    /// leave requests that start after `today`
+    /// ([`crate::leaves::offboarding::cancel_future_requests`], S6 of
+    /// `odd/tasks/vacaciones-periodo-lct.md`); deactivating an inactive
+    /// legajo again changes nothing. Returns how many were cancelled.
+    /// Another tenant's id is rejected like a nonexistent one.
+    pub async fn deactivate(
+        pool: &PgPool,
+        actor: &AuthUser,
+        id: Uuid,
+        today: NaiveDate,
+    ) -> Result<u64, ServerFnError> {
+        if actor.role != Role::Admin {
+            return Err(ServerFnError::new("No tenés permisos para esta acción."));
+        }
+        let tenant_id = actor.tenant_id;
+        let mut tx = pool.begin().await?;
+        // The balance lock first, as an approval takes it: never the other
+        // way round.
+        crate::leaves::ssr::lock_balance(&mut tx, "leave", tenant_id, id).await?;
+        let previous: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM employees WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+        )
+        .bind(id)
+        .bind(tenant_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(previous) = previous else {
+            return Err(ServerFnError::new(EMPLOYEE_NOT_FOUND));
+        };
+        if previous == "inactive" {
+            return Ok(0);
+        }
+        sqlx::query("UPDATE employees SET status = 'inactive' WHERE id = $1 AND tenant_id = $2")
+            .bind(id)
+            .bind(tenant_id)
+            .execute(&mut *tx)
+            .await?;
+        let cancelled = crate::leaves::offboarding::cancel_future_requests(
+            &mut tx, tenant_id, id, actor.id, today,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(cancelled)
     }
 
     /// Rejects a manager chain that loops back to `employee_id` (or itself).

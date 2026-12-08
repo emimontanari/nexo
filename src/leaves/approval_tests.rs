@@ -251,3 +251,77 @@ async fn concurrent_approvals_in_two_periods_cannot_both_overdraw(pool: sqlx::Pg
     let p2027 = summary(&pool, ana, 2027).await;
     assert!(p2027.used_days <= p2027.total_days, "{p2027:?}");
 }
+
+/// RR.HH. sets `employee`'s days of `period` by hand.
+async fn set_days_in(pool: &sqlx::PgPool, tenant: Uuid, employee: Uuid, period: i32, days: i32) {
+    sqlx::query(
+        "INSERT INTO leave_entitlements (tenant_id, employee_id, year, days) \
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(tenant)
+    .bind(employee)
+    .bind(period)
+    .bind(days)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_later_period_already_overdrawn_does_not_block_what_leaves_it_alone(pool: sqlx::PgPool) {
+    // Nothing carries over: approving in 2026 never changes 2027.
+    let tenant = org_with(&pool, "nada", CarryOver::None).await;
+    let approver = admin_in(&pool, tenant).await;
+    let ana = person_in(&pool, tenant, "ana@nexo.dev", date(2025, 3, 3)).await;
+    request_in(
+        &pool,
+        tenant,
+        ana,
+        (date(2027, 10, 4), date(2027, 10, 17)),
+        "approved",
+    )
+    .await;
+    // RR.HH. lowered 2027 to 10 afterwards: overdrawn by 4.
+    set_days_in(&pool, tenant, ana, 2027, 10).await;
+    let p2027 =
+        |pool| async move { numbers(&super::ssr::summary(pool, tenant, ana, 2027).await.unwrap()) };
+    assert_eq!(p2027(&pool).await, (10, 0, 10, 14, 0, -4));
+
+    let five = request_in(
+        &pool,
+        tenant,
+        ana,
+        (date(2026, 11, 2), date(2026, 11, 6)),
+        "pending",
+    )
+    .await;
+    assert_eq!(approve(&pool, &approver, five).await, "ok");
+    assert_eq!(status(&pool, five).await, "approved");
+    assert_eq!(p2027(&pool).await, (10, 0, 10, 14, 0, -4), "still by 4");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_approval_that_deepens_an_overdrawn_later_period_is_refused(pool: sqlx::PgPool) {
+    let (approver, ana) = hired_2025(&pool).await;
+    // 2027: no days of its own, 28 carried from 2026, 30 approved.
+    set_days_in(&pool, DEMO_ORG_ID, ana, 2027, 0).await;
+    october_2027(&pool, ana, "approved").await;
+    assert_eq!(
+        numbers(&summary(&pool, ana, 2027).await),
+        (0, 28, 28, 30, 0, -2)
+    );
+    // One day of 2026 fits 2026 but leaves 2027 short by 3.
+    let one = request(
+        &pool,
+        ana,
+        (date(2026, 11, 2), date(2026, 11, 2)),
+        "pending",
+    )
+    .await;
+    assert_eq!(approve(&pool, &approver, one).await, leaves_short(2027));
+    assert_eq!(status(&pool, one).await, "pending", "nothing written");
+    assert_eq!(
+        numbers(&summary(&pool, ana, 2027).await),
+        (0, 28, 28, 30, 0, -2)
+    );
+}

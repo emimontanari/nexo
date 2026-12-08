@@ -3,7 +3,7 @@
 //! (S1), how many days each person gets by seniority or in proportion to
 //! their first year (S2), which unused days carry over (S3, the balance
 //! math lives in [`super::carry`]), and the thresholds of the request
-//! warnings (S5, read by T2). The defaults are those of the Ley de
+//! warnings (S5, applied by [`super::warnings`]). The defaults are those of the Ley de
 //! Contrato de Trabajo (arts. 150–154), except the carry-over: the
 //! company's choice is to keep every unused day ([`CarryOver::All`]).
 //!
@@ -12,10 +12,11 @@
 //! run on the server and in the browser alike.
 
 use chrono::{Datelike, Days, NaiveDate, Weekday};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// A day of the year, without the year ("1 de octubre").
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MonthDay {
     pub month: u32,
     pub day: u32,
@@ -57,18 +58,20 @@ pub struct SeniorityStep {
     pub days: i64,
 }
 
-/// The thresholds of the request warnings (S5). Data only: T2 reads them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The thresholds of the request warnings (S5, [`super::warnings`]).
+/// Each rule can be turned off (`false` / `None`): it then never warns.
+/// The drawer gets them with its data, so they are serializable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestAdvice {
     /// Vacations should start on a Monday (or the next working day).
     pub start_on_monday: bool,
     /// The shortest stretch, in calendar days.
-    pub min_stretch_days: i64,
-    /// The window vacations should fall in (Oct 1 – Apr 30 by law).
-    pub window_start: MonthDay,
-    pub window_end: MonthDay,
+    pub min_stretch_days: Option<i64>,
+    /// The window vacations should fall in, both days included (Oct 1 –
+    /// Apr 30 by law; it may wrap the end of the year).
+    pub window: Option<(MonthDay, MonthDay)>,
     /// Days of notice before the start.
-    pub notice_days: i64,
+    pub notice_days: Option<i64>,
 }
 
 /// Which unused days of earlier periods are added to a period (S3).
@@ -79,15 +82,16 @@ pub enum CarryOver {
     /// total = base + carry.
     All,
     /// The statutory cap (LCT art. 164), from P-1 only, never chained:
-    /// carry(P) = min(base(P-1) / 3, max(0, base(P-1) - approved(P-1))).
+    /// carry(P) = min(base(P-1) / 3, max(0, base(P-1) - approved(P-1))),
+    /// and 0 into the first period that counts ([`CarryOverStart`]).
     Third,
     /// Nothing carries over.
     None,
 }
 
 /// From which period unused days start to count under [`CarryOver::All`]
-/// (S3): Nexo knows nothing of the days taken before the company used it,
-/// so earlier periods never carry anything.
+/// and [`CarryOver::Third`] (S3): Nexo knows nothing of the days taken
+/// before the company used it, so earlier periods never carry anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CarryOverStart {
     /// The period that contains the day the company joined Nexo
@@ -139,10 +143,9 @@ impl Default for LeavePolicy {
             carry_over_from: CarryOverStart::CompanyStart,
             advice: RequestAdvice {
                 start_on_monday: true,
-                min_stretch_days: 7,
-                window_start: oct_1,
-                window_end: MonthDay { month: 4, day: 30 },
-                notice_days: 30,
+                min_stretch_days: Some(7),
+                window: Some((oct_1, MonthDay { month: 4, day: 30 })),
+                notice_days: Some(30),
             },
         }
     }

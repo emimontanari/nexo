@@ -33,10 +33,15 @@ fn the_default_policy_holds_the_values_of_the_law() {
     assert_eq!(policy.carry_over, CarryOver::All);
     let advice = policy.advice;
     assert!(advice.start_on_monday);
-    assert_eq!(advice.min_stretch_days, 7);
-    assert_eq!(advice.window_start, MonthDay { month: 10, day: 1 });
-    assert_eq!(advice.window_end, MonthDay { month: 4, day: 30 });
-    assert_eq!(advice.notice_days, 30);
+    assert_eq!(advice.min_stretch_days, Some(7));
+    assert_eq!(
+        advice.window,
+        Some((
+            MonthDay { month: 10, day: 1 },
+            MonthDay { month: 4, day: 30 }
+        ))
+    );
+    assert_eq!(advice.notice_days, Some(30));
 }
 
 #[test]

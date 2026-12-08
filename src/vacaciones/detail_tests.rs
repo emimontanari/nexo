@@ -463,6 +463,7 @@ fn sample(approver: bool) -> RequestDetail {
         can_decide: approver,
         as_admin: false,
         can_cancel: !approver,
+        warnings: Vec::new(),
     }
 }
 

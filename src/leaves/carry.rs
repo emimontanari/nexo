@@ -58,9 +58,9 @@ impl LeavePolicy {
         *by_period.entry(self.period_of(start)).or_default() += days;
     }
 
-    /// The first period whose unused days count under [`CarryOver::All`]:
-    /// the hire's, or the policy's start when later (S3). The carry into
-    /// it is 0. `None` without a legajo.
+    /// The first period whose unused days count under [`CarryOver::All`]
+    /// and [`CarryOver::Third`]: the hire's, or the policy's start when
+    /// later (S3). The carry into it is 0. `None` without a legajo.
     pub fn carry_start(&self, facts: &PersonFacts) -> Option<i32> {
         let hired = self.period_of(facts.hire_date?);
         let start = match self.carry_over_from {
@@ -85,7 +85,12 @@ impl LeavePolicy {
         let used = |p: i32| facts.approved.get(&p).copied().unwrap_or(0);
         match self.carry_over {
             CarryOver::None => Vec::new(),
+            // Nothing carries into the first period that counts (the
+            // hire's, the company's first in Nexo or the chosen one).
             CarryOver::Third => {
+                if self.carry_start(facts).is_none_or(|first| period <= first) {
+                    return Vec::new();
+                }
                 let base = self.base_of(facts, period - 1);
                 let days = if base > 0 {
                     (base / 3).min((base - used(period - 1)).max(0))

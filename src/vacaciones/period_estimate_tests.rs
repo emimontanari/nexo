@@ -44,6 +44,10 @@ fn data() -> MyBalances {
             balance("vacaciones", "Vacaciones", Some(9)),
             balance("enfermedad", "Enfermedad", None),
         ],
+        warning_rules: crate::leaves::warnings::WarningRules {
+            advice: crate::leaves::policy::LeavePolicy::default().advice,
+            today: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+        },
     }
 }
 
@@ -165,12 +169,13 @@ async fn balances_of_another_period_only_for_the_person_or_who_requests_for_them
     };
     // The person, for herself.
     let rita = auth(&pool, "rita@nexo.test").await;
-    let own = ssr::balances_in_period(&pool, &rita, "", next).await;
+    let own = ssr::balances_in_period(&pool, &rita, "", &next.to_string()).await;
     assert_eq!(said(own), format!("ok {next}"));
     // Her leader, and an admin, for her.
     for email in ["lidia@nexo.test", "admin@nexo.test"] {
         let viewer = auth(&pool, email).await;
-        let theirs = ssr::balances_in_period(&pool, &viewer, &t.rita.to_string(), next).await;
+        let theirs =
+            ssr::balances_in_period(&pool, &viewer, &t.rita.to_string(), &next.to_string()).await;
         assert_eq!(said(theirs), format!("ok {next}"), "{email}");
     }
     // A colleague, another team's leader, an unknown id: denied alike.
@@ -181,11 +186,58 @@ async fn balances_of_another_period_only_for_the_person_or_who_requests_for_them
         ("lidia@nexo.test", uuid::Uuid::new_v4().to_string()),
     ] {
         let viewer = auth(&pool, email).await;
-        let answer = ssr::balances_in_period(&pool, &viewer, &id, next).await;
+        let answer = ssr::balances_in_period(&pool, &viewer, &id, &next.to_string()).await;
         assert_eq!(said(answer), denied, "{email}");
     }
     // A period far from the one in force.
-    let far = ssr::balances_in_period(&pool, &rita, "", period() + 60).await;
+    let far = ssr::balances_in_period(&pool, &rita, "", &(period() + 60).to_string()).await;
     assert_eq!(said(far), "Período inválido.");
     let _ = DEMO_ORG_ID;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn own_id_is_oneself_and_any_malformed_period_is_invalid(pool: sqlx::PgPool) {
+    use leptos::server_fn::ServerFn;
+    let t = team(&pool).await;
+    let app = super::tests::app(pool.clone());
+    let ask = |session: String, who: String, period: String| {
+        let app = app.clone();
+        async move {
+            let body = super::tests::form_body(&[("employee_id", &who), ("period", &period)]);
+            let (status, _, text) = super::tests::post(
+                &app,
+                super::data::LeaveBalancesInPeriod::PATH,
+                &body,
+                Some(&session),
+            )
+            .await;
+            (status.as_u16(), text)
+        }
+    };
+    let next = (period() + 1).to_string();
+    // Their own id, sent explicitly, is the same as asking for oneself:
+    // an employee and a leader (who does not manage themselves).
+    for (email, id) in [("rita@nexo.test", t.rita), ("lidia@nexo.test", t.lidia)] {
+        let session = super::tests::login(&app, email).await;
+        let (status, text) = ask(session.clone(), id.to_string(), next.clone()).await;
+        assert_eq!(status, 200, "{email}: {text}");
+        let data: MyBalances = leptos::serde_json::from_str(&text).unwrap();
+        assert_eq!(data.period, period() + 1, "{email}");
+        let (_, empty) = ask(session, String::new(), next.clone()).await;
+        assert_eq!(empty, text, "{email}: the same as asking with no id");
+    }
+    // Malformed periods get the same answer as one out of range.
+    let session = super::tests::login(&app, "rita@nexo.test").await;
+    let far = (period() + 60).to_string();
+    let (status, expected) = ask(session.clone(), String::new(), far).await;
+    assert_eq!(status, 500);
+    assert!(expected.contains("Período inválido."), "{expected}");
+    for malformed in ["abc", "", "99999999999", "-2147483648", "2026.5"] {
+        let (status, text) = ask(session.clone(), String::new(), malformed.into()).await;
+        assert_eq!(
+            (status, text.as_str()),
+            (500, expected.as_str()),
+            "{malformed:?}"
+        );
+    }
 }

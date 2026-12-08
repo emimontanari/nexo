@@ -20,6 +20,7 @@ use super::format::{check, day_month, request_summary, request_summary_in, type_
 use super::format::{type_option, type_option_in};
 use super::period_estimate::{period_of_start, PeriodBalances};
 use super::team::{CreateLeaveRequestFor, TeamBalances};
+use super::warnings_view::warnings_callout;
 use crate::leaves::{CreateLeaveRequest, LeaveRequestInput};
 use crate::ui::{
     DateField, Drawer, DrawerFooter, DrawerSection, DrawerSubmit, SelectField, SelectOption,
@@ -177,7 +178,7 @@ pub(super) fn RequestDrawer(
     team: Option<TeamBalances>,
 ) -> impl IntoView {
     let form = form.unwrap_or_else(RequestForm::new);
-    let (current, period_end) = (data.period, data.period_end);
+    let (current, period_end, rules) = (data.period, data.period_end, data.warning_rules);
     let behalf = team.is_some();
     // Kept by the page when it provides one, so a refresh never disposes it.
     let cache = use_context::<PeriodBalances>().unwrap_or_else(PeriodBalances::new);
@@ -396,6 +397,16 @@ pub(super) fn RequestDrawer(
             "Tu último día de ausencia. Volvés el día hábil siguiente.",
         )
     };
+    // S5: what a vacation request does not follow, from the rules sent
+    // with the data (no round trip); it never disables the submit.
+    let warnings = move || {
+        if !valid() {
+            return None;
+        }
+        let code = form.leave_type.get();
+        let deducts = balances.with(|all| all.iter().any(|b| b.code == code && b.capped));
+        warnings_callout(rules.for_dates(&form.start.get(), &form.end.get(), deducts))
+    };
     let start_error = Signal::derive(move || state.get().start_error);
     let end_error = Signal::derive(move || state.get().end_error);
     let sendable = Signal::derive(move || valid() && !pending.get());
@@ -488,6 +499,9 @@ pub(super) fn RequestDrawer(
                     }}
                     <div aria-live="polite" class="flex flex-col gap-2">{summary}</div>
                     <div data-vacaciones="solapamiento" aria-live="polite">{overlap_notice}</div>
+                    <div data-vacaciones="avisos" aria-live="polite" class="empty:hidden">
+                        {warnings}
+                    </div>
                     <DrawerSubmit valid=sendable>
                         {move || if pending.get() { "Enviando…" } else { "Enviar solicitud" }}
                     </DrawerSubmit>
@@ -528,6 +542,10 @@ mod tests {
                 balance("vacaciones", "Vacaciones", true),
                 balance("enfermedad", "Enfermedad", false),
             ],
+            warning_rules: crate::leaves::warnings::WarningRules {
+                advice: crate::leaves::policy::LeavePolicy::default().advice,
+                today: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+            },
         }
     }
 
@@ -785,6 +803,10 @@ mod tests {
             period: 2026,
             period_end: NaiveDate::from_ymd_opt(2027, 9, 30).unwrap(),
             members: vec![member("Rita Ríos", 4), member("Raúl Paz", 11)],
+            warning_rules: crate::leaves::warnings::WarningRules {
+                advice: crate::leaves::policy::LeavePolicy::default().advice,
+                today: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+            },
         }
     }
 
@@ -807,6 +829,10 @@ mod tests {
                 period: 2026,
                 period_end: NaiveDate::from_ymd_opt(2027, 9, 30).unwrap(),
                 balances: Vec::new(),
+                warning_rules: crate::leaves::warnings::WarningRules {
+                    advice: crate::leaves::policy::LeavePolicy::default().advice,
+                    today: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+                },
             };
             view! { <RequestDrawer open data refresh form team/> }
                 .into_view()
@@ -875,6 +901,10 @@ mod tests {
                 period: 2026,
                 period_end: NaiveDate::from_ymd_opt(2027, 9, 30).unwrap(),
                 balances: Vec::new(),
+                warning_rules: crate::leaves::warnings::WarningRules {
+                    advice: crate::leaves::policy::LeavePolicy::default().advice,
+                    today: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+                },
             };
             view! { <RequestDrawer open data refresh form team/> }
                 .into_view()
