@@ -55,8 +55,10 @@ pub fn AprobacionesPage() -> impl IntoView {
     // Owned here, above the Suspense that rebuilds the list on every
     // refresh: the selection, the outcome line and the detail drawer.
     let state = ListState::new();
-    // "Solicitar por alguien": its estimate in another period, likewise.
+    // "Solicitar por alguien": its estimate in another period and its área
+    // quota (S6 of `odd/tasks/politicas-empresa.md`), likewise.
     provide_context(super::period_estimate::PeriodBalances::new());
+    provide_context(super::quota::QuotaChecks::new());
     // A new search or filter forgets the selection and the last outcome.
     // The effect lives with the page, not with a list instance, so a
     // rebuild never loses it.
@@ -129,7 +131,7 @@ fn OnBehalf(team: TeamBalances, refresh: RwSignal<i64>) -> impl IntoView {
         period: team.period,
         period_end: team.period_end,
         balances: Vec::new(),
-        warning_rules: team.warning_rules,
+        warning_rules: team.warning_rules.clone(),
     };
     view! {
         <Button

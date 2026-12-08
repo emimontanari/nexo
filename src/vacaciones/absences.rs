@@ -71,6 +71,10 @@ pub struct AbsenceCalendar {
     pub area: Option<String>,
     /// Everyone in scope, by last and first name.
     pub people: Vec<AbsentPerson>,
+    /// The company's blocked dates touching the month (S7 of
+    /// `odd/tasks/politicas-empresa.md`), by start.
+    #[serde(default)]
+    pub blocked: Vec<crate::leaves::blocked::BlockedRange>,
 }
 
 /// Who of the área already asked for days in a range (request drawer).
@@ -272,11 +276,20 @@ pub mod ssr {
                 }
             })
             .collect();
+        let mut conn = pool.acquire().await?;
+        let blocked = crate::leaves::blocked::ssr::blocked_ranges(
+            &mut conn,
+            user.tenant_id,
+            Some(first),
+            Some(last),
+        )
+        .await?;
         Ok(AbsenceCalendar {
             first,
             today,
             area: area.map(|a| a.1),
             people,
+            blocked,
         })
     }
 
@@ -291,18 +304,8 @@ pub mod ssr {
         start: &str,
         end: &str,
     ) -> Result<OverlapSummary, ServerFnError> {
-        let target = if person.trim().is_empty() {
-            user.employee_id
-        } else {
-            Some(managed(pool, user, person).await?)
-        };
-        let parse = |value: &str| NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d").ok();
-        let (Some(from), Some(to)) = (parse(start), parse(end)) else {
-            return Err(ServerFnError::new("Elegí fechas válidas."));
-        };
-        if to < from {
-            return Err(ServerFnError::new("Elegí fechas válidas."));
-        }
+        let target = target(pool, user, person).await?;
+        let (from, to) = range(start, end)?;
         let mut summary = OverlapSummary {
             start: from,
             end: to,
@@ -347,6 +350,31 @@ pub mod ssr {
             }
         }
         Ok(summary)
+    }
+
+    /// The legajo a drawer question is about: `user`'s own for an empty
+    /// `person` (`None` without one), otherwise someone `user` manages
+    /// ([`managed`]). Shared by the overlaps and the área quota (S6 of
+    /// `odd/tasks/politicas-empresa.md`).
+    pub async fn target(
+        pool: &PgPool,
+        user: &AuthUser,
+        person: &str,
+    ) -> Result<Option<Uuid>, ServerFnError> {
+        if person.trim().is_empty() {
+            Ok(user.employee_id)
+        } else {
+            Ok(Some(managed(pool, user, person).await?))
+        }
+    }
+
+    /// The ISO dates `start` and `end`, in order.
+    pub fn range(start: &str, end: &str) -> Result<(NaiveDate, NaiveDate), ServerFnError> {
+        let parse = |value: &str| NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d").ok();
+        match (parse(start), parse(end)) {
+            (Some(from), Some(to)) if from <= to => Ok((from, to)),
+            _ => Err(ServerFnError::new("Elegí fechas válidas.")),
+        }
     }
 
     /// The legajo `person` when `user` manages it (leaders: their reports;

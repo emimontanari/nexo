@@ -10,9 +10,10 @@
 //!   colored by its status: requested in blue and dashed, approved in
 //!   green. The bar's label is the leave type where the viewer may see it
 //!   and "Ausente" otherwise. Holidays are not drawn: Nexo has no holiday
-//!   data (S4);
+//!   data (S4). The company's blocked dates hatch their day columns
+//!   ([`super::calendar_blocked`], S7 of `odd/tasks/politicas-empresa.md`);
 //! - the legend card: both states, the types on screen (only for viewers
-//!   who were sent them) and the month's total.
+//!   who were sent them), the month's blocked dates and its total.
 //!
 //! What a viewer may see is decided by the server
 //! ([`super::absences`]); this view only draws what arrived. Its
@@ -159,7 +160,9 @@ fn MonthView(
         today,
         area,
         people,
+        blocked,
     } = calendar;
+    let marks = super::calendar_blocked::marks(&blocked);
     let last = month_last(first);
     let anchor = RwSignal::new(first);
     // Another month on screen: fetch it.
@@ -274,9 +277,10 @@ fn MonthView(
                 caption="Ausencias por persona y día"
                 people_label="Personas"
                 id=id
+                marks
             />
         </div>
-        <Legend people shown first last scope/>
+        <Legend people shown first last scope blocked/>
     }
 }
 
@@ -340,7 +344,9 @@ fn Legend(
     first: NaiveDate,
     last: NaiveDate,
     scope: Scope,
+    blocked: Vec<crate::leaves::blocked::BlockedRange>,
 ) -> impl IntoView {
+    let blocked = super::calendar_blocked::blocked_legend(&blocked, first, last);
     let in_month = move |absence: &&Absence| clip(absence, first, last).is_some();
     // Names of the types on screen, sorted.
     let types: BTreeSet<String> = people
@@ -424,6 +430,7 @@ fn Legend(
         >
             {states}
             {types}
+            {blocked}
             <p data-calendario="total" class="ml-auto text-base text-ink-muted tabular-nums">{total}</p>
         </div>
     }

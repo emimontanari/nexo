@@ -43,6 +43,7 @@ fn drawer(rules: RequestRules, behalf: bool, values: [&'static str; 3]) -> Strin
         let warning_rules = WarningRules {
             advice: rules.advice(),
             today: date(2027, 5, 3),
+            blocked: Vec::new(),
         };
         let balances = vec![balance("vacaciones", true), balance("enfermedad", false)];
         let form = RequestForm::new();
@@ -57,7 +58,7 @@ fn drawer(rules: RequestRules, behalf: bool, values: [&'static str; 3]) -> Strin
             period: 2026,
             period_end: date(2027, 9, 30),
             balances,
-            warning_rules,
+            warning_rules: warning_rules.clone(),
         };
         if behalf {
             let member = MemberBalances {
@@ -72,7 +73,7 @@ fn drawer(rules: RequestRules, behalf: bool, values: [&'static str; 3]) -> Strin
                 period: 2026,
                 period_end: date(2027, 9, 30),
                 members: vec![member],
-                warning_rules,
+                warning_rules: warning_rules.clone(),
             };
             let data = data(Vec::new());
             view! { <RequestDrawer open data refresh form team/> }

@@ -178,17 +178,39 @@ pub mod ssr {
         let can_cancel = owner && row.status == "pending";
         // S5: an approver of a pending request sees its warnings, with the
         // day it was asked for as the reference of the notice.
+        // The blocked dates (S7 of `odd/tasks/politicas-empresa.md`) show as
+        // warnings here, whatever their level, and the área quota (S6) for
+        // every type.
         let warnings = if approver && row.status == "pending" {
+            let (tenant, start, end) = (user.tenant_id, row.start_date, row.end_date);
             let mut conn = pool.acquire().await?;
-            let rules =
-                crate::leaves::policy_store::request_rules(&mut conn, user.tenant_id).await?;
-            crate::leaves::warnings::leave_warnings(
+            let rules = crate::leaves::policy_store::request_rules(&mut conn, tenant).await?;
+            let blocked = crate::leaves::blocked::ssr::blocked_ranges(
+                &mut conn,
+                tenant,
+                Some(start),
+                Some(end),
+            )
+            .await?;
+            let mut found = crate::leaves::warnings::request_warnings(
                 &rules.advice(),
-                row.start_date,
-                row.end_date,
+                &blocked,
+                start,
+                end,
                 row.requested_on,
                 row.deducts_balance,
-            )
+            );
+            found.extend(
+                crate::leaves::quota::ssr::area_quota_warning(
+                    pool,
+                    tenant,
+                    row.employee_id,
+                    start,
+                    end,
+                )
+                .await?,
+            );
+            found
         } else {
             Vec::new()
         };

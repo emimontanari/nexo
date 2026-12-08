@@ -441,10 +441,12 @@ pub mod ssr {
             period,
             period_end,
             members,
-            warning_rules: crate::leaves::warnings::WarningRules {
-                advice: rules.advice(),
-                today: crate::leaves::clock::today_in(&mut conn, user.tenant_id).await?,
-            },
+            warning_rules: crate::leaves::blocked::ssr::warning_rules(
+                &mut conn,
+                user.tenant_id,
+                rules.advice(),
+            )
+            .await?,
         })
     }
 

@@ -13,6 +13,9 @@
 //! - [`data`]: the read-only balances server fn, scoped to the session's
 //!   tenant.
 //! - [`format`]: Spanish dates and durations, and the drawer's validation.
+//! - [`quota`]: the área quota of the drawer (S6 of
+//!   `odd/tasks/politicas-empresa.md`), asked to the server and kept by
+//!   the page.
 //! - [`warnings_view`]: the warnings callout of a vacation request (S5 of
 //!   `odd/tasks/vacaciones-periodo-lct.md`), in the drawer and the detail.
 //!
@@ -42,6 +45,7 @@ pub mod absences;
 pub mod admin;
 mod balances;
 mod calendar;
+mod calendar_blocked;
 pub mod cancellation;
 mod data;
 pub mod detail;
@@ -52,6 +56,7 @@ mod gestion;
 mod page;
 mod period;
 mod period_estimate;
+pub mod quota;
 mod request;
 mod requests;
 pub mod team;
@@ -85,6 +90,10 @@ mod gestion_tests;
 mod lct_probes;
 #[cfg(all(test, feature = "ssr"))]
 mod period_estimate_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod policy_limits_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod policy_limits_view_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod t4_probes;
 #[cfg(all(test, feature = "ssr"))]

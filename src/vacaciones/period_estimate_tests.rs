@@ -47,6 +47,7 @@ fn data() -> MyBalances {
         warning_rules: crate::leaves::warnings::WarningRules {
             advice: crate::leaves::policy::LeavePolicy::default().advice,
             today: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+            blocked: Vec::new(),
         },
     }
 }

@@ -142,6 +142,7 @@ fn team_balances_show_the_same_breakdown() {
         warning_rules: crate::leaves::warnings::WarningRules {
             advice: crate::leaves::policy::LeavePolicy::default().advice,
             today: chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+            blocked: Vec::new(),
         },
     };
     let html = Owner::new().with(move || view! { <TeamBalancesTable team/> }.into_view().to_html());
