@@ -465,6 +465,7 @@ pub(super) fn sample(approver: bool) -> RequestDetail {
         can_cancel: !approver,
         warnings: Vec::new(),
         cancellation: None,
+        exception: None,
     }
 }
 

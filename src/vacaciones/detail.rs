@@ -72,6 +72,10 @@ pub struct RequestDetail {
     /// `odd/tasks/vacaciones-periodo-lct.md`).
     #[serde(default)]
     pub cancellation: Option<super::cancellation::Cancellation>,
+    /// Loaded as RR.HH.'s exception: by whom, when and why (S9 of
+    /// `odd/tasks/politicas-empresa.md`); every viewer sees it.
+    #[serde(default)]
+    pub exception: Option<super::exception::Exception>,
 }
 
 /// The detail of request `id` for the session's user.
@@ -112,6 +116,9 @@ pub mod ssr {
         approver_id: Option<Uuid>,
         cancelled_by: Option<Uuid>,
         cancelled_on: Option<NaiveDate>,
+        exception_reason: Option<String>,
+        exception_by: Option<Uuid>,
+        exception_on: Option<NaiveDate>,
     }
 
     fn not_found() -> ServerFnError {
@@ -135,7 +142,9 @@ pub mod ssr {
                     lr.reason, e.id AS employee_id, \
                     (e.first_name || ' ' || e.last_name) AS employee_name, \
                     COALESCE(d.name, e.position) AS area, e.manager_id, lr.approver_id, \
-                    lr.cancelled_by, (lr.cancelled_at AT TIME ZONE $3)::date AS cancelled_on \
+                    lr.cancelled_by, (lr.cancelled_at AT TIME ZONE $3)::date AS cancelled_on, \
+                    lr.exception_reason, lr.exception_by, \
+                    (lr.exception_at AT TIME ZONE $3)::date AS exception_on \
              FROM leave_requests lr \
              JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
              JOIN employees e ON e.id = lr.employee_id AND e.tenant_id = lr.tenant_id \
@@ -229,6 +238,20 @@ pub mod ssr {
             ),
             _ => None,
         };
+        // S9: loaded as RR.HH.'s exception (the three are set together).
+        let exception = match (row.exception_by, row.exception_on) {
+            (Some(by), Some(on)) => Some(
+                crate::vacaciones::exception::ssr::load(
+                    pool,
+                    user.tenant_id,
+                    by,
+                    on,
+                    row.exception_reason.clone().unwrap_or_default(),
+                )
+                .await?,
+            ),
+            _ => None,
+        };
         Ok(RequestDetail {
             id: row.id,
             days: crate::leaves::ssr::days_between(row.start_date, row.end_date),
@@ -250,6 +273,7 @@ pub mod ssr {
             reason: row.reason,
             warnings,
             cancellation,
+            exception,
         })
     }
 

@@ -22,6 +22,7 @@ use leptos::prelude::*;
 
 use super::absences::{AreaOverlaps, OverlapSummary};
 use super::detail::{leave_request_detail, RequestDetail};
+use super::exception_view::exception_value;
 use super::format::{carried_line, days, dmy, period_line};
 use super::period::PeriodTiles;
 use super::request::{callout, error_text, overlap_text};
@@ -343,6 +344,10 @@ fn cards(detail: &RequestDetail) -> impl IntoView {
             <p class="font-semibold whitespace-pre-line break-words">{comment}</p>
         };
         cards.push(card("comentario", "Comentario", text.into_any()));
+    }
+    // S9 of `politicas-empresa`: loaded as RR.HH.'s exception.
+    if let Some(exception) = &detail.exception {
+        cards.push(card("excepcion", "Excepción", exception_value(exception)));
     }
     view! { <dl class="flex flex-col gap-3">{cards}</dl> }
 }

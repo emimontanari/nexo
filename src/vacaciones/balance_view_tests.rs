@@ -144,6 +144,8 @@ fn team_balances_show_the_same_breakdown() {
             today: chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
             blocked: Vec::new(),
         },
+        viewer_is_admin: false,
+        viewer_legajo: None,
     };
     let html = Owner::new().with(move || view! { <TeamBalancesTable team/> }.into_view().to_html());
     assert_eq!(nesting_violations(&html), Vec::<String>::new());
