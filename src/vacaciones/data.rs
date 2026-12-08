@@ -26,9 +26,10 @@ pub struct LeaveBalance {
     /// days carried from the previous period, and their sum.
     pub base_days: i64,
     pub carried_days: i64,
-    pub available_days: i64,
-    /// Capped types only: available minus the approved days of every
-    /// capped type charged to the period. Pending ones are not subtracted.
+    pub total_days: i64,
+    /// Capped types only ("Disponible" on the card): the total minus the
+    /// approved days of every capped type charged to the period. Pending
+    /// ones are not subtracted.
     pub remaining_days: Option<i64>,
     /// Of the remaining days, those still carried from earlier periods,
     /// and whether some come from before the previous one.
@@ -65,6 +66,22 @@ pub async fn my_leave_balances() -> Result<MyBalances, ServerFnError> {
     ssr::balances(&pool, user.tenant_id, employee_id, period).await
 }
 
+/// The balances of `employee_id` (empty: the viewer) for vacation period
+/// `period`, for the request drawer's estimate when the chosen start date
+/// falls in a period other than the one in force. Someone else's only for
+/// whoever may request on their behalf (their leader, or an admin).
+#[server]
+pub async fn leave_balances_in_period(
+    employee_id: String,
+    period: i32,
+) -> Result<MyBalances, ServerFnError> {
+    use crate::auth::ssr::{pool, require_user};
+
+    let user = require_user().await?;
+    let pool = pool().await?;
+    ssr::balances_in_period(&pool, &user, &employee_id, period).await
+}
+
 #[cfg(feature = "ssr")]
 pub mod ssr {
     use std::collections::HashMap;
@@ -85,6 +102,36 @@ pub mod ssr {
         let mut all = balances_of(pool, tenant_id, &[employee_id], period).await?;
         all.remove(&employee_id)
             .ok_or_else(|| ServerFnError::new("Saldo no disponible."))
+    }
+
+    /// [`super::leave_balances_in_period`] for `user`.
+    pub async fn balances_in_period(
+        pool: &PgPool,
+        user: &crate::auth::AuthUser,
+        employee_id: &str,
+        period: i32,
+    ) -> Result<MyBalances, ServerFnError> {
+        let current = crate::leaves::ssr::current_period(user.tenant_id);
+        if !(current - 50..=current + 50).contains(&period) {
+            return Err(ServerFnError::new("Período inválido."));
+        }
+        let target = if employee_id.trim().is_empty() {
+            crate::leaves::ssr::linked_employee_id(user)?
+        } else {
+            // The scope of a request on someone's behalf: a Leader's
+            // reports, or anyone for an admin.
+            let denied = || ServerFnError::new("No tenés permisos para esta acción.");
+            if user.role == crate::auth::Role::Employee {
+                return Err(denied());
+            }
+            let id = Uuid::parse_str(employee_id.trim()).map_err(|_| denied())?;
+            let people = crate::vacaciones::team::ssr::managed_people(pool, user).await?;
+            if !people.iter().any(|person| person.0 == id) {
+                return Err(denied());
+            }
+            id
+        };
+        balances(pool, user.tenant_id, target, period).await
     }
 
     /// The balances of each of `employee_ids` in `tenant_id` for vacation
@@ -154,7 +201,7 @@ pub mod ssr {
                 capped,
                 base_days: summary.base_days,
                 carried_days: summary.carried_days,
-                available_days: summary.available_days,
+                total_days: summary.total_days,
                 remaining_days: capped.then_some(summary.remaining_days),
                 carried_left_days: summary.carried_left_days,
                 carried_older: summary.carried_older,

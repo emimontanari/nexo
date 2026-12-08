@@ -136,6 +136,15 @@ pub fn type_option(balance: &LeaveBalance) -> String {
     }
 }
 
+/// [`type_option`] once the dates fall in `other`, a period other than the
+/// one in force: "Vacaciones · 14 días disponibles del período 2027".
+pub fn type_option_in(balance: &LeaveBalance, other: Option<i32>) -> String {
+    match (balance.remaining_days, other) {
+        (Some(_), Some(period)) => format!("{} del período {period}", type_option(balance)),
+        _ => type_option(balance),
+    }
+}
+
 /// Help line of the chosen type.
 pub fn type_help(balance: Option<&LeaveBalance>, period: i32) -> String {
     match balance {
@@ -228,13 +237,13 @@ pub struct RequestSummary {
     pub over: bool,
 }
 
-/// The summary of a request from `start` to `end` (ISO; `None` while they
-/// are incomplete or inverted): the days asked for, what is left of the
-/// balance of a capped type (or that it is exceeded) and the way back.
-pub fn request_summary(
+/// [`request_summary`] against the balance of `other`, a period other
+/// than the one in force: "El saldo restante del período 2027 será de…".
+pub fn request_summary_in(
     balance: Option<&LeaveBalance>,
     start: &str,
     end: &str,
+    other: Option<i32>,
 ) -> Option<RequestSummary> {
     let (from, to) = (parse(start)?, parse(end)?);
     if to < from {
@@ -246,15 +255,20 @@ pub fn request_summary(
     } else {
         "días corridos"
     };
+    let of_period = other.map(|period| format!(" del período {period}"));
+    let of_period = of_period.as_deref().unwrap_or("");
     let mut parts = Vec::new();
     let mut over = false;
     if let Some(available) = balance.filter(|b| b.capped).and_then(|b| b.remaining_days) {
         let left = available - count;
         over = left < 0;
         parts.push(if over {
-            format!("Supera tu saldo disponible de {}", days(available))
+            format!(
+                "Supera tu saldo disponible de {}{of_period}",
+                days(available)
+            )
         } else {
-            format!("El saldo restante será de {}", days(left))
+            format!("El saldo restante{of_period} será de {}", days(left))
         });
     }
     if let Some(back) = back_on(to) {
@@ -270,6 +284,17 @@ pub fn request_summary(
         detail: format!("{}.", parts.join(" · ")),
         over,
     })
+}
+
+/// The summary of a request from `start` to `end` (ISO; `None` while they
+/// are incomplete or inverted): the days asked for, what is left of the
+/// balance of a capped type (or that it is exceeded) and the way back.
+pub fn request_summary(
+    balance: Option<&LeaveBalance>,
+    start: &str,
+    end: &str,
+) -> Option<RequestSummary> {
+    request_summary_in(balance, start, end, None)
 }
 
 /// A period tile of the detail drawer: the day and "mar 27" (short
@@ -325,7 +350,7 @@ mod tests {
             capped,
             base_days: 15,
             carried_days: 0,
-            available_days: 15,
+            total_days: 15,
             remaining_days: capped.then_some(9),
             carried_left_days: 0,
             carried_older: false,

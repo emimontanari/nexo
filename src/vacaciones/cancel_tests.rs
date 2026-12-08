@@ -109,7 +109,7 @@ async fn the_owner_cancels_their_pending_request_and_keeps_its_row(pool: sqlx::P
             summary.used_days,
             summary.remaining_days
         ),
-        (0, 0, summary.available_days)
+        (0, 0, summary.total_days)
     );
 }
 
@@ -278,7 +278,7 @@ async fn a_cancelled_request_leaves_the_pending_counters(pool: sqlx::PgPool) {
             vacations.used_days,
             vacations.remaining_days
         ),
-        (0, 0, Some(vacations.available_days))
+        (0, 0, Some(vacations.total_days))
     );
     // "Saldos" of Gestión counts the same person the same way.
     let team_after = super::team::ssr::team_balances(&pool, &leader, period)

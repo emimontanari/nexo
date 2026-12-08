@@ -453,7 +453,7 @@ fn sample(approver: bool) -> RequestDetail {
             period_end: date(2027, 9, 30),
             base_days: 10,
             carried_days: 4,
-            available_days: 14,
+            total_days: 14,
             used_days: 1,
             pending_days: 3,
             remaining_days: 13,

@@ -9,9 +9,7 @@ use super::{ssr, LeaveSummary};
 use crate::auth::{AuthUser, Role};
 use crate::tenant::DEMO_ORG_ID;
 
-/// The error of an approval that does not fit the period's balance.
-pub(super) const NO_BALANCE: &str =
-    "Saldo insuficiente: la solicitud supera los días disponibles del período.";
+pub(super) use super::NO_BALANCE;
 
 pub(super) fn date(y: i32, m: u32, d: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(y, m, d).unwrap()
@@ -36,6 +34,17 @@ pub(super) async fn person_in(
     .unwrap()
 }
 
+/// `tenant` joined Nexo on `day` (`organizations.created_at`): unused
+/// days of periods before that one never carry over.
+pub(super) async fn joined(pool: &sqlx::PgPool, tenant: Uuid, day: NaiveDate) {
+    sqlx::query("UPDATE organizations SET created_at = $2::date WHERE id = $1")
+        .bind(tenant)
+        .bind(day)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 /// A legajo of the demo organization hired on `hire`.
 pub(super) async fn person(pool: &sqlx::PgPool, email: &str, hire: NaiveDate) -> Uuid {
     person_in(pool, DEMO_ORG_ID, email, hire).await
@@ -45,6 +54,16 @@ pub(super) async fn person(pool: &sqlx::PgPool, email: &str, hire: NaiveDate) ->
 pub(super) async fn admin_in(pool: &sqlx::PgPool, tenant: Uuid) -> AuthUser {
     let email = format!("clara-{tenant}@nexo.dev");
     let employee = person_in(pool, tenant, &email, date(2015, 1, 5)).await;
+    user_in(pool, tenant, employee, email).await
+}
+
+/// An admin user of `tenant` linked to `employee`.
+pub(super) async fn user_in(
+    pool: &sqlx::PgPool,
+    tenant: Uuid,
+    employee: Uuid,
+    email: String,
+) -> AuthUser {
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
          VALUES ($1, $2, 'x', 'admin', $3) RETURNING id",
@@ -87,6 +106,7 @@ pub(super) async fn org_with(pool: &sqlx::PgPool, slug: &str, rule: CarryOver) -
         ..LeavePolicy::default()
     };
     super::policy::set_test_policy(tenant, policy);
+    joined(pool, tenant, date(2020, 1, 2)).await;
     tenant
 }
 
@@ -150,7 +170,7 @@ pub(super) fn numbers(s: &LeaveSummary) -> (i64, i64, i64, i64, i64, i64) {
     (
         s.base_days,
         s.carried_days,
-        s.available_days,
+        s.total_days,
         s.used_days,
         s.pending_days,
         s.remaining_days,
@@ -168,6 +188,7 @@ pub(super) async fn status(pool: &sqlx::PgPool, id: Uuid) -> String {
 #[sqlx::test(migrations = "./migrations")]
 async fn a_request_is_charged_once_to_the_period_of_its_start(pool: sqlx::PgPool) {
     // Hired Mar 3 2025: 14 days in 2025 (unused, all carried) and 2026.
+    joined(&pool, DEMO_ORG_ID, date(2020, 1, 2)).await;
     let ana = person(&pool, "ana@nexo.dev", date(2025, 3, 3)).await;
     // Dec 28 – Jan 3 (7 days) and a February one (3): both of 2026.
     request(
@@ -213,15 +234,15 @@ async fn a_request_is_charged_once_to_the_period_of_its_start(pool: sqlx::PgPool
 
 #[sqlx::test(migrations = "./migrations")]
 async fn seniority_proportional_days_and_the_override_row_set_the_base(pool: sqlx::PgPool) {
-    // 10 full years at Dec 31 2026: 21.
-    let senior = person(&pool, "senior@nexo.dev", date(2016, 1, 1)).await;
+    // Exactly 10 years at Dec 31 2026: still 21.
+    let senior = person(&pool, "senior@nexo.dev", date(2016, 12, 31)).await;
     let computed = summary(&pool, senior, 2026).await;
     assert_eq!(computed.base_days, 21);
     // RR.HH.'s row for 2026 replaces the base only; the carry-over stays.
     set_days(&pool, senior, 2026, 30).await;
     let manual = summary(&pool, senior, 2026).await;
     assert_eq!(
-        (manual.base_days, manual.carried_days, manual.available_days),
+        (manual.base_days, manual.carried_days, manual.total_days),
         (30, computed.carried_days, 30 + computed.carried_days)
     );
     // Hired Dec 1 2026: 23 weekdays, 1 day; nothing in 2025.
@@ -242,6 +263,7 @@ async fn seniority_proportional_days_and_the_override_row_set_the_base(pool: sql
 async fn unused_days_accumulate_from_the_hire_date(pool: sqlx::PgPool) {
     // Hired Mar 1 2023: 2023 left 4 of 14, 2024 took 12 (those 4 first)
     // and left 6, 2025 left its 14: 20 reach 2026, some from 2024.
+    joined(&pool, DEMO_ORG_ID, date(2020, 1, 2)).await;
     let ana = person(&pool, "ana@nexo.dev", date(2023, 3, 1)).await;
     request(
         &pool,
@@ -280,5 +302,49 @@ async fn unused_days_accumulate_from_the_hire_date(pool: sqlx::PgPool) {
     assert_eq!(
         numbers(&summary(&pool, ana, 2026).await),
         (14, 36, 50, 0, 0, 50)
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn nothing_carries_from_before_the_company_joined_nexo(pool: sqlx::PgPool) {
+    // The company joined on Nov 15 2026 (period 2026); Ana was hired in
+    // 2019 (21 days a period): 2019–2025 are unknown, nothing carries.
+    joined(&pool, DEMO_ORG_ID, date(2026, 11, 15)).await;
+    let ana = person(&pool, "ana@nexo.dev", date(2019, 3, 1)).await;
+    request(
+        &pool,
+        ana,
+        (date(2025, 11, 3), date(2025, 11, 7)),
+        "approved",
+    )
+    .await;
+    request(
+        &pool,
+        ana,
+        (date(2026, 11, 2), date(2026, 11, 6)),
+        "approved",
+    )
+    .await;
+    assert_eq!(
+        numbers(&summary(&pool, ana, 2026).await),
+        (21, 0, 21, 5, 0, 16)
+    );
+    // The next period accumulates as usual: 21 + the 16 left.
+    assert_eq!(
+        numbers(&summary(&pool, ana, 2027).await),
+        (21, 16, 37, 0, 0, 37)
+    );
+    // Hired after the company joined: from the hire's period (nothing of
+    // 2026, 14 days in 2027 that 2028 keeps).
+    let new = person(&pool, "new@nexo.dev", date(2027, 3, 1)).await;
+    assert_eq!(
+        numbers(&summary(&pool, new, 2028).await),
+        (14, 14, 28, 0, 0, 28)
+    );
+    // RR.HH.'s opening balance: a row for the first period, unused, passes.
+    set_days(&pool, ana, 2026, 40).await;
+    assert_eq!(
+        numbers(&summary(&pool, ana, 2027).await),
+        (21, 35, 56, 0, 0, 56)
     );
 }

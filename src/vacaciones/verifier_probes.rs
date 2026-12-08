@@ -350,7 +350,7 @@ async fn http_a_cancelled_request_leaves_every_public_count(pool: sqlx::PgPool) 
         (0, 0),
         "a cancelled request consumes nothing"
     );
-    assert_eq!(summary.remaining_days, summary.available_days);
+    assert_eq!(summary.remaining_days, summary.total_days);
 
     // The approval queue of Gestión keeps only the real pending one.
     let queue: Vec<LeaveRequestView> =

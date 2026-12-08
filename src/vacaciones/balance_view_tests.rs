@@ -28,7 +28,7 @@ fn vacation(base: i64, carried: i64, remaining: i64) -> LeaveBalance {
         capped: true,
         base_days: base,
         carried_days: carried,
-        available_days: base + carried,
+        total_days: base + carried,
         remaining_days: Some(remaining),
         carried_left_days: carried_left,
         carried_older: false,

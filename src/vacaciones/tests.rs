@@ -389,7 +389,7 @@ async fn balances_show_available_for_capped_and_used_for_uncapped(pool: sqlx::Pg
     );
     let codes: Vec<&str> = data.balances.iter().map(|b| b.code.as_str()).collect();
     assert_eq!(codes, ["vacaciones", "enfermedad", "permiso"]);
-    assert!(data.balances.iter().all(|b| b.available_days == 14));
+    assert!(data.balances.iter().all(|b| b.total_days == 14));
 
     // An entitlement override moves the available days, nothing else.
     sqlx::query(
@@ -406,7 +406,7 @@ async fn balances_show_available_for_capped_and_used_for_uncapped(pool: sqlx::Pg
         .await
         .unwrap();
     assert_eq!(summary(&data)[0], ("Vacaciones", true, Some(17), 3, 2));
-    assert_eq!(data.balances[0].available_days, 20);
+    assert_eq!(data.balances[0].total_days, 20);
 }
 
 #[sqlx::test(migrations = "./migrations")]

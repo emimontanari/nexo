@@ -28,10 +28,29 @@ impl MonthDay {
             .and_then(|first| first.checked_add_days(Days::new(u64::from(self.day.max(1) - 1))))
             .unwrap_or(NaiveDate::MAX)
     }
+
+    /// The period a date belongs to when periods start on this day: the
+    /// year of the last such day on or before it.
+    pub fn period_of(self, date: NaiveDate) -> i32 {
+        if (date.month(), date.day()) >= (self.month, self.day) {
+            date.year()
+        } else {
+            date.year() - 1
+        }
+    }
+
+    /// The start day of the periods whose last day is `last`.
+    pub fn after(last: NaiveDate) -> Option<MonthDay> {
+        let next = last.succ_opt()?;
+        Some(MonthDay {
+            month: next.month(),
+            day: next.day(),
+        })
+    }
 }
 
-/// One row of the seniority scale: up to `max_years` full years
-/// (inclusive; `None`: any number) give `days` calendar days.
+/// One row of the seniority scale: seniority that does not exceed
+/// `max_years` years (`None`: any) gives `days` calendar days.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SeniorityStep {
     pub max_years: Option<u32>,
@@ -56,7 +75,8 @@ pub struct RequestAdvice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CarryOver {
     /// Every unused day passes, accumulating since the person's first
-    /// period: carry(P) = max(0, available(P-1) - approved(P-1)).
+    /// period: carry(P) = max(0, total(P-1) - approved(P-1)), where
+    /// total = base + carry.
     All,
     /// The statutory cap (LCT art. 164), from P-1 only, never chained:
     /// carry(P) = min(base(P-1) / 3, max(0, base(P-1) - approved(P-1))).
@@ -65,13 +85,25 @@ pub enum CarryOver {
     None,
 }
 
+/// From which period unused days start to count under [`CarryOver::All`]
+/// (S3): Nexo knows nothing of the days taken before the company used it,
+/// so earlier periods never carry anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CarryOverStart {
+    /// The period that contains the day the company joined Nexo
+    /// (`organizations.created_at`).
+    CompanyStart,
+    /// A period the company chose.
+    Period(i32),
+}
+
 /// The leave policy of one company.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LeavePolicy {
     /// First day of the vacation period P (P runs until the day before
     /// this one in P+1).
     pub period_start: MonthDay,
-    /// Days by full years of seniority at Dec 31 of P, first match wins.
+    /// Days by seniority at Dec 31 of P, first row not exceeded wins.
     pub seniority_scale: Vec<SeniorityStep>,
     /// Someone hired during year P who worked less than this share
     /// (numerator, denominator) of the year's weekdays gets the
@@ -81,6 +113,9 @@ pub struct LeavePolicy {
     pub weekdays_per_day: i64,
     /// Which unused days pass to the next period.
     pub carry_over: CarryOver,
+    /// The first period whose unused days count (with the hire's period,
+    /// whichever comes later); the carry into it is 0.
+    pub carry_over_from: CarryOverStart,
     /// The thresholds of the request warnings (S5).
     pub advice: RequestAdvice,
 }
@@ -101,6 +136,7 @@ impl Default for LeavePolicy {
             proportional_below: (1, 2),
             weekdays_per_day: 20,
             carry_over: CarryOver::All,
+            carry_over_from: CarryOverStart::CompanyStart,
             advice: RequestAdvice {
                 start_on_monday: true,
                 min_stretch_days: 7,
@@ -151,12 +187,7 @@ impl LeavePolicy {
     /// The period a date belongs to: from the period start of P to the day
     /// before the one of P+1.
     pub fn period_of(&self, date: NaiveDate) -> i32 {
-        let start = (self.period_start.month, self.period_start.day);
-        if (date.month(), date.day()) >= start {
-            date.year()
-        } else {
-            date.year() - 1
-        }
+        self.period_start.period_of(date)
     }
 
     /// First and last day of period P.
@@ -175,7 +206,9 @@ impl LeavePolicy {
     /// `hire` for period P (S2): nothing when hired after Dec 31 of P;
     /// one day per `weekdays_per_day` weekdays worked when hired during
     /// year P with less than `proportional_below` of its weekdays worked;
-    /// otherwise the scale row of the full years at Dec 31 of P.
+    /// otherwise the first scale row whose years are not exceeded at Dec
+    /// 31 of P (LCT art. 150: N years are exceeded only when the hire date
+    /// plus N years falls strictly before Dec 31; exactly N is not).
     pub fn base_days(&self, hire: NaiveDate, period: i32) -> i64 {
         let (Some(first), Some(last)) = (
             NaiveDate::from_ymd_opt(period, 1, 1),
@@ -193,10 +226,14 @@ impl LeavePolicy {
                 return worked.checked_div(self.weekdays_per_day).unwrap_or(0);
             }
         }
-        let years = last.years_since(hire).unwrap_or(0);
+        // Feb 29 plus N years lands on Feb 28 when that year has no 29th.
+        let exceeds = |years: u32| {
+            hire.checked_add_months(chrono::Months::new(years.saturating_mul(12)))
+                .is_some_and(|anniversary| anniversary < last)
+        };
         self.seniority_scale
             .iter()
-            .find(|step| step.max_years.is_none_or(|max| years <= max))
+            .find(|step| step.max_years.is_none_or(|max| !exceeds(max)))
             .map_or(0, |step| step.days)
     }
 }

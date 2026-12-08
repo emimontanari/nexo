@@ -48,6 +48,7 @@ mod format;
 mod gestion;
 mod page;
 mod period;
+mod period_estimate;
 mod request;
 mod requests;
 pub mod team;
@@ -72,6 +73,8 @@ mod gestion_fix_probes;
 mod gestion_fix_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod gestion_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod period_estimate_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod tests;
 #[cfg(all(test, feature = "ssr"))]

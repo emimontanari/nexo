@@ -5,8 +5,8 @@
 use uuid::Uuid;
 
 use super::balance_tests::{
-    admin_in, date, numbers, org_with, person, person_in, request, request_in, status, summary,
-    NO_BALANCE,
+    admin_in, date, joined, numbers, org_with, person, person_in, request, request_in, status,
+    summary, NO_BALANCE,
 };
 use super::policy::CarryOver;
 use super::ssr;
@@ -59,6 +59,7 @@ async fn approvals_fit_the_period_available_days_under_each_rule(pool: sqlx::PgP
 #[sqlx::test(migrations = "./migrations")]
 async fn the_carry_over_is_spent_before_the_next_period_starts(pool: sqlx::PgPool) {
     let approver = admin_in(&pool, DEMO_ORG_ID).await;
+    joined(&pool, DEMO_ORG_ID, date(2020, 1, 2)).await;
     // 14 + 6 carried = 20 in 2026, 14 already taken.
     let ana = person(&pool, "ana@nexo.dev", date(2025, 3, 3)).await;
     request(
@@ -95,4 +96,158 @@ async fn the_carry_over_is_spent_before_the_next_period_starts(pool: sqlx::PgPoo
     )
     .await;
     assert_eq!(approve(&pool, &approver, october).await, "ok");
+}
+
+/// The refusal of an approval that leaves `period` short of the days it
+/// already has approved.
+fn leaves_short(period: i32) -> String {
+    let text = super::no_balance_later(period);
+    assert_eq!(
+        text,
+        format!(
+            "Saldo insuficiente: aprobar esta solicitud deja sin días al período {period}, \
+             que ya tiene vacaciones aprobadas."
+        )
+    );
+    leptos::prelude::ServerFnError::new(text).to_string()
+}
+
+/// Hired Mar 3 2025 in a company in Nexo since 2020: 14 days in 2025
+/// (unused, carried), 2026 has 28 and 2027 has 14 + what 2026 leaves.
+async fn hired_2025(pool: &sqlx::PgPool) -> (AuthUser, Uuid) {
+    let approver = admin_in(pool, DEMO_ORG_ID).await;
+    joined(pool, DEMO_ORG_ID, date(2020, 1, 2)).await;
+    (
+        approver,
+        person(pool, "ana@nexo.dev", date(2025, 3, 3)).await,
+    )
+}
+
+/// 30 days from Oct 4 2027 (period 2027) with `status`.
+async fn october_2027(pool: &sqlx::PgPool, ana: Uuid, status: &str) -> Uuid {
+    request(pool, ana, (date(2027, 10, 4), date(2027, 11, 2)), status).await
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_approval_never_leaves_a_later_period_overdrawn(pool: sqlx::PgPool) {
+    let (approver, ana) = hired_2025(&pool).await;
+    // 2027 has 30 approved of 14 + 28 carried.
+    october_2027(&pool, ana, "approved").await;
+    assert_eq!(
+        numbers(&summary(&pool, ana, 2027).await),
+        (14, 28, 42, 30, 0, 12)
+    );
+
+    // 14 days of 2026 fit 2026, but would leave 2027 with 28 for 30.
+    let fourteen = request(
+        &pool,
+        ana,
+        (date(2026, 11, 2), date(2026, 11, 15)),
+        "pending",
+    )
+    .await;
+    assert_eq!(
+        approve(&pool, &approver, fourteen).await,
+        leaves_short(2027)
+    );
+    assert_eq!(status(&pool, fourteen).await, "pending", "nothing written");
+    assert_eq!(
+        numbers(&summary(&pool, ana, 2027).await),
+        (14, 28, 42, 30, 0, 12)
+    );
+
+    // 12 days still leave 2027 its 30: accepted.
+    let twelve = request(
+        &pool,
+        ana,
+        (date(2026, 11, 2), date(2026, 11, 13)),
+        "pending",
+    )
+    .await;
+    assert_eq!(approve(&pool, &approver, twelve).await, "ok");
+    assert_eq!(
+        numbers(&summary(&pool, ana, 2027).await),
+        (14, 16, 30, 30, 0, 0)
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_pending_later_request_does_not_block(pool: sqlx::PgPool) {
+    let (approver, ana) = hired_2025(&pool).await;
+    october_2027(&pool, ana, "pending").await;
+    let fourteen = request(
+        &pool,
+        ana,
+        (date(2026, 11, 2), date(2026, 11, 15)),
+        "pending",
+    )
+    .await;
+    assert_eq!(approve(&pool, &approver, fourteen).await, "ok");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_later_period_check_holds_under_third_too(pool: sqlx::PgPool) {
+    // Third: 2027 gets at most a third of 2026's 14 (4) if 2026 left them.
+    let tenant = org_with(&pool, "tercio", CarryOver::Third).await;
+    let approver = admin_in(&pool, tenant).await;
+    let ana = person_in(&pool, tenant, "ana@nexo.dev", date(2025, 3, 3)).await;
+    request_in(
+        &pool,
+        tenant,
+        ana,
+        (date(2027, 10, 4), date(2027, 10, 21)),
+        "approved",
+    )
+    .await;
+    // 2027: 14 + 4 = 18 for 18 approved. 11 days of 2026 leave it 3.
+    let eleven = request_in(
+        &pool,
+        tenant,
+        ana,
+        (date(2026, 11, 2), date(2026, 11, 12)),
+        "pending",
+    )
+    .await;
+    assert_eq!(approve(&pool, &approver, eleven).await, leaves_short(2027));
+    let ten = request_in(
+        &pool,
+        tenant,
+        ana,
+        (date(2026, 11, 2), date(2026, 11, 11)),
+        "pending",
+    )
+    .await;
+    assert_eq!(approve(&pool, &approver, ten).await, "ok");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn concurrent_approvals_in_two_periods_cannot_both_overdraw(pool: sqlx::PgPool) {
+    let (approver, ana) = hired_2025(&pool).await;
+    let leader_emp = person(&pool, "lider@nexo.dev", date(2015, 1, 5)).await;
+    let other_admin =
+        super::balance_tests::user_in(&pool, DEMO_ORG_ID, leader_emp, "lider-u@nexo.dev".into())
+            .await;
+    // Each fits on its own; together 2027 would have 28 for 30.
+    let fourteen = request(
+        &pool,
+        ana,
+        (date(2026, 11, 2), date(2026, 11, 15)),
+        "pending",
+    )
+    .await;
+    let october = october_2027(&pool, ana, "pending").await;
+    let (a, b) = super::tests::race_behind_row_locks(
+        &pool,
+        "leave_requests",
+        &[fourteen, october],
+        approve(&pool, &approver, fourteen),
+        approve(&pool, &other_admin, october),
+    )
+    .await;
+    let landed = [&a, &b].iter().filter(|o| o.as_str() == "ok").count();
+    assert_eq!(landed, 1, "{a} / {b}");
+    let refused = if a == "ok" { &b } else { &a };
+    assert!(refused.contains("Saldo insuficiente"), "{refused}");
+    let p2027 = summary(&pool, ana, 2027).await;
+    assert!(p2027.used_days <= p2027.total_days, "{p2027:?}");
 }

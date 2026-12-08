@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
 
-use super::policy::{CarryOver, LeavePolicy};
+use super::policy::{CarryOver, CarryOverStart, LeavePolicy};
 use super::LeaveSummary;
 
 /// What the database knows of one person, by vacation period.
@@ -15,6 +15,8 @@ use super::LeaveSummary;
 pub struct PersonFacts {
     /// The legajo's hire date (`None`: no legajo in the tenant).
     pub hire_date: Option<NaiveDate>,
+    /// The day the company joined Nexo (`organizations.created_at`).
+    pub company_since: Option<NaiveDate>,
     /// RR.HH.'s days by period (`leave_entitlements`): they replace the
     /// computed base days of that period only.
     pub overrides: BTreeMap<i32, i64>,
@@ -56,6 +58,18 @@ impl LeavePolicy {
         *by_period.entry(self.period_of(start)).or_default() += days;
     }
 
+    /// The first period whose unused days count under [`CarryOver::All`]:
+    /// the hire's, or the policy's start when later (S3). The carry into
+    /// it is 0. `None` without a legajo.
+    pub fn carry_start(&self, facts: &PersonFacts) -> Option<i32> {
+        let hired = self.period_of(facts.hire_date?);
+        let start = match self.carry_over_from {
+            CarryOverStart::CompanyStart => facts.company_since.map(|day| self.period_of(day)),
+            CarryOverStart::Period(period) => Some(period),
+        };
+        Some(start.map_or(hired, |start| start.max(hired)))
+    }
+
     /// The base days of period `period`: RR.HH.'s row, else the scale or
     /// the proportional rule (S2).
     fn base_of(&self, facts: &PersonFacts, period: i32) -> i64 {
@@ -84,13 +98,13 @@ impl LeavePolicy {
                     Vec::new()
                 }
             }
-            // From the period of the hire date on, never before it.
+            // From the later of the hire's period and the policy's start.
             CarryOver::All => {
-                let Some(hire) = facts.hire_date else {
+                let Some(first) = self.carry_start(facts) else {
                     return Vec::new();
                 };
                 let mut ledger = Ledger::new();
-                for earlier in self.period_of(hire)..period {
+                for earlier in first..period {
                     let uncovered = consume(&mut ledger, used(earlier));
                     let left = self.base_of(facts, earlier) - uncovered;
                     if left > 0 {
@@ -107,7 +121,7 @@ impl LeavePolicy {
         let base_days = self.base_of(facts, period);
         let mut ledger = self.carried_into(facts, period);
         let carried_days: i64 = ledger.iter().map(|(_, days)| days).sum();
-        let available_days = base_days + carried_days;
+        let total_days = base_days + carried_days;
         let used_days = facts.approved.get(&period).copied().unwrap_or(0);
         consume(&mut ledger, used_days);
         LeaveSummary {
@@ -115,10 +129,10 @@ impl LeavePolicy {
             period_end: self.period_bounds(period).1,
             base_days,
             carried_days,
-            available_days,
+            total_days,
             used_days,
             pending_days: facts.pending.get(&period).copied().unwrap_or(0),
-            remaining_days: available_days - used_days,
+            remaining_days: total_days - used_days,
             carried_left_days: ledger.iter().map(|(_, days)| days).sum(),
             carried_older: ledger.iter().any(|(origin, _)| *origin < period - 1),
         }

@@ -82,8 +82,8 @@ async fn archived_types_are_not_offered_and_reject_new_requests(pool: sqlx::PgPo
 
     // Ana keeps the cards of the archived types she used in the vacation
     // period, with their icon; Beto, who never used them, does not get them.
-    let year = period();
-    let ana_cards = balances::balances(&pool, DEMO_ORG_ID, ana, year)
+    let in_force = period();
+    let ana_cards = balances::balances(&pool, DEMO_ORG_ID, ana, in_force)
         .await
         .unwrap();
     let cards: Vec<(&str, &str, bool)> = ana_cards
@@ -100,7 +100,7 @@ async fn archived_types_are_not_offered_and_reject_new_requests(pool: sqlx::PgPo
         ]
     );
     assert_eq!(pickable(&ana_cards), ["enfermedad"]);
-    let beto_cards = balances::balances(&pool, DEMO_ORG_ID, beto, year)
+    let beto_cards = balances::balances(&pool, DEMO_ORG_ID, beto, in_force)
         .await
         .unwrap();
     let codes: Vec<&str> = beto_cards
@@ -118,7 +118,7 @@ async fn archived_types_are_not_offered_and_reject_new_requests(pool: sqlx::PgPo
         .collect();
     names.sort();
     assert_eq!(names, [("Permiso especial", false), ("Vacaciones", true)]);
-    let summary = leaves::summary(&pool, DEMO_ORG_ID, ana, year)
+    let summary = leaves::summary(&pool, DEMO_ORG_ID, ana, in_force)
         .await
         .unwrap();
     assert_eq!((summary.used_days, summary.remaining_days), (3, 11));
@@ -140,9 +140,9 @@ async fn flipping_the_balance_rule_changes_existing_balances(pool: sqlx::PgPool)
         None,
     )
     .await;
-    let year = period();
+    let in_force = period();
     let remaining = || async {
-        let s = leaves::summary(&pool, DEMO_ORG_ID, ana, year)
+        let s = leaves::summary(&pool, DEMO_ORG_ID, ana, in_force)
             .await
             .unwrap();
         (s.used_days, s.pending_days, s.remaining_days)
@@ -157,7 +157,7 @@ async fn flipping_the_balance_rule_changes_existing_balances(pool: sqlx::PgPool)
         .await
         .unwrap();
     assert_eq!(remaining().await, (3, 1, 11));
-    let card = balances::balances(&pool, DEMO_ORG_ID, ana, year)
+    let card = balances::balances(&pool, DEMO_ORG_ID, ana, in_force)
         .await
         .unwrap()
         .balances

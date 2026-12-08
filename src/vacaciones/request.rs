@@ -15,8 +15,10 @@ use leptos::prelude::*;
 
 use super::absences::AreaOverlaps;
 use super::absences::OverlapSummary;
-use super::data::MyBalances;
-use super::format::{check, day_month, request_summary, type_help, type_option};
+use super::data::{LeaveBalance, MyBalances};
+use super::format::{check, day_month, request_summary, request_summary_in, type_help};
+use super::format::{type_option, type_option_in};
+use super::period_estimate::{period_of_start, PeriodBalances};
 use super::team::{CreateLeaveRequestFor, TeamBalances};
 use crate::leaves::{CreateLeaveRequest, LeaveRequestInput};
 use crate::ui::{
@@ -175,8 +177,10 @@ pub(super) fn RequestDrawer(
     team: Option<TeamBalances>,
 ) -> impl IntoView {
     let form = form.unwrap_or_else(RequestForm::new);
-    let year = data.period;
+    let (current, period_end) = (data.period, data.period_end);
     let behalf = team.is_some();
+    // Kept by the page when it provides one, so a refresh never disposes it.
+    let cache = use_context::<PeriodBalances>().unwrap_or_else(PeriodBalances::new);
     let own = StoredValue::new(data.balances);
     let team = StoredValue::new(team.map(|team| team.members).unwrap_or_default());
     // The balances the type list shows: the viewer's, or the chosen
@@ -193,6 +197,31 @@ pub(super) fn RequestDrawer(
                 .map(|member| member.balances.clone())
                 .unwrap_or_default()
         })
+    });
+    // The period of the chosen start when it is not the one in force (S1
+    // of `odd/tasks/vacaciones-periodo-lct.md`): its balances are asked
+    // once per (person, period, refresh); every type comes in the answer.
+    let other = Memo::new(move |_| {
+        let period = period_of_start(&form.start.get(), period_end).filter(|p| *p != current)?;
+        let person = if behalf {
+            form.person.get()
+        } else {
+            String::new()
+        };
+        (!behalf || !person.is_empty()).then(|| (person, period, refresh.get()))
+    });
+    Effect::new(move |_| {
+        if let Some(key) = other.get() {
+            cache.fetch(key);
+        }
+    });
+    // What the estimate uses: the other period (named) and its balances
+    // once answered, none meanwhile; otherwise the period in force's.
+    let estimate = Memo::new(move |_| -> (Option<i32>, Option<Vec<LeaveBalance>>) {
+        match other.get() {
+            None => (None, Some(balances.get())),
+            Some(key) => (Some(key.1), cache.for_key(&key).and_then(Result::ok)),
+        }
     });
     let create = ServerAction::<CreateLeaveRequest>::new();
     let create_for = ServerAction::<CreateLeaveRequestFor>::new();
@@ -288,16 +317,31 @@ pub(super) fn RequestDrawer(
     });
     let help = move || {
         let code = form.leave_type.get();
-        let text = balances.with(|all| type_help(all.iter().find(|b| b.code == code), year));
+        let period = estimate.with(|(other, _)| other.unwrap_or(current));
+        let text = balances.with(|all| type_help(all.iter().find(|b| b.code == code), period));
         about_them(text, behalf)
     };
     let type_select = move || {
         // Archived types keep their card but are not offered (S3).
-        let options = balances.with(|all| {
-            all.iter()
-                .filter(|b| !b.archived)
-                .map(|b| SelectOption::new(b.code.clone(), type_option(b)))
-                .collect::<Vec<_>>()
+        let options = estimate.with(|(other, shown)| {
+            balances.with(|all| {
+                all.iter()
+                    .filter(|b| !b.archived)
+                    .map(|b| {
+                        let label = match (other, shown) {
+                            (None, _) => type_option(b),
+                            (Some(period), Some(list)) => {
+                                list.iter().find(|x| x.code == b.code).map_or_else(
+                                    || b.name.clone(),
+                                    |x| type_option_in(x, Some(*period)),
+                                )
+                            }
+                            (Some(_), None) => b.name.clone(),
+                        };
+                        SelectOption::new(b.code.clone(), label)
+                    })
+                    .collect::<Vec<_>>()
+            })
         });
         view! {
             <SelectField
@@ -362,8 +406,12 @@ pub(super) fn RequestDrawer(
             .then(|| {
                 let code = form.leave_type.get();
                 let (start, end) = (form.start.get(), form.end.get());
-                balances
-                    .with(|all| request_summary(all.iter().find(|b| b.code == code), &start, &end))
+                estimate.with(|(other, shown)| {
+                    let balance = shown
+                        .as_ref()
+                        .and_then(|all| all.iter().find(|b| b.code == code));
+                    request_summary_in(balance, &start, &end, *other)
+                })
             })
             .flatten();
         match current {
@@ -466,7 +514,7 @@ mod tests {
             capped,
             base_days: 15,
             carried_days: 0,
-            available_days: 15,
+            total_days: 15,
             remaining_days: capped.then_some(9),
             carried_left_days: 0,
             carried_older: false,
@@ -725,7 +773,7 @@ mod tests {
                 capped: true,
                 base_days: 15,
                 carried_days: 0,
-                available_days: 15,
+                total_days: 15,
                 remaining_days: Some(available),
                 carried_left_days: 0,
                 carried_older: false,

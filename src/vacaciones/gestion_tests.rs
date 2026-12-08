@@ -20,8 +20,7 @@ use leptos::server_fn::ServerFn;
 use uuid::Uuid;
 
 const DENIED: &str = "No tenés permisos para esta acción.";
-const NO_BALANCE: &str =
-    "Saldo insuficiente: la solicitud supera los días disponibles del período.";
+use crate::leaves::NO_BALANCE;
 
 /// Demo organization: an admin, leader Lidia with reports Rita and Raúl,
 /// leader Otto with report Olga. Legajo ids.

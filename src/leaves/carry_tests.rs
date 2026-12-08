@@ -5,7 +5,7 @@
 use chrono::NaiveDate;
 
 use super::carry::PersonFacts;
-use super::policy::{CarryOver, LeavePolicy};
+use super::policy::{CarryOver, CarryOverStart, LeavePolicy};
 use super::LeaveSummary;
 
 fn date(y: i32, m: u32, d: u32) -> NaiveDate {
@@ -23,6 +23,7 @@ fn rule(carry_over: CarryOver) -> LeavePolicy {
 fn facts(hire: NaiveDate, approved: &[(i32, i64)], overrides: &[(i32, i64)]) -> PersonFacts {
     PersonFacts {
         hire_date: Some(hire),
+        company_since: None,
         overrides: overrides.iter().copied().collect(),
         approved: approved.iter().copied().collect(),
         pending: [(2026, 1)].into_iter().collect(),
@@ -35,7 +36,7 @@ fn p2026(policy: &LeavePolicy, facts: &PersonFacts) -> (i64, i64, i64, i64, i64,
     (
         s.base_days,
         s.carried_days,
-        s.available_days,
+        s.total_days,
         s.remaining_days,
         s.carried_left_days,
         s.carried_older,
@@ -61,7 +62,7 @@ fn every_unused_day_carries_over_by_default() {
             period_end: date(2027, 9, 30),
             base_days: 14,
             carried_days: 6,
-            available_days: 20,
+            total_days: 20,
             used_days: 0,
             pending_days: 1,
             remaining_days: 20,
@@ -106,7 +107,7 @@ fn nothing_carries_when_everything_was_taken() {
     assert_eq!(p2026(&policy, &over), (14, 0, 14, 14, 0, false));
     // No legajo: nothing to carry, nothing to take.
     let none = policy.summary(2026, &PersonFacts::default());
-    assert_eq!((none.available_days, none.carried_days), (0, 0));
+    assert_eq!((none.total_days, none.carried_days), (0, 0));
 }
 
 #[test]
@@ -163,4 +164,62 @@ fn requests_count_in_the_period_of_their_start() {
     policy.count_request(&mut facts, date(2026, 10, 6), 5, "cancelled");
     assert_eq!(facts.approved, [(2026, 10)].into_iter().collect());
     assert_eq!(facts.pending, [(2025, 2), (2026, 1)].into_iter().collect());
+}
+
+/// The same facts in a company that joined Nexo on `day`.
+fn since(mut facts: PersonFacts, day: NaiveDate) -> PersonFacts {
+    facts.company_since = Some(day);
+    facts
+}
+
+#[test]
+fn carry_over_counts_from_the_company_first_period_in_nexo() {
+    let policy = LeavePolicy::default();
+    assert_eq!(policy.carry_over_from, CarryOverStart::CompanyStart);
+    // Hired Mar 1 2019 (21 days a period), the company in Nexo since
+    // Nov 15 2026: nothing of 2019–2025 is known, so nothing carries.
+    let veteran = since(
+        facts(date(2019, 3, 1), &[(2026, 5)], &[]),
+        date(2026, 11, 15),
+    );
+    assert_eq!(p2026(&policy, &veteran), (21, 0, 21, 16, 0, false));
+    // The next period accumulates as usual: 21 - 5 = 16.
+    let next = policy.summary(2027, &veteran);
+    assert_eq!(
+        (next.base_days, next.carried_days, next.total_days),
+        (21, 16, 37)
+    );
+    // Hired after the company joined: from the hire's period.
+    let joined = since(
+        facts(date(2023, 3, 1), &[(2023, 10), (2024, 12)], &[]),
+        date(2020, 1, 10),
+    );
+    assert_eq!(p2026(&policy, &joined), (14, 20, 34, 34, 20, true));
+    // An opening balance: RR.HH.'s row for the first period (Jan 10 2026
+    // is in 2025), unused, passes on.
+    let opening = since(
+        facts(date(2019, 3, 1), &[], &[(2025, 30)]),
+        date(2026, 1, 10),
+    );
+    assert_eq!(p2026(&policy, &opening), (21, 30, 51, 51, 30, false));
+    // A start period the company chose.
+    let chosen = LeavePolicy {
+        carry_over_from: CarryOverStart::Period(2025),
+        ..LeavePolicy::default()
+    };
+    let veteran = since(facts(date(2019, 3, 1), &[], &[]), date(2026, 11, 15));
+    assert_eq!(p2026(&chosen, &veteran), (21, 21, 42, 42, 21, false));
+}
+
+#[test]
+fn the_company_start_leaves_third_and_none_alone() {
+    let late = since(six_unused(), date(2026, 11, 15));
+    assert_eq!(
+        p2026(&rule(CarryOver::Third), &late),
+        (14, 4, 18, 18, 4, false)
+    );
+    assert_eq!(
+        p2026(&rule(CarryOver::None), &late),
+        (14, 0, 14, 14, 0, false)
+    );
 }

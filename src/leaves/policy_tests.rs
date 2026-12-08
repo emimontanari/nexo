@@ -72,25 +72,30 @@ fn the_period_follows_the_policy_not_a_literal() {
 }
 
 #[test]
-fn full_years_at_december_31_pick_the_row_of_the_scale() {
+fn a_tier_is_exceeded_only_after_its_exact_anniversary_at_december_31() {
+    // LCT art. 150: 14 days while seniority "no exceda de cinco años", and
+    // so on; exactly N years at Dec 31 of P does not exceed N.
     let policy = law();
     let base = |hire| policy.base_days(hire, 2026);
-    // Exactly 5 full years at Dec 31 2026, a day more and a day short of 6.
-    assert_eq!(base(date(2021, 12, 31)), 14);
-    assert_eq!(base(date(2021, 12, 30)), 14);
-    assert_eq!(base(date(2021, 1, 1)), 14);
-    assert_eq!(base(date(2020, 12, 31)), 21);
-    // 10 and 11 years.
-    assert_eq!(base(date(2016, 12, 31)), 21);
-    assert_eq!(base(date(2016, 1, 1)), 21);
-    assert_eq!(base(date(2015, 12, 31)), 28);
-    // 20 and 21 years.
-    assert_eq!(base(date(2006, 12, 31)), 28);
-    assert_eq!(base(date(2006, 1, 1)), 28);
-    assert_eq!(base(date(2005, 12, 31)), 35);
+    assert_eq!(base(date(2021, 12, 31)), 14, "exactly 5 years");
+    assert_eq!(base(date(2021, 12, 30)), 21, "5 years and 1 day");
+    assert_eq!(base(date(2021, 1, 1)), 21);
+    assert_eq!(base(date(2016, 12, 31)), 21, "exactly 10 years");
+    assert_eq!(base(date(2016, 12, 30)), 28, "10 years and 1 day");
+    assert_eq!(base(date(2006, 12, 31)), 28, "exactly 20 years");
+    assert_eq!(base(date(2006, 12, 30)), 35, "20 years and 1 day");
     assert_eq!(base(date(1990, 3, 1)), 35);
-    // Hired the year before: the first full scale row.
+    // Hired the year before: the first row.
     assert_eq!(base(date(2025, 12, 31)), 14);
+    assert_eq!(base(date(2022, 1, 1)), 14);
+    // Hired on Feb 29: the anniversary falls on Feb 28, without panicking.
+    let leap = date(2020, 2, 29);
+    assert_eq!(policy.base_days(leap, 2024), 14);
+    assert_eq!(policy.base_days(leap, 2025), 21);
+    assert_eq!(policy.base_days(leap, 2030), 28);
+    // Feb 29 2000 + 20 years is Feb 29 2020: exceeded by Dec 31 2020.
+    assert_eq!(policy.base_days(date(2000, 2, 29), 2019), 28);
+    assert_eq!(policy.base_days(date(2000, 2, 29), 2020), 35);
 }
 
 #[test]

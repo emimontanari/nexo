@@ -1,9 +1,9 @@
 //! The vacation balance of people for one period, read from the database
 //! (S1–S3 of `odd/tasks/vacaciones-periodo-lct.md`). The facts of any
-//! number of people come from three queries (hire dates, RR.HH.'s rows,
-//! deducting requests since the earliest period that can still carry
-//! over), whatever the team size or the number of periods; the math is
-//! [`super::carry`]'s.
+//! number of people come from three queries (hire dates with the
+//! company's first day in Nexo, RR.HH.'s rows, deducting requests since
+//! the earliest period that can still carry over), whatever the team size
+//! or the number of periods; the math is [`super::carry`]'s.
 
 use std::collections::HashMap;
 
@@ -16,48 +16,56 @@ use super::carry::PersonFacts;
 use super::policy::{policy_for, CarryOver};
 use super::LeaveSummary;
 
-/// The balance of each of `employee_ids` in `tenant_id` for `period`,
-/// under the tenant's policy. A deducting request counts in the period of
-/// its start date, whole (S1). Only rows of the tenant typed with its own
-/// catalog count; an id without a legajo in the tenant gets an empty
-/// balance. `leave_entitlements.year` holds the period P of RR.HH.'s
+/// What is known of each of `employee_ids` in `tenant_id` to balance
+/// period `period` and, with `until` (`None`: every later one), the
+/// periods up to it: hire date and the company's first day in Nexo,
+/// RR.HH.'s rows and the deducting requests since the earliest period that
+/// can still carry over. A deducting request counts in the period of its
+/// start date, whole (S1). Only rows of the tenant typed with its own
+/// catalog count. `leave_entitlements.year` holds the period P of RR.HH.'s
 /// manual days (the column keeps its old name).
-pub async fn period_summaries(
+async fn load_facts(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     employee_ids: &[Uuid],
     period: i32,
-) -> Result<HashMap<Uuid, LeaveSummary>, ServerFnError> {
+    until: Option<i32>,
+) -> Result<HashMap<Uuid, PersonFacts>, ServerFnError> {
     let policy = policy_for(tenant_id);
-    let hires: Vec<(Uuid, NaiveDate)> =
-        sqlx::query_as("SELECT id, hire_date FROM employees WHERE tenant_id = $1 AND id = ANY($2)")
-            .bind(tenant_id)
-            .bind(employee_ids)
-            .fetch_all(&mut *conn)
-            .await?;
-    // How far back requests matter: the first period of the earliest hire
-    // when every unused day carries over, otherwise P-1.
-    let (mut from, end) = (
-        policy.period_bounds(period - 1).0,
-        policy.period_bounds(period).1,
-    );
-    if policy.carry_over == CarryOver::All {
-        for (_, hire) in &hires {
-            from = from.min(policy.period_bounds(policy.period_of(*hire)).0);
-        }
-    }
-    let mut facts: HashMap<Uuid, PersonFacts> = HashMap::new();
-    for (id, hire) in hires {
-        facts.entry(id).or_default().hire_date = Some(hire);
-    }
-
-    let overrides: Vec<(Uuid, i32, i64)> = sqlx::query_as(
-        "SELECT employee_id, year, days::bigint FROM leave_entitlements \
-         WHERE tenant_id = $1 AND employee_id = ANY($2) AND year <= $3",
+    let people: Vec<(Uuid, NaiveDate, NaiveDate)> = sqlx::query_as(
+        "SELECT e.id, e.hire_date, o.created_at::date FROM employees e \
+         JOIN organizations o ON o.id = e.tenant_id \
+         WHERE e.tenant_id = $1 AND e.id = ANY($2)",
     )
     .bind(tenant_id)
     .bind(employee_ids)
-    .bind(period)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut facts: HashMap<Uuid, PersonFacts> = HashMap::new();
+    for (id, hire, since) in people {
+        let person = facts.entry(id).or_default();
+        person.hire_date = Some(hire);
+        person.company_since = Some(since);
+    }
+    // How far back requests matter: the earliest period that carries over
+    // when every unused day does, otherwise P-1.
+    let mut from = policy.period_bounds(period - 1).0;
+    if policy.carry_over == CarryOver::All {
+        for person in facts.values() {
+            if let Some(first) = policy.carry_start(person) {
+                from = from.min(policy.period_bounds(first).0);
+            }
+        }
+    }
+    let end = until.map(|last| policy.period_bounds(last).1);
+
+    let overrides: Vec<(Uuid, i32, i64)> = sqlx::query_as(
+        "SELECT employee_id, year, days::bigint FROM leave_entitlements \
+         WHERE tenant_id = $1 AND employee_id = ANY($2) AND ($3::int IS NULL OR year <= $3)",
+    )
+    .bind(tenant_id)
+    .bind(employee_ids)
+    .bind(until)
     .fetch_all(&mut *conn)
     .await?;
     for (id, year, days) in overrides {
@@ -70,7 +78,8 @@ pub async fn period_summaries(
          FROM leave_requests lr \
          JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
          WHERE lr.tenant_id = $1 AND lr.employee_id = ANY($2) AND lt.deducts_balance \
-           AND lr.status IN ('approved', 'pending') AND lr.start_date BETWEEN $3 AND $4",
+           AND lr.status IN ('approved', 'pending') AND lr.start_date >= $3 \
+           AND ($4::date IS NULL OR lr.start_date <= $4)",
     )
     .bind(tenant_id)
     .bind(employee_ids)
@@ -81,7 +90,20 @@ pub async fn period_summaries(
     for (id, start, days, status) in requests {
         policy.count_request(facts.entry(id).or_default(), start, days, &status);
     }
+    Ok(facts)
+}
 
+/// The balance of each of `employee_ids` in `tenant_id` for `period`,
+/// under the tenant's policy, in three queries whatever their count; an id
+/// without a legajo in the tenant gets an empty balance.
+pub async fn period_summaries(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    employee_ids: &[Uuid],
+    period: i32,
+) -> Result<HashMap<Uuid, LeaveSummary>, ServerFnError> {
+    let policy = policy_for(tenant_id);
+    let facts = load_facts(conn, tenant_id, employee_ids, period, Some(period)).await?;
     Ok(employee_ids
         .iter()
         .map(|id| {
@@ -101,4 +123,26 @@ pub async fn period_summary(
     let mut all = period_summaries(conn, tenant_id, &[employee_id], period).await?;
     all.remove(&employee_id)
         .ok_or_else(|| ServerFnError::new("Saldo no disponible."))
+}
+
+/// The first period, `period` itself or a later one that already has
+/// approved deducting days, whose approved days exceed its total days
+/// with `employee_id`'s requests as they stand: approving days in P
+/// shrinks what P+1, P+2… carry (S3).
+pub async fn overdrawn_period(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    employee_id: Uuid,
+    period: i32,
+) -> Result<Option<i32>, ServerFnError> {
+    let policy = policy_for(tenant_id);
+    let facts = load_facts(conn, tenant_id, &[employee_id], period, None)
+        .await?
+        .remove(&employee_id)
+        .unwrap_or_default();
+    let later = facts.approved.keys().copied().filter(|p| *p > period);
+    Ok(std::iter::once(period).chain(later).find(|p| {
+        let balance = policy.summary(*p, &facts);
+        balance.used_days > balance.total_days
+    }))
 }

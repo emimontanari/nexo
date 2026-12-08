@@ -59,6 +59,9 @@ pub fn VacacionesPage() -> impl IntoView {
 #[component]
 fn RequestsPanel() -> impl IntoView {
     let refresh = RwSignal::new(0i64);
+    // The drawer's estimate in another period, kept above the Suspense
+    // that rebuilds the drawer on every refresh.
+    provide_context(super::period_estimate::PeriodBalances::new());
     let balances = Resource::new(move || refresh.get(), |_| my_leave_balances());
     let requests = Resource::new(move || refresh.get(), |_| my_leave_requests());
     view! {

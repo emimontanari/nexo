@@ -52,6 +52,20 @@ pub struct LeaveRequestView {
     pub requester_name: String,
 }
 
+/// The refusal of an approval that does not fit the balance of its own
+/// vacation period.
+pub const NO_BALANCE: &str =
+    "Saldo insuficiente: la solicitud supera los días disponibles del período.";
+
+/// The refusal of an approval that fits its own period but would leave
+/// `period`, a later one with approved vacations, short of days (S3).
+pub fn no_balance_later(period: i32) -> String {
+    format!(
+        "Saldo insuficiente: aprobar esta solicitud deja sin días al período {period}, \
+         que ya tiene vacaciones aprobadas."
+    )
+}
+
 /// The vacation balance of one employee for one vacation period (S1–S3
 /// of `odd/tasks/vacaciones-periodo-lct.md`, rules in [`policy`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,12 +79,12 @@ pub struct LeaveSummary {
     /// carry-over rule allows ([`policy::CarryOver`]).
     pub carried_days: i64,
     /// `base_days + carried_days`.
-    pub available_days: i64,
+    pub total_days: i64,
     /// Approved deducting days charged to P.
     pub used_days: i64,
     /// Pending deducting days charged to P (not subtracted).
     pub pending_days: i64,
-    /// `available_days - used_days`.
+    /// `total_days - used_days`.
     pub remaining_days: i64,
     /// The part of `remaining_days` still carried from earlier periods
     /// (carry-over is consumed first, oldest first).
@@ -509,17 +523,20 @@ pub mod ssr {
         }
 
         // The approved days of the request's period (now including it)
-        // must fit its available days, carry-over included; otherwise the
+        // must fit its days, carry-over included, and so must every later
+        // period with approved days (they carry less now); otherwise the
         // transaction rolls back and the request stays pending.
         if consumes {
             let period = super::policy::policy_for(tenant_id).period_of(start);
-            let balance =
-                super::balance::period_summary(&mut tx, tenant_id, requester_id, period).await?;
-            if balance.used_days > balance.available_days {
+            let short =
+                super::balance::overdrawn_period(&mut tx, tenant_id, requester_id, period).await?;
+            if let Some(short) = short {
                 tx.rollback().await?;
-                return Err(ServerFnError::new(
-                    "Saldo insuficiente: la solicitud supera los días disponibles del período.",
-                ));
+                return Err(ServerFnError::new(if short == period {
+                    super::NO_BALANCE.to_owned()
+                } else {
+                    super::no_balance_later(short)
+                }));
             }
         }
         tx.commit().await?;
@@ -860,7 +877,7 @@ pub(crate) mod tests {
         let summary = ssr::summary(&pool, DEMO_ORG_ID, report, period_of(start))
             .await
             .unwrap();
-        assert_eq!(summary.available_days, 14, "entitlement by seniority");
+        assert_eq!(summary.total_days, 14, "entitlement by seniority");
         assert_eq!(summary.used_days, 3);
         assert_eq!(summary.remaining_days, 11);
     }
@@ -1103,7 +1120,7 @@ pub(crate) mod tests {
             summary.used_days, 0,
             "non-deducting types must not consume balance"
         );
-        assert_eq!(summary.remaining_days, summary.available_days);
+        assert_eq!(summary.remaining_days, summary.total_days);
     }
 
     // -----------------------------------------------------------------------
@@ -1416,7 +1433,7 @@ pub(crate) mod tests {
         .unwrap();
         let manager_user = linked_user(&pool, "jefe@nexo.dev", manager, Role::Leader).await;
         let b = create_org_b(&pool, None).await;
-        let year = period();
+        let in_force = period();
         let jan = |d| pday(1, d);
 
         // B rows pointing at A's employee: an approved and a pending
@@ -1445,7 +1462,7 @@ pub(crate) mod tests {
         )
         .bind(b.tenant_id)
         .bind(report)
-        .bind(year)
+        .bind(in_force)
         .execute(&pool)
         .await
         .unwrap();
@@ -1460,12 +1477,12 @@ pub(crate) mod tests {
         )
         .await;
 
-        let summary = ssr::summary(&pool, DEMO_ORG_ID, report, year)
+        let summary = ssr::summary(&pool, DEMO_ORG_ID, report, in_force)
             .await
             .unwrap();
         assert_eq!(
             (
-                summary.available_days,
+                summary.total_days,
                 summary.used_days,
                 summary.pending_days,
                 summary.remaining_days
@@ -1647,7 +1664,7 @@ pub(crate) mod tests {
         .unwrap();
         let leader = linked_user(&pool, "jefe@nexo.dev", manager, Role::Leader).await;
         let admin = linked_user(&pool, "admin-a@nexo.dev", admin_emp, Role::Admin).await;
-        let year = period();
+        let in_force = period();
         let day = pday;
         let a_type = demo_vacation_type(&pool).await;
 
@@ -1671,16 +1688,14 @@ pub(crate) mod tests {
         let mut outcomes = vec![outcome(a), outcome(b)];
         let mut expected = vec![
             "ok".to_string(),
-            outcome::<()>(Err(leptos::prelude::ServerFnError::new(
-                "Saldo insuficiente: la solicitud supera los días disponibles del período.",
-            ))),
+            outcome::<()>(Err(leptos::prelude::ServerFnError::new(super::NO_BALANCE))),
         ];
         outcomes.sort();
         expected.sort();
         assert_eq!(outcomes, expected, "exactly one approval lands");
 
         // The balance never goes below zero and the loser stays pending.
-        let summary = ssr::summary(&pool, DEMO_ORG_ID, report, year)
+        let summary = ssr::summary(&pool, DEMO_ORG_ID, report, in_force)
             .await
             .unwrap();
         assert_eq!((summary.used_days, summary.remaining_days), (10, 4));
