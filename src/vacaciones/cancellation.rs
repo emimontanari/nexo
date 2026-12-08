@@ -12,7 +12,7 @@ pub struct Cancellation {
     /// The canceller's legajo name ([`super::detail::HR`] for an account
     /// without one).
     pub by: String,
-    /// The day it was cancelled (database clock).
+    /// The day it was cancelled, in the company's zone.
     pub on: NaiveDate,
     /// Someone other than the person cancelled it: an admin deactivating
     /// the legajo (S6), the only one who can.

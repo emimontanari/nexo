@@ -317,7 +317,9 @@ async fn a_request_with_every_warning_is_created_and_approved(pool: sqlx::PgPool
         .unwrap();
     // The last Tuesday from May to September before today: not a Monday,
     // outside the window and already started (no notice at all).
-    let today = crate::leaves::ssr::today();
+    let today = crate::leaves::clock::today(&pool, crate::tenant::DEMO_ORG_ID)
+        .await
+        .unwrap();
     let start = (1..800)
         .map(|back| today - Duration::days(back))
         .find(|day| day.weekday() == Weekday::Tue && (5..=9).contains(&day.month()))

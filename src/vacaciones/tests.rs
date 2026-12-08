@@ -13,7 +13,7 @@ use axum::http::{
     header::{ACCEPT, CONTENT_TYPE, COOKIE, SET_COOKIE},
     Request, StatusCode,
 };
-use chrono::{Datelike, Local, NaiveDate};
+use chrono::{Datelike, NaiveDate};
 use leptos::prelude::*;
 use leptos::server_fn::ServerFn;
 use tower::ServiceExt;
@@ -128,18 +128,19 @@ pub(super) async fn insert_request(
     .unwrap()
 }
 
-/// A day of the server's current year.
+/// A day of the current year in the demo company's zone.
 pub(super) fn day(month: u32, day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(year(), month, day).unwrap()
 }
 
 pub(super) fn year() -> i32 {
-    Local::now().date_naive().year()
+    crate::leaves::clock_tests::demo_today().year()
 }
 
-/// The vacation period in force on the server's date.
+/// The vacation period in force today in the demo company's zone.
 pub(super) fn period() -> i32 {
-    crate::leaves::ssr::current_period(DEMO_ORG_ID)
+    let today = crate::leaves::clock_tests::demo_today();
+    crate::leaves::policy::policy_for(DEMO_ORG_ID).current_period(today)
 }
 
 /// A day of the vacation period in force: October to December of its

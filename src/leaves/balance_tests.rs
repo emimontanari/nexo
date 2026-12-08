@@ -34,15 +34,19 @@ pub(super) async fn person_in(
     .unwrap()
 }
 
-/// `tenant` joined Nexo on `day` (`organizations.created_at`): unused
-/// days of periods before that one never carry over.
+/// `tenant` joined Nexo on `day` (`organizations.created_at`, at the
+/// midnight of `day` in its zone): unused days of periods before that one
+/// never carry over.
 pub(super) async fn joined(pool: &sqlx::PgPool, tenant: Uuid, day: NaiveDate) {
-    sqlx::query("UPDATE organizations SET created_at = $2::date WHERE id = $1")
-        .bind(tenant)
-        .bind(day)
-        .execute(pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE organizations SET created_at = $2::date::timestamp AT TIME ZONE time_zone \
+         WHERE id = $1",
+    )
+    .bind(tenant)
+    .bind(day)
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 /// A legajo of the demo organization hired on `hire`.

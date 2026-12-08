@@ -153,7 +153,8 @@ pub async fn area_absences(month: String) -> Result<AbsenceCalendar, ServerFnErr
 
     let user = require_user().await?;
     let pool = pool().await?;
-    let today = chrono::Local::now().date_naive();
+    // Today in the company's zone (S2 of `odd/tasks/zona-horaria-empresa.md`).
+    let today = crate::leaves::clock::today(&pool, user.tenant_id).await?;
     ssr::calendar(&pool, &user, ssr::Scope::Area, &month, today).await
 }
 
@@ -183,7 +184,8 @@ pub async fn team_absence_calendar(month: String) -> Result<AbsenceCalendar, Ser
 
     let user = require_any_role(&[Role::Leader]).await?;
     let pool = pool().await?;
-    let today = chrono::Local::now().date_naive();
+    // Today in the company's zone (S2 of `odd/tasks/zona-horaria-empresa.md`).
+    let today = crate::leaves::clock::today(&pool, user.tenant_id).await?;
     ssr::calendar(&pool, &user, ssr::Scope::Team, &month, today).await
 }
 

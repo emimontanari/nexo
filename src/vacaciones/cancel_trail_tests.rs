@@ -39,13 +39,17 @@ async fn snapshot(pool: &sqlx::PgPool, id: Uuid) -> String {
         .unwrap()
 }
 
-/// The day `id` was cancelled, by the database clock.
+/// The day `id` was cancelled, in its company's zone.
 async fn cancelled_on(pool: &sqlx::PgPool, id: Uuid) -> NaiveDate {
-    sqlx::query_scalar("SELECT cancelled_at::date FROM leave_requests WHERE id = $1")
-        .bind(id)
-        .fetch_one(pool)
-        .await
-        .unwrap()
+    sqlx::query_scalar(
+        "SELECT (lr.cancelled_at AT TIME ZONE o.time_zone)::date \
+         FROM leave_requests lr JOIN organizations o ON o.id = lr.tenant_id \
+         WHERE lr.id = $1",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 #[sqlx::test(migrations = "./migrations")]

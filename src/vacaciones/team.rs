@@ -264,7 +264,8 @@ pub async fn team_leave_balances() -> Result<TeamBalances, ServerFnError> {
 
     let user = require_any_role(&[Role::Leader]).await?;
     let pool = pool().await?;
-    ssr::team_balances(&pool, &user, leaves::current_period(user.tenant_id)).await
+    let period = leaves::current_period(&pool, user.tenant_id).await?;
+    ssr::team_balances(&pool, &user, period).await
 }
 
 /// Creates a PENDING request for `employee_id`, someone the viewer
@@ -442,7 +443,7 @@ pub mod ssr {
             members,
             warning_rules: crate::leaves::warnings::WarningRules {
                 advice: policy.advice,
-                today: crate::leaves::ssr::today(),
+                today: crate::leaves::clock::today(pool, user.tenant_id).await?,
             },
         })
     }
