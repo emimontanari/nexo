@@ -84,6 +84,8 @@ mod lct_probes;
 #[cfg(all(test, feature = "ssr"))]
 mod period_estimate_tests;
 #[cfg(all(test, feature = "ssr"))]
+mod t4_probes;
+#[cfg(all(test, feature = "ssr"))]
 mod tests;
 #[cfg(all(test, feature = "ssr"))]
 mod verifier_probes;

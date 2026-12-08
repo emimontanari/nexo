@@ -221,3 +221,106 @@ fn the_drawer_shows_who_approved_and_who_cancelled() {
     // Not cancelled: no such card.
     assert!(!cards(&drawer(Ok(sample(true)), None)).contains(&"cancelada"));
 }
+
+/// A user of `tenant` without a legajo; its id.
+async fn user_without_legajo(pool: &sqlx::PgPool, tenant: Uuid, email: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO users (tenant_id, email, password_hash, role) \
+         VALUES ($1, $2, 'x', 'admin') RETURNING id",
+    )
+    .bind(tenant)
+    .bind(email)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_offboarding_by_an_admin_without_legajo_reads_recursos_humanos(pool: sqlx::PgPool) {
+    let t = team(&pool).await;
+    let hr_user = user_without_legajo(&pool, DEMO_ORG_ID, "rrhh@nexo.test").await;
+    let (hr, ada) = (
+        auth(&pool, "rrhh@nexo.test").await,
+        auth(&pool, "admin@nexo.test").await,
+    );
+    assert_eq!((hr.id, hr.employee_id), (hr_user, None));
+    let vacation = type_id(&pool, DEMO_ORG_ID, "vacaciones").await;
+    let day = |m, d| NaiveDate::from_ymd_opt(2099, m, d).unwrap();
+    let approved = insert_request(
+        &pool,
+        DEMO_ORG_ID,
+        t.rita,
+        vacation,
+        (day(3, 2), day(3, 6)),
+        "approved",
+        None,
+    )
+    .await;
+    let lidia = auth(&pool, "lidia@nexo.test").await;
+    sqlx::query("UPDATE leave_requests SET approver_id = $2, decided_at = now() WHERE id = $1")
+        .bind(approved)
+        .bind(lidia.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let today = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+    assert_eq!(
+        legajo::deactivate(&pool, &hr, t.rita, today).await.unwrap(),
+        1
+    );
+    let (_, approver, _, by, _) = trail(&pool, approved).await;
+    assert_eq!((approver, by), (Some(lidia.id), Some(hr_user)));
+
+    let detail = detail_db::detail(&pool, &ada, &approved.to_string())
+        .await
+        .unwrap();
+    assert_eq!(detail.responder, "Lidia Prueba");
+    assert_eq!(
+        detail.cancellation,
+        Some(Cancellation {
+            by: super::detail::HR.into(),
+            on: cancelled_on(&pool, approved).await,
+            by_offboarding: true,
+            was_approved: true,
+        })
+    );
+    assert_eq!(super::detail::HR, "Recursos Humanos");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_canceller_that_no_longer_resolves_reads_recursos_humanos(pool: sqlx::PgPool) {
+    let t = team(&pool).await;
+    let rita = auth(&pool, "rita@nexo.test").await;
+    let id = pending(&pool, t.rita, (4, 4)).await;
+    crate::leaves::ssr::cancel(&pool, &rita, &id.to_string())
+        .await
+        .unwrap();
+    // The stored canceller is no user of this tenant any more (the foreign
+    // key keeps the row, so it points at another tenant's user).
+    let (tenant_b, _, _) = super::tests::org_b(&pool).await;
+    let stranger = user_without_legajo(&pool, tenant_b, "otro@orgb.test").await;
+    sqlx::query("UPDATE leave_requests SET cancelled_by = $2 WHERE id = $1")
+        .bind(id)
+        .bind(stranger)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let on = cancelled_on(&pool, id).await;
+    let fallback = Cancellation {
+        by: super::detail::HR.into(),
+        on,
+        by_offboarding: true,
+        was_approved: false,
+    };
+    let detail = detail_db::detail(&pool, &rita, &id.to_string())
+        .await
+        .unwrap();
+    assert_eq!(detail.cancellation, Some(fallback.clone()));
+
+    // A user id with no row at all reads the same.
+    let loaded =
+        super::cancellation::ssr::load(&pool, DEMO_ORG_ID, t.rita, Uuid::new_v4(), on, None)
+            .await
+            .unwrap();
+    assert_eq!(loaded, fallback);
+}

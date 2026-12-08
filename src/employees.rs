@@ -108,14 +108,40 @@ pub const OPENING_INVALID: &str =
     "Los días pendientes de períodos anteriores tienen que ser un número entero entre 0 y 365.";
 
 /// The opening balance as sent: `None` (not sent) leaves it as stored,
-/// otherwise a whole number from 0 to 365.
+/// otherwise, once trimmed, plain ASCII digits from 0 to 365 (no sign,
+/// so `""` and `"+8"` are refused).
 pub fn parse_opening(raw: Option<&str>) -> Result<Option<i32>, String> {
     let Some(raw) = raw else {
         return Ok(None);
     };
-    match raw.trim().parse::<i32>() {
+    let raw = raw.trim();
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(OPENING_INVALID.to_owned());
+    }
+    match raw.parse::<i32>() {
         Ok(days) if (0..=365).contains(&days) => Ok(Some(days)),
         _ => Err(OPENING_INVALID.to_owned()),
+    }
+}
+
+/// The [`OPENING_FIELD`] argument of [`save_employee`] as sent: `None`
+/// only when the request omits the field. Unlike `Option<String>`, which
+/// the form decoding turns into `None` for an empty value, a present but
+/// empty field stays `Some("")`, so [`parse_opening`] refuses it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OpeningField(pub Option<String>);
+
+impl Serialize for OpeningField {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for OpeningField {
+    /// A present field is always `Some`, even empty; an omitted one gets
+    /// [`Default`] through `#[server(default)]`.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(|raw| Self(Some(raw)))
     }
 }
 
@@ -174,7 +200,7 @@ pub async fn employee_form(id: Option<String>) -> Result<EmployeeFormData, Serve
 pub async fn save_employee(
     id: Option<String>,
     input: EmployeeInput,
-    opening_leave_days: Option<String>,
+    #[server(default)] opening_leave_days: OpeningField,
 ) -> Result<Uuid, ServerFnError> {
     use crate::auth::ssr::{pool, require_any_role};
     use crate::employees::ssr as db;
@@ -187,7 +213,7 @@ pub async fn save_employee(
         user.tenant_id,
         id,
         &input,
-        opening_leave_days.as_deref(),
+        opening_leave_days.0.as_deref(),
     )
     .await
 }
@@ -1214,6 +1240,10 @@ const FIELD_CLASS: &str =
 // ---------------------------------------------------------------------------
 
 #[cfg(all(test, feature = "ssr"))]
+#[path = "employees_t4_form_probe.rs"]
+mod t4_form_probe;
+
+#[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::ssr;
     use super::EmployeeInput;
@@ -1919,7 +1949,7 @@ mod tests {
         let count = employee_count(&pool).await;
         let before = row_snapshot(&pool, ana).await;
         let input = sample_input("ana@nexo.dev", None);
-        for bad in ["-1", "366", "abc", "", "2.5"] {
+        for bad in ["-1", "366", "abc", "", "  ", "2.5", "+8", "1e2"] {
             let created = err_text(new("bad@nexo.dev", Some(bad)).await);
             assert!(created.contains(super::OPENING_INVALID), "{bad}: {created}");
             let updated = ssr::save_with_opening(&pool, DEMO_ORG_ID, Some(ana), &input, Some(bad));
@@ -1970,6 +2000,32 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(opening_of(&pool, ana).await, 12);
+    }
+
+    #[test]
+    fn the_opening_balance_is_plain_digits_from_0_to_365() {
+        assert_eq!(super::parse_opening(None), Ok(None));
+        for (raw, days) in [("0", 0), ("365", 365), (" 7 ", 7), ("08", 8)] {
+            assert_eq!(super::parse_opening(Some(raw)), Ok(Some(days)), "{raw:?}");
+        }
+        for bad in [
+            "",
+            "  ",
+            "-1",
+            "366",
+            "+8",
+            "2.5",
+            "abc",
+            "1e2",
+            "٣",
+            "99999999999",
+        ] {
+            assert_eq!(
+                super::parse_opening(Some(bad)),
+                Err(super::OPENING_INVALID.to_owned()),
+                "{bad:?}"
+            );
+        }
     }
 
     /// What the form of `id` submits untouched.
