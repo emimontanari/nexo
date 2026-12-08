@@ -432,7 +432,7 @@ fn table_dates_join_start_and_end_with_an_arrow() {
 
 /// Rita's request from 1 to 9 March 2027, as the approver (`approver`) or
 /// Rita herself sees it.
-fn sample(approver: bool) -> RequestDetail {
+pub(super) fn sample(approver: bool) -> RequestDetail {
     RequestDetail {
         id: Uuid::new_v4(),
         leave_type_name: "Vacaciones".into(),
@@ -464,11 +464,15 @@ fn sample(approver: bool) -> RequestDetail {
         as_admin: false,
         can_cancel: !approver,
         warnings: Vec::new(),
+        cancellation: None,
     }
 }
 
 /// The open drawer with `loaded` (and the área overlaps, if any).
-fn drawer(loaded: Result<RequestDetail, String>, overlap: Option<OverlapSummary>) -> String {
+pub(super) fn drawer(
+    loaded: Result<RequestDetail, String>,
+    overlap: Option<OverlapSummary>,
+) -> String {
     Owner::new().with(move || {
         let state = DetailState::new();
         let id = loaded
@@ -486,7 +490,7 @@ fn drawer(loaded: Result<RequestDetail, String>, overlap: Option<OverlapSummary>
 }
 
 /// The `data-detalle` cards, in order.
-fn cards(html: &str) -> Vec<&str> {
+pub(super) fn cards(html: &str) -> Vec<&str> {
     open_tags(html, "data-detalle=")
         .iter()
         .map(|tag| attr(tag, "data-detalle").unwrap())

@@ -91,8 +91,17 @@ async fn the_owner_cancels_their_pending_request_and_keeps_its_row(pool: sqlx::P
     );
     let (status, approver, decided) = audit(&pool, id).await;
     assert_eq!(status, "cancelled");
-    assert_eq!(approver, Some(rita.id), "who cancelled is stored");
-    assert!(decided.is_some(), "when it was cancelled is stored");
+    // S8 of `odd/tasks/vacaciones-periodo-lct.md`: the cancellation has
+    // its own columns; the approval's stay empty.
+    assert_eq!((approver, decided), (None, None));
+    let (by, at): (Option<Uuid>, Option<chrono::DateTime<chrono::Utc>>) =
+        sqlx::query_as("SELECT cancelled_by, cancelled_at FROM leave_requests WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(by, Some(rita.id), "who cancelled is stored");
+    assert!(at.is_some(), "when it was cancelled is stored");
 
     // The row stays in "Mis vacaciones", with its own status.
     let own = leaves::list_own(&pool, DEMO_ORG_ID, t.rita).await.unwrap();
@@ -466,6 +475,7 @@ fn sample(status: &str, owner: bool) -> super::detail::RequestDetail {
         as_admin: false,
         can_cancel: owner && status == "pending",
         warnings: Vec::new(),
+        cancellation: None,
     }
 }
 

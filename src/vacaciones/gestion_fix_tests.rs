@@ -246,6 +246,7 @@ fn decided_detail() -> super::detail::RequestDetail {
         can_cancel: false,
         as_admin: false,
         warnings: Vec::new(),
+        cancellation: None,
     }
 }
 

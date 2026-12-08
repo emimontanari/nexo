@@ -46,13 +46,15 @@ async fn employee_status(pool: &sqlx::PgPool, id: Uuid) -> String {
         .unwrap()
 }
 
-/// Who resolved a request and whether the moment is stored.
+/// Who cancelled a request and whether the moment is stored (S8).
 async fn audit(pool: &sqlx::PgPool, id: Uuid) -> (Option<Uuid>, bool) {
-    sqlx::query_as("SELECT approver_id, decided_at IS NOT NULL FROM leave_requests WHERE id = $1")
-        .bind(id)
-        .fetch_one(pool)
-        .await
-        .unwrap()
+    sqlx::query_as(
+        "SELECT cancelled_by, cancelled_at IS NOT NULL FROM leave_requests WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 #[sqlx::test(migrations = "./migrations")]

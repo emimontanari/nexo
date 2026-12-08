@@ -195,6 +195,7 @@ fn detail_with(warnings: Vec<LeaveWarning>, approver: bool) -> String {
         can_cancel: !approver,
         as_admin: false,
         warnings,
+        cancellation: None,
     };
     Owner::new().with(move || {
         let state = DetailState::new();

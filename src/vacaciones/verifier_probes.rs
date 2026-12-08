@@ -143,8 +143,16 @@ async fn http_only_the_owner_cancels_a_pending_request(pool: sqlx::PgPool) {
     let rita_user = auth(&pool, "rita@nexo.test").await;
     let (after, approver, decided) = audit(&pool, id).await;
     assert_eq!(after, "cancelled");
-    assert_eq!(approver, Some(rita_user.id), "S5: who cancelled is stored");
-    assert!(decided.is_some(), "S5: when it was cancelled is stored");
+    // S8 of `odd/tasks/vacaciones-periodo-lct.md`: own columns.
+    assert_eq!((approver, decided), (None, None));
+    let (by, at): (Option<Uuid>, Option<chrono::DateTime<chrono::Utc>>) =
+        sqlx::query_as("SELECT cancelled_by, cancelled_at FROM leave_requests WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(by, Some(rita_user.id), "S5: who cancelled is stored");
+    assert!(at.is_some(), "S5: when it was cancelled is stored");
 
     // Twice: no longer pending, denied like any resolved request.
     let (status, text) = cancel_over(&app, &rita, &id.to_string()).await;
@@ -441,6 +449,7 @@ fn own_pending() -> super::detail::RequestDetail {
         can_cancel: true,
         as_admin: false,
         warnings: Vec::new(),
+        cancellation: None,
     }
 }
 

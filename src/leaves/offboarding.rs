@@ -87,9 +87,10 @@ mod ssr {
     }
 
     /// Cancels the pending and approved requests of `employee_id` in
-    /// `tenant_id` that start after `today`, stored like a cancellation
-    /// (`actor_id` and the moment). Rejected and cancelled ones are left
-    /// alone. Takes the employee's balance lock first
+    /// `tenant_id` that start after `today`, storing `actor_id` and the
+    /// moment as the cancellation (`cancelled_by`, `cancelled_at`, S8):
+    /// an approved one keeps who approved it and when. Rejected and
+    /// cancelled ones are left alone. Takes the employee's balance lock first
     /// ([`crate::leaves::ssr::lock_balance`]), so an approval of the same
     /// person either lands before (and is cancelled here) or finds the
     /// request no longer pending. Returns how many were cancelled.
@@ -103,7 +104,7 @@ mod ssr {
         crate::leaves::ssr::lock_balance(&mut *conn, "leave", tenant_id, employee_id).await?;
         let cancelled = sqlx::query(&format!(
             "UPDATE leave_requests \
-             SET status = 'cancelled', approver_id = $4, decided_at = now() \
+             SET status = 'cancelled', cancelled_by = $4, cancelled_at = now() \
              WHERE {NOT_STARTED}"
         ))
         .bind(tenant_id)

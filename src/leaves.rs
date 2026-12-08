@@ -19,12 +19,16 @@ mod balance_tests;
 pub mod carry;
 #[cfg(all(test, feature = "ssr"))]
 mod carry_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod migration_0014_tests;
 pub mod offboarding;
 #[cfg(all(test, feature = "ssr"))]
 mod offboarding_tests;
 pub mod offboarding_view;
 #[cfg(all(test, feature = "ssr"))]
 mod offboarding_view_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod opening_tests;
 pub mod policy;
 #[cfg(all(test, feature = "ssr"))]
 mod policy_tests;
@@ -562,8 +566,9 @@ pub mod ssr {
     /// is conditional on the request still being pending, so a decision
     /// that lands first wins and this one writes nothing. No balance lock:
     /// a pending request never consumed balance. The canceller and the
-    /// moment are stored like a decision's (`approver_id`, `decided_at`),
-    /// to keep it auditable.
+    /// moment are stored in their own columns (`cancelled_by`,
+    /// `cancelled_at`, S8 of `odd/tasks/vacaciones-periodo-lct.md`), never
+    /// in the approval's.
     pub async fn cancel(pool: &PgPool, user: &AuthUser, raw_id: &str) -> Result<(), ServerFnError> {
         let not_found = || ServerFnError::new(REQUEST_NOT_FOUND);
         let id = Uuid::parse_str(raw_id.trim()).map_err(|_| not_found())?;
@@ -589,7 +594,7 @@ pub mod ssr {
         // read above wins, and this one writes nothing.
         let cancelled = sqlx::query(
             "UPDATE leave_requests \
-             SET status = 'cancelled', approver_id = $1, decided_at = now() \
+             SET status = 'cancelled', cancelled_by = $1, cancelled_at = now() \
              WHERE id = $2 AND tenant_id = $3 AND employee_id = $4 AND status = 'pending'",
         )
         .bind(user.id)

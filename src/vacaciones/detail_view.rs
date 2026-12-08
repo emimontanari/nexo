@@ -260,6 +260,19 @@ fn saldo(balance: crate::leaves::LeaveSummary) -> AnyView {
     .into_any()
 }
 
+/// "Cancelada por": who cancelled it, the day, and "por baja del legajo"
+/// when it was not the person (S8).
+fn cancelled_by(cancellation: &crate::vacaciones::cancellation::Cancellation) -> AnyView {
+    let offboarding = cancellation.by_offboarding.then(|| {
+        view! { <span class="block text-xs text-ink-muted">"por baja del legajo"</span> }
+    });
+    view! {
+        <PersonCell name=cancellation.by.clone() subtitle=dmy(cancellation.on)/>
+        {offboarding}
+    }
+    .into_any()
+}
+
 fn bold(text: String) -> AnyView {
     view! { <span class="font-semibold">{text}</span> }.into_any()
 }
@@ -288,6 +301,13 @@ fn cards(detail: &RequestDetail) -> impl IntoView {
     let (tone, label) = status(&detail.status);
     let pill = view! { <StatusPill tone>{label}</StatusPill> }.into_any();
     let responder = view! { <PersonCell name=detail.responder.clone()/> }.into_any();
+    // S8: a cancelled request that had been approved keeps its approver.
+    let approved = detail.cancellation.as_ref().is_some_and(|c| c.was_approved);
+    let responder_label = if approved {
+        "Aprobada por"
+    } else {
+        "Responsable de respuesta"
+    };
     cards.extend([
         card(
             "tipo",
@@ -295,7 +315,16 @@ fn cards(detail: &RequestDetail) -> impl IntoView {
             bold(detail.leave_type_name.clone()),
         ),
         card("estado", "Estado", pill),
-        card("responsable", "Responsable de respuesta", responder),
+        card("responsable", responder_label, responder),
+    ]);
+    if let Some(cancellation) = &detail.cancellation {
+        cards.push(card(
+            "cancelada",
+            "Cancelada por",
+            cancelled_by(cancellation),
+        ));
+    }
+    cards.extend([
         card(
             "solicitada",
             "Solicitada el",

@@ -42,6 +42,7 @@ pub mod absences;
 pub mod admin;
 mod balances;
 mod calendar;
+pub mod cancellation;
 mod data;
 pub mod detail;
 mod detail_view;
@@ -68,6 +69,8 @@ mod balance_view_tests;
 mod calendar_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod cancel_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod cancel_trail_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod detail_tests;
 #[cfg(all(test, feature = "ssr"))]

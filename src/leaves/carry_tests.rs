@@ -24,6 +24,7 @@ fn facts(hire: NaiveDate, approved: &[(i32, i64)], overrides: &[(i32, i64)]) -> 
     PersonFacts {
         hire_date: Some(hire),
         company_since: None,
+        opening_days: 0,
         overrides: overrides.iter().copied().collect(),
         approved: approved.iter().copied().collect(),
         pending: [(2026, 1)].into_iter().collect(),

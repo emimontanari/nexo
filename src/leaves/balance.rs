@@ -1,7 +1,8 @@
 //! The vacation balance of people for one period, read from the database
 //! (S1–S3 of `odd/tasks/vacaciones-periodo-lct.md`). The facts of any
 //! number of people come from three queries (hire dates with the
-//! company's first day in Nexo, RR.HH.'s rows, deducting requests since
+//! company's first day in Nexo and the opening balance of S7, RR.HH.'s
+//! rows, deducting requests since
 //! the earliest period that can still carry over), whatever the team size
 //! or the number of periods; the math is [`super::carry`]'s.
 
@@ -18,7 +19,8 @@ use super::LeaveSummary;
 
 /// What is known of each of `employee_ids` in `tenant_id` to balance
 /// period `period` and, with `until` (`None`: every later one), the
-/// periods up to it: hire date and the company's first day in Nexo,
+/// periods up to it: hire date, the company's first day in Nexo and the
+/// opening balance (S7),
 /// RR.HH.'s rows and the deducting requests since the earliest period that
 /// can still carry over. A deducting request counts in the period of its
 /// start date, whole (S1). Only rows of the tenant typed with its own
@@ -32,8 +34,9 @@ async fn load_facts(
     until: Option<i32>,
 ) -> Result<HashMap<Uuid, PersonFacts>, ServerFnError> {
     let policy = policy_for(tenant_id);
-    let people: Vec<(Uuid, NaiveDate, NaiveDate)> = sqlx::query_as(
-        "SELECT e.id, e.hire_date, o.created_at::date FROM employees e \
+    let people: Vec<(Uuid, NaiveDate, NaiveDate, i64)> = sqlx::query_as(
+        "SELECT e.id, e.hire_date, o.created_at::date, e.opening_leave_days::bigint \
+         FROM employees e \
          JOIN organizations o ON o.id = e.tenant_id \
          WHERE e.tenant_id = $1 AND e.id = ANY($2)",
     )
@@ -42,10 +45,11 @@ async fn load_facts(
     .fetch_all(&mut *conn)
     .await?;
     let mut facts: HashMap<Uuid, PersonFacts> = HashMap::new();
-    for (id, hire, since) in people {
+    for (id, hire, since, opening) in people {
         let person = facts.entry(id).or_default();
         person.hire_date = Some(hire);
         person.company_since = Some(since);
+        person.opening_days = opening;
     }
     // How far back requests matter: the earliest period that carries over
     // when every unused day does, otherwise P-1.
