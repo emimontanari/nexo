@@ -25,7 +25,9 @@ use leptos::prelude::*;
 
 use super::avatar::{Avatar, AvatarSize};
 use super::button::{Button, ButtonSize, ButtonVariant, IconButton};
-use super::calendar_marks::{mark_label, DayMark, MARK_CLASSES};
+use super::calendar_marks::{
+    body_tint, day_marks, DayMark, DayMarks, MARK_CLASSES, TINT_CLASSES, TINT_DOT_CLASSES,
+};
 use super::card::StatusTone;
 use super::form::field_id;
 use super::icon::{Icon, IconName};
@@ -382,8 +384,8 @@ pub fn CalendarGrid<F>(
     /// Shown instead of the rows when there are no people.
     #[prop(optional, into)]
     empty: Option<ViewFn>,
-    /// Ranges of days set apart: a hatched column with the label as
-    /// tooltip and in the day's spoken text.
+    /// Ranges of days set apart: a hatched or tinted column with the
+    /// label as tooltip and in the day's spoken text.
     #[prop(optional)]
     marks: Vec<DayMark>,
 ) -> impl IntoView
@@ -577,6 +579,18 @@ const DAY_PX: usize = 32;
 /// The dense header of a marked day: the header's color under the hatch
 /// of [`MARK_CLASSES`].
 const MARKED_HEADER: &str = "bg-surface-muted text-ink-muted bg-[repeating-linear-gradient(135deg,var(--color-warning-subtle)_0_4px,transparent_4px_8px)]";
+/// The dense header of a tinted day ([`TINT_CLASSES`]), hatched or not.
+const TINTED_HEADER: &str = "bg-danger-subtle text-danger-fg";
+const MARKED_TINTED_HEADER: &str = "bg-danger-subtle text-danger-fg bg-[repeating-linear-gradient(135deg,var(--color-warning-subtle)_0_4px,transparent_4px_8px)]";
+
+/// The classes a tinted day adds under its day number (the dot).
+fn dot(tint: bool) -> String {
+    if tint {
+        format!(" {TINT_DOT_CLASSES}")
+    } else {
+        String::new()
+    }
+}
 
 /// [`spoken_day`] and, for a marked day, its mark ("…, Cierre anual").
 fn spoken_marked(day: NaiveDate, today: NaiveDate, mark: Option<String>) -> String {
@@ -608,17 +622,22 @@ fn plain_header(
         .iter()
         .map(|&day| {
             let is_today = day == today;
-            let mark = mark_label(marks, day);
-            let (marked, title) = (mark.is_some(), mark.clone());
+            let DayMarks {
+                label: mark,
+                hatch: marked,
+                tint,
+            } = day_marks(marks, day);
+            let title = mark.clone();
             let colors = if is_today {
                 "bg-brand-50 text-brand-600"
             } else {
                 "text-ink-muted"
             };
-            let hatch = if marked && !is_today {
-                format!(" {MARK_CLASSES}")
-            } else {
-                String::new()
+            let hatch = match (marked, tint, is_today) {
+                (_, _, true) | (false, false, _) => String::new(),
+                (true, false, _) => format!(" {MARK_CLASSES}"),
+                (false, true, _) => format!(" {TINT_CLASSES}"),
+                (true, true, _) => format!(" {TINT_CLASSES} {MARK_CLASSES}"),
             };
             let spoken = spoken_marked(day, today, mark);
             view! {
@@ -627,12 +646,13 @@ fn plain_header(
                     data-day=day.format("%Y-%m-%d").to_string()
                     data-today=is_today.then_some("")
                     data-marked=marked.then_some("")
+                    data-tinted=tint.then_some("")
                     title=title
                     aria-current=is_today.then_some("date")
                     class=format!("min-w-24 px-2 py-2 text-center text-xs font-semibold {colors}{hatch}")
                 >
                     <span aria-hidden="true" class="block">{WEEKDAYS_SHORT[weekday_index(day)]}</span>
-                    <span aria-hidden="true" class="block text-sm">{day.day()}</span>
+                    <span aria-hidden="true" class=format!("block text-sm{}", dot(tint))>{day.day()}</span>
                     <span class="sr-only">{spoken}</span>
                 </th>
             }
@@ -669,16 +689,24 @@ fn dense_header(
         .map(|&day| {
             let is_today = day == today;
             let weekend = is_weekend(day);
-            let mark = mark_label(marks, day);
-            let (marked, title) = (mark.is_some(), mark.clone());
+            let DayMarks {
+                label: mark,
+                hatch: marked,
+                tint,
+            } = day_marks(marks, day);
+            let title = mark.clone();
             let spoken = spoken_marked(day, today, mark);
             let (colors, number) = if is_today {
                 (
                     "bg-brand-50 text-brand-700 shadow-[inset_0_-2px_0_var(--color-brand-600)]",
                     "text-brand-700",
                 )
+            } else if marked && tint {
+                (MARKED_TINTED_HEADER, "text-danger-fg")
             } else if marked {
                 (MARKED_HEADER, "text-ink")
+            } else if tint {
+                (TINTED_HEADER, "text-danger-fg")
             } else if weekend {
                 ("bg-surface-muted text-ink-muted", "text-ink-muted")
             } else {
@@ -691,12 +719,13 @@ fn dense_header(
                     data-today=is_today.then_some("")
                     data-weekend=weekend.then_some("")
                     data-marked=marked.then_some("")
+                    data-tinted=tint.then_some("")
                     title=title
                     aria-current=is_today.then_some("date")
                     class=format!("sticky top-7 z-20 h-11 w-8 p-0 text-center text-xs font-semibold {colors}")
                 >
                     <span aria-hidden="true" class="block">{WEEKDAYS_LETTER[weekday_index(day)]}</span>
-                    <b aria-hidden="true" class=format!("block text-sm {number}")>{day.day()}</b>
+                    <b aria-hidden="true" class=format!("block text-sm {number}{}", dot(tint))>{day.day()}</b>
                     <span class="sr-only">{spoken}</span>
                 </th>
             }
@@ -790,7 +819,11 @@ where
         .map(|&day| {
             let is_today = day == today;
             let weekend = dense && is_weekend(day);
-            let marked = mark_label(marks, day).is_some();
+            let DayMarks {
+                hatch: marked,
+                tint: tinted,
+                ..
+            } = day_marks(marks, day);
             let content = cell(person, day);
             // A day that continues a bar drops the line between the cells.
             let joined = content
@@ -800,22 +833,16 @@ where
             let class = if dense {
                 let tint = if is_today {
                     " bg-brand-50"
-                } else if marked {
-                    " bg-[repeating-linear-gradient(135deg,var(--color-warning-subtle)_0_4px,transparent_4px_8px)]"
-                } else if weekend {
-                    " bg-canvas"
                 } else {
-                    ""
+                    body_tint(marked, tinted, weekend)
                 };
                 let join = if joined { " border-l-transparent" } else { "" };
                 format!("h-12 w-8 border-t border-l border-line p-0 text-center align-middle{tint}{join}")
             } else {
                 let tint = if is_today {
                     " bg-brand-50"
-                } else if marked {
-                    " bg-[repeating-linear-gradient(135deg,var(--color-warning-subtle)_0_4px,transparent_4px_8px)]"
                 } else {
-                    ""
+                    body_tint(marked, tinted, false)
                 };
                 format!("h-14 max-w-32 border-t border-l border-line p-1 align-middle{tint}")
             };
@@ -824,6 +851,7 @@ where
                     data-today=is_today.then_some("")
                     data-weekend=weekend.then_some("")
                     data-marked=marked.then_some("")
+                    data-tinted=tinted.then_some("")
                     class=class
                 >
                     {content.map(cell_view)}

@@ -1,6 +1,12 @@
 //! Multi-tenant foundation: every data row belongs to one organization
 //! (`organizations`, migration 0010). The tenant of a request is the
 //! organization of the signed-in user (`AuthUser::tenant_id`).
+//!
+//! Nexo has no sign-up path yet: organizations are created by migration
+//! 0010 (the demo one) or by a direct insert. Whatever the path, a trigger
+//! of migration 0018 preloads every new organization with the national
+//! holidays of [`crate::leaves::holidays`] (S8 of
+//! `odd/tasks/politicas-empresa.md`).
 
 use uuid::Uuid;
 

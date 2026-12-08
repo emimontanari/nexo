@@ -26,6 +26,9 @@ mod carry_tests;
 pub mod clock;
 #[cfg(all(test, feature = "ssr"))]
 pub(crate) mod clock_tests;
+pub mod holidays;
+#[cfg(all(test, feature = "ssr"))]
+mod holidays_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod migration_0014_tests;
 pub mod offboarding;
