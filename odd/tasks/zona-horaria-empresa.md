@@ -1,0 +1,24 @@
+# Zona horaria por empresa
+
+Hoy "hoy" y las fechas mostradas salen del reloj del servidor o de la base (UTC). En Argentina, de 21:00 a 24:00, el sistema ya cree que es el día siguiente.
+
+## Specs
+
+S1 — Cada empresa tiene una zona horaria (nombre IANA). Por defecto, y para las empresas existentes, `America/Argentina/Buenos_Aires`. No hay pantalla para cambiarla todavía (irá en el bloque de políticas); el valor vive con la empresa y hay un único punto de acceso para leerlo.
+
+S2 — "Hoy" es el día en la zona de la empresa en todo el módulo de licencias: período vigente, aviso de anticipación (pedido y detalle), qué solicitudes son futuras al dar de baja un legajo, fecha de ingreso por defecto en un alta, "volvés el…", calendario de ausencias (mes inicial y día resaltado) y cualquier otro cálculo de vacaciones que hoy use el reloj del servidor.
+
+S3 — Las fechas que se muestran a partir de un instante guardado ("Solicitada el", "Cancelada por … el", fecha de decisión, CSV) son el día en la zona de la empresa, no el día UTC.
+
+S4 — Sin cambios de comportamiento fuera de eso: los instantes se siguen guardando como hoy; las fechas de inicio y fin de una licencia son fechas puras y no se convierten.
+
+Fuera de alcance: Asistencia/fichaje (usa `CURRENT_DATE` de la base; se trata con su módulo), Muro y celebraciones, pantalla de configuración, zona por persona.
+
+## Tasks
+
+- T1 | S1–S4 | delegado | pendiente — Columna de zona por empresa, "hoy" y fechas mostradas en la zona de la empresa para licencias. Risk: item 1 (migración), item 3 (el "hoy" entra al período vigente, avisos y baja).
+
+## Log
+
+L1 — Pedido del usuario: "b", sobre la propuesta "Zona horaria por empresa. Hoy 'hoy' es la fecha del servidor, que va tres horas adelantada respecto de Argentina. Cerca de la medianoche afecta el aviso de anticipación y qué solicitudes se consideran futuras en una baja."
+L2 — Evidencia previa (chequeos del padre en navegador): el aviso dijo "8 días de anticipación" cuando por calendario local eran 9; "Cancelada por … 08/12/2026" siendo 7/12 en Argentina. Puntos de código relevados: `leaves::ssr::today()` y `Local::now()` en src/leaves.rs y src/vacaciones/absences.rs; `created_at::date` / `cancelled_at::date` en src/leaves.rs y src/vacaciones/detail.rs; `o.created_at::date` en src/leaves/balance.rs.
