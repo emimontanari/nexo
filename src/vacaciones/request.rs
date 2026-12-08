@@ -9,13 +9,16 @@
 //! quién es la solicitud?", limited to the people the viewer manages; the
 //! type list shows that person's balances, the texts speak of them and it
 //! sends through [`CreateLeaveRequestFor`]. The request starts pending
-//! and is decided like any other.
+//! and is decided like any other. An admin requesting for someone else
+//! may load a blocked request as RR.HH.'s exception, with a reason
+//! ([`super::exception_view`]; S9 of `odd/tasks/politicas-empresa.md`).
 
 use leptos::prelude::*;
 
 use super::absences::AreaOverlaps;
 use super::absences::OverlapSummary;
 use super::data::{LeaveBalance, MyBalances};
+use super::exception_view::{exception_fields, ExceptionForm};
 use super::format::{check, day_month, request_summary, request_summary_in, type_help};
 use super::format::{type_option, type_option_in};
 use super::period_estimate::{period_of_start, PeriodBalances};
@@ -48,6 +51,8 @@ pub(super) struct RequestForm {
     pub comment: RwSignal<String>,
     /// The server's answer about the área's requests in the range.
     pub overlap: RwSignal<Option<OverlapSummary>>,
+    /// RR.HH.'s exception (S9 of `odd/tasks/politicas-empresa.md`).
+    pub exception: ExceptionForm,
 }
 
 impl RequestForm {
@@ -59,6 +64,7 @@ impl RequestForm {
             end: RwSignal::new(String::new()),
             comment: RwSignal::new(String::new()),
             overlap: RwSignal::new(None),
+            exception: ExceptionForm::new(),
         }
     }
 
@@ -72,6 +78,7 @@ impl RequestForm {
         ] {
             field.set(String::new());
         }
+        self.exception.clear();
     }
 }
 
@@ -182,6 +189,13 @@ pub(super) fn RequestDrawer(
     let (current, period_end) = (data.period, data.period_end);
     let rules = StoredValue::new(data.warning_rules);
     let behalf = team.is_some();
+    // S9: whether the viewer is an admin, and their own legajo.
+    let (admin, own_legajo) = team.as_ref().map_or((false, None), |team| {
+        (
+            team.viewer_is_admin,
+            team.viewer_legajo.map(|id| id.to_string()),
+        )
+    });
     // Kept by the page when it provides one, so a refresh never disposes it.
     let cache = use_context::<PeriodBalances>().unwrap_or_else(PeriodBalances::new);
     let own = StoredValue::new(data.balances);
@@ -325,8 +339,15 @@ pub(super) fn RequestDrawer(
     let blocked = move || {
         rules.with_value(|r| found.with(|all| all.iter().any(|w| w.blocks(&r.advice.blocking))))
     };
+    // S9: an admin requesting for someone else may load a blocked request
+    // as an exception, with its reason (the server decides anyway).
+    let offered = Memo::new(move |_| {
+        admin && blocked() && own_legajo.as_deref() != Some(form.person.get().as_str())
+    });
+    form.exception.follow(offered);
+    let allowed = move || !blocked() || (offered.get() && form.exception.ready());
     let submit = Callback::new(move |()| {
-        if !valid() || blocked() || pending.get_untracked() {
+        if !valid() || !allowed() || pending.get_untracked() {
             return;
         }
         let comment = form.comment.get_untracked();
@@ -340,6 +361,8 @@ pub(super) fn RequestDrawer(
             create_for.dispatch(CreateLeaveRequestFor {
                 employee_id: form.person.get_untracked(),
                 input,
+                exception_reason: (blocked() && offered.get_untracked())
+                    .then(|| form.exception.reason.get_untracked()),
             });
         } else {
             create.dispatch(CreateLeaveRequest { input });
@@ -429,7 +452,7 @@ pub(super) fn RequestDrawer(
     let warnings = move || rules.with_value(|r| rule_callouts(&r.advice, found.get()));
     let start_error = Signal::derive(move || state.get().start_error);
     let end_error = Signal::derive(move || state.get().end_error);
-    let sendable = Signal::derive(move || valid() && !blocked() && !pending.get());
+    let sendable = Signal::derive(move || valid() && allowed() && !pending.get());
     // Valid: the request in an info box (an error box over the balance);
     // otherwise what is missing.
     let summary = move || {
@@ -522,6 +545,7 @@ pub(super) fn RequestDrawer(
                     <div data-vacaciones="avisos" aria-live="polite" class="empty:hidden">
                         {warnings}
                     </div>
+                    {move || offered.get().then(|| exception_fields(form.exception))}
                     <DrawerSubmit valid=sendable>
                         {move || if pending.get() { "Enviando…" } else { "Enviar solicitud" }}
                     </DrawerSubmit>
@@ -829,6 +853,8 @@ mod tests {
                 today: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
                 blocked: Vec::new(),
             },
+            viewer_is_admin: false,
+            viewer_legajo: None,
         }
     }
 

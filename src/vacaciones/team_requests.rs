@@ -18,6 +18,7 @@ use std::collections::BTreeSet;
 use leptos::prelude::*;
 
 use super::detail_view::{DetailState, VIEW};
+use super::exception_view::exception_badge;
 use super::format::{days, short_date};
 use super::period::DateRange;
 use super::request::error_text;
@@ -272,7 +273,9 @@ fn columns() -> Vec<Column<TeamRequest>> {
         }),
         Column::new("Estado", |r: &TeamRequest| {
             let (tone, label) = status_pill(&r.request.status);
-            view! { <StatusPill tone>{label}</StatusPill> }
+            // S9 of `politicas-empresa`: loaded as RR.HH.'s exception.
+            let badge = r.exception.is_some().then(exception_badge);
+            view! { <StatusPill tone>{label}</StatusPill> {badge} }
         })
         .sortable(SORT_STATUS),
         Column::new("Solicitada el", |r: &TeamRequest| {

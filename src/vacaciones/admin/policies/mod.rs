@@ -40,6 +40,8 @@ pub use page::PoliciesPanel;
 #[cfg(all(test, feature = "ssr"))]
 mod checks_tests;
 #[cfg(all(test, feature = "ssr"))]
+mod holiday_probes;
+#[cfg(all(test, feature = "ssr"))]
 mod holiday_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod holiday_view_tests;

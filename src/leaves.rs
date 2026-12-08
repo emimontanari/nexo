@@ -26,11 +26,16 @@ mod carry_tests;
 pub mod clock;
 #[cfg(all(test, feature = "ssr"))]
 pub(crate) mod clock_tests;
+pub mod exception;
+#[cfg(all(test, feature = "ssr"))]
+mod exception_tests;
 pub mod holidays;
 #[cfg(all(test, feature = "ssr"))]
 mod holidays_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod migration_0014_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod migration_0019_tests;
 pub mod offboarding;
 #[cfg(all(test, feature = "ssr"))]
 mod offboarding_tests;
@@ -418,13 +423,30 @@ pub mod ssr {
     /// requester must be an employee of that tenant (another tenant's id gets
     /// the same error as a nonexistent one) and the leave type is looked up
     /// in that tenant's catalog, and must not be archived. A deducting
-    /// request that breaks a blocking rule is refused ([`refuse_blocked`]).
+    /// request that breaks a blocking rule is refused ([`blocked_refusal`]).
     /// Returns its id.
     pub async fn create(
         pool: &PgPool,
         tenant_id: Uuid,
         employee_id: Uuid,
         input: &LeaveRequestInput,
+    ) -> Result<Uuid, ServerFnError> {
+        create_with(pool, tenant_id, employee_id, input, None).await
+    }
+
+    /// [`create`], with RR.HH.'s exception (S9 of
+    /// `odd/tasks/politicas-empresa.md`): with a `grant` (only an admin for
+    /// someone else, [`super::exception::grant_for`]), a request that
+    /// breaks a blocking rule is created anyway when its reason is valid,
+    /// keeping who, when and why (the author must be a user of
+    /// `tenant_id`); without one it is refused as always. A request
+    /// nothing blocks ignores the grant.
+    pub async fn create_with(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        employee_id: Uuid,
+        input: &LeaveRequestInput,
+        grant: Option<&super::exception::ExceptionGrant>,
     ) -> Result<Uuid, ServerFnError> {
         if crate::employees::ssr::get_in_tenant(pool, tenant_id, employee_id)
             .await?
@@ -463,14 +485,46 @@ pub mod ssr {
                 "La fecha de fin no puede ser anterior a la de inicio.",
             ));
         }
-        if deducts {
-            refuse_blocked(pool, tenant_id, start, end).await?;
+        let refusal = if deducts {
+            blocked_refusal(pool, tenant_id, start, end).await?
+        } else {
+            None
+        };
+        // S9: what blocks it yields only to a granted, valid reason.
+        let exception = match (refusal, grant) {
+            (None, _) => None,
+            (Some(message), None) => return Err(ServerFnError::new(message)),
+            (Some(_), Some(grant)) => Some((
+                super::exception::exception_reason(&grant.reason).map_err(ServerFnError::new)?,
+                grant.by,
+            )),
+        };
+        let (exception_reason, exception_by) = exception.unzip();
+        // The author is always a user of the request's company. The
+        // foreign key of migration 0019 only refuses an unknown id, not
+        // another company's; the grant carries the caller's own user, so
+        // this never fails from a session, but the trail is never written
+        // with someone else's.
+        if let Some(by) = exception_by {
+            let ours: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND tenant_id = $2)",
+            )
+            .bind(by)
+            .bind(tenant_id)
+            .fetch_one(pool)
+            .await?;
+            if !ours {
+                return Err(ServerFnError::new(super::exception::EXCEPTION_DENIED));
+            }
         }
 
         let (id,): (Uuid,) = sqlx::query_as(
             "INSERT INTO leave_requests \
-                 (tenant_id, employee_id, leave_type_id, start_date, end_date, reason) \
-             VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+                 (tenant_id, employee_id, leave_type_id, start_date, end_date, reason, \
+                  exception_reason, exception_by, exception_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, \
+                     CASE WHEN $7::text IS NULL THEN NULL ELSE now() END) \
+             RETURNING id",
         )
         .bind(tenant_id)
         .bind(employee_id)
@@ -478,22 +532,25 @@ pub mod ssr {
         .bind(start)
         .bind(end)
         .bind(normalize_optional(&input.reason))
+        .bind(exception_reason)
+        .bind(exception_by)
         .fetch_one(pool)
         .await?;
         Ok(id)
     }
 
-    /// Refuses a request of a deducting type that breaks a rule the
+    /// The refusal of a request of a deducting type that breaks a rule the
     /// company set to "impide pedir" (S3 of `odd/tasks/politicas-empresa.md`)
     /// or falls on blocked dates at that level (S7),
     /// naming every one ([`super::warnings::blocked_message`]); asked today
     /// in the company's zone, as the approver's detail counts the notice.
-    async fn refuse_blocked(
+    /// `None` when nothing blocks it.
+    async fn blocked_refusal(
         pool: &PgPool,
         tenant_id: Uuid,
         start: NaiveDate,
         end: NaiveDate,
-    ) -> Result<(), ServerFnError> {
+    ) -> Result<Option<String>, ServerFnError> {
         let mut conn = pool.acquire().await?;
         let advice = super::policy_store::request_rules(&mut conn, tenant_id)
             .await?
@@ -504,10 +561,9 @@ pub mod ssr {
             super::blocked::ssr::blocked_ranges(&mut conn, tenant_id, Some(start), Some(end))
                 .await?;
         let found = super::warnings::request_warnings(&advice, &blocked, start, end, today, true);
-        match super::warnings::blocked_message(&super::warnings::blocking(&advice, &found)) {
-            Some(message) => Err(ServerFnError::new(message)),
-            None => Ok(()),
-        }
+        Ok(super::warnings::blocked_message(
+            &super::warnings::blocking(&advice, &found),
+        ))
     }
 
     /// Decides a request under the approval rules: the requester can never

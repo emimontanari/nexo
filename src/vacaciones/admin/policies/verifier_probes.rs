@@ -1321,7 +1321,9 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 || x.as_str() == "departments|max_absent|integer"
                 || x.starts_with("leave_blocked_dates|")
                 // 0018 (holidays, S8) too.
-                || x.starts_with("company_holidays|")),
+                || x.starts_with("company_holidays|")
+                // 0019 (RR.HH.'s exception, S9) too.
+                || x.starts_with("leave_requests|exception_")),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

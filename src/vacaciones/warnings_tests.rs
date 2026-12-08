@@ -102,6 +102,8 @@ fn drawer(behalf: bool, values: [&'static str; 3]) -> String {
                 period_end: date(2027, 9, 30),
                 members: vec![member],
                 warning_rules: rules(),
+                viewer_is_admin: false,
+                viewer_legajo: None,
             };
             let data = data(Vec::new());
             view! { <RequestDrawer open data refresh form team/> }
@@ -197,6 +199,7 @@ fn detail_with(warnings: Vec<LeaveWarning>, approver: bool) -> String {
         as_admin: false,
         warnings,
         cancellation: None,
+        exception: None,
     };
     Owner::new().with(move || {
         let state = DetailState::new();

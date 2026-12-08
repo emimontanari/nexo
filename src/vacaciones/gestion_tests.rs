@@ -748,6 +748,7 @@ pub(super) fn row(name: &str, status: &str, can_decide: bool) -> team::TeamReque
         area: "Ventas".into(),
         can_decide,
         can_cancel: false,
+        exception: None,
     }
 }
 

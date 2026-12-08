@@ -51,6 +51,8 @@ pub mod cancellation;
 mod data;
 pub mod detail;
 mod detail_view;
+pub mod exception;
+mod exception_view;
 mod export;
 mod format;
 mod gestion;
@@ -82,6 +84,10 @@ mod cancel_trail_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod detail_tests;
 #[cfg(all(test, feature = "ssr"))]
+mod exception_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod exception_view_tests;
+#[cfg(all(test, feature = "ssr"))]
 mod gestion_fix_probes;
 #[cfg(all(test, feature = "ssr"))]
 mod gestion_fix_tests;
@@ -99,6 +105,8 @@ mod policy_limits_tests;
 mod policy_limits_view_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod t2_probes;
+#[cfg(all(test, feature = "ssr"))]
+mod t34_probes;
 #[cfg(all(test, feature = "ssr"))]
 mod t4_probes;
 #[cfg(all(test, feature = "ssr"))]

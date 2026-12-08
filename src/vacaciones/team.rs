@@ -33,6 +33,10 @@ pub struct TeamRequest {
     pub can_decide: bool,
     /// It is the viewer's own pending request, which only they may cancel.
     pub can_cancel: bool,
+    /// Loaded as RR.HH.'s exception: its reason (S9 of
+    /// `odd/tasks/politicas-empresa.md`).
+    #[serde(default)]
+    pub exception: Option<String>,
 }
 
 /// Search, status filter and order of the team table (the CSV export
@@ -94,6 +98,13 @@ pub struct TeamBalances {
     pub members: Vec<MemberBalances>,
     /// The request drawer's warnings (S5), as [`super::data::MyBalances`].
     pub warning_rules: crate::leaves::warnings::WarningRules,
+    /// The viewer is an admin: the drawer offers RR.HH.'s exception (S9 of
+    /// `odd/tasks/politicas-empresa.md`) for someone else than
+    /// `viewer_legajo`. The server decides anyway.
+    #[serde(default)]
+    pub viewer_is_admin: bool,
+    #[serde(default)]
+    pub viewer_legajo: Option<Uuid>,
 }
 
 fn status_rank(status: &str) -> u8 {
@@ -163,7 +174,8 @@ pub fn csv_field(value: &str) -> String {
 /// The CSV of `rows` (header first, CRLF line ends, ISO dates).
 pub fn csv(rows: &[TeamRequest]) -> String {
     let mut out = String::from(
-        "Nombre,Correo,Área,Tipo de licencia,Estado,Solicitada el,Desde,Hasta,Días,Comentario\r\n",
+        "Nombre,Correo,Área,Tipo de licencia,Estado,Solicitada el,Desde,Hasta,Días,Comentario,\
+         Excepción\r\n",
     );
     for row in rows {
         let r = &row.request;
@@ -178,6 +190,9 @@ pub fn csv(rows: &[TeamRequest]) -> String {
             r.end_date.to_string(),
             r.days.to_string(),
             r.reason.clone().unwrap_or_default(),
+            row.exception
+                .as_ref()
+                .map_or_else(|| "No".to_owned(), |reason| format!("Sí: {reason}")),
         ];
         let line: Vec<String> = fields.iter().map(|field| csv_field(field)).collect();
         out.push_str(&line.join(","));
@@ -271,17 +286,20 @@ pub async fn team_leave_balances() -> Result<TeamBalances, ServerFnError> {
 /// Creates a PENDING request for `employee_id`, someone the viewer
 /// manages (admins: anyone in the tenant), with the validation of
 /// [`crate::leaves::create_leave_request`]. It is decided like any other.
+/// `exception_reason`: RR.HH.'s exception, honoured only for an admin and
+/// someone else ([`crate::leaves::exception`]).
 #[server]
 pub async fn create_leave_request_for(
     employee_id: String,
     input: LeaveRequestInput,
+    exception_reason: Option<String>,
 ) -> Result<Uuid, ServerFnError> {
     use crate::auth::ssr::{pool, require_any_role};
     use crate::auth::Role;
 
     let user = require_any_role(&[Role::Leader]).await?;
     let pool = pool().await?;
-    ssr::create_for(&pool, &user, &employee_id, &input).await
+    ssr::create_for_with(&pool, &user, &employee_id, &input, exception_reason).await
 }
 
 #[cfg(feature = "ssr")]
@@ -346,6 +364,18 @@ pub mod ssr {
         .bind(&requesters)
         .fetch_all(pool)
         .await?;
+        // S9: the reasons of the ones loaded as an exception.
+        let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
+        let mut exceptions: std::collections::HashMap<Uuid, String> = sqlx::query_as(
+            "SELECT id, exception_reason FROM leave_requests \
+             WHERE tenant_id = $1 AND id = ANY($2) AND exception_reason IS NOT NULL",
+        )
+        .bind(user.tenant_id)
+        .bind(&ids)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .collect();
         Ok(rows
             .into_iter()
             .map(|request| {
@@ -365,6 +395,7 @@ pub mod ssr {
                 let can_cancel =
                     request.status == "pending" && user.employee_id == Some(request.requester_id);
                 TeamRequest {
+                    exception: exceptions.remove(&request.id),
                     request,
                     email,
                     area,
@@ -447,6 +478,8 @@ pub mod ssr {
                 rules.advice(),
             )
             .await?,
+            viewer_is_admin: user.role == Role::Admin,
+            viewer_legajo: user.employee_id,
         })
     }
 
@@ -459,11 +492,31 @@ pub mod ssr {
         employee_id: &str,
         input: &LeaveRequestInput,
     ) -> Result<Uuid, ServerFnError> {
+        create_for_with(pool, user, employee_id, input, None).await
+    }
+
+    /// [`create_for`] with RR.HH.'s exception: `exception_reason` counts
+    /// only for an admin requesting for someone else
+    /// ([`crate::leaves::exception::grant_for`]); anyone else's is ignored.
+    pub async fn create_for_with(
+        pool: &PgPool,
+        user: &AuthUser,
+        employee_id: &str,
+        input: &LeaveRequestInput,
+        exception_reason: Option<String>,
+    ) -> Result<Uuid, ServerFnError> {
         let target = Uuid::parse_str(employee_id.trim()).ok();
         let people = managed_people(pool, user).await?;
         let Some(target) = target.filter(|id| people.iter().any(|p| p.0 == *id)) else {
             return Err(ServerFnError::new(DENIED));
         };
-        crate::leaves::ssr::create(pool, user.tenant_id, target, input).await
+        let grant = crate::leaves::exception::grant_for(
+            user.id,
+            user.role,
+            user.employee_id,
+            target,
+            exception_reason,
+        );
+        crate::leaves::ssr::create_with(pool, user.tenant_id, target, input, grant.as_ref()).await
     }
 }
