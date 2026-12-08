@@ -208,12 +208,17 @@ mod tests {
         // `cancelled_at` to leave_requests: the other columns stay as they
         // were (checked here) and the new ones are empty (below). 0017 adds
         // the área cap `max_absent` to departments, empty for every row.
+        // 0019 adds the exception trail `exception_*` to leave_requests,
+        // empty for every row (below).
         let fingerprint = |table: &'static str| {
             let pool = pool.clone();
             let row = match table {
                 "leave_types" => "(t.id, t.code, t.name, t.deducts_balance, t.tenant_id)",
                 "employees" => "(to_jsonb(t) - 'opening_leave_days')",
-                "leave_requests" => "(to_jsonb(t) - 'cancelled_by' - 'cancelled_at')",
+                "leave_requests" => {
+                    "(to_jsonb(t) - 'cancelled_by' - 'cancelled_at' - 'exception_reason' \
+                      - 'exception_by' - 'exception_at')"
+                }
                 "departments" => "(to_jsonb(t) - 'max_absent')",
                 _ => "t",
             };
@@ -266,7 +271,9 @@ mod tests {
         let (openings, cancellations): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM employees WHERE opening_leave_days <> 0), \
                     (SELECT COUNT(*) FROM leave_requests \
-                     WHERE cancelled_by IS NOT NULL OR cancelled_at IS NOT NULL)",
+                     WHERE cancelled_by IS NOT NULL OR cancelled_at IS NOT NULL \
+                        OR exception_reason IS NOT NULL OR exception_by IS NOT NULL \
+                        OR exception_at IS NOT NULL)",
         )
         .fetch_one(&pool)
         .await
@@ -274,7 +281,7 @@ mod tests {
         assert_eq!(
             (openings, cancellations),
             (0, 0),
-            "0014 makes up no opening balance and no cancellation"
+            "0014 makes up no opening balance and no cancellation, 0019 no exception"
         );
     }
 
