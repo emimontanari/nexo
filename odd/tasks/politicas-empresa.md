@@ -20,6 +20,8 @@ S7 — Fechas bloqueadas: períodos en que la empresa no da vacaciones (nombre, 
 
 S8 — Feriados: lista por empresa y año, con los feriados nacionales de Argentina precargados y editables (agregar, quitar, renombrar, mover). Se muestran en los calendarios de ausencias con su nombre. No cambian el conteo de días (la ley cuenta días corridos) ni las demás reglas. Cierra #50.
 
+S9 — Excepción de RR.HH. (decisión del usuario, L10): cuando una regla de pedido o una fecha bloqueada impide pedir, un admin que carga la solicitud por otra persona ("Solicitar por alguien") puede cargarla igual como excepción: el panel muestra el bloqueo, y con una casilla "Cargar igual como excepción" y un motivo obligatorio se habilita el envío. La solicitud queda marcada como excepción con quién la cargó, cuándo y el motivo; el detalle lo muestra a quien aprueba y a la persona. Nadie más puede hacerlo (ni el colaborador, ni el líder, ni el admin sobre su propia solicitud). La excepción no saltea el saldo ni la aprobación.
+
 Fuera de alcance: políticas distintas por área o grupo, vencimiento del arrastre, feriados en la regla del lunes o en el proporcional, liquidación final, Asistencia.
 
 ## Tasks
@@ -27,6 +29,8 @@ Fuera de alcance: políticas distintas por área o grupo, vencimiento del arrast
 - T1 | S1–S5 | delegado | hecho — Política guardada por empresa con vigencia por período, pantalla de edición, reglas de pedido con tres niveles, zona horaria, historial. Risk: item 1 (tablas nuevas), item 2 (solo admin, por empresa), item 3 (la política entra a todos los saldos y a la creación de solicitudes).
 - T2 | S6, S7 | delegado | hecho — Cupo por área y fechas bloqueadas.
 - T3 | S8 | delegado | pendiente — Feriados precargados y editables, visibles en calendarios.
+
+- T4 | S9 | delegado | pendiente — Excepción de RR.HH. al cargar por otra persona. Risk: item 2 (quién puede saltear una regla bloqueante), item 1 (columnas nuevas en leave_requests).
 
 ## Log
 
@@ -41,3 +45,4 @@ L8 — Relevamiento de feriados nacionales (gentle-ai-explore, 2026-12-08). Regl
 2026 (fecha · nombre · tipo): 01-01 Año Nuevo · feriado; 02-16 y 02-17 Carnaval · feriado; 03-23 Puente turístico · no laborable; 03-24 Día Nacional de la Memoria por la Verdad y la Justicia · feriado; 04-02 Día del Veterano y de los Caídos en la Guerra de Malvinas · feriado; 04-03 Viernes Santo · feriado; 05-01 Día del Trabajo · feriado; 05-25 Día de la Revolución de Mayo · feriado; 06-15 Paso a la Inmortalidad del General Güemes (trasladado del 17/6) · feriado; 06-20 Paso a la Inmortalidad del General Belgrano · feriado; 07-09 Día de la Independencia · feriado; 07-10 Puente turístico · no laborable; 08-17 Paso a la Inmortalidad del General San Martín · feriado; 10-12 Día del Respeto a la Diversidad Cultural · feriado; 11-23 Día de la Soberanía Nacional (trasladado del 20/11) · feriado; 12-07 Puente turístico · no laborable; 12-08 Inmaculada Concepción de María · feriado; 12-25 Navidad · feriado. (Jueves Santo 2026 coincide con el 2/4.)
 2027, solo lo que surge de la ley (el calendario oficial y los puentes 2027 no estaban publicados al 8-12-2026): 01-01 Año Nuevo; 02-08 y 02-09 Carnaval; 03-24 Día de la Memoria; 03-25 Jueves Santo · no laborable; 03-26 Viernes Santo; 04-02 Malvinas; 05-01 Día del Trabajo; 05-25 Revolución de Mayo; 06-20 Belgrano; 06-21 Güemes (trasladado del 17/6); 07-09 Independencia; 08-16 San Martín (trasladado del 17/8); 10-11 Diversidad Cultural (trasladado del 12/10); 11-20 Soberanía Nacional (cae sábado; su traslado depende de la Jefatura de Gabinete: SIN CONFIRMAR); 12-08 Inmaculada Concepción; 12-25 Navidad. Puentes turísticos 2027: SIN CONFIRMAR, no se precargan. Días religiosos (no generales): no se precargan.
 L9 — Decisión del padre para T3: la lista nacional vive en el código por año (2026 completa; 2027 lo que surge de la ley, con una nota visible de que faltan los puentes y de que el 20/11 puede moverse); la migración la carga para las empresas existentes y el alta de una empresa para las nuevas; RR.HH. edita libremente y puede volver a cargar los nacionales que falten de un año. Dos tipos: "Feriado" y "Día no laborable" (puentes, Jueves Santo).
+L10 — Respuesta del usuario a "¿bloquea a todos (1) o RR.HH. puede hacer una excepción con motivo (2)?": "2".
