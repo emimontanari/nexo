@@ -170,7 +170,7 @@ fn summary(data: &MyBalances) -> Vec<(&str, bool, Option<i64>, i64, i64)> {
         .map(|b: &LeaveBalance| {
             (
                 b.name.as_str(),
-                b.capped,
+                b.deducts_balance,
                 b.remaining_days,
                 b.used_days,
                 b.pending_days,

@@ -164,7 +164,10 @@ async fn flipping_the_balance_rule_changes_existing_balances(pool: sqlx::PgPool)
         .into_iter()
         .find(|b| b.code == "permiso")
         .unwrap();
-    assert_eq!((card.capped, card.remaining_days), (true, Some(11)));
+    assert_eq!(
+        (card.deducts_balance, card.remaining_days),
+        (true, Some(11))
+    );
 
     // …and stop counting when the rule is turned off again.
     let free = input("Permiso especial", "briefcase", false);

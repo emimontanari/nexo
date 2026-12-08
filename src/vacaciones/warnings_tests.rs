@@ -40,17 +40,17 @@ const EVERY: [&str; 4] = [
     "Se pide con 1 día de anticipación (lo habitual son 30).",
 ];
 
-fn balance(code: &str, name: &str, capped: bool) -> LeaveBalance {
+fn balance(code: &str, name: &str, deducts: bool) -> LeaveBalance {
     LeaveBalance {
         code: code.into(),
         name: name.into(),
         icon: "tree-palm".into(),
         archived: false,
-        capped,
+        deducts_balance: deducts,
         base_days: 14,
         carried_days: 0,
         total_days: 14,
-        remaining_days: capped.then_some(14),
+        remaining_days: deducts.then_some(14),
         carried_left_days: 0,
         carried_older: false,
         used_days: 0,
@@ -341,4 +341,67 @@ async fn a_request_with_every_warning_is_created_and_approved(pool: sqlx::PgPool
         .await
         .unwrap();
     assert_eq!(status, "approved");
+}
+
+/// The drawer's warnings for `code` from May 7 to May 9 2030, with the
+/// balances the server serves.
+fn drawer_lines(data: MyBalances, code: &'static str) -> Option<Vec<String>> {
+    let html = Owner::new().with(move || {
+        let form = RequestForm::new();
+        form.leave_type.set(code.into());
+        form.start.set("2030-05-07".into());
+        form.end.set("2030-05-09".into());
+        let (open, refresh) = (RwSignal::new(true), RwSignal::new(0));
+        view! { <RequestDrawer open data refresh form/> }
+            .into_view()
+            .to_html()
+    });
+    callout_lines(&html)
+}
+
+/// R3-deducts-proxy: the drawer and the approver's detail decide the
+/// warnings from the same field, the type's `leave_types.deducts_balance`,
+/// also for a company type other than Vacaciones (one that deducts and
+/// one that does not).
+#[sqlx::test(migrations = "./migrations")]
+async fn the_drawer_and_the_detail_share_the_types_deducts_balance(pool: sqlx::PgPool) {
+    let t = team(&pool).await;
+    super::tests::add_type(&pool, DEMO_ORG_ID, "estudio", "Estudio", true).await;
+    super::tests::add_type(&pool, DEMO_ORG_ID, "mudanza", "Mudanza", false).await;
+    let data = super::data::ssr::balances(&pool, DEMO_ORG_ID, t.rita, super::tests::period())
+        .await
+        .unwrap();
+    // The balances carry each type's own column.
+    for b in &data.balances {
+        let stored: bool = sqlx::query_scalar(
+            "SELECT deducts_balance FROM leave_types WHERE tenant_id = $1 AND code = $2",
+        )
+        .bind(DEMO_ORG_ID)
+        .bind(&b.code)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(b.deducts_balance, stored, "{}", b.code);
+    }
+    let lines: Vec<String> = EVERY[..3].iter().map(|s| s.to_string()).collect();
+    for (code, deducts) in [
+        ("vacaciones", true),
+        ("estudio", true),
+        ("enfermedad", false),
+        ("mudanza", false),
+    ] {
+        let offered = data.balances.iter().find(|b| b.code == code).unwrap();
+        assert_eq!(offered.deducts_balance, deducts, "{code}");
+        // Tue–Thu, outside the window, asked well ahead: three warnings
+        // when the type deducts, none otherwise, in both places.
+        let expected = deducts.then(|| lines.clone());
+        assert_eq!(drawer_lines(data.clone(), code), expected, "drawer {code}");
+        let id = rita_asks(&pool, t.rita, code, 400).await;
+        let detail = warnings_for(&pool, "lidia@nexo.test", id).await;
+        assert_eq!(
+            Some(detail).filter(|w| !w.is_empty()),
+            expected,
+            "detail {code}"
+        );
+    }
 }

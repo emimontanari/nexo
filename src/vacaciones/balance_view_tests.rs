@@ -25,7 +25,7 @@ fn vacation(base: i64, carried: i64, remaining: i64) -> LeaveBalance {
         name: "Vacaciones".into(),
         icon: "tree-palm".into(),
         archived: false,
-        capped: true,
+        deducts_balance: true,
         base_days: base,
         carried_days: carried,
         total_days: base + carried,
@@ -89,7 +89,7 @@ fn no_carry_line_without_days_left_from_the_previous_period() {
 #[test]
 fn uncapped_cards_show_the_days_used_in_the_period() {
     let mut sick = vacation(14, 4, 15);
-    sick.capped = false;
+    sick.deducts_balance = false;
     sick.remaining_days = None;
     let html = card(sick);
     assert!(html.contains(">3</b>"), "{html}");

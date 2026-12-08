@@ -404,7 +404,8 @@ pub(super) fn RequestDrawer(
             return None;
         }
         let code = form.leave_type.get();
-        let deducts = balances.with(|all| all.iter().any(|b| b.code == code && b.capped));
+        // The type's own `deducts_balance`, as the approver's detail.
+        let deducts = balances.with(|all| all.iter().any(|b| b.code == code && b.deducts_balance));
         warnings_callout(rules.for_dates(&form.start.get(), &form.end.get(), deducts))
     };
     let start_error = Signal::derive(move || state.get().start_error);
@@ -520,16 +521,16 @@ mod tests {
     use chrono::NaiveDate;
 
     fn data() -> MyBalances {
-        let balance = |code: &str, name: &str, capped: bool| LeaveBalance {
+        let balance = |code: &str, name: &str, deducts: bool| LeaveBalance {
             code: code.into(),
             name: name.into(),
             icon: "calendar-days".into(),
             archived: false,
-            capped,
+            deducts_balance: deducts,
             base_days: 15,
             carried_days: 0,
             total_days: 15,
-            remaining_days: capped.then_some(9),
+            remaining_days: deducts.then_some(9),
             carried_left_days: 0,
             carried_older: false,
             used_days: 3,
@@ -788,7 +789,7 @@ mod tests {
                 name: "Vacaciones".into(),
                 icon: "tree-palm".into(),
                 archived: false,
-                capped: true,
+                deducts_balance: true,
                 base_days: 15,
                 carried_days: 0,
                 total_days: 15,

@@ -209,7 +209,7 @@ pub(super) fn BalanceCard(
     let open = RwSignal::new(false);
     let rules_id = format!("vacaciones-reglas-{}", balance.code);
     let rules = rules(&balance, period);
-    let carried = (balance.capped && balance.carried_left_days > 0).then(|| {
+    let carried = (balance.deducts_balance && balance.carried_left_days > 0).then(|| {
         let line = carried_line(balance.carried_left_days, balance.carried_older);
         view! { <p data-saldo="arrastre" class="text-xs text-ink-muted">{line}</p> }
     });

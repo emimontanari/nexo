@@ -18,9 +18,12 @@ pub struct LeaveBalance {
     /// The type is archived: its card stays (the person used it in the
     /// period) but it is not offered for new requests (S3).
     pub archived: bool,
-    /// The type deducts from the period's balance: the card shows what is
-    /// left. Uncapped types (e.g. Enfermedad) show what was used.
-    pub capped: bool,
+    /// The type's own `leave_types.deducts_balance`: it deducts from the
+    /// period's balance, so the card shows what is left and a request of
+    /// it gets the legal warnings (S5), exactly as the approver's detail
+    /// decides them. Types that do not (e.g. Enfermedad) show what was
+    /// used.
+    pub deducts_balance: bool,
     /// The period's balance, shared by every capped type
     /// ([`crate::leaves::LeaveSummary`]): days by seniority or by hand,
     /// days carried from the previous period, and their sum.
@@ -207,7 +210,7 @@ pub mod ssr {
                 (*id, empty)
             })
             .collect();
-        for (id, code, name, icon, archived, capped, used_days, pending_days) in rows {
+        for (id, code, name, icon, archived, deducts_balance, used_days, pending_days) in rows {
             let (Some(summary), Some(mine)) = (summaries.get(&id), all.get_mut(&id)) else {
                 continue;
             };
@@ -216,11 +219,11 @@ pub mod ssr {
                 name,
                 icon,
                 archived,
-                capped,
+                deducts_balance,
                 base_days: summary.base_days,
                 carried_days: summary.carried_days,
                 total_days: summary.total_days,
-                remaining_days: capped.then_some(summary.remaining_days),
+                remaining_days: deducts_balance.then_some(summary.remaining_days),
                 carried_left_days: summary.carried_left_days,
                 carried_older: summary.carried_older,
                 used_days,

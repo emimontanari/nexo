@@ -23,7 +23,7 @@ fn balance(code: &str, name: &str, remaining: Option<i64>) -> LeaveBalance {
         name: name.into(),
         icon: "tree-palm".into(),
         archived: false,
-        capped: remaining.is_some(),
+        deducts_balance: remaining.is_some(),
         base_days: 14,
         carried_days: 0,
         total_days: 14,

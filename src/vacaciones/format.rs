@@ -105,7 +105,7 @@ pub fn carried_line(days: i64, older: bool) -> String {
 
 /// The rules of a leave type that exist in the data, for its info button.
 pub fn rules(balance: &LeaveBalance, period: i32) -> String {
-    if !balance.capped {
+    if !balance.deducts_balance {
         return format!(
             "Sin tope de días. En el período {period} usaste {} y tenés {} en trámite.",
             days(balance.used_days),
@@ -149,7 +149,7 @@ pub fn type_option_in(balance: &LeaveBalance, other: Option<i32>) -> String {
 pub fn type_help(balance: Option<&LeaveBalance>, period: i32) -> String {
     match balance {
         None => "Ves el saldo de cada tipo en la lista.".to_owned(),
-        Some(balance) if balance.capped => {
+        Some(balance) if balance.deducts_balance => {
             format!("Se descuentan días corridos de tu saldo del período {period}.")
         }
         Some(_) => "No descuenta de tu saldo anual.".to_owned(),
@@ -259,7 +259,10 @@ pub fn request_summary_in(
     let of_period = of_period.as_deref().unwrap_or("");
     let mut parts = Vec::new();
     let mut over = false;
-    if let Some(available) = balance.filter(|b| b.capped).and_then(|b| b.remaining_days) {
+    if let Some(available) = balance
+        .filter(|b| b.deducts_balance)
+        .and_then(|b| b.remaining_days)
+    {
         let left = available - count;
         over = left < 0;
         parts.push(if over {
@@ -341,17 +344,17 @@ mod tests {
         assert_eq!(days(0), "0 días");
     }
 
-    fn balance(capped: bool) -> LeaveBalance {
+    fn balance(deducts: bool) -> LeaveBalance {
         LeaveBalance {
             code: "vacaciones".into(),
             name: "Vacaciones".into(),
             icon: "tree-palm".into(),
             archived: false,
-            capped,
+            deducts_balance: deducts,
             base_days: 15,
             carried_days: 0,
             total_days: 15,
-            remaining_days: capped.then_some(9),
+            remaining_days: deducts.then_some(9),
             carried_left_days: 0,
             carried_older: false,
             used_days: 6,

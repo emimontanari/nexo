@@ -37,7 +37,7 @@ pub struct Employee {
 }
 
 /// Form input for creating/editing an employee (all strings; validated server-side).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmployeeInput {
     pub first_name: String,
     pub last_name: String,
@@ -84,17 +84,64 @@ pub async fn list_departments() -> Result<Vec<Department>, ServerFnError> {
     db::list_departments_in_tenant(&pool, user.tenant_id).await
 }
 
-/// Data for the employee form (departments + possible managers), admin only.
+/// What the legajo form shows (admin only): the catalogs of its two
+/// selects, the legajo being edited (`None`: a new one) and the server's
+/// date, the new legajo's default hire date.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EmployeeFormData {
+    pub departments: Vec<Department>,
+    pub managers: Vec<Employee>,
+    pub employee: Option<Employee>,
+    pub today: NaiveDate,
+}
+
+impl EmployeeInput {
+    /// The form's values for `employee` as stored: saving them untouched
+    /// writes back exactly what is there.
+    pub fn from_employee(employee: &Employee) -> Self {
+        Self {
+            first_name: employee.first_name.clone(),
+            last_name: employee.last_name.clone(),
+            email: employee.email.clone(),
+            position: employee.position.clone(),
+            department_id: employee.department_id.map(|id| id.to_string()),
+            manager_id: employee.manager_id.map(|id| id.to_string()),
+            location: employee.location.clone(),
+            phone: employee.phone.clone(),
+            hire_date: employee.hire_date.format("%Y-%m-%d").to_string(),
+            birth_date: employee
+                .birth_date
+                .map(|date| date.format("%Y-%m-%d").to_string()),
+        }
+    }
+
+    /// A new legajo's values: blank, hired `today`.
+    pub fn blank(today: NaiveDate) -> Self {
+        Self {
+            hire_date: today.format("%Y-%m-%d").to_string(),
+            ..Self::default()
+        }
+    }
+
+    /// The values `data` opens the form with.
+    pub fn for_form(data: &EmployeeFormData) -> Self {
+        data.employee
+            .as_ref()
+            .map_or_else(|| Self::blank(data.today), Self::from_employee)
+    }
+}
+
+/// The legajo form's data for legajo `id` (`None`: a new legajo), admin
+/// only ([`ssr::form_data`]).
 #[server]
-pub async fn employee_form_data() -> Result<(Vec<Department>, Vec<Employee>), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
+pub async fn employee_form(id: Option<String>) -> Result<EmployeeFormData, ServerFnError> {
+    use crate::auth::ssr::{pool, require_user};
     use crate::employees::ssr as db;
 
-    let user = require_any_role(&[Role::Admin]).await?;
+    let user = require_user().await?;
     let pool = pool().await?;
-    let departments = db::list_departments_in_tenant(&pool, user.tenant_id).await?;
-    let managers = db::list(&pool, user.tenant_id).await?;
-    Ok((departments, managers))
+    let id = parse_id(id)?;
+    db::form_data(&pool, &user, id, crate::leaves::ssr::today()).await
 }
 
 /// Creates (`id` empty) or updates (`id` set) an employee (admin only).
@@ -215,6 +262,34 @@ pub mod ssr {
         .fetch_optional(pool)
         .await?;
         Ok(row)
+    }
+
+    /// The legajo form's data for `actor` (admins only): their tenant's
+    /// catalogs and, for `id`, that legajo as stored. Another tenant's id
+    /// is rejected exactly like a nonexistent one.
+    pub async fn form_data(
+        pool: &PgPool,
+        actor: &AuthUser,
+        id: Option<Uuid>,
+        today: NaiveDate,
+    ) -> Result<super::EmployeeFormData, ServerFnError> {
+        if actor.role != Role::Admin {
+            return Err(ServerFnError::new("No tenés permisos para esta acción."));
+        }
+        let employee = match id {
+            None => None,
+            Some(id) => Some(
+                get_in_tenant(pool, actor.tenant_id, id)
+                    .await?
+                    .ok_or_else(|| ServerFnError::new(EMPLOYEE_NOT_FOUND))?,
+            ),
+        };
+        Ok(super::EmployeeFormData {
+            departments: list_departments_in_tenant(pool, actor.tenant_id).await?,
+            managers: list(pool, actor.tenant_id).await?,
+            employee,
+            today,
+        })
     }
 
     /// The tenant's departments ordered by name.
@@ -638,9 +713,38 @@ pub fn LegajosPage() -> impl IntoView {
                 let creating_now = creating.get();
                 let editing_now = editing_id.get();
                 if creating_now || editing_now.is_some() {
-                    view! {
-                        <EmployeeForm creating editing_id/>
-                    }
+                    // The form opens only once the legajo it edits (and
+                    // the selects' options) arrived: a resource keyed by
+                    // the legajo on screen, created anew for each one, so
+                    // another legajo's answer never fills it.
+                    let data = Resource::new(
+                        move || editing_now,
+                        |id| employee_form(id.map(|id| id.to_string())),
+                    );
+                    Suspend::new(async move {
+                        match data.await {
+                            Ok(data) => view! {
+                                <EmployeeForm creating editing_id data/>
+                            }
+                            .into_any(),
+                            Err(e) => view! {
+                                <div class="max-w-2xl flex items-center justify-between gap-3 rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
+                                    <p>{e.to_string()}</p>
+                                    <button
+                                        type="button"
+                                        on:click=move |_| {
+                                            creating.set(false);
+                                            editing_id.set(None);
+                                        }
+                                        class="font-medium hover:underline"
+                                    >
+                                        "Volver"
+                                    </button>
+                                </div>
+                            }
+                            .into_any(),
+                        }
+                    })
                     .into_any()
                 } else {
                     // A resource, not a bare server-fn future: the server
@@ -742,10 +846,46 @@ pub fn LegajosPage() -> impl IntoView {
 
 use crate::leaves::offboarding_view::DeactivateLegajo;
 
-/// Create/edit form for an employee.
+/// Create/edit form for an employee, opened with `data`: the legajo as
+/// stored when editing (every field, both selects and both dates), blank
+/// and hired on the server's date when new. Its values are the elements'
+/// initial ones (rendered fresh for each legajo), so saving it untouched
+/// writes back exactly what is stored.
 #[component]
-fn EmployeeForm(creating: RwSignal<bool>, editing_id: RwSignal<Option<Uuid>>) -> impl IntoView {
-    let editing = editing_id.get();
+fn EmployeeForm(
+    creating: RwSignal<bool>,
+    editing_id: RwSignal<Option<Uuid>>,
+    data: EmployeeFormData,
+) -> impl IntoView {
+    let editing = data.employee.as_ref().map(|employee| employee.id);
+    let values = EmployeeInput::for_form(&data);
+    let EmployeeFormData {
+        departments,
+        managers,
+        ..
+    } = data;
+    let department_options = departments
+        .into_iter()
+        .map(|d| {
+            let id = d.id.to_string();
+            let selected = values.department_id.as_deref() == Some(id.as_str());
+            view! { <option value=id selected=selected>{d.name}</option> }
+        })
+        .collect_view();
+    let manager_options = managers
+        .into_iter()
+        .map(|m| {
+            let id = m.id.to_string();
+            let selected = values.manager_id.as_deref() == Some(id.as_str());
+            view! {
+                <option value=id selected=selected>
+                    {m.first_name} " " {m.last_name}
+                </option>
+            }
+        })
+        .collect_view();
+    let no_department = values.department_id.is_none();
+    let no_manager = values.manager_id.is_none();
     let save_action = ServerAction::<SaveEmployee>::new();
     let deactivate_action = ServerAction::<DeactivateEmployee>::new();
     let save_value = save_action.value();
@@ -772,19 +912,6 @@ fn EmployeeForm(creating: RwSignal<bool>, editing_id: RwSignal<Option<Uuid>>) ->
         "Nuevo legajo"
     };
     let id_value = editing.map(|id| id.to_string()).unwrap_or_default();
-    let default_hire = {
-        #[cfg(feature = "ssr")]
-        {
-            chrono::Local::now()
-                .date_naive()
-                .format("%Y-%m-%d")
-                .to_string()
-        }
-        #[cfg(not(feature = "ssr"))]
-        {
-            String::new()
-        }
-    };
 
     view! {
         <div class="max-w-2xl rounded-xl border border-slate-200 bg-white p-5">
@@ -800,102 +927,89 @@ fn EmployeeForm(creating: RwSignal<bool>, editing_id: RwSignal<Option<Uuid>>) ->
                     "Cancelar"
                 </button>
             </div>
-            <Await future=employee_form_data() let:data>
-                {let (departments, managers) = match data {
-                    Ok((departments, managers)) => (departments.clone(), managers.clone()),
-                    Err(_) => (Vec::new(), Vec::new()),
-                };
-                view! {
-                    <div class="space-y-4">
-                        <ActionForm action=save_action>
-                            <input type="hidden" name="id" value=id_value.clone()/>
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                                <label class="block">
-                                    <span class="block text-sm font-medium text-slate-700 mb-1">"Nombre"</span>
-                                    <input name="input[first_name]" required=true class=FIELD_CLASS/>
-                                </label>
-                                <label class="block">
-                                    <span class="block text-sm font-medium text-slate-700 mb-1">"Apellido"</span>
-                                    <input name="input[last_name]" required=true class=FIELD_CLASS/>
-                                </label>
-                                <label class="block sm:col-span-2">
-                                    <span class="block text-sm font-medium text-slate-700 mb-1">"Email"</span>
-                                    <input name="input[email]" type="email" required=true class=FIELD_CLASS/>
-                                </label>
-                                <label class="block">
-                                    <span class="block text-sm font-medium text-slate-700 mb-1">"Puesto"</span>
-                                    <input name="input[position]" required=true class=FIELD_CLASS/>
-                                </label>
-                                <label class="block">
-                                    <span class="block text-sm font-medium text-slate-700 mb-1">"Área"</span>
-                                    <select name="input[department_id]" class=FIELD_CLASS>
-                                        <option value="">"— Sin área —"</option>
-                                        {departments.iter().map(|d| view! {
-                                            <option value=d.id.to_string()>{d.name.clone()}</option>
-                                        }).collect_view()}
-                                    </select>
-                                </label>
-                                <label class="block">
-                                    <span class="block text-sm font-medium text-slate-700 mb-1">"Manager"</span>
-                                    <select name="input[manager_id]" class=FIELD_CLASS>
-                                        <option value="">"— Sin manager —"</option>
-                                        {managers.iter().map(|m| view! {
-                                            <option value=m.id.to_string()>
-                                                {m.first_name.clone()} " " {m.last_name.clone()}
-                                            </option>
-                                        }).collect_view()}
-                                    </select>
-                                </label>
-                                <label class="block">
-                                    <span class="block text-sm font-medium text-slate-700 mb-1">"Sede"</span>
-                                    <input name="input[location]" class=FIELD_CLASS/>
-                                </label>
-                                <label class="block">
-                                    <span class="block text-sm font-medium text-slate-700 mb-1">"Teléfono"</span>
-                                    <input name="input[phone]" class=FIELD_CLASS/>
-                                </label>
-                                <label class="block">
-                                    <span class="block text-sm font-medium text-slate-700 mb-1">"Fecha de ingreso"</span>
-                                    <input
-                                        name="input[hire_date]"
-                                        type="date"
-                                        required=true
-                                        value=default_hire.clone()
-                                        class=FIELD_CLASS
-                                    />
-                                </label>
-                                <label class="block">
-                                    <span class="block text-sm font-medium text-slate-700 mb-1">"Fecha de nacimiento"</span>
-                                    <input
-                                        name="input[birth_date]"
-                                        type="date"
-                                        class=FIELD_CLASS
-                                    />
-                                </label>
-                            </div>
-                            <div class="mt-4 flex items-center gap-3">
-                                <button
-                                    type="submit"
-                                    class="rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold px-4 py-2 transition-colors"
-                                >
-                                    "Guardar"
-                                </button>
-                                {move || match save_value.get() {
-                                    Some(Err(ref e)) => view! {
-                                        <span class="text-sm text-red-600">{e.to_string()}</span>
-                                    }
-                                    .into_any(),
-                                    _ => ().into_any(),
-                                }}
-                            </div>
-                        </ActionForm>
-                        // Asks first, saying how much leave it cancels (S6).
-                        {editing.map(|id| view! {
-                            <DeactivateLegajo id action=deactivate_action/>
-                        })}
+            <div class="space-y-4">
+                <ActionForm action=save_action>
+                    <input type="hidden" name="id" value=id_value/>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <label class="block">
+                            <span class="block text-sm font-medium text-slate-700 mb-1">"Nombre"</span>
+                            <input name="input[first_name]" required=true value=values.first_name class=FIELD_CLASS/>
+                        </label>
+                        <label class="block">
+                            <span class="block text-sm font-medium text-slate-700 mb-1">"Apellido"</span>
+                            <input name="input[last_name]" required=true value=values.last_name class=FIELD_CLASS/>
+                        </label>
+                        <label class="block sm:col-span-2">
+                            <span class="block text-sm font-medium text-slate-700 mb-1">"Email"</span>
+                            <input name="input[email]" type="email" required=true value=values.email class=FIELD_CLASS/>
+                        </label>
+                        <label class="block">
+                            <span class="block text-sm font-medium text-slate-700 mb-1">"Puesto"</span>
+                            <input name="input[position]" required=true value=values.position class=FIELD_CLASS/>
+                        </label>
+                        <label class="block">
+                            <span class="block text-sm font-medium text-slate-700 mb-1">"Área"</span>
+                            <select name="input[department_id]" class=FIELD_CLASS>
+                                <option value="" selected=no_department>"— Sin área —"</option>
+                                {department_options}
+                            </select>
+                        </label>
+                        <label class="block">
+                            <span class="block text-sm font-medium text-slate-700 mb-1">"Manager"</span>
+                            <select name="input[manager_id]" class=FIELD_CLASS>
+                                <option value="" selected=no_manager>"— Sin manager —"</option>
+                                {manager_options}
+                            </select>
+                        </label>
+                        <label class="block">
+                            <span class="block text-sm font-medium text-slate-700 mb-1">"Sede"</span>
+                            <input name="input[location]" value=values.location.unwrap_or_default() class=FIELD_CLASS/>
+                        </label>
+                        <label class="block">
+                            <span class="block text-sm font-medium text-slate-700 mb-1">"Teléfono"</span>
+                            <input name="input[phone]" value=values.phone.unwrap_or_default() class=FIELD_CLASS/>
+                        </label>
+                        <label class="block">
+                            <span class="block text-sm font-medium text-slate-700 mb-1">"Fecha de ingreso"</span>
+                            <input
+                                name="input[hire_date]"
+                                type="date"
+                                required=true
+                                value=values.hire_date
+                                class=FIELD_CLASS
+                            />
+                        </label>
+                        <label class="block">
+                            <span class="block text-sm font-medium text-slate-700 mb-1">"Fecha de nacimiento"</span>
+                            <input
+                                name="input[birth_date]"
+                                type="date"
+                                value=values.birth_date.unwrap_or_default()
+                                class=FIELD_CLASS
+                            />
+                        </label>
                     </div>
-                }}
-            </Await>
+                    <div class="mt-4 flex items-center gap-3">
+                        <button
+                            type="submit"
+                            class="rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold px-4 py-2 transition-colors"
+                        >
+                            "Guardar"
+                        </button>
+                        {move || match save_value.get() {
+                            Some(Err(ref e)) => view! {
+                                <span class="text-sm text-red-600">{e.to_string()}</span>
+                            }
+                            .into_any(),
+                            _ => ().into_any(),
+                        }}
+                    </div>
+                </ActionForm>
+                // Asks first, saying how much leave it cancels (S6).
+                {editing.map(|id| view! {
+                    <DeactivateLegajo id action=deactivate_action/>
+                })}
+            </div>
         </div>
     }
 }
@@ -973,11 +1087,13 @@ mod tests {
     use super::EmployeeInput;
     use crate::auth::{AuthUser, Role};
     use crate::tenant::DEMO_ORG_ID;
+    use crate::test_support::{attr, open_tags};
     use uuid::Uuid;
 
     /// A second tenant ("org B") with its own department, admin user and
     /// employee, for the isolation tests. Org A is the demo organization.
     struct OrgB {
+        tenant_id: Uuid,
         department_id: Uuid,
         employee_id: Uuid,
     }
@@ -1019,6 +1135,7 @@ mod tests {
         .await
         .unwrap();
         OrgB {
+            tenant_id,
             department_id,
             employee_id,
         }
@@ -1393,5 +1510,249 @@ mod tests {
         assert!(foreign.contains("El legajo no existe."), "{foreign}");
         assert_eq!(row_snapshot(&pool, b.employee_id).await, before);
         assert!(before.contains(r#""status":"active""#), "{before}");
+    }
+
+    // -- The legajo form opens with the person's data -----------------------
+
+    fn day(y: i32, m: u32, d: u32) -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    }
+
+    /// A department "Operaciones", a manager and a legajo with every field
+    /// set under that manager; returns `(department, manager, person)`.
+    async fn full_legajo(pool: &sqlx::PgPool) -> (Uuid, Uuid, Uuid) {
+        let (department,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO departments (tenant_id, name) VALUES ($1, 'Operaciones') RETURNING id",
+        )
+        .bind(DEMO_ORG_ID)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let manager = ssr::save(
+            pool,
+            DEMO_ORG_ID,
+            None,
+            &sample_input("lidia@nexo.dev", None),
+        )
+        .await
+        .unwrap();
+        let input = EmployeeInput {
+            first_name: "Rita".into(),
+            last_name: "Ríos Paz".into(),
+            email: "rita@nexo.dev".into(),
+            position: "Analista Sr".into(),
+            department_id: Some(department.to_string()),
+            manager_id: Some(manager.to_string()),
+            location: Some("Córdoba".into()),
+            phone: Some("+54 351 555 0101".into()),
+            hire_date: "2019-04-15".into(),
+            birth_date: Some("1990-07-20".into()),
+        };
+        let person = ssr::save(pool, DEMO_ORG_ID, None, &input).await.unwrap();
+        (department, manager, person)
+    }
+
+    fn user_of(tenant_id: Uuid, role: Role) -> AuthUser {
+        AuthUser {
+            tenant_id,
+            role,
+            ..demo_admin(None)
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_form_data_is_the_legajo_for_its_tenants_admin_only(pool: sqlx::PgPool) {
+        let b = create_org_b(&pool).await;
+        let (department, manager, person) = full_legajo(&pool).await;
+        let today = day(2026, 12, 7);
+        let admin = demo_admin(None);
+
+        let data = ssr::form_data(&pool, &admin, Some(person), today)
+            .await
+            .unwrap();
+        let e = data.employee.unwrap();
+        assert_eq!(e.id, person);
+        assert_eq!(
+            (
+                e.first_name.as_str(),
+                e.last_name.as_str(),
+                e.email.as_str()
+            ),
+            ("Rita", "Ríos Paz", "rita@nexo.dev")
+        );
+        assert_eq!(e.position, "Analista Sr");
+        assert_eq!(
+            (e.department_id, e.manager_id),
+            (Some(department), Some(manager))
+        );
+        assert_eq!(e.location.as_deref(), Some("Córdoba"));
+        assert_eq!(e.phone.as_deref(), Some("+54 351 555 0101"));
+        assert_eq!(
+            (e.hire_date, e.birth_date),
+            (day(2019, 4, 15), Some(day(1990, 7, 20)))
+        );
+        assert_eq!(data.today, today);
+        // The selects' catalogs: this tenant's only.
+        let departments: Vec<Uuid> = data.departments.iter().map(|d| d.id).collect();
+        assert!(departments.contains(&department), "{departments:?}");
+        assert!(!departments.contains(&b.department_id));
+        let managers: Vec<Uuid> = data.managers.iter().map(|m| m.id).collect();
+        assert!(managers.contains(&manager), "{managers:?}");
+        assert!(!managers.contains(&b.employee_id));
+
+        // A new legajo: no person, the same catalogs.
+        let blank = ssr::form_data(&pool, &admin, None, today).await.unwrap();
+        assert!(blank.employee.is_none());
+        assert_eq!(blank.departments.len(), data.departments.len());
+
+        // Another tenant's admin: the error of an unknown id, for both.
+        let other = user_of(b.tenant_id, Role::Admin);
+        let foreign = err_text(ssr::form_data(&pool, &other, Some(person), today).await);
+        let missing = err_text(ssr::form_data(&pool, &admin, Some(Uuid::new_v4()), today).await);
+        assert_eq!(foreign, missing);
+        assert!(foreign.contains("El legajo no existe."), "{foreign}");
+        // Not an admin: no data at all.
+        for role in [Role::Employee, Role::Leader] {
+            let viewer = user_of(DEMO_ORG_ID, role);
+            for id in [Some(person), None] {
+                let denied = err_text(ssr::form_data(&pool, &viewer, id, today).await);
+                assert!(
+                    denied.contains("No tenés permisos para esta acción."),
+                    "{denied}"
+                );
+            }
+        }
+    }
+
+    /// The form, rendered with `data` as it arrived.
+    fn render_form(data: super::EmployeeFormData) -> String {
+        use leptos::prelude::*;
+        Owner::new().with(move || {
+            let creating = RwSignal::new(data.employee.is_none());
+            let editing_id = RwSignal::new(data.employee.as_ref().map(|e| e.id));
+            view! { <super::EmployeeForm creating editing_id data/> }
+                .into_view()
+                .to_html()
+        })
+    }
+
+    /// The `value` of the `<input>` named `name`.
+    fn input_value(html: &str, name: &str) -> String {
+        let tags = open_tags(html, &format!(r#"name="{name}""#));
+        assert_eq!(tags.len(), 1, "{name}: {html}");
+        assert!(tags[0].starts_with("<input"), "{}", tags[0]);
+        attr(tags[0], "value").unwrap_or_default().to_string()
+    }
+
+    /// The value the `<select>` named `name` submits: its option marked
+    /// `selected`, else its first one (as a browser does).
+    fn selected(html: &str, name: &str) -> String {
+        let start = html.find(&format!(r#"<select name="{name}""#)).unwrap();
+        let block = &html[start..start + html[start..].find("</select>").unwrap()];
+        let options = open_tags(block, "<option");
+        let marked: Vec<&&str> = options
+            .iter()
+            .filter(|tag| tag.contains(" selected"))
+            .collect();
+        assert!(marked.len() <= 1, "{block}");
+        let chosen = marked.first().map_or(options[0], |tag| **tag);
+        attr(chosen, "value").unwrap().to_string()
+    }
+
+    /// What submitting the form untouched sends, as the server fn reads it.
+    fn submitted(html: &str) -> (String, EmployeeInput) {
+        let text = |name: &str| input_value(html, &format!("input[{name}]"));
+        let input = EmployeeInput {
+            first_name: text("first_name"),
+            last_name: text("last_name"),
+            email: text("email"),
+            position: text("position"),
+            department_id: Some(selected(html, "input[department_id]")),
+            manager_id: Some(selected(html, "input[manager_id]")),
+            location: Some(text("location")),
+            phone: Some(text("phone")),
+            hire_date: text("hire_date"),
+            birth_date: Some(text("birth_date")),
+        };
+        (input_value(html, "id"), input)
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_edit_form_shows_the_legajo_and_an_untouched_save_changes_nothing(
+        pool: sqlx::PgPool,
+    ) {
+        let (department, manager, person) = full_legajo(&pool).await;
+        // The manager's own legajo has no área, manager or birth date.
+        for id in [person, manager] {
+            let data = ssr::form_data(&pool, &demo_admin(None), Some(id), day(2026, 12, 7))
+                .await
+                .unwrap();
+            let html = render_form(data);
+            assert!(html.contains(">Editar legajo</h2>"), "{html}");
+            let (sent_id, input) = submitted(&html);
+            assert_eq!(sent_id, id.to_string());
+            if id == person {
+                assert_eq!(
+                    [
+                        &input.first_name,
+                        &input.last_name,
+                        &input.email,
+                        &input.position
+                    ],
+                    ["Rita", "Ríos Paz", "rita@nexo.dev", "Analista Sr"]
+                );
+                assert_eq!(input.department_id, Some(department.to_string()));
+                assert_eq!(input.manager_id, Some(manager.to_string()));
+                assert_eq!(input.location.as_deref(), Some("Córdoba"));
+                assert_eq!(input.phone.as_deref(), Some("+54 351 555 0101"));
+                assert_eq!(input.hire_date, "2019-04-15");
+                assert_eq!(input.birth_date.as_deref(), Some("1990-07-20"));
+            } else {
+                assert_eq!(
+                    (input.first_name.as_str(), input.email.as_str()),
+                    ("Ana", "lidia@nexo.dev")
+                );
+                assert_eq!(
+                    (input.department_id.as_deref(), input.manager_id.as_deref()),
+                    (Some(""), Some(""))
+                );
+                assert_eq!(
+                    (input.hire_date.as_str(), input.birth_date.as_deref()),
+                    ("2024-03-01", Some(""))
+                );
+            }
+            // Saving it untouched leaves the stored row byte-identical.
+            let before = row_snapshot(&pool, id).await;
+            ssr::save(&pool, DEMO_ORG_ID, Some(id), &input)
+                .await
+                .unwrap();
+            assert_eq!(row_snapshot(&pool, id).await, before, "{id}");
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_create_form_is_blank_hired_today(pool: sqlx::PgPool) {
+        full_legajo(&pool).await;
+        let data = ssr::form_data(&pool, &demo_admin(None), None, day(2026, 12, 7))
+            .await
+            .unwrap();
+        let html = render_form(data);
+        assert!(html.contains(">Nuevo legajo</h2>"), "{html}");
+        let (id, input) = submitted(&html);
+        assert_eq!(id, "");
+        let blank = Some(String::new());
+        assert_eq!(
+            input,
+            EmployeeInput {
+                hire_date: "2026-12-07".into(),
+                department_id: blank.clone(),
+                manager_id: blank.clone(),
+                location: blank.clone(),
+                phone: blank.clone(),
+                birth_date: blank,
+                ..EmployeeInput::default()
+            }
+        );
+        assert!(!html.contains("Desactivar legajo"), "{html}");
     }
 }

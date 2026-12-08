@@ -864,42 +864,87 @@ async fn probe_period_endpoint_authorization(pool: sqlx::PgPool) {
         sessions.push((k, Some(login(&app, e).await)));
     }
     let ps = p.to_string();
-    for (k, s) in &sessions {
-        for (label, who) in [
-            ("own ''", "".to_string()),
-            ("rita id", rita.clone()),
-            ("unknown id", ghost.clone()),
-        ] {
-            let (st, body) = bal_raw(&app, s.as_deref(), &who, &ps).await;
-            let shown: String = body.chars().take(110).collect();
-            println!("AUTH {k} / {label}: {} {}", st.as_u16(), shown);
+    let login_required = "ServerError|Necesitás iniciar sesión.";
+    let denied = "ServerError|No tenés permisos para esta acción.";
+    let invalid = "ServerError|Período inválido.";
+    let session = |key: &str| {
+        sessions
+            .iter()
+            .find(|(k, _)| *k == key)
+            .and_then(|(_, s)| s.clone())
+            .unwrap()
+    };
+    // The answer is a period's balances for `period` (HTTP 200).
+    let allowed = |k: &str, label: &str, st: StatusCode, body: &str, period: i32| {
+        assert_eq!(st, StatusCode::OK, "{k} / {label}: {body}");
+        let data: MyBalances = leptos::serde_json::from_str(body).unwrap();
+        assert_eq!(data.period, period, "{k} / {label}");
+    };
+    // Signed out: the login message, whatever the id.
+    for who in ["", &rita, &ghost] {
+        let (st, body) = bal_raw(&app, None, who, &ps).await;
+        assert_eq!(
+            (st, body.as_str()),
+            (StatusCode::INTERNAL_SERVER_ERROR, login_required),
+            "signed-out / {who:?}"
+        );
+    }
+    // A colleague, the leader of another team and another tenant's
+    // admin: the same permission message for a real id and an unknown
+    // one; each still gets their own balances.
+    for k in [
+        "raul(colleague)",
+        "otto(other leader)",
+        "adminb(other tenant)",
+    ] {
+        let s = session(k);
+        for (label, who) in [("rita id", &rita), ("unknown id", &ghost)] {
+            let (st, body) = bal_raw(&app, Some(&s), who, &ps).await;
+            assert_eq!(
+                (st, body.as_str()),
+                (StatusCode::INTERNAL_SERVER_ERROR, denied),
+                "{k} / {label}"
+            );
         }
+        let (st, body) = bal_raw(&app, Some(&s), "", &ps).await;
+        allowed(k, "own ''", st, &body, p);
     }
-    let r = sessions[1].1.clone().unwrap();
-    for q in [p - 51, p - 50, p + 50, p + 51] {
+    // Rita's leader and an admin of her tenant may ask for her; nobody
+    // for an unknown id.
+    for k in ["lidia(leader)", "admin", "rita"] {
+        let s = session(k);
+        let (st, body) = bal_raw(&app, Some(&s), &rita, &ps).await;
+        allowed(k, "rita id", st, &body, p);
+        let (st, body) = bal_raw(&app, Some(&s), &ghost, &ps).await;
+        assert_eq!(
+            (st, body.as_str()),
+            (StatusCode::INTERNAL_SERVER_ERROR, denied),
+            "{k} / unknown id"
+        );
+    }
+    // Their own explicit id is the same as asking for oneself.
+    for (k, own) in [("rita", t.rita), ("lidia(leader)", t.lidia)] {
+        let s = session(k);
+        let (st, explicit) = bal_raw(&app, Some(&s), &own.to_string(), &ps).await;
+        allowed(k, "own id", st, &explicit, p);
+        let (_, implicit) = bal_raw(&app, Some(&s), "", &ps).await;
+        assert_eq!(explicit, implicit, "{k}");
+    }
+    // The period: P±50 accepted, P±51 and malformed values invalid.
+    let r = session("rita");
+    for q in [p - 50, p + 50] {
         let (st, body) = bal_raw(&app, Some(&r), "", &q.to_string()).await;
-        println!(
-            "RANGE P{:+}: {} {}",
-            q - p,
-            st.as_u16(),
-            body.chars().take(80).collect::<String>()
-        );
+        allowed("rita", &format!("P{:+}", q - p), st, &body, q);
     }
-    for q in ["abc", "", "99999999999", "-2147483648"] {
+    let out_of_range = [(p - 51).to_string(), (p + 51).to_string()];
+    let malformed = ["abc", "", "99999999999", "-2147483648"].map(String::from);
+    for q in out_of_range.iter().chain(&malformed) {
         let (st, body) = bal_raw(&app, Some(&r), "", q).await;
-        println!(
-            "MALFORMED {q:?}: {} {}",
-            st.as_u16(),
-            body.chars().take(100).collect::<String>()
+        assert_eq!(
+            (st, body.as_str()),
+            (StatusCode::INTERNAL_SERVER_ERROR, invalid),
+            "period {q:?}"
         );
     }
-    // Lidia with her own id, Rita with her own id.
-    let lid = sessions[4].1.clone().unwrap();
-    let (st, body) = bal_raw(&app, Some(&lid), &t.lidia.to_string(), &ps).await;
-    println!(
-        "lidia own id: {} {}",
-        st.as_u16(),
-        body.chars().take(80).collect::<String>()
-    );
     let _ = t.olga;
 }
