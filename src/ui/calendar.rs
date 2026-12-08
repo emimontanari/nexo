@@ -25,6 +25,7 @@ use leptos::prelude::*;
 
 use super::avatar::{Avatar, AvatarSize};
 use super::button::{Button, ButtonSize, ButtonVariant, IconButton};
+use super::calendar_marks::{mark_label, DayMark, MARK_CLASSES};
 use super::card::StatusTone;
 use super::form::field_id;
 use super::icon::{Icon, IconName};
@@ -381,6 +382,10 @@ pub fn CalendarGrid<F>(
     /// Shown instead of the rows when there are no people.
     #[prop(optional, into)]
     empty: Option<ViewFn>,
+    /// Ranges of days set apart: a hatched column with the label as
+    /// tooltip and in the day's spoken text.
+    #[prop(optional)]
+    marks: Vec<DayMark>,
 ) -> impl IntoView
 where
     F: Fn(&CalendarPerson, NaiveDate) -> Option<CalendarCell> + Send + Sync + 'static,
@@ -388,6 +393,7 @@ where
     let id = field_id(id);
     let period_id = format!("{id}-period");
     let cell = Arc::new(cell);
+    let marks = Arc::new(marks);
     let days = Memo::new(move |_| period_days(period, anchor.get()));
     let label = Memo::new(move |_| {
         let anchor = anchor.get();
@@ -412,9 +418,9 @@ where
             let days = days.get();
             let people = people.get();
             let header = if dense {
-                dense_header(&days, today, &people_label, people.len()).into_any()
+                dense_header(&days, today, &people_label, people.len(), &marks).into_any()
             } else {
-                plain_header(&days, today, &people_label, people.len()).into_any()
+                plain_header(&days, today, &people_label, people.len(), &marks).into_any()
             };
             let rows = if people.is_empty() {
                 let content = match empty.as_ref() {
@@ -435,7 +441,9 @@ where
                 Either::Right(
                     people
                         .iter()
-                        .map(|person| person_row(person, &days, today, cell.as_ref(), dense))
+                        .map(|person| {
+                            person_row(person, &days, today, cell.as_ref(), dense, &marks)
+                        })
                         .collect_view(),
                 )
             };
@@ -566,6 +574,18 @@ where
 const PEOPLE_PX: usize = 216;
 const DAY_PX: usize = 32;
 
+/// The dense header of a marked day: the header's color under the hatch
+/// of [`MARK_CLASSES`].
+const MARKED_HEADER: &str = "bg-surface-muted text-ink-muted bg-[repeating-linear-gradient(135deg,var(--color-warning-subtle)_0_4px,transparent_4px_8px)]";
+
+/// [`spoken_day`] and, for a marked day, its mark ("…, Cierre anual").
+fn spoken_marked(day: NaiveDate, today: NaiveDate, mark: Option<String>) -> String {
+    match mark {
+        Some(mark) => format!("{}, {mark}", spoken_day(day, today)),
+        None => spoken_day(day, today),
+    }
+}
+
 /// "lunes 30 de noviembre", or "Hoy, …" for today.
 fn spoken_day(day: NaiveDate, today: NaiveDate) -> String {
     if day == today {
@@ -582,27 +602,38 @@ fn plain_header(
     today: NaiveDate,
     people_label: &str,
     count: usize,
+    marks: &[DayMark],
 ) -> impl IntoView {
     let cells = days
         .iter()
         .map(|&day| {
             let is_today = day == today;
+            let mark = mark_label(marks, day);
+            let (marked, title) = (mark.is_some(), mark.clone());
             let colors = if is_today {
                 "bg-brand-50 text-brand-600"
             } else {
                 "text-ink-muted"
             };
+            let hatch = if marked && !is_today {
+                format!(" {MARK_CLASSES}")
+            } else {
+                String::new()
+            };
+            let spoken = spoken_marked(day, today, mark);
             view! {
                 <th
                     scope="col"
                     data-day=day.format("%Y-%m-%d").to_string()
                     data-today=is_today.then_some("")
+                    data-marked=marked.then_some("")
+                    title=title
                     aria-current=is_today.then_some("date")
-                    class=format!("min-w-24 px-2 py-2 text-center text-xs font-semibold {colors}")
+                    class=format!("min-w-24 px-2 py-2 text-center text-xs font-semibold {colors}{hatch}")
                 >
                     <span aria-hidden="true" class="block">{WEEKDAYS_SHORT[weekday_index(day)]}</span>
                     <span aria-hidden="true" class="block text-sm">{day.day()}</span>
-                    <span class="sr-only">{spoken_day(day, today)}</span>
+                    <span class="sr-only">{spoken}</span>
                 </th>
             }
         })
@@ -627,6 +658,7 @@ fn dense_header(
     today: NaiveDate,
     people_label: &str,
     count: usize,
+    marks: &[DayMark],
 ) -> impl IntoView {
     let month = days
         .first()
@@ -637,11 +669,16 @@ fn dense_header(
         .map(|&day| {
             let is_today = day == today;
             let weekend = is_weekend(day);
+            let mark = mark_label(marks, day);
+            let (marked, title) = (mark.is_some(), mark.clone());
+            let spoken = spoken_marked(day, today, mark);
             let (colors, number) = if is_today {
                 (
                     "bg-brand-50 text-brand-700 shadow-[inset_0_-2px_0_var(--color-brand-600)]",
                     "text-brand-700",
                 )
+            } else if marked {
+                (MARKED_HEADER, "text-ink")
             } else if weekend {
                 ("bg-surface-muted text-ink-muted", "text-ink-muted")
             } else {
@@ -653,12 +690,14 @@ fn dense_header(
                     data-day=day.format("%Y-%m-%d").to_string()
                     data-today=is_today.then_some("")
                     data-weekend=weekend.then_some("")
+                    data-marked=marked.then_some("")
+                    title=title
                     aria-current=is_today.then_some("date")
                     class=format!("sticky top-7 z-20 h-11 w-8 p-0 text-center text-xs font-semibold {colors}")
                 >
                     <span aria-hidden="true" class="block">{WEEKDAYS_LETTER[weekday_index(day)]}</span>
                     <b aria-hidden="true" class=format!("block text-sm {number}")>{day.day()}</b>
-                    <span class="sr-only">{spoken_day(day, today)}</span>
+                    <span class="sr-only">{spoken}</span>
                 </th>
             }
         })
@@ -736,6 +775,7 @@ fn person_row<F>(
     today: NaiveDate,
     cell: &F,
     dense: bool,
+    marks: &[DayMark],
 ) -> impl IntoView
 where
     F: Fn(&CalendarPerson, NaiveDate) -> Option<CalendarCell>,
@@ -750,6 +790,7 @@ where
         .map(|&day| {
             let is_today = day == today;
             let weekend = dense && is_weekend(day);
+            let marked = mark_label(marks, day).is_some();
             let content = cell(person, day);
             // A day that continues a bar drops the line between the cells.
             let joined = content
@@ -759,6 +800,8 @@ where
             let class = if dense {
                 let tint = if is_today {
                     " bg-brand-50"
+                } else if marked {
+                    " bg-[repeating-linear-gradient(135deg,var(--color-warning-subtle)_0_4px,transparent_4px_8px)]"
                 } else if weekend {
                     " bg-canvas"
                 } else {
@@ -767,13 +810,20 @@ where
                 let join = if joined { " border-l-transparent" } else { "" };
                 format!("h-12 w-8 border-t border-l border-line p-0 text-center align-middle{tint}{join}")
             } else {
-                let tint = if is_today { " bg-brand-50" } else { "" };
+                let tint = if is_today {
+                    " bg-brand-50"
+                } else if marked {
+                    " bg-[repeating-linear-gradient(135deg,var(--color-warning-subtle)_0_4px,transparent_4px_8px)]"
+                } else {
+                    ""
+                };
                 format!("h-14 max-w-32 border-t border-l border-line p-1 align-middle{tint}")
             };
             view! {
                 <td
                     data-today=is_today.then_some("")
                     data-weekend=weekend.then_some("")
+                    data-marked=marked.then_some("")
                     class=class
                 >
                     {content.map(cell_view)}

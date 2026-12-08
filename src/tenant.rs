@@ -200,13 +200,15 @@ mod tests {
         // column they had (checked here) and get their icon (below). 0014
         // adds `opening_leave_days` to employees and `cancelled_by` /
         // `cancelled_at` to leave_requests: the other columns stay as they
-        // were (checked here) and the new ones are empty (below).
+        // were (checked here) and the new ones are empty (below). 0017 adds
+        // the área cap `max_absent` to departments, empty for every row.
         let fingerprint = |table: &'static str| {
             let pool = pool.clone();
             let row = match table {
                 "leave_types" => "(t.id, t.code, t.name, t.deducts_balance, t.tenant_id)",
                 "employees" => "(to_jsonb(t) - 'opening_leave_days')",
                 "leave_requests" => "(to_jsonb(t) - 'cancelled_by' - 'cancelled_at')",
+                "departments" => "(to_jsonb(t) - 'max_absent')",
                 _ => "t",
             };
             async move {

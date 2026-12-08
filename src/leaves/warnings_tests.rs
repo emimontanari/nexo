@@ -74,13 +74,16 @@ fn a_stretch_shorter_than_seven_days_warns() {
         "7 days"
     );
     let six = LeaveWarning::ShortStretch { days: 6, min: 7 };
-    assert_eq!(warnings(start, date(2026, 11, 7), early(start)), vec![six]);
+    assert_eq!(
+        warnings(start, date(2026, 11, 7), early(start)),
+        vec![six.clone()]
+    );
     assert_eq!(
         six.text(),
         "Es un tramo de 6 días. Los tramos de menos de 7 días necesitan acuerdo."
     );
     let one = LeaveWarning::ShortStretch { days: 1, min: 7 };
-    assert_eq!(warnings(start, start, early(start)), vec![one]);
+    assert_eq!(warnings(start, start, early(start)), vec![one.clone()]);
     assert_eq!(
         one.text(),
         "Es un tramo de 1 día. Los tramos de menos de 7 días necesitan acuerdo."
@@ -105,12 +108,12 @@ fn any_day_outside_october_to_april_warns() {
     );
     assert_eq!(
         warnings(monday, date(2027, 5, 1), early(monday)),
-        vec![outside]
+        vec![outside.clone()]
     );
     let (sep_28, oct_1) = (date(2026, 9, 28), date(2026, 10, 1));
     assert_eq!(
         warnings(sep_28, date(2026, 10, 11), early(sep_28)),
-        vec![outside],
+        vec![outside.clone()],
         "Sep 28 – Oct 11"
     );
     assert_eq!(
@@ -125,7 +128,7 @@ fn any_day_outside_october_to_april_warns() {
         vec![
             LeaveWarning::NotMonday,
             LeaveWarning::ShortStretch { days: 6, min: 7 },
-            outside,
+            outside.clone(),
         ]
     );
     // December to January wraps the year, inside.
@@ -145,7 +148,7 @@ fn less_than_thirty_days_of_notice_warns() {
         days: 29,
         usual: 30,
     };
-    assert_eq!(warnings(start, end, asked(29)), vec![short]);
+    assert_eq!(warnings(start, end, asked(29)), vec![short.clone()]);
     assert_eq!(
         short.text(),
         "Se pide con 29 días de anticipación (lo habitual son 30)."
@@ -246,7 +249,7 @@ fn the_policy_turns_each_rule_off_or_changes_its_numbers() {
             early(start),
             true
         ),
-        vec![outside]
+        vec![outside.clone()]
     );
     assert_eq!(
         outside.text(),
@@ -259,6 +262,7 @@ fn the_drawer_rules_read_its_iso_dates() {
     let rules = WarningRules {
         advice: law(),
         today: date(2027, 5, 3),
+        blocked: Vec::new(),
     };
     assert_eq!(rules.for_dates("2027-05-04", "2027-05-06", true).len(), 4);
     assert_eq!(

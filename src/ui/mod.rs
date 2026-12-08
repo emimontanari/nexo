@@ -3,6 +3,7 @@
 pub mod avatar;
 pub mod button;
 pub mod calendar;
+pub mod calendar_marks;
 pub mod card;
 pub mod drawer;
 pub mod feedback;
@@ -23,6 +24,7 @@ pub use calendar::{
     bar_tone_classes, CalendarBar, CalendarCell, CalendarGrid, CalendarPeriod, CalendarPerson,
     LegendItem,
 };
+pub use calendar_marks::DayMark;
 pub use card::{Card, CardActions, Chip, StatusPill, StatusTone};
 pub use drawer::{Drawer, DrawerFooter, DrawerSection, DrawerSubmit};
 pub use feedback::{EmptyState, Skeleton, SkeletonKind};

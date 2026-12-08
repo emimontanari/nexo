@@ -106,7 +106,7 @@ fn each_rule_can_block_on_its_own() {
     for (rules, expected) in cases {
         let (found, blocked) = breaks_all(&rules);
         assert_eq!(found.len(), 4, "a blocking rule still warns: {found:?}");
-        assert_eq!(blocked, vec![expected]);
+        assert_eq!(blocked, vec![expected.clone()]);
         assert_eq!(
             blocked_message(&blocked),
             Some(format!("No se puede pedir: {}", expected.text()))
@@ -138,6 +138,7 @@ fn types_that_do_not_deduct_are_never_warned_nor_blocked() {
     let rules = WarningRules {
         advice: all_at(RuleLevel::Block).advice(),
         today: date(2027, 5, 3),
+        blocked: Vec::new(),
     };
     assert_eq!(
         rules.blocking_for_dates("2027-05-04", "2027-05-06", false),
@@ -153,6 +154,7 @@ fn types_that_do_not_deduct_are_never_warned_nor_blocked() {
     assert_eq!(
         WarningRules {
             today: date(2027, 1, 4),
+            blocked: Vec::new(),
             ..rules
         }
         .blocking_for_dates("2027-10-04", "2027-10-10", true),
