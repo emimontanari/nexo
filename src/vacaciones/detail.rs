@@ -44,7 +44,7 @@ pub struct RequestDetail {
     pub end_date: NaiveDate,
     /// Calendar days, both ends included.
     pub days: i64,
-    /// The day it was asked for (database clock).
+    /// The day it was asked for, in the company's zone.
     pub requested_on: NaiveDate,
     /// The comment for whoever approves, if any.
     pub reason: Option<String>,
@@ -125,13 +125,17 @@ pub mod ssr {
         raw_id: &str,
     ) -> Result<RequestDetail, ServerFnError> {
         let id = Uuid::parse_str(raw_id.trim()).map_err(|_| not_found())?;
+        // The days of the stored instants are the company's (S3 of
+        // `odd/tasks/zona-horaria-empresa.md`).
+        let zone = crate::leaves::clock::time_zone(pool, user.tenant_id).await?;
         let row = sqlx::query_as::<_, Row>(
             "SELECT lr.id, lt.name AS leave_type_name, lt.deducts_balance, lr.status, \
-                    lr.start_date, lr.end_date, lr.created_at::date AS requested_on, \
+                    lr.start_date, lr.end_date, \
+                    (lr.created_at AT TIME ZONE $3)::date AS requested_on, \
                     lr.reason, e.id AS employee_id, \
                     (e.first_name || ' ' || e.last_name) AS employee_name, \
                     COALESCE(d.name, e.position) AS area, e.manager_id, lr.approver_id, \
-                    lr.cancelled_by, lr.cancelled_at::date AS cancelled_on \
+                    lr.cancelled_by, (lr.cancelled_at AT TIME ZONE $3)::date AS cancelled_on \
              FROM leave_requests lr \
              JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
              JOIN employees e ON e.id = lr.employee_id AND e.tenant_id = lr.tenant_id \
@@ -140,6 +144,7 @@ pub mod ssr {
         )
         .bind(id)
         .bind(user.tenant_id)
+        .bind(&zone)
         .fetch_optional(pool)
         .await?
         .ok_or_else(not_found)?;

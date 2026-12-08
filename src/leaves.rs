@@ -19,6 +19,10 @@ mod balance_tests;
 pub mod carry;
 #[cfg(all(test, feature = "ssr"))]
 mod carry_tests;
+#[cfg(feature = "ssr")]
+pub mod clock;
+#[cfg(all(test, feature = "ssr"))]
+pub(crate) mod clock_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod migration_0014_tests;
 pub mod offboarding;
@@ -59,7 +63,7 @@ pub struct LeaveRequestView {
     pub days: i64,
     pub reason: Option<String>,
     pub status: String,
-    /// The day the request was made (database clock).
+    /// The day the request was made, in the company's zone.
     pub requested_on: NaiveDate,
     pub requester_id: Uuid,
     pub requester_name: String,
@@ -136,7 +140,7 @@ pub async fn my_leave_summary() -> Result<LeaveSummary, ServerFnError> {
     let user = require_user().await?;
     let pool = pool().await?;
     let employee_id = db::linked_employee_id(&user)?;
-    let period = db::current_period(user.tenant_id);
+    let period = db::current_period(&pool, user.tenant_id).await?;
     db::summary(&pool, user.tenant_id, employee_id, period).await
 }
 
@@ -258,7 +262,7 @@ pub mod ssr {
     use super::month_last_day;
     use super::{LeaveRequestInput, LeaveRequestView, LeaveSummary, LeaveType};
     use crate::auth::{AuthUser, Role};
-    use chrono::{Datelike, Local, NaiveDate};
+    use chrono::{Datelike, NaiveDate};
     use leptos::prelude::*;
     use sqlx::{PgConnection, PgPool};
     use uuid::Uuid;
@@ -266,17 +270,23 @@ pub mod ssr {
     /// The shared request SELECT: a request joined with its type and requester.
     /// Days are calendar days, both ends inclusive. Type and requester must
     /// share the request's tenant (no composite FK enforces it); callers add
-    /// `WHERE lr.tenant_id = $1`.
-    const REQUEST_SELECT: &str = "\
-        SELECT lr.id, lt.code AS leave_type_code, lt.name AS leave_type_name, \
-               lt.deducts_balance, lr.start_date, lr.end_date, \
-               (lr.end_date - lr.start_date + 1)::bigint AS days, \
-               lr.reason, lr.status, lr.created_at::date AS requested_on, \
-               e.id AS requester_id, \
-               (e.first_name || ' ' || e.last_name) AS requester_name \
-        FROM leave_requests lr \
-        JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
-        JOIN employees e ON e.id = lr.employee_id AND e.tenant_id = lr.tenant_id";
+    /// `WHERE lr.tenant_id = $1` and bind the company's zone
+    /// ([`super::clock::time_zone`]) as parameter `zone` (e.g. `"$3"`), so
+    /// `requested_on` is the day in that zone (S3).
+    fn request_select(zone: &str) -> String {
+        format!(
+            "SELECT lr.id, lt.code AS leave_type_code, lt.name AS leave_type_name, \
+                    lt.deducts_balance, lr.start_date, lr.end_date, \
+                    (lr.end_date - lr.start_date + 1)::bigint AS days, \
+                    lr.reason, lr.status, \
+                    (lr.created_at AT TIME ZONE {zone})::date AS requested_on, \
+                    e.id AS requester_id, \
+                    (e.first_name || ' ' || e.last_name) AS requester_name \
+             FROM leave_requests lr \
+             JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
+             JOIN employees e ON e.id = lr.employee_id AND e.tenant_id = lr.tenant_id"
+        )
+    }
 
     /// The single error for an unknown request id; another tenant's id gets
     /// exactly this one too.
@@ -297,14 +307,10 @@ pub mod ssr {
         (end - start).num_days() + 1
     }
 
-    /// The server's date (the wasm build has no reliable clock).
-    pub fn today() -> NaiveDate {
-        Local::now().date_naive()
-    }
-
-    /// The vacation period in force today under `tenant_id`'s policy.
-    pub fn current_period(tenant_id: Uuid) -> i32 {
-        super::policy::policy_for(tenant_id).current_period(today())
+    /// The vacation period in force today, in the company's zone, under
+    /// `tenant_id`'s policy ([`super::clock::current_period_at`]).
+    pub async fn current_period(pool: &PgPool, tenant_id: Uuid) -> Result<i32, ServerFnError> {
+        super::clock::current_period_at(pool, tenant_id, chrono::Utc::now()).await
     }
 
     /// Whether `approver` holds authority over a request of someone whose
@@ -615,12 +621,15 @@ pub mod ssr {
         tenant_id: Uuid,
         employee_id: Uuid,
     ) -> Result<Vec<LeaveRequestView>, ServerFnError> {
+        let zone = super::clock::time_zone(pool, tenant_id).await?;
         let rows = sqlx::query_as::<_, LeaveRequestView>(&format!(
-            "{REQUEST_SELECT} WHERE lr.tenant_id = $1 AND lr.employee_id = $2 \
-             ORDER BY lr.created_at DESC"
+            "{} WHERE lr.tenant_id = $1 AND lr.employee_id = $2 \
+             ORDER BY lr.created_at DESC",
+            request_select("$3")
         ))
         .bind(tenant_id)
         .bind(employee_id)
+        .bind(&zone)
         .fetch_all(pool)
         .await?;
         Ok(rows)
@@ -656,12 +665,15 @@ pub mod ssr {
         } else {
             ""
         };
+        let zone = super::clock::time_zone(pool, user.tenant_id).await?;
         if user.role == Role::Admin {
             let rows = sqlx::query_as::<_, LeaveRequestView>(&format!(
-                "{REQUEST_SELECT} WHERE lr.tenant_id = $1{status} \
-                 ORDER BY lr.created_at DESC"
+                "{} WHERE lr.tenant_id = $1{status} \
+                 ORDER BY lr.created_at DESC",
+                request_select("$2")
             ))
             .bind(user.tenant_id)
+            .bind(&zone)
             .fetch_all(pool)
             .await?;
             return Ok(rows);
@@ -671,11 +683,13 @@ pub mod ssr {
             return Ok(Vec::new());
         };
         let rows = sqlx::query_as::<_, LeaveRequestView>(&format!(
-            "{REQUEST_SELECT} WHERE lr.tenant_id = $1{status} AND e.manager_id = $2 \
-             ORDER BY lr.created_at DESC"
+            "{} WHERE lr.tenant_id = $1{status} AND e.manager_id = $2 \
+             ORDER BY lr.created_at DESC",
+            request_select("$3")
         ))
         .bind(user.tenant_id)
         .bind(manager_id)
+        .bind(&zone)
         .fetch_all(pool)
         .await?;
         Ok(rows)
@@ -689,7 +703,8 @@ pub mod ssr {
         user: &AuthUser,
         month: &str,
     ) -> Result<(Vec<String>, Vec<LeaveRequestView>), ServerFnError> {
-        let now = Local::now().date_naive();
+        // Today in the company's zone (S2).
+        let now = super::clock::today(pool, user.tenant_id).await?;
         // The select's options: the current month plus the two before it.
         let months: Vec<String> = (0..3)
             .filter_map(|back| {
@@ -706,19 +721,22 @@ pub mod ssr {
         // themselves. Unlinked non-admins have nothing to show.
         let scope_sql = match user.role {
             Role::Admin => "",
-            Role::Leader => " AND e.manager_id = $4",
-            Role::Employee => " AND lr.employee_id = $4",
+            Role::Leader => " AND e.manager_id = $5",
+            Role::Employee => " AND lr.employee_id = $5",
         };
         let sql = format!(
-            "{REQUEST_SELECT} \
+            "{} \
              WHERE lr.tenant_id = $3 AND lr.status = 'approved' \
                AND lr.start_date <= $2 AND lr.end_date >= $1{scope_sql} \
-             ORDER BY lr.start_date, e.last_name, e.first_name"
+             ORDER BY lr.start_date, e.last_name, e.first_name",
+            request_select("$4")
         );
+        let zone = super::clock::time_zone(pool, user.tenant_id).await?;
         let mut query = sqlx::query_as::<_, LeaveRequestView>(&sql)
             .bind(first)
             .bind(last)
-            .bind(user.tenant_id);
+            .bind(user.tenant_id)
+            .bind(zone);
         if user.role != Role::Admin {
             let Some(linked) = user.employee_id else {
                 return Ok((months, Vec::new()));
@@ -767,7 +785,7 @@ pub(crate) mod tests {
     use crate::employees::ssr as legajo;
     use crate::employees::EmployeeInput;
     use crate::tenant::DEMO_ORG_ID;
-    use chrono::{Days, Local, NaiveDate};
+    use chrono::{Days, NaiveDate};
     use uuid::Uuid;
 
     /// A minimal employee form input with an optional manager line.
@@ -834,14 +852,15 @@ pub(crate) mod tests {
         }
     }
 
-    /// Today's date.
+    /// Today in the demo company's zone (S2 of
+    /// `odd/tasks/zona-horaria-empresa.md`).
     fn today() -> NaiveDate {
-        Local::now().date_naive()
+        super::clock_tests::demo_today()
     }
 
     /// The vacation period in force today, and the one of `date`.
     fn period() -> i32 {
-        ssr::current_period(DEMO_ORG_ID)
+        super::policy::policy_for(DEMO_ORG_ID).current_period(today())
     }
 
     fn period_of(date: NaiveDate) -> i32 {

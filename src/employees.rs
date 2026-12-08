@@ -191,7 +191,8 @@ pub async fn employee_form(id: Option<String>) -> Result<EmployeeFormData, Serve
     let user = require_user().await?;
     let pool = pool().await?;
     let id = parse_id(id)?;
-    db::form_data(&pool, &user, id, crate::leaves::ssr::today()).await
+    let today = crate::leaves::clock::today(&pool, user.tenant_id).await?;
+    db::form_data(&pool, &user, id, today).await
 }
 
 /// Creates (`id` empty) or updates (`id` set) an employee (admin only),
@@ -231,7 +232,8 @@ pub async fn deactivate_employee(id: String) -> Result<u64, ServerFnError> {
     let Some(id) = parse_id(Some(id))? else {
         return Err(ServerFnError::new("Id inválido."));
     };
-    db::deactivate(&pool, &user, id, crate::leaves::ssr::today()).await
+    let today = crate::leaves::clock::today(&pool, user.tenant_id).await?;
+    db::deactivate(&pool, &user, id, today).await
 }
 
 /// How many leave requests of legajo `id` deactivating it would cancel
@@ -248,7 +250,8 @@ pub async fn future_leave_to_cancel(
     let Some(id) = parse_id(Some(id))? else {
         return Err(ServerFnError::new("Id inválido."));
     };
-    db::future_leave(&pool, &user, id, crate::leaves::ssr::today()).await
+    let today = crate::leaves::clock::today(&pool, user.tenant_id).await?;
+    db::future_leave(&pool, &user, id, today).await
 }
 
 // Server-only on purpose: its only callers are `#[server]` fn bodies, which

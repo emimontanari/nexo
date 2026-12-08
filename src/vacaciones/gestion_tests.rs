@@ -692,7 +692,7 @@ async fn employees_get_the_guard_error_on_the_page(pool: sqlx::PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn gestion_streams_the_data_of_every_suspense(pool: sqlx::PgPool) {
     let (t, _) = seeded(&pool).await;
-    let today = chrono::Local::now().date_naive();
+    let today = crate::leaves::clock_tests::demo_today();
     let vacation = type_id(&pool, DEMO_ORG_ID, "vacaciones").await;
     insert_request(
         &pool,

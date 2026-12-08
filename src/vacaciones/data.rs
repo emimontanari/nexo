@@ -55,7 +55,7 @@ pub struct MyBalances {
     /// the period): capped types first, then by name.
     pub balances: Vec<LeaveBalance>,
     /// The request drawer's warnings (S5): the company's thresholds and
-    /// the server's date.
+    /// today in the company's zone, as the server sees it.
     pub warning_rules: crate::leaves::warnings::WarningRules,
 }
 
@@ -68,7 +68,7 @@ pub async fn my_leave_balances() -> Result<MyBalances, ServerFnError> {
     let user = require_user().await?;
     let pool = pool().await?;
     let employee_id = leaves::linked_employee_id(&user)?;
-    let period = leaves::current_period(user.tenant_id);
+    let period = leaves::current_period(&pool, user.tenant_id).await?;
     ssr::balances(&pool, user.tenant_id, employee_id, period).await
 }
 
@@ -119,7 +119,7 @@ pub mod ssr {
         employee_id: &str,
         period: &str,
     ) -> Result<MyBalances, ServerFnError> {
-        let current = crate::leaves::ssr::current_period(user.tenant_id);
+        let current = crate::leaves::ssr::current_period(pool, user.tenant_id).await?;
         let Some(period) = period
             .trim()
             .parse::<i32>()
@@ -172,7 +172,7 @@ pub mod ssr {
         let (start, end) = policy.period_bounds(period);
         let warning_rules = crate::leaves::warnings::WarningRules {
             advice: policy.advice,
-            today: crate::leaves::ssr::today(),
+            today: crate::leaves::clock::today_in(&mut conn, tenant_id).await?,
         };
         type Row = (Uuid, String, String, String, bool, bool, i64, i64);
         let rows: Vec<Row> = sqlx::query_as(

@@ -15,7 +15,7 @@ use crate::auth::{AuthUser, Role};
 use crate::tenant::DEMO_ORG_ID;
 use crate::test_support::{attr, has_class, nesting_violations, open_tags};
 use axum::http::StatusCode;
-use chrono::{Datelike, Local, NaiveDate};
+use chrono::{Datelike, NaiveDate};
 use leptos::server_fn::ServerFn;
 use uuid::Uuid;
 
@@ -719,9 +719,11 @@ async fn area_overlaps_on_behalf_use_the_persons_area(pool: sqlx::PgPool) {
 // Pages
 // ---------------------------------------------------------------------------
 
-/// A day of the server's current month.
+/// A day of the current month in the demo company's zone.
 fn this(n: u32) -> NaiveDate {
-    Local::now().date_naive().with_day(n).unwrap()
+    crate::leaves::clock_tests::demo_today()
+        .with_day(n)
+        .unwrap()
 }
 
 /// Requests of the current month: Rita sick 2–4 (approved) and on

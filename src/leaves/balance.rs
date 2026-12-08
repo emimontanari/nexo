@@ -34,14 +34,19 @@ async fn load_facts(
     until: Option<i32>,
 ) -> Result<HashMap<Uuid, PersonFacts>, ServerFnError> {
     let policy = policy_for(tenant_id);
+    // The company's first day is the day it joined in its own zone (S3 of
+    // `odd/tasks/zona-horaria-empresa.md`).
+    let zone = super::clock::time_zone_in(&mut *conn, tenant_id).await?;
     let people: Vec<(Uuid, NaiveDate, NaiveDate, i64)> = sqlx::query_as(
-        "SELECT e.id, e.hire_date, o.created_at::date, e.opening_leave_days::bigint \
+        "SELECT e.id, e.hire_date, (o.created_at AT TIME ZONE $3)::date, \
+                e.opening_leave_days::bigint \
          FROM employees e \
          JOIN organizations o ON o.id = e.tenant_id \
          WHERE e.tenant_id = $1 AND e.id = ANY($2)",
     )
     .bind(tenant_id)
     .bind(employee_ids)
+    .bind(&zone)
     .fetch_all(&mut *conn)
     .await?;
     let mut facts: HashMap<Uuid, PersonFacts> = HashMap::new();
