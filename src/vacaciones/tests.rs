@@ -140,7 +140,7 @@ pub(super) fn year() -> i32 {
 /// The vacation period in force today in the demo company's zone.
 pub(super) fn period() -> i32 {
     let today = crate::leaves::clock_tests::demo_today();
-    crate::leaves::policy::policy_for(DEMO_ORG_ID).current_period(today)
+    crate::leaves::policy::LeavePolicy::default().current_period(today)
 }
 
 /// A day of the vacation period in force: October to December of its

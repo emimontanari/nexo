@@ -165,10 +165,16 @@ pub mod ssr {
         period: i32,
     ) -> Result<HashMap<Uuid, MyBalances>, ServerFnError> {
         let mut conn = pool.acquire().await?;
-        let summaries =
-            crate::leaves::balance::period_summaries(&mut conn, tenant_id, employee_ids, period)
-                .await?;
-        let policy = crate::leaves::policy::policy_for(tenant_id);
+        // The company's policy, read once for everyone.
+        let policy = crate::leaves::policy_store::policy_for(&mut conn, tenant_id).await?;
+        let summaries = crate::leaves::balance::summaries_under(
+            &mut conn,
+            &policy,
+            tenant_id,
+            employee_ids,
+            period,
+        )
+        .await?;
         let (start, end) = policy.period_bounds(period);
         let warning_rules = crate::leaves::warnings::WarningRules {
             advice: policy.advice,

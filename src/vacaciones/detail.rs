@@ -164,8 +164,7 @@ pub mod ssr {
 
         let responder = responder(pool, user.tenant_id, &row).await?;
         let balance = if approver && row.deducts_balance {
-            let policy = crate::leaves::policy::policy_for(user.tenant_id);
-            let period = policy.period_of(row.start_date);
+            let period = crate::leaves::policy::LeavePolicy::default().period_of(row.start_date);
             let summary =
                 crate::leaves::ssr::summary(pool, user.tenant_id, row.employee_id, period).await?;
             Some(summary)
@@ -180,8 +179,11 @@ pub mod ssr {
         // S5: an approver of a pending request sees its warnings, with the
         // day it was asked for as the reference of the notice.
         let warnings = if approver && row.status == "pending" {
+            let mut conn = pool.acquire().await?;
+            let rules =
+                crate::leaves::policy_store::request_rules(&mut conn, user.tenant_id).await?;
             crate::leaves::warnings::leave_warnings(
-                &crate::leaves::policy::policy_for(user.tenant_id).advice,
+                &rules.advice(),
                 row.start_date,
                 row.end_date,
                 row.requested_on,
