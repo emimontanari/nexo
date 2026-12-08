@@ -34,8 +34,17 @@ mod offboarding_view_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod opening_tests;
 pub mod policy;
+#[cfg(feature = "ssr")]
+pub mod policy_store;
+#[cfg(all(test, feature = "ssr"))]
+mod policy_store_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod policy_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod request_rules_tests;
+pub mod rules;
+#[cfg(all(test, feature = "ssr"))]
+mod versioning_tests;
 pub mod warnings;
 #[cfg(all(test, feature = "ssr"))]
 mod warnings_tests;
@@ -399,7 +408,9 @@ pub mod ssr {
     /// Validates input and inserts a PENDING request into `tenant_id`; the
     /// requester must be an employee of that tenant (another tenant's id gets
     /// the same error as a nonexistent one) and the leave type is looked up
-    /// in that tenant's catalog, and must not be archived. Returns its id.
+    /// in that tenant's catalog, and must not be archived. A deducting
+    /// request that breaks a blocking rule is refused ([`refuse_blocked`]).
+    /// Returns its id.
     pub async fn create(
         pool: &PgPool,
         tenant_id: Uuid,
@@ -416,8 +427,8 @@ pub mod ssr {
         if code.is_empty() {
             return Err(ServerFnError::new("Elegí un tipo de permiso."));
         }
-        let Some((leave_type_id, archived)): Option<(Uuid, bool)> = sqlx::query_as(
-            "SELECT id, archived_at IS NOT NULL FROM leave_types \
+        let Some((leave_type_id, archived, deducts)): Option<(Uuid, bool, bool)> = sqlx::query_as(
+            "SELECT id, archived_at IS NOT NULL, deducts_balance FROM leave_types \
              WHERE tenant_id = $1 AND code = $2",
         )
         .bind(tenant_id)
@@ -443,6 +454,9 @@ pub mod ssr {
                 "La fecha de fin no puede ser anterior a la de inicio.",
             ));
         }
+        if deducts {
+            refuse_blocked(pool, tenant_id, start, end).await?;
+        }
 
         let (id,): (Uuid,) = sqlx::query_as(
             "INSERT INTO leave_requests \
@@ -458,6 +472,28 @@ pub mod ssr {
         .fetch_one(pool)
         .await?;
         Ok(id)
+    }
+
+    /// Refuses a request of a deducting type that breaks a rule the
+    /// company set to "impide pedir" (S3 of `odd/tasks/politicas-empresa.md`),
+    /// naming every one ([`super::warnings::blocked_message`]); asked today
+    /// in the company's zone, as the approver's detail counts the notice.
+    async fn refuse_blocked(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        start: NaiveDate,
+        end: NaiveDate,
+    ) -> Result<(), ServerFnError> {
+        let mut conn = pool.acquire().await?;
+        let advice = super::policy_store::request_rules(&mut conn, tenant_id)
+            .await?
+            .advice();
+        let today = super::clock::today_in(&mut conn, tenant_id).await?;
+        let found = super::warnings::leave_warnings(&advice, start, end, today, true);
+        match super::warnings::blocked_message(&super::warnings::blocking(&advice, &found)) {
+            Some(message) => Err(ServerFnError::new(message)),
+            None => Ok(()),
+        }
     }
 
     /// Decides a request under the approval rules: the requester can never
@@ -547,7 +583,8 @@ pub mod ssr {
         // because it carries less now; otherwise the transaction rolls
         // back and the request stays pending.
         if consumes {
-            let period = super::policy::policy_for(tenant_id).period_of(start);
+            // Periods start on the law's day for every company.
+            let period = super::policy::LeavePolicy::default().period_of(start);
             let days = days_between(start, end);
             let short =
                 super::balance::overdrawn_period(&mut tx, tenant_id, requester_id, period, days)
@@ -860,11 +897,11 @@ pub(crate) mod tests {
 
     /// The vacation period in force today, and the one of `date`.
     fn period() -> i32 {
-        super::policy::policy_for(DEMO_ORG_ID).current_period(today())
+        super::policy::LeavePolicy::default().current_period(today())
     }
 
     fn period_of(date: NaiveDate) -> i32 {
-        super::policy::policy_for(DEMO_ORG_ID).period_of(date)
+        super::policy::LeavePolicy::default().period_of(date)
     }
 
     /// A day of the vacation period in force: October to December of its

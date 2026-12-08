@@ -197,6 +197,7 @@ fn the_policy_turns_each_rule_off_or_changes_its_numbers() {
         min_stretch_days: None,
         window: None,
         notice_days: None,
+        blocking: Default::default(),
     };
     assert_eq!(leave_warnings(&off, start, end, asked, true), Vec::new());
 
@@ -210,6 +211,7 @@ fn the_policy_turns_each_rule_off_or_changes_its_numbers() {
         min_stretch_days: Some(3),
         window: Some(summer),
         notice_days: Some(1),
+        blocking: Default::default(),
     };
     assert_eq!(leave_warnings(&other, start, end, asked, true), Vec::new());
     let other = RequestAdvice {

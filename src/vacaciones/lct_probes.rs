@@ -18,11 +18,21 @@ use super::request::{RequestDrawer, RequestForm};
 use super::team::{TeamBalances, TeamLeaveBalances};
 use super::tests::{app, form_body, login, org_b, page, period, post, region, PASSWORD};
 use crate::auth::Role;
-use crate::leaves::policy::{set_test_policy, CarryOver, LeavePolicy};
+use crate::leaves::policy::{BalanceRules, CarryOver, FirstYear};
 use crate::leaves::{
     no_balance_later, CreateLeaveRequest, DecideLeave, LeaveSummary, MyLeaveSummary, NO_BALANCE,
 };
 use crate::tenant::DEMO_ORG_ID;
+
+/// `tenant` carries over under `rule` from long before anyone was hired
+/// (a saved policy row, as the admin page writes it).
+async fn set_rule(pool: &sqlx::PgPool, tenant: Uuid, rule: CarryOver) {
+    let rules = BalanceRules {
+        carry_over: rule,
+        first_year: FirstYear::Proportional,
+    };
+    crate::leaves::policy_store::set_balance_rules(pool, tenant, 1900, rules).await;
+}
 
 fn d(y: i32, m: u32, day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(y, m, day).unwrap()
@@ -440,19 +450,13 @@ async fn probe_s3_reference_case_and_accumulation(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn probe_s3_third_and_none_via_test_hook(pool: sqlx::PgPool) {
+async fn probe_s3_third_and_none_via_saved_rules(pool: sqlx::PgPool) {
     let app = app(pool.clone());
     let p = period();
     let mut out = Vec::new();
     // Third: company since P-3, hire Mar 1 of P-4.
     let tb = new_org(&pool, "org-third").await;
-    set_test_policy(
-        tb,
-        LeavePolicy {
-            carry_over: CarryOver::Third,
-            ..LeavePolicy::default()
-        },
-    );
+    set_rule(&pool, tb, CarryOver::Third).await;
     set_since(&pool, tb, d(p - 3, 11, 1)).await;
     let e = user_in(&pool, tb, "e@third.test", Role::Employee, true)
         .await
@@ -489,13 +493,7 @@ async fn probe_s3_third_and_none_via_test_hook(pool: sqlx::PgPool) {
 
     // Third, hired long before the tenant, company since P.
     let tc = new_org(&pool, "org-third-new").await;
-    set_test_policy(
-        tc,
-        LeavePolicy {
-            carry_over: CarryOver::Third,
-            ..LeavePolicy::default()
-        },
-    );
+    set_rule(&pool, tc, CarryOver::Third).await;
     set_since(&pool, tc, d(p, 10, 2)).await;
     let f = user_in(&pool, tc, "f@thirdnew.test", Role::Employee, true)
         .await
@@ -509,13 +507,7 @@ async fn probe_s3_third_and_none_via_test_hook(pool: sqlx::PgPool) {
 
     // None.
     let tn = new_org(&pool, "org-none").await;
-    set_test_policy(
-        tn,
-        LeavePolicy {
-            carry_over: CarryOver::None,
-            ..LeavePolicy::default()
-        },
-    );
+    set_rule(&pool, tn, CarryOver::None).await;
     set_since(&pool, tn, d(p - 3, 11, 1)).await;
     let g = user_in(&pool, tn, "g@none.test", Role::Employee, true)
         .await

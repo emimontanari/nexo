@@ -212,10 +212,13 @@ pub fn LeaveTypeEditor(state: EditorState, refresh: RwSignal<i64>) -> impl IntoV
             };
             // The catalog changed either way: the grid re-fetches. The
             // drawer only reacts while it still shows the same opening.
+            // The tab may be gone by now (another tab was chosen).
             if result.is_ok() {
-                refresh.update(|n| *n += 1);
+                refresh.try_update(|n| *n += 1);
             }
-            if state.generation.get_untracked() != generation || !state.open.get_untracked() {
+            if state.generation.try_get_untracked() != Some(generation)
+                || state.open.try_get_untracked() != Some(true)
+            {
                 return;
             }
             state.saving.set(false);

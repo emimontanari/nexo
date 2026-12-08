@@ -850,8 +850,9 @@ async fn t4_probes_migration_0014_on_a_database_at_0013(pool: sqlx::PgPool) {
     full.run(&pool).await.unwrap();
     let applied = q("SELECT string_agg(version::text, ',' ORDER BY version) FROM _sqlx_migrations WHERE success").await;
     println!("applied: {applied}");
-    // 0015 (company time zone) follows 0014 in the full run.
-    assert!(applied.ends_with(",13,14,15"));
+    // 0015 (company time zone) and 0016 (leave policies) follow 0014 in
+    // the full run.
+    assert!(applied.ends_with(",13,14,15,16"));
 
     let req_after_old_cols = q("SELECT string_agg((to_jsonb(lr) - 'cancelled_by' - 'cancelled_at')::text, '\n' ORDER BY id) FROM leave_requests lr").await;
     let trails = q("SELECT string_agg(concat_ws(' ', id, status, approver_id, decided_at, cancelled_by, cancelled_at), '\n' ORDER BY id) FROM leave_requests").await;

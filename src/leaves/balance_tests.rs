@@ -4,7 +4,7 @@
 use chrono::NaiveDate;
 use uuid::Uuid;
 
-use super::policy::{CarryOver, LeavePolicy};
+use super::policy::CarryOver;
 use super::{ssr, LeaveSummary};
 use crate::auth::{AuthUser, Role};
 use crate::tenant::DEMO_ORG_ID;
@@ -105,11 +105,13 @@ pub(super) async fn org_with(pool: &sqlx::PgPool, slug: &str, rule: CarryOver) -
     .execute(pool)
     .await
     .unwrap();
-    let policy = LeavePolicy {
+    // The rule from long before anyone was hired: a saved change, as the
+    // admin page writes it.
+    let rules = super::policy::BalanceRules {
         carry_over: rule,
-        ..LeavePolicy::default()
+        first_year: super::policy::FirstYear::Proportional,
     };
-    super::policy::set_test_policy(tenant, policy);
+    super::policy_store::set_balance_rules(pool, tenant, 1900, rules).await;
     joined(pool, tenant, date(2020, 1, 2)).await;
     tenant
 }

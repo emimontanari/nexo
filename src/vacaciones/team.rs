@@ -288,7 +288,6 @@ pub async fn create_leave_request_for(
 pub mod ssr {
     use super::{BulkOutcome, BulkRow, MemberBalances, TeamBalances, TeamRequest, BULK_MAX};
     use crate::auth::{AuthUser, Role};
-    use crate::leaves::policy::policy_for;
     use crate::leaves::LeaveRequestInput;
     use leptos::prelude::*;
     use sqlx::PgPool;
@@ -435,15 +434,16 @@ pub mod ssr {
                 balances,
             });
         }
-        let policy = policy_for(user.tenant_id);
-        let (_, period_end) = policy.period_bounds(period);
+        let mut conn = pool.acquire().await?;
+        let rules = crate::leaves::policy_store::request_rules(&mut conn, user.tenant_id).await?;
+        let (_, period_end) = crate::leaves::policy::LeavePolicy::default().period_bounds(period);
         Ok(TeamBalances {
             period,
             period_end,
             members,
             warning_rules: crate::leaves::warnings::WarningRules {
-                advice: policy.advice,
-                today: crate::leaves::clock::today(pool, user.tenant_id).await?,
+                advice: rules.advice(),
+                today: crate::leaves::clock::today_in(&mut conn, user.tenant_id).await?,
             },
         })
     }

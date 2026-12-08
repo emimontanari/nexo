@@ -10,7 +10,7 @@ fn date(y: i32, m: u32, d: u32) -> NaiveDate {
 }
 
 fn law() -> LeavePolicy {
-    super::policy::policy_for(crate::tenant::DEMO_ORG_ID)
+    LeavePolicy::default()
 }
 
 #[test]

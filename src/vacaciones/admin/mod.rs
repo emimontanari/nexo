@@ -23,6 +23,7 @@ mod errors;
 mod grid;
 pub mod icons;
 pub mod page;
+pub mod policies;
 pub mod server;
 pub mod types;
 

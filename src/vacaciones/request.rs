@@ -20,7 +20,7 @@ use super::format::{check, day_month, request_summary, request_summary_in, type_
 use super::format::{type_option, type_option_in};
 use super::period_estimate::{period_of_start, PeriodBalances};
 use super::team::{CreateLeaveRequestFor, TeamBalances};
-use super::warnings_view::warnings_callout;
+use super::warnings_view::rule_callouts;
 use crate::leaves::{CreateLeaveRequest, LeaveRequestInput};
 use crate::ui::{
     DateField, Drawer, DrawerFooter, DrawerSection, DrawerSubmit, SelectField, SelectOption,
@@ -296,8 +296,22 @@ pub(super) fn RequestDrawer(
         forget();
     });
     let valid = move || state.get().valid && (!behalf || !form.person.get().is_empty());
+    // S5: what a vacation request does not follow, from the rules sent
+    // with the data (no round trip). A rule the company set to "impide
+    // pedir" shows as an error and disables the submit (the server
+    // refuses it anyway, `politicas-empresa` S3); the others only warn.
+    let found = Memo::new(move |_| {
+        if !valid() {
+            return Vec::new();
+        }
+        let code = form.leave_type.get();
+        // The type's own `deducts_balance`, as the approver's detail.
+        let deducts = balances.with(|all| all.iter().any(|b| b.code == code && b.deducts_balance));
+        rules.for_dates(&form.start.get(), &form.end.get(), deducts)
+    });
+    let blocked = move || found.with(|all| all.iter().any(|w| w.blocks(&rules.advice.blocking)));
     let submit = Callback::new(move |()| {
-        if !valid() || pending.get_untracked() {
+        if !valid() || blocked() || pending.get_untracked() {
             return;
         }
         let comment = form.comment.get_untracked();
@@ -397,20 +411,10 @@ pub(super) fn RequestDrawer(
             "Tu último día de ausencia. Volvés el día hábil siguiente.",
         )
     };
-    // S5: what a vacation request does not follow, from the rules sent
-    // with the data (no round trip); it never disables the submit.
-    let warnings = move || {
-        if !valid() {
-            return None;
-        }
-        let code = form.leave_type.get();
-        // The type's own `deducts_balance`, as the approver's detail.
-        let deducts = balances.with(|all| all.iter().any(|b| b.code == code && b.deducts_balance));
-        warnings_callout(rules.for_dates(&form.start.get(), &form.end.get(), deducts))
-    };
+    let warnings = move || rule_callouts(&rules.advice, found.get());
     let start_error = Signal::derive(move || state.get().start_error);
     let end_error = Signal::derive(move || state.get().end_error);
-    let sendable = Signal::derive(move || valid() && !pending.get());
+    let sendable = Signal::derive(move || valid() && !blocked() && !pending.get());
     // Valid: the request in an info box (an error box over the balance);
     // otherwise what is missing.
     let summary = move || {

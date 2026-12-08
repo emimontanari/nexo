@@ -1,0 +1,365 @@
+//! The "Políticas" cards rendered on their own (S1–S5): the four
+//! sections with their help, what rules today and the pending change, the
+//! level selects and numbers of each request rule, the zone list and the
+//! history rows.
+
+use leptos::prelude::*;
+
+use super::page::{PolicySections, PolicyState};
+use super::types::{
+    BalanceValues, ChangeEntry, PolicyPage, MIN_STRETCH_HELP, MIN_STRETCH_INVALID, NOTICE_HELP,
+    NOTICE_INVALID, SAVED,
+};
+use crate::leaves::rules::{RequestRules, MIN_STRETCH_MAX, NOTICE_MAX};
+use crate::test_support::{attr, nesting_violations, open_tags};
+
+fn values(carry: &str, first: &str) -> BalanceValues {
+    BalanceValues {
+        carry_over: carry.into(),
+        first_year: first.into(),
+    }
+}
+
+fn page(pending: Option<BalanceValues>, history: Vec<ChangeEntry>) -> PolicyPage {
+    PolicyPage {
+        current_period: 2026,
+        balance_now: values("all", "proportional"),
+        carry_over_since: None,
+        first_year_since: None,
+        pending,
+        rules: RequestRules::default().into(),
+        time_zone: "America/Argentina/Buenos_Aires".into(),
+        zones: vec![
+            "America/Argentina/Buenos_Aires".into(),
+            "America/Bogota".into(),
+            "Europe/Madrid".into(),
+        ],
+        history,
+    }
+}
+
+fn render(page: PolicyPage, saved: bool) -> String {
+    Owner::new().with(move || {
+        let state = PolicyState::new();
+        state.zone.saved.set(saved);
+        view! { <PolicySections page state/> }.into_view().to_html()
+    })
+}
+
+/// The element of the first tag with `marker`, up to its `</section>`.
+fn section<'a>(html: &'a str, marker: &str) -> &'a str {
+    let start = html
+        .find(marker)
+        .unwrap_or_else(|| panic!("{marker}: {html}"));
+    let end = html[start..].find("</section>").unwrap() + start;
+    &html[start..end]
+}
+
+/// The text of every `<p>` with `marker` inside `html`; each must be a
+/// single sentence (one text node, no child element), so a screen reader
+/// reads it at once.
+fn lines(html: &str, marker: &str) -> Vec<String> {
+    html.match_indices(marker)
+        .map(|(at, _)| {
+            let open = at + html[at..].find('>').unwrap() + 1;
+            let text = &html[open..open + html[open..].find("</p>").unwrap()];
+            assert!(!text.contains('<'), "{marker} is not one sentence: {text}");
+            text.to_owned()
+        })
+        .collect()
+}
+
+/// The block of one balance rule (`arrastre`, `primer-anio`).
+fn rule_block<'a>(balance: &'a str, key: &str) -> &'a str {
+    let marker = format!(r#"data-saldo="{key}""#);
+    let start = balance
+        .find(&marker)
+        .unwrap_or_else(|| panic!("{key}: {balance}"));
+    let end = balance[start..].find("</select>").unwrap() + start;
+    &balance[start..end]
+}
+
+#[test]
+fn the_four_sections_with_their_help() {
+    let html = render(page(None, Vec::new()), false);
+    assert_eq!(nesting_violations(&html), Vec::<String>::new());
+    for (marker, title) in [
+        (r#"data-politicas="saldo""#, ">Saldo</h3>"),
+        (r#"data-politicas="reglas""#, ">Reglas al pedir</h3>"),
+        (r#"data-politicas="zona""#, ">Zona horaria</h3>"),
+        (
+            r#"data-politicas="historial-cambios""#,
+            ">Historial de cambios</h3>",
+        ),
+    ] {
+        assert!(section(&html, marker).contains(title), "{title}");
+    }
+    let balance = section(&html, r#"data-politicas="saldo""#);
+    assert!(
+        balance.contains("rige desde el próximo período (2027)"),
+        "{balance}"
+    );
+    // Without stored rows, both values are the law's.
+    assert_eq!(
+        lines(balance, r#"data-politicas="rige""#),
+        [
+            "Hoy rige: Todos los días sin usar (valor de la ley).",
+            "Hoy rige: Proporcional, como dice la ley (valor de la ley).",
+        ]
+    );
+    assert!(
+        !balance.contains(r#"data-politicas="pendiente""#),
+        "{balance}"
+    );
+    assert!(
+        !balance.contains("Cancelar el cambio pendiente"),
+        "{balance}"
+    );
+    assert!(
+        balance.contains(">Arrastre desde el período 2027"),
+        "{balance}"
+    );
+    // Nothing changed yet: one save per section, disabled until a change.
+    let saves: Vec<_> = open_tags(&html, r#"type="submit""#);
+    assert_eq!(saves.len(), 3);
+    assert!(
+        saves.iter().all(|tag| tag.contains(" disabled")),
+        "{saves:?}"
+    );
+    assert_eq!(html.matches(">Guardar cambios").count(), 3);
+    assert!(html.contains("Todavía no hay cambios"), "{html}");
+}
+
+#[test]
+fn a_pending_change_says_from_which_period_it_rules() {
+    let html = render(
+        page(Some(values("third", "proportional")), Vec::new()),
+        false,
+    );
+    let balance = section(&html, r#"data-politicas="saldo""#);
+    // Only the carry-over changes: one pending line, in its block, with
+    // its value; the first year shows none.
+    assert_eq!(
+        lines(
+            rule_block(balance, "arrastre"),
+            r#"data-politicas="pendiente""#
+        ),
+        ["Desde el período 2027: Hasta un tercio de los días del período anterior."]
+    );
+    assert_eq!(
+        lines(
+            rule_block(balance, "primer-anio"),
+            r#"data-politicas="pendiente""#
+        ),
+        Vec::<String>::new()
+    );
+    assert_eq!(lines(balance, r#"data-politicas="pendiente""#).len(), 1);
+    assert!(
+        balance.contains("Cancelar el cambio pendiente"),
+        "{balance}"
+    );
+    // The select starts at the pending value.
+    let third = open_tags(balance, r#"value="third""#)[0];
+    assert!(third.contains(" selected"), "{third}");
+}
+
+#[test]
+fn a_pending_first_year_change_shows_only_its_own_line() {
+    let html = render(page(Some(values("all", "full")), Vec::new()), false);
+    let balance = section(&html, r#"data-politicas="saldo""#);
+    assert_eq!(
+        lines(
+            rule_block(balance, "primer-anio"),
+            r#"data-politicas="pendiente""#
+        ),
+        ["Desde el período 2027: Todos los días desde el ingreso."]
+    );
+    assert_eq!(
+        lines(
+            rule_block(balance, "arrastre"),
+            r#"data-politicas="pendiente""#
+        ),
+        Vec::<String>::new()
+    );
+    assert!(
+        balance.contains("Cancelar el cambio pendiente"),
+        "{balance}"
+    );
+}
+
+#[test]
+fn a_stored_value_says_since_which_period_it_rules() {
+    let mut stored = page(None, Vec::new());
+    stored.balance_now = values("third", "proportional");
+    stored.carry_over_since = Some(2025);
+    let html = render(stored, false);
+    let balance = section(&html, r#"data-politicas="saldo""#);
+    assert_eq!(
+        lines(rule_block(balance, "arrastre"), r#"data-politicas="rige""#),
+        ["Hoy rige: Hasta un tercio de los días del período anterior (desde el período 2025)."]
+    );
+    assert_eq!(
+        lines(
+            rule_block(balance, "primer-anio"),
+            r#"data-politicas="rige""#
+        ),
+        ["Hoy rige: Proporcional, como dice la ley (valor de la ley)."]
+    );
+}
+
+#[test]
+fn the_monday_help_says_what_the_check_does() {
+    let html = render(page(None, Vec::new()), false);
+    let rules = section(&html, r#"data-politicas="reglas""#);
+    let start = rules.find(r#"data-regla="lunes""#).unwrap();
+    let monday = &rules[start..start + rules[start..].find("</fieldset>").unwrap()];
+    assert!(
+        monday.contains(
+            "Las vacaciones empiezan un lunes: si el primer día pedido es otro día de la \
+             semana, se aplica la regla, aunque ese lunes sea feriado."
+        ),
+        "{monday}"
+    );
+    assert!(!monday.contains("hábil"), "{monday}");
+}
+
+#[test]
+fn the_bounds_texts_follow_the_limits() {
+    assert_eq!(
+        MIN_STRETCH_INVALID,
+        format!("El tramo mínimo tiene que ser un número de 1 a {MIN_STRETCH_MAX} días.")
+    );
+    assert_eq!(
+        NOTICE_INVALID,
+        format!("La anticipación tiene que ser un número de 0 a {NOTICE_MAX} días.")
+    );
+    assert_eq!(MIN_STRETCH_HELP, format!("De 1 a {MIN_STRETCH_MAX}."));
+    assert_eq!(NOTICE_HELP, format!("De 0 a {NOTICE_MAX}."));
+    let html = render(page(None, Vec::new()), false);
+    let rules = section(&html, r#"data-politicas="reglas""#);
+    for help in [MIN_STRETCH_HELP, NOTICE_HELP] {
+        assert!(rules.contains(&format!(">{help}</")), "{help}: {rules}");
+    }
+}
+
+#[test]
+fn each_request_rule_has_a_level_select_and_its_numbers() {
+    let html = render(page(None, Vec::new()), false);
+    let rules = section(&html, r#"data-politicas="reglas""#);
+    for key in ["lunes", "tramo", "ventana", "anticipacion"] {
+        let id = format!(r#"id="politicas-{key}-nivel""#);
+        let select = open_tags(rules, &id);
+        assert_eq!(select.len(), 1, "{key}");
+        let start = rules.find(&id).unwrap();
+        let options = &rules[start..start + rules[start..].find("</select>").unwrap()];
+        for (value, label) in [
+            ("off", "No aplica"),
+            ("warn", "Avisa"),
+            ("block", "Impide pedir"),
+        ] {
+            assert!(
+                options.contains(&format!(r#"value="{value}""#)),
+                "{key}: {options}"
+            );
+            assert!(
+                options.contains(&format!(">{label}</option>")),
+                "{key}: {options}"
+            );
+        }
+        let warn = open_tags(options, r#"value="warn""#)[0];
+        assert!(warn.contains(" selected"), "default warns: {warn}");
+    }
+    let number = |id: &str| open_tags(rules, &format!(r#"id="{id}""#))[0];
+    assert_eq!(attr(number("politicas-tramo-dias"), "value"), Some("7"));
+    assert_eq!(attr(number("politicas-tramo-dias"), "type"), Some("number"));
+    assert_eq!(
+        attr(number("politicas-anticipacion-dias"), "value"),
+        Some("30")
+    );
+    // The window as two day + month pairs: 1 de octubre – 30 de abril.
+    assert_eq!(
+        attr(number("politicas-ventana-desde-dia"), "value"),
+        Some("1")
+    );
+    assert_eq!(
+        attr(number("politicas-ventana-hasta-dia"), "value"),
+        Some("30")
+    );
+    for (side, month) in [("desde", "10"), ("hasta", "4")] {
+        let id = format!(r#"id="politicas-ventana-{side}-mes""#);
+        let start = rules.find(&id).unwrap();
+        let options = &rules[start..start + rules[start..].find("</select>").unwrap()];
+        assert_eq!(options.matches("<option").count(), 12, "{options}");
+        let chosen = open_tags(options, &format!(r#"value="{month}""#))[0];
+        assert!(chosen.contains(" selected"), "{side}: {chosen}");
+    }
+}
+
+#[test]
+fn the_zone_list_starts_with_the_company_zone_and_saves_in_place() {
+    let html = render(page(None, Vec::new()), true);
+    let zone = section(&html, r#"data-politicas="zona""#);
+    let options = open_tags(zone, "<option");
+    assert_eq!(options.len(), 3);
+    assert_eq!(
+        attr(options[0], "value"),
+        Some("America/Argentina/Buenos_Aires")
+    );
+    assert!(options[0].contains(" selected"));
+    assert!(
+        zone.contains(">America/Argentina/Buenos Aires</option>"),
+        "{zone}"
+    );
+    let saved = open_tags(zone, r#"data-politicas="guardado""#);
+    assert_eq!(saved.len(), 1, "{zone}");
+    assert!(zone.contains(SAVED));
+}
+
+#[test]
+fn the_history_lists_who_when_what_and_before_after() {
+    let entry = |field: &str, from_period, old: &str, new: &str| ChangeEntry {
+        who: "Ada Prueba".into(),
+        when: "08/12/2026 14:05".into(),
+        field: field.into(),
+        from_period,
+        old_value: old.into(),
+        new_value: new.into(),
+    };
+    let html = render(
+        page(
+            None,
+            vec![
+                entry("notice", None, "warn", "block"),
+                entry("window_from", None, "10-01", "11-15"),
+                entry("min_stretch_days", None, "7", "1"),
+                entry("carry_over", Some(2027), "all", "third"),
+                entry(
+                    "time_zone",
+                    None,
+                    "America/Argentina/Buenos_Aires",
+                    "Europe/Madrid",
+                ),
+            ],
+        ),
+        false,
+    );
+    let history = section(&html, r#"data-politicas="historial-cambios""#);
+    let rows = open_tags(history, "data-cambio=");
+    assert_eq!(rows.len(), 5, "{history}");
+    for expected in [
+        ">Ada Prueba</td>",
+        ">08/12/2026 14:05</td>",
+        ">Anticipación mínima</td>",
+        ">Avisa → Impide pedir</td>",
+        ">Ventana habitual (desde)</td>",
+        ">1 de octubre → 15 de noviembre</td>",
+        ">7 días → 1 día</td>",
+        ">Arrastre de días (desde el período 2027)</td>",
+        ">Todos los días sin usar → Hasta un tercio de los días del período anterior</td>",
+        ">Zona horaria</td>",
+        ">America/Argentina/Buenos_Aires → Europe/Madrid</td>",
+    ] {
+        assert!(history.contains(expected), "{expected}: {history}");
+    }
+    assert!(!history.contains("Todavía no hay cambios"));
+}

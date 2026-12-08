@@ -15,7 +15,7 @@ use crate::leaves::ssr as leaves;
 
 /// The vacation period of `date` (S1 of `odd/tasks/vacaciones-periodo-lct.md`).
 fn period_of(date: chrono::NaiveDate) -> i32 {
-    crate::leaves::policy::policy_for(DEMO_ORG_ID).period_of(date)
+    crate::leaves::policy::LeavePolicy::default().period_of(date)
 }
 
 const CANNOT_CANCEL: &str = "No podés cancelar esta solicitud.";
