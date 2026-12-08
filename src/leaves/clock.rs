@@ -9,8 +9,10 @@
 //! (a CHECK could not, see migration 0015): an unknown one falls back to
 //! [`DEFAULT_TIME_ZONE`] with a warning, so a bad value never breaks a page.
 
-use std::collections::HashSet;
-use std::sync::{Mutex, OnceLock};
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use leptos::prelude::*;
@@ -20,42 +22,101 @@ use uuid::Uuid;
 /// The zone of every company until it chooses another one.
 pub const DEFAULT_TIME_ZONE: &str = "America/Argentina/Buenos_Aires";
 
-/// Zone names already found in `pg_timezone_names`: reading that view
-/// scans the zone files (tens of ms), so each name is checked once per
-/// process. Unknown names are not kept: they are checked (and warned
-/// about) on every read until fixed.
-fn known_zones() -> &'static Mutex<HashSet<String>> {
-    static KNOWN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    KNOWN.get_or_init(|| Mutex::new(HashSet::new()))
+/// How long a name Postgres did not know is remembered as unknown: within
+/// it reads fall back without checking again, after it the name is
+/// checked anew (so a zone Postgres learns later is picked up without a
+/// restart).
+pub(crate) const UNKNOWN_ZONE_TTL: Duration = Duration::from_secs(60);
+
+/// The outcome of checking a stored zone name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lookup {
+    /// Postgres knows it.
+    Known,
+    /// Postgres was just asked and does not know it: warn.
+    Unknown,
+    /// Found unknown less than [`UNKNOWN_ZONE_TTL`] ago: not asked again,
+    /// already warned about.
+    StillUnknown,
 }
 
-/// Whether Postgres knows `zone` as a zone name (not an abbreviation or a
-/// POSIX offset, which `AT TIME ZONE` would also take).
-async fn is_known(conn: &mut PgConnection, zone: &str) -> Result<bool, ServerFnError> {
-    let cached = known_zones()
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .contains(zone);
-    if cached {
-        return Ok(true);
+/// Zone names already checked against `pg_timezone_names`: reading that
+/// view scans the zone files (tens of ms). A known name is kept for the
+/// life of the process; an unknown one for [`UNKNOWN_ZONE_TTL`] from the
+/// check that found it.
+#[derive(Default)]
+pub(crate) struct ZoneCache {
+    known: HashSet<String>,
+    unknown: HashMap<String, Instant>,
+}
+
+fn zone_cache() -> &'static Mutex<ZoneCache> {
+    static CACHE: OnceLock<Mutex<ZoneCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(ZoneCache::default()))
+}
+
+/// A poisoned lock still holds a usable cache: a panic elsewhere must not
+/// break every page.
+fn lock(cache: &Mutex<ZoneCache>) -> MutexGuard<'_, ZoneCache> {
+    cache.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+/// Whether `zone` is known at instant `now`, answered from `cache` when it
+/// can and otherwise by running `check` (the `pg_timezone_names` query),
+/// whose answer is recorded. The lock is never held across `check`.
+pub(crate) async fn lookup_at<F, Fut>(
+    cache: &Mutex<ZoneCache>,
+    zone: &str,
+    now: Instant,
+    check: F,
+) -> Result<Lookup, ServerFnError>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<bool, ServerFnError>>,
+{
+    let fresh = |since: &Instant| now.saturating_duration_since(*since) < UNKNOWN_ZONE_TTL;
+    {
+        let cache = lock(cache);
+        if cache.known.contains(zone) {
+            return Ok(Lookup::Known);
+        }
+        if cache.unknown.get(zone).is_some_and(fresh) {
+            return Ok(Lookup::StillUnknown);
+        }
     }
-    let known: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = $1)")
-            .bind(zone)
-            .fetch_one(conn)
-            .await?;
+    let known = check().await?;
+    let mut cache = lock(cache);
+    // Expired entries go, so names fixed long ago are not kept forever.
+    cache.unknown.retain(|_, since| fresh(since));
     if known {
-        known_zones()
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .insert(zone.to_owned());
+        cache.unknown.remove(zone);
+        cache.known.insert(zone.to_owned());
+        Ok(Lookup::Known)
+    } else {
+        cache.unknown.insert(zone.to_owned(), now);
+        Ok(Lookup::Unknown)
     }
-    Ok(known)
+}
+
+/// [`lookup_at`] on the process cache, now, asking Postgres whether it
+/// knows `zone` as a zone name (not an abbreviation or a POSIX offset,
+/// which `AT TIME ZONE` would also take).
+async fn lookup(conn: &mut PgConnection, zone: &str) -> Result<Lookup, ServerFnError> {
+    lookup_at(zone_cache(), zone, Instant::now(), || async move {
+        let known: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = $1)")
+                .bind(zone)
+                .fetch_one(conn)
+                .await?;
+        Ok(known)
+    })
+    .await
 }
 
 /// The IANA zone of `tenant_id` (`organizations.time_zone`): the single
 /// place that reads it. A name Postgres does not know, or an unknown
-/// tenant, gets [`DEFAULT_TIME_ZONE`] and a logged warning.
+/// tenant, gets [`DEFAULT_TIME_ZONE`] and a logged warning (for an unknown
+/// name, once per [`UNKNOWN_ZONE_TTL`]).
 pub async fn time_zone_in(
     conn: &mut PgConnection,
     tenant_id: Uuid,
@@ -66,8 +127,10 @@ pub async fn time_zone_in(
             .fetch_optional(&mut *conn)
             .await?;
     if let Some(zone) = stored.as_deref() {
-        if is_known(conn, zone).await? {
-            return Ok(zone.to_owned());
+        match lookup(conn, zone).await? {
+            Lookup::Known => return Ok(zone.to_owned()),
+            Lookup::StillUnknown => return Ok(DEFAULT_TIME_ZONE.to_owned()),
+            Lookup::Unknown => {}
         }
     }
     leptos::logging::warn!(
