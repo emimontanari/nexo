@@ -14,7 +14,7 @@
 //!
 //! One balance per person stays the rule: `deducts_balance` only decides
 //! whether a type's approved days count against it
-//! ([`crate::leaves::ssr::used_days`]).
+//! ([`crate::leaves::balance`]).
 
 #[cfg(feature = "ssr")]
 pub mod db;

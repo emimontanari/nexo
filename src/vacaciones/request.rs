@@ -15,9 +15,12 @@ use leptos::prelude::*;
 
 use super::absences::AreaOverlaps;
 use super::absences::OverlapSummary;
-use super::data::MyBalances;
-use super::format::{check, day_month, request_summary, type_help, type_option};
+use super::data::{LeaveBalance, MyBalances};
+use super::format::{check, day_month, request_summary, request_summary_in, type_help};
+use super::format::{type_option, type_option_in};
+use super::period_estimate::{period_of_start, PeriodBalances};
 use super::team::{CreateLeaveRequestFor, TeamBalances};
+use super::warnings_view::warnings_callout;
 use crate::leaves::{CreateLeaveRequest, LeaveRequestInput};
 use crate::ui::{
     DateField, Drawer, DrawerFooter, DrawerSection, DrawerSubmit, SelectField, SelectOption,
@@ -175,8 +178,10 @@ pub(super) fn RequestDrawer(
     team: Option<TeamBalances>,
 ) -> impl IntoView {
     let form = form.unwrap_or_else(RequestForm::new);
-    let year = data.year;
+    let (current, period_end, rules) = (data.period, data.period_end, data.warning_rules);
     let behalf = team.is_some();
+    // Kept by the page when it provides one, so a refresh never disposes it.
+    let cache = use_context::<PeriodBalances>().unwrap_or_else(PeriodBalances::new);
     let own = StoredValue::new(data.balances);
     let team = StoredValue::new(team.map(|team| team.members).unwrap_or_default());
     // The balances the type list shows: the viewer's, or the chosen
@@ -193,6 +198,31 @@ pub(super) fn RequestDrawer(
                 .map(|member| member.balances.clone())
                 .unwrap_or_default()
         })
+    });
+    // The period of the chosen start when it is not the one in force (S1
+    // of `odd/tasks/vacaciones-periodo-lct.md`): its balances are asked
+    // once per (person, period, refresh); every type comes in the answer.
+    let other = Memo::new(move |_| {
+        let period = period_of_start(&form.start.get(), period_end).filter(|p| *p != current)?;
+        let person = if behalf {
+            form.person.get()
+        } else {
+            String::new()
+        };
+        (!behalf || !person.is_empty()).then(|| (person, period, refresh.get()))
+    });
+    Effect::new(move |_| {
+        if let Some(key) = other.get() {
+            cache.fetch(key);
+        }
+    });
+    // What the estimate uses: the other period (named) and its balances
+    // once answered, none meanwhile; otherwise the period in force's.
+    let estimate = Memo::new(move |_| -> (Option<i32>, Option<Vec<LeaveBalance>>) {
+        match other.get() {
+            None => (None, Some(balances.get())),
+            Some(key) => (Some(key.1), cache.for_key(&key).and_then(Result::ok)),
+        }
     });
     let create = ServerAction::<CreateLeaveRequest>::new();
     let create_for = ServerAction::<CreateLeaveRequestFor>::new();
@@ -288,16 +318,31 @@ pub(super) fn RequestDrawer(
     });
     let help = move || {
         let code = form.leave_type.get();
-        let text = balances.with(|all| type_help(all.iter().find(|b| b.code == code), year));
+        let period = estimate.with(|(other, _)| other.unwrap_or(current));
+        let text = balances.with(|all| type_help(all.iter().find(|b| b.code == code), period));
         about_them(text, behalf)
     };
     let type_select = move || {
         // Archived types keep their card but are not offered (S3).
-        let options = balances.with(|all| {
-            all.iter()
-                .filter(|b| !b.archived)
-                .map(|b| SelectOption::new(b.code.clone(), type_option(b)))
-                .collect::<Vec<_>>()
+        let options = estimate.with(|(other, shown)| {
+            balances.with(|all| {
+                all.iter()
+                    .filter(|b| !b.archived)
+                    .map(|b| {
+                        let label = match (other, shown) {
+                            (None, _) => type_option(b),
+                            (Some(period), Some(list)) => {
+                                list.iter().find(|x| x.code == b.code).map_or_else(
+                                    || b.name.clone(),
+                                    |x| type_option_in(x, Some(*period)),
+                                )
+                            }
+                            (Some(_), None) => b.name.clone(),
+                        };
+                        SelectOption::new(b.code.clone(), label)
+                    })
+                    .collect::<Vec<_>>()
+            })
         });
         view! {
             <SelectField
@@ -352,6 +397,17 @@ pub(super) fn RequestDrawer(
             "Tu último día de ausencia. Volvés el día hábil siguiente.",
         )
     };
+    // S5: what a vacation request does not follow, from the rules sent
+    // with the data (no round trip); it never disables the submit.
+    let warnings = move || {
+        if !valid() {
+            return None;
+        }
+        let code = form.leave_type.get();
+        // The type's own `deducts_balance`, as the approver's detail.
+        let deducts = balances.with(|all| all.iter().any(|b| b.code == code && b.deducts_balance));
+        warnings_callout(rules.for_dates(&form.start.get(), &form.end.get(), deducts))
+    };
     let start_error = Signal::derive(move || state.get().start_error);
     let end_error = Signal::derive(move || state.get().end_error);
     let sendable = Signal::derive(move || valid() && !pending.get());
@@ -362,8 +418,12 @@ pub(super) fn RequestDrawer(
             .then(|| {
                 let code = form.leave_type.get();
                 let (start, end) = (form.start.get(), form.end.get());
-                balances
-                    .with(|all| request_summary(all.iter().find(|b| b.code == code), &start, &end))
+                estimate.with(|(other, shown)| {
+                    let balance = shown
+                        .as_ref()
+                        .and_then(|all| all.iter().find(|b| b.code == code));
+                    request_summary_in(balance, &start, &end, *other)
+                })
             })
             .flatten();
         match current {
@@ -440,6 +500,9 @@ pub(super) fn RequestDrawer(
                     }}
                     <div aria-live="polite" class="flex flex-col gap-2">{summary}</div>
                     <div data-vacaciones="solapamiento" aria-live="polite">{overlap_notice}</div>
+                    <div data-vacaciones="avisos" aria-live="polite" class="empty:hidden">
+                        {warnings}
+                    </div>
                     <DrawerSubmit valid=sendable>
                         {move || if pending.get() { "Enviando…" } else { "Enviar solicitud" }}
                     </DrawerSubmit>
@@ -455,25 +518,35 @@ mod tests {
     use super::super::data::LeaveBalance;
     use super::*;
     use crate::test_support::{attr, has_class, nesting_violations, open_tags};
+    use chrono::NaiveDate;
 
     fn data() -> MyBalances {
-        let balance = |code: &str, name: &str, capped: bool| LeaveBalance {
+        let balance = |code: &str, name: &str, deducts: bool| LeaveBalance {
             code: code.into(),
             name: name.into(),
             icon: "calendar-days".into(),
             archived: false,
-            capped,
-            entitlement_days: 15,
-            available_days: capped.then_some(9),
+            deducts_balance: deducts,
+            base_days: 15,
+            carried_days: 0,
+            total_days: 15,
+            remaining_days: deducts.then_some(9),
+            carried_left_days: 0,
+            carried_older: false,
             used_days: 3,
             pending_days: 0,
         };
         MyBalances {
-            year: 2026,
+            period: 2026,
+            period_end: NaiveDate::from_ymd_opt(2027, 9, 30).unwrap(),
             balances: vec![
                 balance("vacaciones", "Vacaciones", true),
                 balance("enfermedad", "Enfermedad", false),
             ],
+            warning_rules: crate::leaves::warnings::WarningRules {
+                advice: crate::leaves::policy::LeavePolicy::default().advice,
+                today: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+            },
         }
     }
 
@@ -571,7 +644,7 @@ mod tests {
         assert!(html.contains(">Corregí la fecha de fin para enviar la solicitud.</p>"));
         assert!(html.contains(">5/250</p>"), "{html}");
         assert!(
-            html.contains(">Se descuentan días corridos de tu saldo 2026.</p>"),
+            html.contains(">Se descuentan días corridos de tu saldo del período 2026.</p>"),
             "{html}"
         );
     }
@@ -716,16 +789,25 @@ mod tests {
                 name: "Vacaciones".into(),
                 icon: "tree-palm".into(),
                 archived: false,
-                capped: true,
-                entitlement_days: 15,
-                available_days: Some(available),
+                deducts_balance: true,
+                base_days: 15,
+                carried_days: 0,
+                total_days: 15,
+                remaining_days: Some(available),
+                carried_left_days: 0,
+                carried_older: false,
                 used_days: 15 - available,
                 pending_days: 0,
             }],
         };
         TeamBalances {
-            year: 2026,
+            period: 2026,
+            period_end: NaiveDate::from_ymd_opt(2027, 9, 30).unwrap(),
             members: vec![member("Rita Ríos", 4), member("Raúl Paz", 11)],
+            warning_rules: crate::leaves::warnings::WarningRules {
+                advice: crate::leaves::policy::LeavePolicy::default().advice,
+                today: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+            },
         }
     }
 
@@ -745,8 +827,13 @@ mod tests {
             let open = RwSignal::new(true);
             let refresh = RwSignal::new(0);
             let data = MyBalances {
-                year: 2026,
+                period: 2026,
+                period_end: NaiveDate::from_ymd_opt(2027, 9, 30).unwrap(),
                 balances: Vec::new(),
+                warning_rules: crate::leaves::warnings::WarningRules {
+                    advice: crate::leaves::policy::LeavePolicy::default().advice,
+                    today: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+                },
             };
             view! { <RequestDrawer open data refresh form team/> }
                 .into_view()
@@ -779,7 +866,7 @@ mod tests {
             html.contains(">Vacaciones · 11 días disponibles</option>"),
             "{html}"
         );
-        assert!(html.contains(">Se descuentan días corridos de su saldo 2026.</p>"));
+        assert!(html.contains(">Se descuentan días corridos de su saldo del período 2026.</p>"));
         assert!(
             html.contains(">El saldo restante será de 4 días · Vuelve el lunes 4 de enero.</p>")
         );
@@ -812,8 +899,13 @@ mod tests {
             form.person.set(team.members[0].id.to_string());
             let (open, refresh) = (RwSignal::new(true), RwSignal::new(0));
             let data = MyBalances {
-                year: 2026,
+                period: 2026,
+                period_end: NaiveDate::from_ymd_opt(2027, 9, 30).unwrap(),
                 balances: Vec::new(),
+                warning_rules: crate::leaves::warnings::WarningRules {
+                    advice: crate::leaves::policy::LeavePolicy::default().advice,
+                    today: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+                },
             };
             view! { <RequestDrawer open data refresh form team/> }
                 .into_view()

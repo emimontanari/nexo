@@ -9,6 +9,7 @@
 //! Decisions keep [`crate::leaves::ssr::decide`] (permission, self-decision
 //! block, "ya resuelta", per-employee balance lock) for every row.
 
+use chrono::NaiveDate;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -87,8 +88,12 @@ pub struct MemberBalances {
 /// The balances of everyone the viewer manages, by name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamBalances {
-    pub year: i32,
+    /// The vacation period of every balance and its last day.
+    pub period: i32,
+    pub period_end: NaiveDate,
     pub members: Vec<MemberBalances>,
+    /// The request drawer's warnings (S5), as [`super::data::MyBalances`].
+    pub warning_rules: crate::leaves::warnings::WarningRules,
 }
 
 fn status_rank(status: &str) -> u8 {
@@ -259,7 +264,7 @@ pub async fn team_leave_balances() -> Result<TeamBalances, ServerFnError> {
 
     let user = require_any_role(&[Role::Leader]).await?;
     let pool = pool().await?;
-    ssr::team_balances(&pool, &user, leaves::current_year()).await
+    ssr::team_balances(&pool, &user, leaves::current_period(user.tenant_id)).await
 }
 
 /// Creates a PENDING request for `employee_id`, someone the viewer
@@ -282,6 +287,7 @@ pub async fn create_leave_request_for(
 pub mod ssr {
     use super::{BulkOutcome, BulkRow, MemberBalances, TeamBalances, TeamRequest, BULK_MAX};
     use crate::auth::{AuthUser, Role};
+    use crate::leaves::policy::policy_for;
     use crate::leaves::LeaveRequestInput;
     use leptos::prelude::*;
     use sqlx::PgPool;
@@ -406,20 +412,39 @@ pub mod ssr {
     pub async fn team_balances(
         pool: &PgPool,
         user: &AuthUser,
-        year: i32,
+        period: i32,
     ) -> Result<TeamBalances, ServerFnError> {
-        let mut members = Vec::new();
-        for (id, name, email, area) in managed_people(pool, user).await? {
-            let data = super::super::data::ssr::balances(pool, user.tenant_id, id, year).await?;
+        // Every person's balances at once: a fixed number of queries,
+        // whatever the team's size.
+        let people = managed_people(pool, user).await?;
+        let ids: Vec<Uuid> = people.iter().map(|(id, ..)| *id).collect();
+        let mut all =
+            super::super::data::ssr::balances_of(pool, user.tenant_id, &ids, period).await?;
+        let mut members = Vec::with_capacity(people.len());
+        for (id, name, email, area) in people {
+            let balances = all
+                .remove(&id)
+                .map(|data| data.balances)
+                .unwrap_or_default();
             members.push(MemberBalances {
                 id,
                 name,
                 email,
                 area,
-                balances: data.balances,
+                balances,
             });
         }
-        Ok(TeamBalances { year, members })
+        let policy = policy_for(user.tenant_id);
+        let (_, period_end) = policy.period_bounds(period);
+        Ok(TeamBalances {
+            period,
+            period_end,
+            members,
+            warning_rules: crate::leaves::warnings::WarningRules {
+                advice: policy.advice,
+                today: crate::leaves::ssr::today(),
+            },
+        })
     }
 
     /// Creates a pending request for someone the viewer manages; anyone

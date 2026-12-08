@@ -4,15 +4,19 @@
 //! vacaciones" while leaving the calendar, the counters and the approval
 //! queue.
 
-use chrono::Datelike;
 use leptos::prelude::*;
 
 use crate::tenant::DEMO_ORG_ID;
 use uuid::Uuid;
 
 use super::gestion_tests::{auth, org_b_request, status_of, team};
-use super::tests::{day, insert_request, type_id};
+use super::tests::{day, insert_request, pday, type_id};
 use crate::leaves::ssr as leaves;
+
+/// The vacation period of `date` (S1 of `odd/tasks/vacaciones-periodo-lct.md`).
+fn period_of(date: chrono::NaiveDate) -> i32 {
+    crate::leaves::policy::policy_for(DEMO_ORG_ID).period_of(date)
+}
 
 const CANNOT_CANCEL: &str = "No podés cancelar esta solicitud.";
 const NOT_FOUND: &str = "La solicitud no existe.";
@@ -57,7 +61,7 @@ async fn set_department(pool: &sqlx::PgPool, employee: Uuid, department: Uuid) {
 /// A pending vacation of `employee` from 2 March, `days` calendar days.
 async fn pending_vacation(pool: &sqlx::PgPool, employee: Uuid, days: u32) -> Uuid {
     let vacation = type_id(pool, DEMO_ORG_ID, "vacaciones").await;
-    let start = day(3, 2);
+    let start = pday(3, 2);
     let end = start + chrono::Duration::days(i64::from(days) - 1);
     insert_request(
         pool,
@@ -87,8 +91,17 @@ async fn the_owner_cancels_their_pending_request_and_keeps_its_row(pool: sqlx::P
     );
     let (status, approver, decided) = audit(&pool, id).await;
     assert_eq!(status, "cancelled");
-    assert_eq!(approver, Some(rita.id), "who cancelled is stored");
-    assert!(decided.is_some(), "when it was cancelled is stored");
+    // S8 of `odd/tasks/vacaciones-periodo-lct.md`: the cancellation has
+    // its own columns; the approval's stay empty.
+    assert_eq!((approver, decided), (None, None));
+    let (by, at): (Option<Uuid>, Option<chrono::DateTime<chrono::Utc>>) =
+        sqlx::query_as("SELECT cancelled_by, cancelled_at FROM leave_requests WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(by, Some(rita.id), "who cancelled is stored");
+    assert!(at.is_some(), "when it was cancelled is stored");
 
     // The row stays in "Mis vacaciones", with its own status.
     let own = leaves::list_own(&pool, DEMO_ORG_ID, t.rita).await.unwrap();
@@ -96,7 +109,7 @@ async fn the_owner_cancels_their_pending_request_and_keeps_its_row(pool: sqlx::P
     assert_eq!(own[0].status, "cancelled");
 
     // A pending request never consumed balance: nothing is returned or owed.
-    let summary = leaves::summary(&pool, DEMO_ORG_ID, t.rita, day(3, 5).year())
+    let summary = leaves::summary(&pool, DEMO_ORG_ID, t.rita, period_of(pday(3, 5)))
         .await
         .unwrap();
     assert_eq!(
@@ -105,7 +118,7 @@ async fn the_owner_cancels_their_pending_request_and_keeps_its_row(pool: sqlx::P
             summary.used_days,
             summary.remaining_days
         ),
-        (0, 0, summary.entitlement_days)
+        (0, 0, summary.total_days)
     );
 }
 
@@ -161,7 +174,7 @@ async fn approved_and_rejected_requests_cannot_be_cancelled(pool: sqlx::PgPool) 
             DEMO_ORG_ID,
             t.rita,
             vacation,
-            (day(3, 2), day(3, 4)),
+            (pday(3, 2), pday(3, 4)),
             status,
             None,
         )
@@ -238,10 +251,10 @@ fn member_pending(team: &super::team::TeamBalances, employee: Uuid, code: &str) 
 async fn a_cancelled_request_leaves_the_pending_counters(pool: sqlx::PgPool) {
     let t = team(&pool).await;
     let id = pending_vacation(&pool, t.rita, 5).await;
-    let year = day(3, 2).year();
+    let period = period_of(pday(3, 2));
     let leader = auth(&pool, "lidia@nexo.test").await;
 
-    let balances = super::data::ssr::balances(&pool, DEMO_ORG_ID, t.rita, year)
+    let balances = super::data::ssr::balances(&pool, DEMO_ORG_ID, t.rita, period)
         .await
         .unwrap();
     let vacations = balances
@@ -250,7 +263,7 @@ async fn a_cancelled_request_leaves_the_pending_counters(pool: sqlx::PgPool) {
         .find(|balance| balance.code == "vacaciones")
         .unwrap();
     assert_eq!((vacations.pending_days, vacations.used_days), (5, 0));
-    let team_before = super::team::ssr::team_balances(&pool, &leader, year)
+    let team_before = super::team::ssr::team_balances(&pool, &leader, period)
         .await
         .unwrap();
     assert_eq!(member_pending(&team_before, t.rita, "vacaciones"), 5);
@@ -260,7 +273,7 @@ async fn a_cancelled_request_leaves_the_pending_counters(pool: sqlx::PgPool) {
         .unwrap();
 
     // "Mis saldos": the days are neither used nor pending any more.
-    let balances = super::data::ssr::balances(&pool, DEMO_ORG_ID, t.rita, year)
+    let balances = super::data::ssr::balances(&pool, DEMO_ORG_ID, t.rita, period)
         .await
         .unwrap();
     let vacations = balances
@@ -272,12 +285,12 @@ async fn a_cancelled_request_leaves_the_pending_counters(pool: sqlx::PgPool) {
         (
             vacations.pending_days,
             vacations.used_days,
-            vacations.available_days
+            vacations.remaining_days
         ),
-        (0, 0, Some(15))
+        (0, 0, Some(vacations.total_days))
     );
     // "Saldos" of Gestión counts the same person the same way.
-    let team_after = super::team::ssr::team_balances(&pool, &leader, year)
+    let team_after = super::team::ssr::team_balances(&pool, &leader, period)
         .await
         .unwrap();
     assert_eq!(member_pending(&team_after, t.rita, "vacaciones"), 0);
@@ -293,14 +306,14 @@ async fn a_cancelled_request_leaves_the_calendar_and_the_area_overlaps(pool: sql
     let id = pending_vacation(&pool, t.rita, 3).await;
     let raul = auth(&pool, "raul@nexo.test").await;
     let lidia = auth(&pool, "lidia@nexo.test").await;
-    let (start, end) = (day(3, 2).to_string(), day(3, 4).to_string());
+    let (start, end) = (pday(3, 2).to_string(), pday(3, 4).to_string());
 
     let calendar = super::absences::ssr::calendar(
         &pool,
         &raul,
         super::absences::ssr::Scope::Area,
         "",
-        day(3, 1),
+        pday(3, 1),
     )
     .await
     .unwrap();
@@ -324,7 +337,7 @@ async fn a_cancelled_request_leaves_the_calendar_and_the_area_overlaps(pool: sql
         &raul,
         super::absences::ssr::Scope::Area,
         "",
-        day(3, 1),
+        pday(3, 1),
     )
     .await
     .unwrap();
@@ -457,10 +470,12 @@ fn sample(status: &str, owner: bool) -> super::detail::RequestDetail {
         reason: None,
         responder: "Lidia Prueba".into(),
         requester: None,
-        available_days: None,
+        balance: None,
         can_decide: !owner && status == "pending",
         as_admin: false,
         can_cancel: owner && status == "pending",
+        warnings: Vec::new(),
+        cancellation: None,
     }
 }
 

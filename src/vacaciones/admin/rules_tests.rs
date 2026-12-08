@@ -4,7 +4,7 @@
 //! balance cards follow the type, and the rule applies retroactively.
 
 use super::super::data::ssr as balances;
-use super::super::tests::{day, insert_request, type_id, user_with_legajo, year};
+use super::super::tests::{day, insert_request, pday, period, type_id, user_with_legajo};
 use super::db_tests::{input, listed, said};
 use super::server::ssr as catalog;
 use super::types::ARCHIVED_TYPE;
@@ -29,7 +29,7 @@ async fn archived_types_are_not_offered_and_reject_new_requests(pool: sqlx::PgPo
     let beto = user_with_legajo(&pool, "beto@nexo.test", "Beto", Role::Employee).await;
     let vacation = type_id(&pool, DEMO_ORG_ID, "vacaciones").await;
     let leave = type_id(&pool, DEMO_ORG_ID, "permiso").await;
-    let approved = (day(3, 2), day(3, 4));
+    let approved = (pday(3, 2), pday(3, 4));
     insert_request(
         &pool,
         DEMO_ORG_ID,
@@ -80,10 +80,10 @@ async fn archived_types_are_not_offered_and_reject_new_requests(pool: sqlx::PgPo
         .await
         .unwrap();
 
-    // Ana keeps the cards of the archived types she used this year, with
-    // their icon; Beto, who never used them, does not get them.
-    let year = year();
-    let ana_cards = balances::balances(&pool, DEMO_ORG_ID, ana, year)
+    // Ana keeps the cards of the archived types she used in the vacation
+    // period, with their icon; Beto, who never used them, does not get them.
+    let in_force = period();
+    let ana_cards = balances::balances(&pool, DEMO_ORG_ID, ana, in_force)
         .await
         .unwrap();
     let cards: Vec<(&str, &str, bool)> = ana_cards
@@ -100,7 +100,7 @@ async fn archived_types_are_not_offered_and_reject_new_requests(pool: sqlx::PgPo
         ]
     );
     assert_eq!(pickable(&ana_cards), ["enfermedad"]);
-    let beto_cards = balances::balances(&pool, DEMO_ORG_ID, beto, year)
+    let beto_cards = balances::balances(&pool, DEMO_ORG_ID, beto, in_force)
         .await
         .unwrap();
     let codes: Vec<&str> = beto_cards
@@ -118,58 +118,61 @@ async fn archived_types_are_not_offered_and_reject_new_requests(pool: sqlx::PgPo
         .collect();
     names.sort();
     assert_eq!(names, [("Permiso especial", false), ("Vacaciones", true)]);
-    let summary = leaves::summary(&pool, DEMO_ORG_ID, ana, year)
+    let summary = leaves::summary(&pool, DEMO_ORG_ID, ana, in_force)
         .await
         .unwrap();
-    assert_eq!((summary.used_days, summary.remaining_days), (3, 12));
+    assert_eq!((summary.used_days, summary.remaining_days), (3, 11));
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn flipping_the_balance_rule_changes_existing_balances(pool: sqlx::PgPool) {
     let ana = user_with_legajo(&pool, "ana@nexo.test", "Ana", Role::Employee).await;
     let leave = type_id(&pool, DEMO_ORG_ID, "permiso").await;
-    let range = (day(4, 6), day(4, 8));
+    let range = (pday(4, 6), pday(4, 8));
     insert_request(&pool, DEMO_ORG_ID, ana, leave, range, "approved", None).await;
     insert_request(
         &pool,
         DEMO_ORG_ID,
         ana,
         leave,
-        (day(9, 1), day(9, 1)),
+        (pday(9, 1), pday(9, 1)),
         "pending",
         None,
     )
     .await;
-    let year = year();
+    let in_force = period();
     let remaining = || async {
-        let s = leaves::summary(&pool, DEMO_ORG_ID, ana, year)
+        let s = leaves::summary(&pool, DEMO_ORG_ID, ana, in_force)
             .await
             .unwrap();
         (s.used_days, s.pending_days, s.remaining_days)
     };
-    assert_eq!(remaining().await, (0, 0, 15));
+    assert_eq!(remaining().await, (0, 0, 14));
     assert_eq!(listed(&pool, "Permiso especial").await.approved_requests, 1);
 
-    // S5: the approved days start counting against the yearly balance…
+    // S5: the approved days start counting against the period's balance…
     let id = leave.to_string();
     let deducts = input("Permiso especial", "briefcase", true);
     catalog::update(&pool, DEMO_ORG_ID, &id, &deducts)
         .await
         .unwrap();
-    assert_eq!(remaining().await, (3, 1, 12));
-    let card = balances::balances(&pool, DEMO_ORG_ID, ana, year)
+    assert_eq!(remaining().await, (3, 1, 11));
+    let card = balances::balances(&pool, DEMO_ORG_ID, ana, in_force)
         .await
         .unwrap()
         .balances
         .into_iter()
         .find(|b| b.code == "permiso")
         .unwrap();
-    assert_eq!((card.capped, card.available_days), (true, Some(12)));
+    assert_eq!(
+        (card.deducts_balance, card.remaining_days),
+        (true, Some(11))
+    );
 
     // …and stop counting when the rule is turned off again.
     let free = input("Permiso especial", "briefcase", false);
     catalog::update(&pool, DEMO_ORG_ID, &id, &free)
         .await
         .unwrap();
-    assert_eq!(remaining().await, (0, 0, 15));
+    assert_eq!(remaining().await, (0, 0, 14));
 }

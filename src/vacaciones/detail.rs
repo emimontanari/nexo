@@ -53,15 +53,25 @@ pub struct RequestDetail {
     pub responder: String,
     /// Approver view only.
     pub requester: Option<Requester>,
-    /// Approver view, capped types only: the person's remaining days of
-    /// the request's year (approved days deducted, pending not).
-    pub available_days: Option<i64>,
+    /// Approver view, capped types only: the person's balance for the
+    /// vacation period of the request's start ("Saldo disponible" is its
+    /// remaining days: approved days deducted, pending not).
+    pub balance: Option<crate::leaves::LeaveSummary>,
     /// The viewer may approve or reject it now (approver view, pending).
     pub can_decide: bool,
     /// The viewer asked for it and may still cancel it (pending).
     pub can_cancel: bool,
     /// The viewer decides as an admin who does not lead the person.
     pub as_admin: bool,
+    /// Approver view of a pending request of a type that deducts balance:
+    /// its warnings (S5 of `odd/tasks/vacaciones-periodo-lct.md`), with
+    /// the day it was asked for as the notice's reference. They never
+    /// block the decision.
+    pub warnings: Vec<crate::leaves::warnings::LeaveWarning>,
+    /// A cancelled request: who cancelled it and when (S8 of
+    /// `odd/tasks/vacaciones-periodo-lct.md`).
+    #[serde(default)]
+    pub cancellation: Option<super::cancellation::Cancellation>,
 }
 
 /// The detail of request `id` for the session's user.
@@ -78,7 +88,7 @@ pub async fn leave_request_detail(id: String) -> Result<RequestDetail, ServerFnE
 pub mod ssr {
     use super::{RequestDetail, Requester, HR, NOT_FOUND};
     use crate::auth::{AuthUser, Role};
-    use chrono::{Datelike, NaiveDate};
+    use chrono::NaiveDate;
     use leptos::prelude::*;
     use sqlx::PgPool;
     use uuid::Uuid;
@@ -100,6 +110,8 @@ pub mod ssr {
         area: String,
         manager_id: Option<Uuid>,
         approver_id: Option<Uuid>,
+        cancelled_by: Option<Uuid>,
+        cancelled_on: Option<NaiveDate>,
     }
 
     fn not_found() -> ServerFnError {
@@ -118,7 +130,8 @@ pub mod ssr {
                     lr.start_date, lr.end_date, lr.created_at::date AS requested_on, \
                     lr.reason, e.id AS employee_id, \
                     (e.first_name || ' ' || e.last_name) AS employee_name, \
-                    COALESCE(d.name, e.position) AS area, e.manager_id, lr.approver_id \
+                    COALESCE(d.name, e.position) AS area, e.manager_id, lr.approver_id, \
+                    lr.cancelled_by, lr.cancelled_at::date AS cancelled_on \
              FROM leave_requests lr \
              JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
              JOIN employees e ON e.id = lr.employee_id AND e.tenant_id = lr.tenant_id \
@@ -145,11 +158,12 @@ pub mod ssr {
         let approver = !owner;
 
         let responder = responder(pool, user.tenant_id, &row).await?;
-        let available_days = if approver && row.deducts_balance {
-            let year = row.start_date.year();
+        let balance = if approver && row.deducts_balance {
+            let policy = crate::leaves::policy::policy_for(user.tenant_id);
+            let period = policy.period_of(row.start_date);
             let summary =
-                crate::leaves::ssr::summary(pool, user.tenant_id, row.employee_id, year).await?;
-            Some(summary.remaining_days)
+                crate::leaves::ssr::summary(pool, user.tenant_id, row.employee_id, period).await?;
+            Some(summary)
         } else {
             None
         };
@@ -158,6 +172,34 @@ pub mod ssr {
         let can_decide =
             crate::leaves::ssr::can_decide(user, row.employee_id, row.manager_id, &row.status);
         let can_cancel = owner && row.status == "pending";
+        // S5: an approver of a pending request sees its warnings, with the
+        // day it was asked for as the reference of the notice.
+        let warnings = if approver && row.status == "pending" {
+            crate::leaves::warnings::leave_warnings(
+                &crate::leaves::policy::policy_for(user.tenant_id).advice,
+                row.start_date,
+                row.end_date,
+                row.requested_on,
+                row.deducts_balance,
+            )
+        } else {
+            Vec::new()
+        };
+        // S8: who cancelled it and when, apart from who approved it.
+        let cancellation = match (row.status.as_str(), row.cancelled_by, row.cancelled_on) {
+            ("cancelled", Some(by), Some(on)) => Some(
+                crate::vacaciones::cancellation::ssr::load(
+                    pool,
+                    user.tenant_id,
+                    row.employee_id,
+                    by,
+                    on,
+                    row.approver_id,
+                )
+                .await?,
+            ),
+            _ => None,
+        };
         Ok(RequestDetail {
             id: row.id,
             days: crate::leaves::ssr::days_between(row.start_date, row.end_date),
@@ -166,7 +208,7 @@ pub mod ssr {
                 name: row.employee_name.clone(),
                 area: row.area.clone(),
             }),
-            available_days,
+            balance,
             can_decide,
             can_cancel,
             as_admin: can_decide && admin && !leads,
@@ -177,12 +219,16 @@ pub mod ssr {
             end_date: row.end_date,
             requested_on: row.requested_on,
             reason: row.reason,
+            warnings,
+            cancellation,
         })
     }
 
     /// "Responsable de respuesta": the decider of a decided request when
     /// stored (their legajo's name; an account without one is HR), else
-    /// the person's leader, else HR.
+    /// the person's leader, else HR. A cancelled request keeps its approver
+    /// only when it had been approved ("Aprobada por"); the canceller is
+    /// never read from `approver_id` (S8).
     async fn responder(pool: &PgPool, tenant: Uuid, row: &Row) -> Result<String, ServerFnError> {
         if row.status != "pending" {
             if let Some(approver) = row.approver_id {

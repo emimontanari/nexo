@@ -1,6 +1,8 @@
 //! The "Detalle de la solicitud" drawer (S8): stacked grey cards with a
 //! small label and a bold value; for the approver of a pending request,
-//! the área overlap notice and Rechazar / Aprobar in the footer.
+//! the área overlap notice, the request's warnings (S5 of
+//! `odd/tasks/vacaciones-periodo-lct.md`) and Rechazar / Aprobar in the
+//! footer.
 //!
 //! Opening a row's "Ver detalle" sets [`DetailState::selected`]; an
 //! effect (browser only) asks [`LeaveRequestDetail`] for it, so the server
@@ -20,11 +22,12 @@ use leptos::prelude::*;
 
 use super::absences::{AreaOverlaps, OverlapSummary};
 use super::detail::{leave_request_detail, RequestDetail};
-use super::format::{days, dmy};
+use super::format::{carried_line, days, dmy, period_line};
 use super::period::PeriodTiles;
 use super::request::{callout, error_text, overlap_text};
 use super::requests::status;
 use super::team::{BulkDecideLeaves, BulkOutcome};
+use super::warnings_view::warnings_callout;
 use crate::leaves::cancel_leave_request;
 use crate::ui::{
     Button, ButtonSize, ButtonVariant, Drawer, DrawerFooter, PersonCell, Skeleton, SkeletonKind,
@@ -240,6 +243,36 @@ fn card(key: &'static str, label: &'static str, value: AnyView) -> AnyView {
     .into_any()
 }
 
+/// "Saldo disponible": the days left of the period, the part carried
+/// from the previous one (when there is any) and the period.
+fn saldo(balance: crate::leaves::LeaveSummary) -> AnyView {
+    let carried = (balance.carried_left_days > 0).then(|| {
+        let line = carried_line(balance.carried_left_days, balance.carried_older);
+        view! { <span class="block text-xs text-ink-muted">{line}</span> }
+    });
+    view! {
+        <span class="block font-semibold">{days(balance.remaining_days)}</span>
+        {carried}
+        <span class="block text-xs text-ink-muted">
+            {period_line(balance.period, balance.period_end)}
+        </span>
+    }
+    .into_any()
+}
+
+/// "Cancelada por": who cancelled it, the day, and "por baja del legajo"
+/// when it was not the person (S8).
+fn cancelled_by(cancellation: &crate::vacaciones::cancellation::Cancellation) -> AnyView {
+    let offboarding = cancellation.by_offboarding.then(|| {
+        view! { <span class="block text-xs text-ink-muted">"por baja del legajo"</span> }
+    });
+    view! {
+        <PersonCell name=cancellation.by.clone() subtitle=dmy(cancellation.on)/>
+        {offboarding}
+    }
+    .into_any()
+}
+
 fn bold(text: String) -> AnyView {
     view! { <span class="font-semibold">{text}</span> }.into_any()
 }
@@ -268,6 +301,13 @@ fn cards(detail: &RequestDetail) -> impl IntoView {
     let (tone, label) = status(&detail.status);
     let pill = view! { <StatusPill tone>{label}</StatusPill> }.into_any();
     let responder = view! { <PersonCell name=detail.responder.clone()/> }.into_any();
+    // S8: a cancelled request that had been approved keeps its approver.
+    let approved = detail.cancellation.as_ref().is_some_and(|c| c.was_approved);
+    let responder_label = if approved {
+        "Aprobada por"
+    } else {
+        "Responsable de respuesta"
+    };
     cards.extend([
         card(
             "tipo",
@@ -275,7 +315,16 @@ fn cards(detail: &RequestDetail) -> impl IntoView {
             bold(detail.leave_type_name.clone()),
         ),
         card("estado", "Estado", pill),
-        card("responsable", "Responsable de respuesta", responder),
+        card("responsable", responder_label, responder),
+    ]);
+    if let Some(cancellation) = &detail.cancellation {
+        cards.push(card(
+            "cancelada",
+            "Cancelada por",
+            cancelled_by(cancellation),
+        ));
+    }
+    cards.extend([
         card(
             "solicitada",
             "Solicitada el",
@@ -283,8 +332,8 @@ fn cards(detail: &RequestDetail) -> impl IntoView {
         ),
         card("tiempo", "Tiempo solicitado", bold(days(detail.days))),
     ]);
-    if let Some(available) = detail.available_days {
-        cards.push(card("saldo", "Saldo disponible", bold(days(available))));
+    if let Some(balance) = detail.balance.clone() {
+        cards.push(card("saldo", "Saldo disponible", saldo(balance)));
     }
     let (start, end) = (detail.start_date, detail.end_date);
     let period = view! { <PeriodTiles start end/> }.into_any();
@@ -331,12 +380,15 @@ fn decision_footer(
         )
     });
     let error = error_line(state);
+    // S5: what the request does not follow, as the server computed it.
+    let warnings = warnings_callout(detail.warnings.clone());
     view! {
         <div class="flex flex-col gap-3">
             {error}
             <div data-vacaciones="solapamiento" aria-live="polite" class="empty:hidden">
                 {move || overlap_notice(state)}
             </div>
+            {warnings}
             {admin}
             <div class="grid grid-cols-2 gap-3">
                 <Button

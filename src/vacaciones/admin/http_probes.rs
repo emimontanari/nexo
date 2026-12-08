@@ -13,7 +13,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::super::tests::{
-    app, day, employee_input, form_body, insert_request, login, page, post, region, type_id,
+    app, employee_input, form_body, insert_request, login, page, pday, post, region, type_id,
     user_with_legajo, PASSWORD,
 };
 use super::editor::{EditorState, LeaveTypeEditor};
@@ -323,7 +323,7 @@ async fn probe_s3_archive_hides_refuses_and_keeps_history(pool: sqlx::PgPool) {
         DEMO_ORG_ID,
         rita,
         permiso,
-        (day(1, 2), day(1, 3)),
+        (pday(1, 2), pday(1, 3)),
         "approved",
         None,
     )
@@ -541,19 +541,20 @@ async fn probe_s4_new_type_offered_icon_rendered_archived_card_only_for_users(po
     );
     assert!(card.contains(r#"data-icon="cake""#), "{card}");
 
-    // Archived "enfermedad": Rita used it this year, Raúl only last year.
+    // Archived "enfermedad": Rita used it in the vacation period in force,
+    // Raúl only in the previous one.
     let ill = type_id(&pool, DEMO_ORG_ID, "enfermedad").await;
     insert_request(
         &pool,
         DEMO_ORG_ID,
         rita,
         ill,
-        (day(2, 2), day(2, 2)),
+        (pday(2, 2), pday(2, 2)),
         "rejected",
         None,
     )
     .await;
-    let last = chrono::NaiveDate::from_ymd_opt(super::super::tests::year() - 1, 6, 1).unwrap();
+    let last = chrono::NaiveDate::from_ymd_opt(super::super::tests::period(), 6, 1).unwrap();
     insert_request(
         &pool,
         DEMO_ORG_ID,
@@ -614,7 +615,7 @@ async fn probe_s5_flipping_the_rule_changes_balances_and_warns(pool: sqlx::PgPoo
         DEMO_ORG_ID,
         rita,
         permiso,
-        (day(3, 2), day(3, 4)),
+        (pday(3, 2), pday(3, 4)),
         "approved",
         None,
     )
@@ -624,7 +625,7 @@ async fn probe_s5_flipping_the_rule_changes_balances_and_warns(pool: sqlx::PgPoo
         DEMO_ORG_ID,
         raul,
         permiso,
-        (day(3, 2), day(3, 3)),
+        (pday(3, 2), pday(3, 3)),
         "approved",
         None,
     )
@@ -634,7 +635,7 @@ async fn probe_s5_flipping_the_rule_changes_balances_and_warns(pool: sqlx::PgPoo
         DEMO_ORG_ID,
         raul,
         permiso,
-        (day(4, 2), day(4, 9)),
+        (pday(4, 2), pday(4, 9)),
         "pending",
         None,
     )

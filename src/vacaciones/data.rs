@@ -2,6 +2,7 @@
 //! type of the tenant. Read-only and scoped to the session's tenant; the
 //! balance rules stay those of [`crate::leaves::ssr`].
 
+use chrono::NaiveDate;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -14,31 +15,48 @@ pub struct LeaveBalance {
     pub name: String,
     /// Slug of the type's line icon ([`super::admin::icons::LEAVE_ICONS`]).
     pub icon: String,
-    /// The type is archived: its card stays (the person used it this
-    /// year) but it is not offered for new requests (S3).
+    /// The type is archived: its card stays (the person used it in the
+    /// period) but it is not offered for new requests (S3).
     pub archived: bool,
-    /// The type deducts from the yearly balance: the card shows what is
-    /// available. Uncapped types (e.g. Enfermedad) show what was used.
-    pub capped: bool,
-    /// Days of the yearly balance (shared by every capped type).
-    pub entitlement_days: i64,
-    /// Capped types only: entitlement minus the approved days of every
-    /// capped type this year. Pending requests are not subtracted.
-    pub available_days: Option<i64>,
-    /// Approved days of this type whose start falls in the year.
+    /// The type's own `leave_types.deducts_balance`: it deducts from the
+    /// period's balance, so the card shows what is left and a request of
+    /// it gets the legal warnings (S5), exactly as the approver's detail
+    /// decides them. Types that do not (e.g. Enfermedad) show what was
+    /// used.
+    pub deducts_balance: bool,
+    /// The period's balance, shared by every capped type
+    /// ([`crate::leaves::LeaveSummary`]): days by seniority or by hand,
+    /// days carried from the previous period, and their sum.
+    pub base_days: i64,
+    pub carried_days: i64,
+    pub total_days: i64,
+    /// Capped types only ("Disponible" on the card): the total minus the
+    /// approved days of every capped type charged to the period. Pending
+    /// ones are not subtracted.
+    pub remaining_days: Option<i64>,
+    /// Of the remaining days, those still carried from earlier periods,
+    /// and whether some come from before the previous one.
+    pub carried_left_days: i64,
+    pub carried_older: bool,
+    /// Approved days of this type whose start falls in the period.
     pub used_days: i64,
-    /// Pending days of this type whose start falls in the year.
+    /// Pending days of this type whose start falls in the period.
     pub pending_days: i64,
 }
 
-/// Every balance card of the page, for one year.
+/// Every balance card of the page, for one vacation period.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MyBalances {
-    /// The year the balances count (the server's current year).
-    pub year: i32,
-    /// One per leave type of the tenant (archived ones only when used this
-    /// year): capped types first, then by name.
+    /// The period the balances count (the one in force on the server's
+    /// date) and its last day.
+    pub period: i32,
+    pub period_end: NaiveDate,
+    /// One per leave type of the tenant (archived ones only when used in
+    /// the period): capped types first, then by name.
     pub balances: Vec<LeaveBalance>,
+    /// The request drawer's warnings (S5): the company's thresholds and
+    /// the server's date.
+    pub warning_rules: crate::leaves::warnings::WarningRules,
 }
 
 /// The signed-in employee's balance for each leave type of their tenant.
@@ -50,68 +68,168 @@ pub async fn my_leave_balances() -> Result<MyBalances, ServerFnError> {
     let user = require_user().await?;
     let pool = pool().await?;
     let employee_id = leaves::linked_employee_id(&user)?;
-    ssr::balances(&pool, user.tenant_id, employee_id, leaves::current_year()).await
+    let period = leaves::current_period(user.tenant_id);
+    ssr::balances(&pool, user.tenant_id, employee_id, period).await
+}
+
+/// The balances of `employee_id` (empty or their own id: the viewer) for
+/// vacation period `period`, for the request drawer's estimate when the
+/// chosen start date falls in a period other than the one in force.
+/// Someone else's only for whoever may request on their behalf (their
+/// leader, or an admin). The period travels as text and is validated
+/// here: a malformed one gets the same error as one out of range.
+#[server]
+pub async fn leave_balances_in_period(
+    employee_id: String,
+    period: String,
+) -> Result<MyBalances, ServerFnError> {
+    use crate::auth::ssr::{pool, require_user};
+
+    let user = require_user().await?;
+    let pool = pool().await?;
+    ssr::balances_in_period(&pool, &user, &employee_id, &period).await
 }
 
 #[cfg(feature = "ssr")]
 pub mod ssr {
+    use std::collections::HashMap;
+
     use super::{LeaveBalance, MyBalances};
     use leptos::prelude::*;
     use sqlx::PgPool;
     use uuid::Uuid;
 
-    /// The balances of `employee_id` in `tenant_id` for `year`: one per
-    /// type of the tenant's catalog (capped first, then by name), except
-    /// archived types the person has no request of (any status) starting
-    /// in `year`. The
-    /// available days of capped types are the yearly summary's remaining
-    /// days ([`crate::leaves::ssr::summary`]: entitlement minus approved,
-    /// pending not subtracted); the per-type days count only rows of the
-    /// tenant typed with its own catalog, by start year.
+    /// The balances of `employee_id` in `tenant_id` for vacation period
+    /// `period` ([`balances_of`]).
     pub async fn balances(
         pool: &PgPool,
         tenant_id: Uuid,
         employee_id: Uuid,
-        year: i32,
+        period: i32,
     ) -> Result<MyBalances, ServerFnError> {
-        let summary = crate::leaves::ssr::summary(pool, tenant_id, employee_id, year).await?;
-        type Row = (String, String, String, bool, bool, i64, i64);
+        let mut all = balances_of(pool, tenant_id, &[employee_id], period).await?;
+        all.remove(&employee_id)
+            .ok_or_else(|| ServerFnError::new("Saldo no disponible."))
+    }
+
+    /// [`super::leave_balances_in_period`] for `user`.
+    pub async fn balances_in_period(
+        pool: &PgPool,
+        user: &crate::auth::AuthUser,
+        employee_id: &str,
+        period: &str,
+    ) -> Result<MyBalances, ServerFnError> {
+        let current = crate::leaves::ssr::current_period(user.tenant_id);
+        let Some(period) = period
+            .trim()
+            .parse::<i32>()
+            .ok()
+            .filter(|period| (current - 50..=current + 50).contains(period))
+        else {
+            return Err(ServerFnError::new("Período inválido."));
+        };
+        // Their own id, sent explicitly, is asking for oneself.
+        let own = Uuid::parse_str(employee_id.trim()).is_ok_and(|id| Some(id) == user.employee_id);
+        let target = if employee_id.trim().is_empty() || own {
+            crate::leaves::ssr::linked_employee_id(user)?
+        } else {
+            // The scope of a request on someone's behalf: a Leader's
+            // reports, or anyone for an admin.
+            let denied = || ServerFnError::new("No tenés permisos para esta acción.");
+            if user.role == crate::auth::Role::Employee {
+                return Err(denied());
+            }
+            let id = Uuid::parse_str(employee_id.trim()).map_err(|_| denied())?;
+            let people = crate::vacaciones::team::ssr::managed_people(pool, user).await?;
+            if !people.iter().any(|person| person.0 == id) {
+                return Err(denied());
+            }
+            id
+        };
+        balances(pool, user.tenant_id, target, period).await
+    }
+
+    /// The balances of each of `employee_ids` in `tenant_id` for vacation
+    /// period `period`, in a fixed number of queries whatever their
+    /// count: one per type of the tenant's catalog (capped first, then by
+    /// name), except archived types the person has no request of (any
+    /// status) starting in the period. The remaining days of capped types
+    /// are the period summary's ([`crate::leaves::balance`]: base plus
+    /// carry-over minus approved, pending not subtracted); the per-type
+    /// days count only rows of the tenant typed with its own catalog, by
+    /// the period of their start date.
+    pub async fn balances_of(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        employee_ids: &[Uuid],
+        period: i32,
+    ) -> Result<HashMap<Uuid, MyBalances>, ServerFnError> {
+        let mut conn = pool.acquire().await?;
+        let summaries =
+            crate::leaves::balance::period_summaries(&mut conn, tenant_id, employee_ids, period)
+                .await?;
+        let policy = crate::leaves::policy::policy_for(tenant_id);
+        let (start, end) = policy.period_bounds(period);
+        let warning_rules = crate::leaves::warnings::WarningRules {
+            advice: policy.advice,
+            today: crate::leaves::ssr::today(),
+        };
+        type Row = (Uuid, String, String, String, bool, bool, i64, i64);
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT lt.code, lt.name, lt.icon, lt.archived_at IS NOT NULL, lt.deducts_balance, \
+            "SELECT e.id, lt.code, lt.name, lt.icon, lt.archived_at IS NOT NULL, \
+                    lt.deducts_balance, \
                     COALESCE(SUM(lr.end_date - lr.start_date + 1) \
                              FILTER (WHERE lr.status = 'approved'), 0)::bigint, \
                     COALESCE(SUM(lr.end_date - lr.start_date + 1) \
                              FILTER (WHERE lr.status = 'pending'), 0)::bigint \
-             FROM leave_types lt \
+             FROM unnest($2::uuid[]) AS e(id) \
+             CROSS JOIN leave_types lt \
              LEFT JOIN leave_requests lr \
                ON lr.leave_type_id = lt.id AND lr.tenant_id = lt.tenant_id \
-              AND lr.employee_id = $2 AND EXTRACT(YEAR FROM lr.start_date) = $3 \
+              AND lr.employee_id = e.id AND lr.start_date BETWEEN $3 AND $4 \
              WHERE lt.tenant_id = $1 \
-             GROUP BY lt.id \
+             GROUP BY e.id, lt.id \
              HAVING lt.archived_at IS NULL OR COUNT(lr.id) > 0 \
-             ORDER BY lt.deducts_balance DESC, lt.name",
+             ORDER BY e.id, lt.deducts_balance DESC, lt.name",
         )
         .bind(tenant_id)
-        .bind(employee_id)
-        .bind(year)
-        .fetch_all(pool)
+        .bind(employee_ids)
+        .bind(start)
+        .bind(end)
+        .fetch_all(&mut *conn)
         .await?;
-        let balances = rows
-            .into_iter()
-            .map(
-                |(code, name, icon, archived, capped, used_days, pending_days)| LeaveBalance {
-                    code,
-                    name,
-                    icon,
-                    archived,
-                    capped,
-                    entitlement_days: summary.entitlement_days,
-                    available_days: capped.then_some(summary.remaining_days),
-                    used_days,
-                    pending_days,
-                },
-            )
+        let mut all: HashMap<Uuid, MyBalances> = summaries
+            .iter()
+            .map(|(id, summary)| {
+                let empty = MyBalances {
+                    period: summary.period,
+                    period_end: summary.period_end,
+                    balances: Vec::new(),
+                    warning_rules,
+                };
+                (*id, empty)
+            })
             .collect();
-        Ok(MyBalances { year, balances })
+        for (id, code, name, icon, archived, deducts_balance, used_days, pending_days) in rows {
+            let (Some(summary), Some(mine)) = (summaries.get(&id), all.get_mut(&id)) else {
+                continue;
+            };
+            mine.balances.push(LeaveBalance {
+                code,
+                name,
+                icon,
+                archived,
+                deducts_balance,
+                base_days: summary.base_days,
+                carried_days: summary.carried_days,
+                total_days: summary.total_days,
+                remaining_days: deducts_balance.then_some(summary.remaining_days),
+                carried_left_days: summary.carried_left_days,
+                carried_older: summary.carried_older,
+                used_days,
+                pending_days,
+            });
+        }
+        Ok(all)
     }
 }

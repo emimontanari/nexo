@@ -13,6 +13,8 @@
 //! - [`data`]: the read-only balances server fn, scoped to the session's
 //!   tenant.
 //! - [`format`]: Spanish dates and durations, and the drawer's validation.
+//! - [`warnings_view`]: the warnings callout of a vacation request (S5 of
+//!   `odd/tasks/vacaciones-periodo-lct.md`), in the drawer and the detail.
 //!
 //! "Gestión" (`/panel/aprobaciones`, artboard `03-gestion-lider.html`):
 //! [`gestion`] (tabs and panels), [`team_requests`] (the team table with
@@ -40,6 +42,7 @@ pub mod absences;
 pub mod admin;
 mod balances;
 mod calendar;
+pub mod cancellation;
 mod data;
 pub mod detail;
 mod detail_view;
@@ -48,20 +51,26 @@ mod format;
 mod gestion;
 mod page;
 mod period;
+mod period_estimate;
 mod request;
 mod requests;
 pub mod team;
 mod team_balances;
 mod team_requests;
+mod warnings_view;
 
 pub use data::*;
 pub use gestion::AprobacionesPage;
 pub use page::VacacionesPage;
 
 #[cfg(all(test, feature = "ssr"))]
+mod balance_view_tests;
+#[cfg(all(test, feature = "ssr"))]
 mod calendar_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod cancel_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod cancel_trail_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod detail_tests;
 #[cfg(all(test, feature = "ssr"))]
@@ -71,6 +80,14 @@ mod gestion_fix_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod gestion_tests;
 #[cfg(all(test, feature = "ssr"))]
+mod lct_probes;
+#[cfg(all(test, feature = "ssr"))]
+mod period_estimate_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod t4_probes;
+#[cfg(all(test, feature = "ssr"))]
 mod tests;
 #[cfg(all(test, feature = "ssr"))]
 mod verifier_probes;
+#[cfg(all(test, feature = "ssr"))]
+mod warnings_tests;

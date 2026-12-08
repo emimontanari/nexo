@@ -12,7 +12,7 @@ use leptos::web_sys;
 
 use super::admin::icons::leave_icon;
 use super::data::{LeaveBalance, MyBalances};
-use super::format::{day_word, rules};
+use super::format::{carried_line, day_word, period_line, rules};
 use super::request::RequestDrawer;
 use crate::ui::{Button, ButtonSize, ButtonVariant, EmptyState, Icon, IconButton, IconName};
 
@@ -87,7 +87,7 @@ const ARROW: &str = "absolute top-1/2 z-10 -mt-5 inline-flex size-10 items-cente
 #[component]
 fn BalanceCarousel(data: MyBalances) -> impl IntoView {
     let count = data.balances.len();
-    let year = data.year;
+    let (period, period_end) = (data.period, data.period_end);
     let track = NodeRef::<html::Ul>::new();
     let prev = NodeRef::<html::Button>::new();
     let next = NodeRef::<html::Button>::new();
@@ -151,7 +151,7 @@ fn BalanceCarousel(data: MyBalances) -> impl IntoView {
     let cards = data
         .balances
         .into_iter()
-        .map(|balance| view! { <BalanceCard balance year/> })
+        .map(|balance| view! { <BalanceCard balance period period_end/> })
         .collect_view();
     view! {
         <div data-vacaciones="carrusel" class="relative mt-6">
@@ -194,16 +194,26 @@ fn BalanceCarousel(data: MyBalances) -> impl IntoView {
     }
 }
 
-/// One leave type: name, info button, and the available days (capped
-/// types) or the days used this year (uncapped ones), after the type's
-/// own icon (S4 of `odd/tasks/tipos-licencia.md`). The info button
-/// swaps the number for the type's rules.
+/// One leave type: name, info button, and the days left (capped types,
+/// with the part carried from the previous period when there is one) or
+/// the days used in the period (uncapped ones), after the type's own icon
+/// (S4 of `odd/tasks/tipos-licencia.md`), and the period with its last
+/// day (S1, S3 of `odd/tasks/vacaciones-periodo-lct.md`). The info
+/// button swaps the number for the type's rules.
 #[component]
-fn BalanceCard(balance: LeaveBalance, year: i32) -> impl IntoView {
+pub(super) fn BalanceCard(
+    balance: LeaveBalance,
+    period: i32,
+    period_end: chrono::NaiveDate,
+) -> impl IntoView {
     let open = RwSignal::new(false);
     let rules_id = format!("vacaciones-reglas-{}", balance.code);
-    let rules = rules(&balance, year);
-    let (value, caption, tone, icon) = match balance.available_days {
+    let rules = rules(&balance, period);
+    let carried = (balance.deducts_balance && balance.carried_left_days > 0).then(|| {
+        let line = carried_line(balance.carried_left_days, balance.carried_older);
+        view! { <p data-saldo="arrastre" class="text-xs text-ink-muted">{line}</p> }
+    });
+    let (value, caption, tone, icon) = match balance.remaining_days {
         Some(available) => (
             available,
             "Disponible",
@@ -212,7 +222,7 @@ fn BalanceCard(balance: LeaveBalance, year: i32) -> impl IntoView {
         ),
         None => (
             balance.used_days,
-            "Utilizado este año",
+            "Utilizado en el período",
             "text-ink",
             "shrink-0 text-ink",
         ),
@@ -222,7 +232,7 @@ fn BalanceCard(balance: LeaveBalance, year: i32) -> impl IntoView {
     view! {
         <li
             data-balance=balance.code.clone()
-            class="flex h-[147px] min-w-60 shrink-0 basis-[calc((100%-8px)/2)] snap-start flex-col \
+            class="flex min-h-[147px] min-w-60 shrink-0 basis-[calc((100%-8px)/2)] snap-start flex-col \
                 rounded-card border border-line bg-surface p-4 shadow-card lg:basis-[calc((100%-24px)/4)]"
         >
             <div class="flex items-start justify-between gap-2">
@@ -256,7 +266,9 @@ fn BalanceCard(balance: LeaveBalance, year: i32) -> impl IntoView {
                     <b class="text-[1.75rem] leading-8 font-bold tabular-nums">{value}</b>
                     <span class="mt-0.5 text-base font-semibold">{day_word(value)}</span>
                 </p>
+                {carried}
                 <p class="mt-1 text-sm font-semibold text-ink">{caption}</p>
+                <p class="text-xs text-ink-muted">{period_line(period, period_end)}</p>
             </div>
         </li>
     }

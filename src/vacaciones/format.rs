@@ -87,18 +87,40 @@ fn back_on(end: NaiveDate) -> Option<NaiveDate> {
     Some(day)
 }
 
-/// The rules of a leave type that exist in the data, for its info button.
-pub fn rules(balance: &LeaveBalance, year: i32) -> String {
-    let head = if balance.capped {
-        format!(
-            "Descuenta de tu saldo anual de {}.",
-            days(balance.entitlement_days)
-        )
+/// "Período 2026 · hasta el 30 sep 2027": the vacation period a balance
+/// counts and its last day.
+pub fn period_line(period: i32, end: NaiveDate) -> String {
+    format!("Período {period} · hasta el {}", short_date(end))
+}
+
+/// "6 del período anterior", or "6 de períodos anteriores" when some
+/// of the days come from before the previous period.
+pub fn carried_line(days: i64, older: bool) -> String {
+    if older {
+        format!("{days} de períodos anteriores")
     } else {
-        "Sin tope de días.".to_owned()
+        format!("{days} del período anterior")
+    }
+}
+
+/// The rules of a leave type that exist in the data, for its info button.
+pub fn rules(balance: &LeaveBalance, period: i32) -> String {
+    if !balance.deducts_balance {
+        return format!(
+            "Sin tope de días. En el período {period} usaste {} y tenés {} en trámite.",
+            days(balance.used_days),
+            days(balance.pending_days)
+        );
+    }
+    let carried = if balance.carried_days > 0 {
+        format!(" más {} que no usaste antes", balance.carried_days)
+    } else {
+        String::new()
     };
     format!(
-        "{head} En {year} usaste {} y tenés {} en trámite.",
+        "Descuenta de tu saldo del período {period}: {}{carried}. Usaste {} y tenés {} \
+         en trámite.",
+        days(balance.base_days),
         days(balance.used_days),
         days(balance.pending_days)
     )
@@ -107,19 +129,28 @@ pub fn rules(balance: &LeaveBalance, year: i32) -> String {
 /// The choice of a type in the drawer: "Vacaciones · 9 días disponibles",
 /// "Enfermedad · sin tope".
 pub fn type_option(balance: &LeaveBalance) -> String {
-    match balance.available_days {
+    match balance.remaining_days {
         Some(1) => format!("{} · 1 día disponible", balance.name),
         Some(available) => format!("{} · {available} días disponibles", balance.name),
         None => format!("{} · sin tope", balance.name),
     }
 }
 
+/// [`type_option`] once the dates fall in `other`, a period other than the
+/// one in force: "Vacaciones · 14 días disponibles del período 2027".
+pub fn type_option_in(balance: &LeaveBalance, other: Option<i32>) -> String {
+    match (balance.remaining_days, other) {
+        (Some(_), Some(period)) => format!("{} del período {period}", type_option(balance)),
+        _ => type_option(balance),
+    }
+}
+
 /// Help line of the chosen type.
-pub fn type_help(balance: Option<&LeaveBalance>, year: i32) -> String {
+pub fn type_help(balance: Option<&LeaveBalance>, period: i32) -> String {
     match balance {
         None => "Ves el saldo de cada tipo en la lista.".to_owned(),
-        Some(balance) if balance.capped => {
-            format!("Se descuentan días corridos de tu saldo {year}.")
+        Some(balance) if balance.deducts_balance => {
+            format!("Se descuentan días corridos de tu saldo del período {period}.")
         }
         Some(_) => "No descuenta de tu saldo anual.".to_owned(),
     }
@@ -206,13 +237,13 @@ pub struct RequestSummary {
     pub over: bool,
 }
 
-/// The summary of a request from `start` to `end` (ISO; `None` while they
-/// are incomplete or inverted): the days asked for, what is left of the
-/// balance of a capped type (or that it is exceeded) and the way back.
-pub fn request_summary(
+/// [`request_summary`] against the balance of `other`, a period other
+/// than the one in force: "El saldo restante del período 2027 será de…".
+pub fn request_summary_in(
     balance: Option<&LeaveBalance>,
     start: &str,
     end: &str,
+    other: Option<i32>,
 ) -> Option<RequestSummary> {
     let (from, to) = (parse(start)?, parse(end)?);
     if to < from {
@@ -224,15 +255,23 @@ pub fn request_summary(
     } else {
         "días corridos"
     };
+    let of_period = other.map(|period| format!(" del período {period}"));
+    let of_period = of_period.as_deref().unwrap_or("");
     let mut parts = Vec::new();
     let mut over = false;
-    if let Some(available) = balance.filter(|b| b.capped).and_then(|b| b.available_days) {
+    if let Some(available) = balance
+        .filter(|b| b.deducts_balance)
+        .and_then(|b| b.remaining_days)
+    {
         let left = available - count;
         over = left < 0;
         parts.push(if over {
-            format!("Supera tu saldo disponible de {}", days(available))
+            format!(
+                "Supera tu saldo disponible de {}{of_period}",
+                days(available)
+            )
         } else {
-            format!("El saldo restante será de {}", days(left))
+            format!("El saldo restante{of_period} será de {}", days(left))
         });
     }
     if let Some(back) = back_on(to) {
@@ -248,6 +287,17 @@ pub fn request_summary(
         detail: format!("{}.", parts.join(" · ")),
         over,
     })
+}
+
+/// The summary of a request from `start` to `end` (ISO; `None` while they
+/// are incomplete or inverted): the days asked for, what is left of the
+/// balance of a capped type (or that it is exceeded) and the way back.
+pub fn request_summary(
+    balance: Option<&LeaveBalance>,
+    start: &str,
+    end: &str,
+) -> Option<RequestSummary> {
+    request_summary_in(balance, start, end, None)
 }
 
 /// A period tile of the detail drawer: the day and "mar 27" (short
@@ -294,15 +344,19 @@ mod tests {
         assert_eq!(days(0), "0 días");
     }
 
-    fn balance(capped: bool) -> LeaveBalance {
+    fn balance(deducts: bool) -> LeaveBalance {
         LeaveBalance {
             code: "vacaciones".into(),
             name: "Vacaciones".into(),
             icon: "tree-palm".into(),
             archived: false,
-            capped,
-            entitlement_days: 15,
-            available_days: capped.then_some(9),
+            deducts_balance: deducts,
+            base_days: 15,
+            carried_days: 0,
+            total_days: 15,
+            remaining_days: deducts.then_some(9),
+            carried_left_days: 0,
+            carried_older: false,
             used_days: 6,
             pending_days: 1,
         }
@@ -319,12 +373,12 @@ mod tests {
     fn rules_options_and_help_come_from_the_data() {
         assert_eq!(
             rules(&balance(true), 2026),
-            "Descuenta de tu saldo anual de 15 días. En 2026 usaste 6 días y tenés 1 día \
-             en trámite."
+            "Descuenta de tu saldo del período 2026: 15 días. Usaste 6 días y tenés 1 día en \
+             trámite."
         );
         assert_eq!(
             rules(&balance(false), 2026),
-            "Sin tope de días. En 2026 usaste 6 días y tenés 1 día en trámite."
+            "Sin tope de días. En el período 2026 usaste 6 días y tenés 1 día en trámite."
         );
         assert_eq!(
             type_option(&balance(true)),
@@ -332,7 +386,7 @@ mod tests {
         );
         assert_eq!(type_option(&balance(false)), "Vacaciones · sin tope");
         let mut one = balance(true);
-        one.available_days = Some(1);
+        one.remaining_days = Some(1);
         assert_eq!(type_option(&one), "Vacaciones · 1 día disponible");
         assert_eq!(
             type_help(None, 2026),
@@ -340,7 +394,7 @@ mod tests {
         );
         assert_eq!(
             type_help(Some(&balance(true)), 2026),
-            "Se descuentan días corridos de tu saldo 2026."
+            "Se descuentan días corridos de tu saldo del período 2026."
         );
         assert_eq!(
             type_help(Some(&balance(false)), 2026),
