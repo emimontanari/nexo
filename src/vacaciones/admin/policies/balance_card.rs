@@ -1,6 +1,6 @@
 //! "Saldo" (S2): the carry-over and first-year rules. Each says what rules
-//! today and, when a saved change differs, from which period the new
-//! value rules; the form edits the values of the next period, and a
+//! today and since which period (or that it is the law's value) and, when
+//! a saved change differs, from which period the new value rules; the form edits the values of the next period, and a
 //! pending change can be cancelled (back to today's values).
 
 use leptos::ev::SubmitEvent;
@@ -26,17 +26,21 @@ pub(super) fn label_of<T: Choice>(code: &str) -> String {
     T::parse(code).map_or_else(|| code.to_owned(), |value| value.label().to_owned())
 }
 
-/// "Hoy rige: X." and, when `pending` differs, "Desde el período N: Y.".
-fn in_force(now: String, pending: Option<String>, from: i32) -> impl IntoView {
+/// "Hoy rige: X (desde el período N)." ("(valor de la ley)" without a
+/// stored row) and, when `pending` differs, "Desde el período N: Y.". Each
+/// line is one sentence in one text node, so it is read whole.
+fn in_force(now: String, since: Option<i32>, pending: Option<String>, from: i32) -> impl IntoView {
+    let since = since.map_or_else(
+        || "valor de la ley".to_owned(),
+        |period| format!("desde el período {period}"),
+    );
     view! {
         <p data-politicas="rige" class="text-sm text-ink">
-            <span class="font-medium">"Hoy rige: "</span>
-            {format!("{now}.")}
+            {format!("Hoy rige: {now} ({since}).")}
         </p>
         {pending.map(|value| view! {
-            <p data-politicas="pendiente" class="text-sm text-warning-fg">
-                <span class="font-medium">{format!("Desde el período {from}: ")}</span>
-                {format!("{value}.")}
+            <p data-politicas="pendiente" class="text-sm font-medium text-warning-fg">
+                {format!("Desde el período {from}: {value}.")}
             </p>
         })}
     }
@@ -46,6 +50,10 @@ fn in_force(now: String, pending: Option<String>, from: i32) -> impl IntoView {
 pub fn BalanceCard(
     current_period: i32,
     now: BalanceValues,
+    /// The period since which today's carry-over rules (`None`: the law's).
+    carry_over_since: Option<i32>,
+    /// The period since which today's first-year rule rules.
+    first_year_since: Option<i32>,
     pending: Option<BalanceValues>,
     state: SectionState,
     refresh: RwSignal<i64>,
@@ -103,12 +111,12 @@ pub fn BalanceCard(
                     )}
                 </p>
                 <form on:submit=on_submit class="mt-4 flex flex-col gap-5">
-                    <div class="flex flex-col gap-2">
+                    <div data-saldo="arrastre" class="flex flex-col gap-2">
                         <h4 class="font-medium text-ink">"Arrastre de días"</h4>
                         <p class="text-sm text-ink-muted">
                             "Qué pasa con los días de vacaciones que alguien no usó cuando termina un período."
                         </p>
-                        {in_force(label_of::<CarryOver>(&now.carry_over), carry_pending, from)}
+                        {in_force(label_of::<CarryOver>(&now.carry_over), carry_over_since, carry_pending, from)}
                         <SelectField
                             label=format!("Arrastre desde el período {from}")
                             value=carry
@@ -116,13 +124,13 @@ pub fn BalanceCard(
                             id="politicas-arrastre"
                         />
                     </div>
-                    <div class="flex flex-col gap-2">
+                    <div data-saldo="primer-anio" class="flex flex-col gap-2">
                         <h4 class="font-medium text-ink">"Primer año"</h4>
                         <p class="text-sm text-ink-muted">
                             "Cuántos días tiene quien entró durante el año. La ley da 1 día cada 20 \
                              trabajados a quien trabajó menos de la mitad del año."
                         </p>
-                        {in_force(label_of::<FirstYear>(&now.first_year), first_pending, from)}
+                        {in_force(label_of::<FirstYear>(&now.first_year), first_year_since, first_pending, from)}
                         <SelectField
                             label=format!("Primer año desde el período {from}")
                             value=first

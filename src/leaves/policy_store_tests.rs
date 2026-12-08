@@ -5,7 +5,7 @@
 use super::balance::period_summary;
 use super::balance_tests::{date, joined, org_with, person_in, request_in};
 use super::policy::{BalanceChange, BalanceRules, CarryOver, FirstYear, LeavePolicy, MonthDay};
-use super::policy_store::{policy_for, request_rules, set_balance_rules};
+use super::policy_store::{policy_for, request_rules, set_balance_rules, stored_window};
 use super::rules::{RequestRules, RuleLevel};
 use crate::tenant::DEMO_ORG_ID;
 
@@ -84,6 +84,70 @@ async fn each_company_reads_its_own_rows(pool: sqlx::PgPool) {
     assert_eq!(
         request_rules(&mut conn, other).await.unwrap(),
         RequestRules::default()
+    );
+}
+
+#[test]
+fn a_stored_window_with_a_day_no_year_has_is_refused() {
+    let day = |month, day| MonthDay { month, day };
+    assert_eq!(
+        stored_window((12, 1), (2, 29)),
+        Some((day(12, 1), day(2, 29)))
+    );
+    assert_eq!(
+        stored_window((10, 1), (4, 30)),
+        Some((day(10, 1), day(4, 30)))
+    );
+    for (from, to) in [
+        ((2, 31), (4, 30)),
+        ((10, 1), (2, 30)),
+        ((10, 1), (4, 31)),
+        ((13, 1), (4, 30)),
+        ((10, 0), (4, 30)),
+        ((-10, 1), (4, 30)),
+        ((10, 1), (4, -30)),
+    ] {
+        assert_eq!(stored_window(from, to), None, "{from:?} {to:?}");
+    }
+}
+
+/// A pair the CHECKs of 0016 refuse, forced in with them dropped: the
+/// reader keeps the company's levels and numbers and falls back to the
+/// law's window instead of failing (it runs on every deducting request).
+#[sqlx::test(migrations = "./migrations")]
+async fn an_impossible_stored_window_reads_as_the_law(pool: sqlx::PgPool) {
+    sqlx::raw_sql(
+        "ALTER TABLE leave_request_rules \
+             DROP CONSTRAINT leave_request_rules_window_from_exists, \
+             DROP CONSTRAINT leave_request_rules_window_to_exists",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO leave_request_rules (tenant_id, window_level, window_from_month, \
+             window_from_day, window_to_month, window_to_day, notice_level, notice_days) \
+         VALUES ($1, 'block', 2, 31, 4, 30, 'off', 12)",
+    )
+    .bind(DEMO_ORG_ID)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    let law = RequestRules::default();
+    let rules = request_rules(&mut conn, DEMO_ORG_ID).await.unwrap();
+    assert_eq!(
+        rules,
+        RequestRules {
+            window: RuleLevel::Block,
+            notice: RuleLevel::Off,
+            notice_days: 12,
+            ..law
+        }
+    );
+    assert_eq!(
+        policy_for(&mut conn, DEMO_ORG_ID).await.unwrap().advice,
+        rules.advice()
     );
 }
 

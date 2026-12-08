@@ -6,11 +6,13 @@
 use uuid::Uuid;
 
 use super::super::super::tests::{insert_request, org_b, pday, period, type_id, user_with_legajo};
-use super::db::load;
+use super::db::{in_force_since, load};
 use super::request_tests::auth;
 use super::save::{save_balance, save_rules, save_zone};
 use super::types::{BalanceValues, RequestRulesInput};
 use crate::auth::{AuthUser, Role};
+use crate::leaves::policy::{BalanceChange, BalanceRules, CarryOver, FirstYear};
+use crate::leaves::policy_store::set_balance_rules;
 use crate::leaves::rules::RequestRules;
 use crate::tenant::DEMO_ORG_ID;
 
@@ -73,6 +75,76 @@ pub(super) fn law_input() -> RequestRulesInput {
 pub(super) async fn admin(pool: &sqlx::PgPool) -> AuthUser {
     user_with_legajo(pool, "admin@nexo.test", "Ada", Role::Admin).await;
     auth(pool, "admin@nexo.test").await
+}
+
+fn change(from_period: i32, carry_over: CarryOver, first_year: FirstYear) -> BalanceChange {
+    BalanceChange {
+        from_period,
+        rules: BalanceRules {
+            carry_over,
+            first_year,
+        },
+    }
+}
+
+/// Each value rules since the oldest row of the unbroken run that keeps
+/// it up to `period`; `None` when no row applies (the law's value).
+#[test]
+fn each_value_says_since_which_period_it_rules() {
+    use CarryOver::{All, Third};
+    use FirstYear::{Full, Proportional};
+    let changes = [
+        change(2024, Third, Full),
+        change(2025, Third, Proportional),
+        change(2027, All, Proportional),
+    ];
+    let carry = |p| in_force_since(&changes, p, |r| r.carry_over);
+    let first = |p| in_force_since(&changes, p, |r| r.first_year);
+    assert_eq!((carry(2023), first(2023)), (None, None));
+    assert_eq!((carry(2024), first(2024)), (Some(2024), Some(2024)));
+    assert_eq!((carry(2026), first(2026)), (Some(2024), Some(2025)));
+    assert_eq!((carry(2027), first(2027)), (Some(2027), Some(2025)));
+    assert_eq!(in_force_since(&[], 2026, |r| r.carry_over), None);
+}
+
+/// The page carries the period each value rules since: only past and
+/// current rows count, a pending one does not.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_page_says_since_when_each_value_rules(pool: sqlx::PgPool) {
+    let p = period();
+    let page = load(&pool, DEMO_ORG_ID).await.unwrap();
+    assert_eq!((page.carry_over_since, page.first_year_since), (None, None));
+    let rules = |carry_over, first_year| BalanceRules {
+        carry_over,
+        first_year,
+    };
+    set_balance_rules(
+        &pool,
+        DEMO_ORG_ID,
+        p - 1,
+        rules(CarryOver::Third, FirstYear::Full),
+    )
+    .await;
+    set_balance_rules(
+        &pool,
+        DEMO_ORG_ID,
+        p,
+        rules(CarryOver::Third, FirstYear::Proportional),
+    )
+    .await;
+    set_balance_rules(
+        &pool,
+        DEMO_ORG_ID,
+        p + 1,
+        rules(CarryOver::None, FirstYear::Proportional),
+    )
+    .await;
+    let page = load(&pool, DEMO_ORG_ID).await.unwrap();
+    assert_eq!(
+        (page.carry_over_since, page.first_year_since),
+        (Some(p - 1), Some(p))
+    );
+    assert_eq!(page.pending.map(|v| v.carry_over), Some("none".to_owned()));
 }
 
 /// `(base, carried)` of `employee` in `period`.

@@ -9,7 +9,10 @@ use leptos::prelude::*;
 use super::balance_card::options;
 use super::page::{outcome, SectionState};
 use super::server::save_request_rules;
-use super::types::{RequestRulesInput, MIN_STRETCH_INVALID, NOTICE_INVALID, WINDOW_INVALID};
+use super::types::{
+    RequestRulesInput, MIN_STRETCH_HELP, MIN_STRETCH_INVALID, NOTICE_HELP, NOTICE_INVALID,
+    WINDOW_INVALID,
+};
 use crate::leaves::rules::RuleLevel;
 use crate::ui::form::InputKind;
 use crate::ui::{Button, ButtonType, Card, SelectField, SelectOption, TextField};
@@ -34,6 +37,44 @@ fn months() -> Vec<SelectOption> {
         .zip(MONTHS)
         .map(|(n, name)| SelectOption::new(n.to_string(), name))
         .collect()
+}
+
+/// Which end of the window a day-and-month pair edits.
+#[derive(Clone, Copy)]
+enum WindowSide {
+    From,
+    To,
+}
+
+impl WindowSide {
+    /// "desde" / "hasta", as the month's label says it.
+    fn word(self) -> &'static str {
+        match self {
+            WindowSide::From => "desde",
+            WindowSide::To => "hasta",
+        }
+    }
+
+    fn day_label(self) -> &'static str {
+        match self {
+            WindowSide::From => "Desde el día",
+            WindowSide::To => "Hasta el día",
+        }
+    }
+
+    fn day_id(self) -> &'static str {
+        match self {
+            WindowSide::From => "politicas-ventana-desde-dia",
+            WindowSide::To => "politicas-ventana-hasta-dia",
+        }
+    }
+
+    fn month_id(self) -> &'static str {
+        match self {
+            WindowSide::From => "politicas-ventana-desde-mes",
+            WindowSide::To => "politicas-ventana-hasta-mes",
+        }
+    }
 }
 
 /// The form's fields, one signal each.
@@ -143,29 +184,32 @@ pub fn RulesCard(
             <TextField label=label value=value kind=InputKind::Number id=id help=help error=error/>
         }
     };
-    let day_month = |side: &'static str, label: &'static str, day, month| {
+    let day_month = |side: WindowSide, day, month| {
         view! {
             <div class="grid grid-cols-[6rem_1fr] gap-2 sm:col-span-2">
                 {number(
-                    label,
-                    if side == "desde" { "politicas-ventana-desde-dia" } else { "politicas-ventana-hasta-dia" },
+                    side.day_label(),
+                    side.day_id(),
                     day,
                     "Día",
                     field_error(state, WINDOW_INVALID),
                 )}
                 <SelectField
-                    label=format!("Mes ({side})")
+                    label=format!("Mes ({})", side.word())
                     value=month
                     options=months()
-                    id=format!("politicas-ventana-{side}-mes")
+                    id=side.month_id()
                 />
             </div>
         }
     };
+    // The check is strictly the weekday: holidays do not move it (out of
+    // scope for this rule in the spec).
     let monday = rule(
         "lunes",
         "Empezar un lunes",
-        "Las vacaciones empiezan un lunes, o el día hábil siguiente si es feriado.",
+        "Las vacaciones empiezan un lunes: si el primer día pedido es otro día de la \
+         semana, se aplica la regla, aunque ese lunes sea feriado.",
         level("lunes", "Empezar un lunes", fields.monday).into_any(),
     );
     let stretch = rule(
@@ -174,7 +218,7 @@ pub fn RulesCard(
         "La menor cantidad de días corridos que se puede pedir de una vez.",
         view! {
             {level("tramo", "Tramo mínimo", fields.min_stretch)}
-            {number("Días como mínimo", "politicas-tramo-dias", fields.min_stretch_days, "De 1 a 35.", field_error(state, MIN_STRETCH_INVALID))}
+            {number("Días como mínimo", "politicas-tramo-dias", fields.min_stretch_days, MIN_STRETCH_HELP, field_error(state, MIN_STRETCH_INVALID))}
         }
         .into_any(),
     );
@@ -184,8 +228,8 @@ pub fn RulesCard(
         "Las fechas del año en que se toman las vacaciones. La ley dice del 1 de octubre al 30 de abril.",
         view! {
             {level("ventana", "Ventana habitual", fields.window)}
-            {day_month("desde", "Desde el día", fields.window_from_day, fields.window_from_month)}
-            {day_month("hasta", "Hasta el día", fields.window_to_day, fields.window_to_month)}
+            {day_month(WindowSide::From, fields.window_from_day, fields.window_from_month)}
+            {day_month(WindowSide::To, fields.window_to_day, fields.window_to_month)}
         }
         .into_any(),
     );
@@ -195,7 +239,7 @@ pub fn RulesCard(
         "Con cuántos días de anticipación hay que pedir. La ley dice 30 días.",
         view! {
             {level("anticipacion", "Anticipación mínima", fields.notice)}
-            {number("Días de anticipación", "politicas-anticipacion-dias", fields.notice_days, "De 0 a 365.", field_error(state, NOTICE_INVALID))}
+            {number("Días de anticipación", "politicas-anticipacion-dias", fields.notice_days, NOTICE_HELP, field_error(state, NOTICE_INVALID))}
         }
         .into_any(),
     );

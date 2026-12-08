@@ -71,3 +71,41 @@ async fn migration_0016_applies_on_a_populated_database_at_0015(pool: sqlx::PgPo
         assert!(refused.is_err(), "{bad}");
     }
 }
+
+/// Each end of the window is a day some year has: 29/2 is, 30/2, 31/2 and
+/// 31/4 are not (month and day alone are each in range).
+#[sqlx::test(migrations = "./migrations")]
+async fn the_window_days_must_exist(pool: sqlx::PgPool) {
+    sqlx::query("INSERT INTO leave_request_rules (tenant_id) VALUES ($1)")
+        .bind(DEMO_ORG_ID)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let set = |side: &'static str, month: i32, day: i32| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(&format!(
+                "UPDATE leave_request_rules SET window_{side}_month = $2, window_{side}_day = $3 \
+                 WHERE tenant_id = $1"
+            ))
+            .bind(DEMO_ORG_ID)
+            .bind(month)
+            .bind(day)
+            .execute(&pool)
+            .await
+        }
+    };
+    for side in ["from", "to"] {
+        for (month, day) in [(2, 31), (2, 30), (4, 31), (6, 31), (9, 31), (11, 31)] {
+            assert!(
+                set(side, month, day).await.is_err(),
+                "{side} {day}/{month} accepted"
+            );
+        }
+        for (month, day) in [(2, 29), (4, 30), (1, 31), (12, 31), (10, 1)] {
+            set(side, month, day)
+                .await
+                .unwrap_or_else(|e| panic!("{side} {day}/{month}: {e}"));
+        }
+    }
+}

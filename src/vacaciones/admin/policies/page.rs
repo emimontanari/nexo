@@ -126,10 +126,20 @@ pub fn PolicySections(page: PolicyPage, state: PolicyState) -> impl IntoView {
         time_zone,
         zones,
         history,
+        carry_over_since,
+        first_year_since,
     } = page;
     view! {
         <div data-politicas="secciones" class="mt-6 flex flex-col gap-6">
-            <BalanceCard current_period now=balance_now pending state=state.balance refresh=state.refresh/>
+            <BalanceCard
+                current_period
+                now=balance_now
+                carry_over_since
+                first_year_since
+                pending
+                state=state.balance
+                refresh=state.refresh
+            />
             <RulesCard rules state=state.rules refresh=state.refresh/>
             <ZoneCard time_zone zones state=state.zone refresh=state.refresh/>
             <HistoryCard history/>

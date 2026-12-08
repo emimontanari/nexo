@@ -8,7 +8,7 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::types::{BalanceValues, ChangeEntry, PolicyPage, HISTORY_MAX};
-use crate::leaves::policy::{BalanceRules, LeavePolicy};
+use crate::leaves::policy::{BalanceChange, BalanceRules, LeavePolicy};
 use crate::leaves::policy_store::{balance_changes, request_rules};
 use crate::leaves::rules::Choice;
 
@@ -37,6 +37,24 @@ pub async fn balance_policy(
         ..LeavePolicy::default()
     };
     Ok((policy.current_period(today), policy))
+}
+
+/// The period since which the value `pick` reads rules in `period`: the
+/// oldest change of the unbroken run of `changes` (oldest first) that
+/// keeps it up to the one in force; `None` when no change applies yet
+/// (the law's value).
+pub fn in_force_since<T: PartialEq>(
+    changes: &[BalanceChange],
+    period: i32,
+    pick: impl Fn(&BalanceRules) -> T,
+) -> Option<i32> {
+    let in_force = changes.iter().rposition(|c| c.from_period <= period)?;
+    let value = pick(&changes[in_force].rules);
+    let first = changes[..in_force]
+        .iter()
+        .rposition(|c| pick(&c.rules) != value)
+        .map_or(0, |other| other + 1);
+    Some(changes[first].from_period)
 }
 
 /// Whether Postgres knows `zone` as a zone a company can choose.
@@ -110,6 +128,8 @@ pub async fn load(pool: &PgPool, tenant_id: Uuid) -> Result<PolicyPage, ServerFn
     Ok(PolicyPage {
         current_period,
         balance_now: values(now),
+        carry_over_since: in_force_since(&policy.changes, current_period, |r| r.carry_over),
+        first_year_since: in_force_since(&policy.changes, current_period, |r| r.first_year),
         pending: (next != now).then(|| values(next)),
         rules: request_rules(&mut conn, tenant_id).await?.into(),
         history: history(&mut conn, tenant_id, &time_zone).await?,

@@ -16,7 +16,8 @@ CREATE TABLE leave_balance_policies (
 );
 
 -- The request rules, one current row per company, in force at once: each
--- rule's level and its numbers (kept while the rule is off).
+-- rule's level and its numbers (kept while the rule is off). Each end of
+-- the window is a day some year has: 29/2 is, 30/2 and 31/4 are not.
 CREATE TABLE leave_request_rules (
     tenant_id UUID PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
     monday_level TEXT NOT NULL DEFAULT 'warn'
@@ -32,7 +33,17 @@ CREATE TABLE leave_request_rules (
     window_to_day INT NOT NULL DEFAULT 30 CHECK (window_to_day BETWEEN 1 AND 31),
     notice_level TEXT NOT NULL DEFAULT 'warn'
         CHECK (notice_level IN ('off', 'warn', 'block')),
-    notice_days INT NOT NULL DEFAULT 30 CHECK (notice_days BETWEEN 0 AND 365)
+    notice_days INT NOT NULL DEFAULT 30 CHECK (notice_days BETWEEN 0 AND 365),
+    CONSTRAINT leave_request_rules_window_from_exists CHECK (
+        window_from_day <= CASE window_from_month
+            WHEN 2 THEN 29 WHEN 4 THEN 30 WHEN 6 THEN 30 WHEN 9 THEN 30 WHEN 11 THEN 30
+            ELSE 31 END
+    ),
+    CONSTRAINT leave_request_rules_window_to_exists CHECK (
+        window_to_day <= CASE window_to_month
+            WHEN 2 THEN 29 WHEN 4 THEN 30 WHEN 6 THEN 30 WHEN 9 THEN 30 WHEN 11 THEN 30
+            ELSE 31 END
+    )
 );
 
 -- Who changed which value of the policy, and when (S5). Balance rules

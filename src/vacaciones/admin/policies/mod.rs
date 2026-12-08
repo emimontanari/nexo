@@ -35,4 +35,6 @@ mod request_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod store_tests;
 #[cfg(all(test, feature = "ssr"))]
+mod verifier_probes;
+#[cfg(all(test, feature = "ssr"))]
 mod view_tests;

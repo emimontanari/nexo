@@ -16,6 +16,12 @@ pub const OPTION_INVALID: &str = "Elegí una de las opciones de la lista.";
 pub const MIN_STRETCH_INVALID: &str = "El tramo mínimo tiene que ser un número de 1 a 35 días.";
 /// Notice not a whole number from 0 to [`NOTICE_MAX`].
 pub const NOTICE_INVALID: &str = "La anticipación tiene que ser un número de 0 a 365 días.";
+/// The help under the shortest stretch, 1 to [`MIN_STRETCH_MAX`]. The
+/// numbers of these texts are tied to the constants by a test
+/// (`view_tests::the_bounds_texts_follow_the_limits`).
+pub const MIN_STRETCH_HELP: &str = "De 1 a 35.";
+/// The help under the notice, 0 to [`NOTICE_MAX`].
+pub const NOTICE_HELP: &str = "De 0 a 365.";
 /// A window day that no month has (31/4, 30/2, 13/1…).
 pub const WINDOW_INVALID: &str = "Revisá las fechas de la ventana: ese día no existe.";
 /// A zone Postgres does not know, or one without a region.
@@ -132,6 +138,11 @@ pub struct PolicyPage {
     pub current_period: i32,
     /// The balance rules of the period in force.
     pub balance_now: BalanceValues,
+    /// The period since which today's carry-over rule rules; `None`: the
+    /// law's value (no stored row applies).
+    pub carry_over_since: Option<i32>,
+    /// Likewise for the first-year rule.
+    pub first_year_since: Option<i32>,
     /// The ones of the next period, when a saved change differs.
     pub pending: Option<BalanceValues>,
     pub rules: RequestRulesInput,

@@ -11,7 +11,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::policy::{BalanceChange, BalanceRules, CarryOver, FirstYear, LeavePolicy, MonthDay};
-use super::rules::{Choice, RequestRules, RuleLevel};
+use super::rules::{month_day_exists, Choice, RequestRules, RuleLevel};
 
 /// A stored code the CHECKs of migration 0016 should have refused.
 fn corrupt(what: &str, code: &str) -> ServerFnError {
@@ -47,7 +47,25 @@ pub async fn balance_changes(
         .collect()
 }
 
-/// The tenant's request rules; the law's, all warning, without a row.
+/// The window of a stored `(month, day)` pair for each end; `None` when
+/// either end is a day no year has (31/2, 13/1, a negative number…),
+/// which the CHECKs of migration 0016 refuse but an edited database could
+/// still hold.
+pub fn stored_window(from: (i32, i32), to: (i32, i32)) -> Option<(MonthDay, MonthDay)> {
+    let day = |(month, day): (i32, i32)| {
+        let date = MonthDay {
+            month: u32::try_from(month).ok()?,
+            day: u32::try_from(day).ok()?,
+        };
+        month_day_exists(date).then_some(date)
+    };
+    Some((day(from)?, day(to)?))
+}
+
+/// The tenant's request rules; the law's, all warning, without a row. A
+/// stored window with a day no year has reads as the law's window (with a
+/// warning in the log): it is checked on every deducting request, which
+/// must not fail for it.
 pub async fn request_rules(
     conn: &mut PgConnection,
     tenant_id: Uuid,
@@ -67,17 +85,25 @@ pub async fn request_rules(
         return Ok(RequestRules::default());
     };
     let level = |code: &str| parse::<RuleLevel>("level", code);
-    let day = |month: i32, day: i32| MonthDay {
-        month: month.unsigned_abs(),
-        day: day.unsigned_abs(),
-    };
+    let (window_from, window_to) = stored_window((fm, fd), (tm, td)).unwrap_or_else(|| {
+        let law = RequestRules::default();
+        leptos::logging::warn!(
+            "organization {tenant_id}: impossible request window {fd}/{fm} to {td}/{tm}, \
+             using the law's ({}/{} to {}/{})",
+            law.window_from.day,
+            law.window_from.month,
+            law.window_to.day,
+            law.window_to.month
+        );
+        (law.window_from, law.window_to)
+    });
     Ok(RequestRules {
         monday: level(&monday)?,
         min_stretch: level(&stretch)?,
         min_stretch_days: i64::from(stretch_days),
         window: level(&window)?,
-        window_from: day(fm, fd),
-        window_to: day(tm, td),
+        window_from,
+        window_to,
         notice: level(&notice)?,
         notice_days: i64::from(notice_days),
     })
