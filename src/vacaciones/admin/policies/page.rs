@@ -9,7 +9,9 @@ use std::future::Future;
 use leptos::prelude::*;
 
 use super::balance_card::BalanceCard;
+use super::blocked_card::BlockedCard;
 use super::history_card::HistoryCard;
+use super::quota_card::QuotaCard;
 use super::rules_card::RulesCard;
 use super::server::admin_leave_policy;
 use super::types::PolicyPage;
@@ -96,6 +98,10 @@ pub struct PolicyState {
     pub balance: SectionState,
     pub rules: SectionState,
     pub zone: SectionState,
+    /// "Cupo por área" (S6).
+    pub quotas: SectionState,
+    /// "Fechas bloqueadas" (S7): its saves and deletes.
+    pub blocked: SectionState,
 }
 
 impl PolicyState {
@@ -105,6 +111,8 @@ impl PolicyState {
             balance: SectionState::new(),
             rules: SectionState::new(),
             zone: SectionState::new(),
+            quotas: SectionState::new(),
+            blocked: SectionState::new(),
         }
     }
 }
@@ -115,7 +123,7 @@ impl Default for PolicyState {
     }
 }
 
-/// The four cards of `page`.
+/// The cards of `page`.
 #[component]
 pub fn PolicySections(page: PolicyPage, state: PolicyState) -> impl IntoView {
     let PolicyPage {
@@ -128,6 +136,8 @@ pub fn PolicySections(page: PolicyPage, state: PolicyState) -> impl IntoView {
         history,
         carry_over_since,
         first_year_since,
+        quotas,
+        blocked,
     } = page;
     view! {
         <div data-politicas="secciones" class="mt-6 flex flex-col gap-6">
@@ -141,6 +151,8 @@ pub fn PolicySections(page: PolicyPage, state: PolicyState) -> impl IntoView {
                 refresh=state.refresh
             />
             <RulesCard rules state=state.rules refresh=state.refresh/>
+            <QuotaCard quotas state=state.quotas refresh=state.refresh/>
+            <BlockedCard blocked state=state.blocked refresh=state.refresh/>
             <ZoneCard time_zone zones state=state.zone refresh=state.refresh/>
             <HistoryCard history/>
         </div>

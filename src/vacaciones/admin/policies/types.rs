@@ -151,6 +151,12 @@ pub struct PolicyPage {
     pub zones: Vec<String>,
     /// Newest first, at most [`HISTORY_MAX`].
     pub history: Vec<ChangeEntry>,
+    /// Every área of the company with its cap (S6), by name.
+    #[serde(default)]
+    pub quotas: Vec<super::limits::AreaQuotaRow>,
+    /// The company's blocked periods (S7), by start.
+    #[serde(default)]
+    pub blocked: Vec<super::limits::BlockedDateRow>,
 }
 
 /// How many changes the history shows.
@@ -158,6 +164,9 @@ pub const HISTORY_MAX: i64 = 50;
 
 /// What the history calls a stored field.
 pub fn field_label(field: &str, from_period: Option<i32>) -> String {
+    if let Some(area) = field.strip_prefix("area_quota:") {
+        return format!("Cupo de {area}");
+    }
     let name = match field {
         "carry_over" => "Arrastre de días",
         "first_year" => "Primer año",
@@ -170,6 +179,7 @@ pub fn field_label(field: &str, from_period: Option<i32>) -> String {
         "notice" => "Anticipación mínima",
         "notice_days" => "Anticipación mínima (días)",
         "time_zone" => "Zona horaria",
+        "blocked_date" => "Fecha bloqueada",
         other => other,
     };
     match from_period {
@@ -180,6 +190,12 @@ pub fn field_label(field: &str, from_period: Option<i32>) -> String {
 
 /// A stored value in words: "Avisa", "7 días", "1 de octubre"…
 pub fn value_label(field: &str, value: &str) -> String {
+    if field.starts_with("area_quota:") && value.is_empty() {
+        return "sin tope".to_owned();
+    }
+    if field == "blocked_date" && value.is_empty() {
+        return "—".to_owned();
+    }
     let named = match field {
         "carry_over" => CarryOver::parse(value).map(Choice::label),
         "first_year" => FirstYear::parse(value).map(Choice::label),

@@ -4,6 +4,7 @@
 
 use leptos::prelude::*;
 
+use super::limits::{AreaQuotaInput, BlockedDateInput};
 use super::types::{PolicyPage, RequestRulesInput};
 
 /// The company's policy, its zone and its latest changes.
@@ -40,6 +41,39 @@ pub async fn save_request_rules(input: RequestRulesInput) -> Result<(), ServerFn
     let admin = require_any_role(&[Role::Admin]).await?;
     let pool = pool().await?;
     super::save::save_rules(&pool, &admin, &input).await
+}
+
+/// The cap of each área (S6), in force at once.
+#[server]
+pub async fn save_area_quotas(quotas: Vec<AreaQuotaInput>) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let pool = pool().await?;
+    super::limits_db::save_quotas(&pool, &admin, &quotas).await
+}
+
+/// Adds or changes a blocked period (S7), in force at once.
+#[server]
+pub async fn save_blocked_date(input: BlockedDateInput) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let pool = pool().await?;
+    super::limits_db::save_blocked(&pool, &admin, &input).await
+}
+
+/// Deletes a blocked period (S7).
+#[server]
+pub async fn delete_blocked_date(id: String) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let pool = pool().await?;
+    super::limits_db::delete_blocked(&pool, &admin, &id).await
 }
 
 /// The company's time zone, in force at once.
