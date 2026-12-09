@@ -23,7 +23,7 @@ fn fday(n: u64) -> NaiveDate {
 
 fn fields(day: NaiveDate) -> Vec<(&'static str, String)> {
     vec![
-        ("input[leave_type_code]", "permiso".to_owned()),
+        ("input[leave_type_code]", "enfermedad".to_owned()),
         ("input[start_date]", day.to_string()),
         ("input[end_date]", day.to_string()),
     ]
@@ -112,7 +112,8 @@ async fn an_unnamed_author_is_hr_and_a_legacy_request_says_nothing(pool: sqlx::P
         employee_full_name: None,
     };
     let input = crate::leaves::LeaveRequestInput {
-        leave_type_code: "permiso".into(),
+        hours: None,
+        leave_type_code: "enfermedad".into(),
         start_date: fday(1).to_string(),
         end_date: fday(1).to_string(),
         reason: None,
@@ -122,7 +123,7 @@ async fn an_unnamed_author_is_hr_and_a_legacy_request_says_nothing(pool: sqlx::P
         .unwrap();
     assert_eq!(author(&pool, loaded).await, Some(id));
     // A request from before authors were kept.
-    let permiso = type_id(&pool, DEMO_ORG_ID, "permiso").await;
+    let permiso = type_id(&pool, DEMO_ORG_ID, "enfermedad").await;
     let legacy = insert_request(
         &pool,
         DEMO_ORG_ID,
@@ -145,6 +146,9 @@ async fn an_unnamed_author_is_hr_and_a_legacy_request_says_nothing(pool: sqlx::P
 fn the_card_shows_only_with_an_author() {
     for approver in [true, false] {
         let detail = RequestDetail {
+            leave_type_unit: "days".to_owned(),
+            hours: None,
+            hours_bank: None,
             loaded_by: Some("Lidia Prueba".into()),
             ..sample(approver)
         };

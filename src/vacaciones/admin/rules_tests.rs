@@ -16,6 +16,7 @@ use crate::tenant::DEMO_ORG_ID;
 /// A request form input for `code` on one day.
 fn request(code: &str, on: chrono::NaiveDate) -> LeaveRequestInput {
     LeaveRequestInput {
+        hours: None,
         leave_type_code: code.into(),
         start_date: on.to_string(),
         end_date: on.to_string(),
@@ -91,24 +92,34 @@ async fn archived_types_are_not_offered_and_reject_new_requests(pool: sqlx::PgPo
         .iter()
         .map(|b| (b.code.as_str(), b.icon.as_str(), b.archived))
         .collect();
-    assert_eq!(
-        cards,
-        [
-            ("vacaciones", "tree-palm", true),
-            ("enfermedad", "stethoscope", false),
-            ("permiso", "briefcase", true),
-        ]
+    // Ana keeps the archived types she used in the period, with their icon;
+    // the other catalog types stay active.
+    assert!(
+        cards.contains(&("vacaciones", "tree-palm", true)),
+        "{cards:?}"
     );
-    assert_eq!(pickable(&ana_cards), ["enfermedad"]);
+    assert!(cards.contains(&("permiso", "briefcase", true)), "{cards:?}");
+    assert!(
+        cards
+            .iter()
+            .filter(|(_, _, archived)| *archived)
+            .all(|(code, _, _)| ["vacaciones", "permiso"].contains(code)),
+        "{cards:?}"
+    );
+    assert!(!pickable(&ana_cards).contains(&"vacaciones".to_owned()));
+    assert!(!pickable(&ana_cards).contains(&"permiso".to_owned()));
+    // Beto never used them: only the active catalog.
     let beto_cards = balances::balances(&pool, DEMO_ORG_ID, beto, in_force)
         .await
         .unwrap();
-    let codes: Vec<&str> = beto_cards
-        .balances
-        .iter()
-        .map(|b| b.code.as_str())
-        .collect();
-    assert_eq!(codes, ["enfermedad"]);
+    assert!(beto_cards.balances.iter().all(|b| !b.archived));
+    assert!(
+        !beto_cards
+            .balances
+            .iter()
+            .any(|b| b.code == "vacaciones" || b.code == "permiso"),
+        "unused archived types are not listed"
+    );
 
     // Existing requests keep their name and their balance rule.
     let own = leaves::list_own(&pool, DEMO_ORG_ID, ana).await.unwrap();

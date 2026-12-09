@@ -223,14 +223,15 @@ pub mod ssr {
         if code.is_empty() {
             return Err(ServerFnError::new("Elegí un tipo de permiso."));
         }
-        let Some((leave_type_id, archived, deducts)): Option<(Uuid, bool, bool)> = sqlx::query_as(
-            "SELECT id, archived_at IS NOT NULL, deducts_balance FROM leave_types \
-             WHERE tenant_id = $1 AND code = $2",
-        )
-        .bind(tenant_id)
-        .bind(code)
-        .fetch_optional(pool)
-        .await?
+        let Some((leave_type_id, archived, deducts, unit)): Option<(Uuid, bool, bool, String)> =
+            sqlx::query_as(
+                "SELECT id, archived_at IS NOT NULL, deducts_balance, unit FROM leave_types \
+                 WHERE tenant_id = $1 AND code = $2",
+            )
+            .bind(tenant_id)
+            .bind(code)
+            .fetch_optional(pool)
+            .await?
         else {
             return Err(ServerFnError::new("Ese tipo de permiso no existe."));
         };
@@ -240,6 +241,29 @@ pub mod ssr {
                 crate::vacaciones::admin::types::ARCHIVED_TYPE,
             ));
         }
+        // S2, S3 of `licencias-referencia`: a type is asked in days or in
+        // hours, and the bank's type only while the company enabled it.
+        let hours = if unit == crate::leaves::hours::UNIT_HOURS {
+            if code == crate::leaves::hours::BANK_CODE
+                && !crate::leaves::hours::ssr::enabled(&mut *pool.acquire().await?, tenant_id)
+                    .await?
+            {
+                return Err(ServerFnError::new(crate::leaves::hours::BANK_OFF));
+            }
+            Some(
+                crate::leaves::hours::parse_hours(input.hours.as_deref().unwrap_or(""))
+                    .map_err(ServerFnError::new)?,
+            )
+        } else {
+            if input
+                .hours
+                .as_deref()
+                .is_some_and(|hours| !hours.trim().is_empty())
+            {
+                return Err(ServerFnError::new(crate::leaves::hours::HOURS_NOT_FOR_DAYS));
+            }
+            None
+        };
 
         let start = NaiveDate::parse_from_str(input.start_date.trim(), "%Y-%m-%d")
             .map_err(|_| ServerFnError::new("La fecha de inicio debe ser AAAA-MM-DD."))?;
@@ -327,10 +351,10 @@ pub mod ssr {
         }
         let inserted: Result<Uuid, sqlx::Error> = sqlx::query_scalar(
             "INSERT INTO leave_requests \
-                 (tenant_id, employee_id, leave_type_id, start_date, end_date, reason, \
+                 (tenant_id, employee_id, leave_type_id, start_date, end_date, hours, reason, \
                   exception_reason, exception_by, exception_at, created_by) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, \
-                     CASE WHEN $7::text IS NULL THEN NULL ELSE now() END, $9) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, \
+                     CASE WHEN $8::text IS NULL THEN NULL ELSE now() END, $10) \
              RETURNING id",
         )
         .bind(tenant_id)
@@ -338,6 +362,7 @@ pub mod ssr {
         .bind(leave_type_id)
         .bind(start)
         .bind(end)
+        .bind(hours.map(|hours| hours as i32))
         .bind(reason)
         .bind(exception_reason)
         .bind(exception_by)

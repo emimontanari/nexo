@@ -19,6 +19,10 @@ fn date(y: i32, m: u32, d: u32) -> NaiveDate {
 
 fn balance(code: &str, name: &str, remaining: Option<i64>) -> LeaveBalance {
     LeaveBalance {
+        unit: "days".to_owned(),
+        used_minutes: 0,
+        pending_minutes: 0,
+        bank_minutes: None,
         code: code.into(),
         name: name.into(),
         icon: "tree-palm".into(),
@@ -38,6 +42,7 @@ fn balance(code: &str, name: &str, remaining: Option<i64>) -> LeaveBalance {
 /// Period 2026 in force, 9 days of Vacaciones left in it.
 fn data() -> MyBalances {
     MyBalances {
+        hours_bank: None,
         period: 2026,
         period_end: date(2027, 9, 30),
         balances: vec![

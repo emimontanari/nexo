@@ -21,6 +21,10 @@ fn end() -> NaiveDate {
 fn vacation(base: i64, carried: i64, remaining: i64) -> LeaveBalance {
     let carried_left = (remaining - base).clamp(0, carried);
     LeaveBalance {
+        unit: "days".to_owned(),
+        used_minutes: 0,
+        pending_minutes: 0,
+        bank_minutes: None,
         code: "vacaciones".into(),
         name: "Vacaciones".into(),
         icon: "tree-palm".into(),
@@ -39,7 +43,7 @@ fn vacation(base: i64, carried: i64, remaining: i64) -> LeaveBalance {
 
 fn card(balance: LeaveBalance) -> String {
     Owner::new().with(move || {
-        view! { <ul><BalanceCard balance period=2026 period_end=end()/></ul> }
+        view! { <ul><BalanceCard balance period=2026 period_end=end() bank=None/></ul> }
             .into_view()
             .to_html()
     })

@@ -18,6 +18,8 @@ pub const NAME_TOO_LONG: &str = "El nombre puede tener hasta 60 caracteres.";
 pub const NAME_TAKEN: &str = "Ya hay un tipo de licencia con ese nombre.";
 /// Icon outside the fixed set.
 pub const ICON_INVALID: &str = "Elegí uno de los íconos de la lista.";
+/// A unit outside `days` and `hours`.
+pub const UNIT_INVALID: &str = "Elegí si este tipo se pide en días o en horas.";
 /// Archiving or deleting the only active type.
 pub const LAST_ACTIVE: &str =
     "Tiene que quedar al menos un tipo de licencia activo: creá o reactivá otro antes.";
@@ -33,6 +35,9 @@ pub struct AdminLeaveType {
     pub name: String,
     /// Slug of [`super::icons::LEAVE_ICONS`].
     pub icon: String,
+    /// `days` or `hours` (S2 of `odd/tasks/licencias-referencia.md`).
+    #[serde(default)]
+    pub unit: String,
     pub deducts_balance: bool,
     pub archived: bool,
     /// Requests of any status that use the type.
@@ -46,6 +51,9 @@ pub struct AdminLeaveType {
 pub struct LeaveTypeInput {
     pub name: String,
     pub icon: String,
+    /// `days` or `hours`.
+    #[serde(default)]
+    pub unit: String,
     pub deducts_balance: bool,
 }
 
@@ -59,6 +67,16 @@ pub fn normalize_name(raw: &str) -> Result<String, &'static str> {
         Err(NAME_TOO_LONG)
     } else {
         Ok(name.to_owned())
+    }
+}
+
+/// The stored unit of `raw`: `days` or `hours` (an empty value is `days`,
+/// as a form that predates the column sends).
+pub fn normalize_unit(raw: &str) -> Result<String, &'static str> {
+    match raw.trim() {
+        "" | crate::leaves::hours::UNIT_DAYS => Ok(crate::leaves::hours::UNIT_DAYS.to_owned()),
+        crate::leaves::hours::UNIT_HOURS => Ok(crate::leaves::hours::UNIT_HOURS.to_owned()),
+        _ => Err(UNIT_INVALID),
     }
 }
 

@@ -13,6 +13,7 @@ use super::balance_card::BalanceCard;
 use super::blocked_card::BlockedCard;
 use super::history_card::HistoryCard;
 use super::holiday_card::HolidayCard;
+use super::hours_card::HoursCard;
 use super::quota_card::QuotaCard;
 use super::rules_card::RulesCard;
 use super::server::admin_leave_policy;
@@ -113,6 +114,9 @@ pub struct PolicyState {
     /// "Aprobadores" (S8 of `odd/tasks/vacaciones-cierre.md`): its saves
     /// and deletes.
     pub approvers: SectionState,
+    /// "Bolsa de horas" (S3 of `odd/tasks/licencias-referencia.md`): its
+    /// switch and its extra-hours loads.
+    pub hours: SectionState,
 }
 
 impl PolicyState {
@@ -128,6 +132,7 @@ impl PolicyState {
             holiday_year: RwSignal::new("0".to_owned()),
             holidays_loaded: RwSignal::new(None),
             approvers: SectionState::new(),
+            hours: SectionState::new(),
         }
     }
 }
@@ -159,6 +164,8 @@ pub fn PolicySections(page: PolicyPage, state: PolicyState) -> impl IntoView {
         people,
         areas,
         approvers,
+        hours_bank,
+        hours_movements,
     } = page;
     view! {
         <div data-politicas="secciones" class="mt-6 flex flex-col gap-6">
@@ -184,10 +191,17 @@ pub fn PolicySections(page: PolicyPage, state: PolicyState) -> impl IntoView {
             <ApproverCard
                 rules=approver_rules
                 substitutes=substitutes
-                people=people
+                people=people.clone()
                 areas=areas
                 approvers=approvers
                 state=state.approvers
+                refresh=state.refresh
+            />
+            <HoursCard
+                enabled=hours_bank
+                movements=hours_movements
+                people=people
+                state=state.hours
                 refresh=state.refresh
             />
             <ZoneCard time_zone zones state=state.zone refresh=state.refresh/>

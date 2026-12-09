@@ -148,7 +148,7 @@ async fn a_request_goes_to_the_leader_or_else_to_the_admins(pool: sqlx::PgPool) 
     assert_eq!(body, &format!("Vacaciones · {}", range(fday(30), fday(31))));
     assert_eq!(link, "/panel/aprobaciones");
     // Another type is "un permiso".
-    own(&app, &rita, &input("permiso", fday(33), fday(33))).await;
+    own(&app, &rita, &input("enfermedad", fday(33), fday(33))).await;
     assert_eq!(
         who(&taken(&pool).await),
         [("lidia@nexo.test", "Rita Prueba pidió un permiso")]
@@ -157,7 +157,7 @@ async fn a_request_goes_to_the_leader_or_else_to_the_admins(pool: sqlx::PgPool) 
     // Without a manager: the admins (not the inactive one).
     set_manager(&pool, t.raul, None).await;
     let raul = login(&app, "raul@nexo.test").await;
-    own(&app, &raul, &input("permiso", fday(30), fday(30))).await;
+    own(&app, &raul, &input("enfermedad", fday(30), fday(30))).await;
     assert_eq!(
         owned(taken(&pool).await),
         admins("Raúl Prueba pidió un permiso")
@@ -166,7 +166,7 @@ async fn a_request_goes_to_the_leader_or_else_to_the_admins(pool: sqlx::PgPool) 
     // A manager who is a plain employee decides nothing: the admins.
     set_manager(&pool, t.olga, Some(t.raul)).await;
     let olga = login(&app, "olga@nexo.test").await;
-    own(&app, &olga, &input("permiso", fday(30), fday(30))).await;
+    own(&app, &olga, &input("enfermedad", fday(30), fday(30))).await;
     assert_eq!(
         owned(taken(&pool).await),
         admins("Olga Prueba pidió un permiso")
@@ -175,7 +175,7 @@ async fn a_request_goes_to_the_leader_or_else_to_the_admins(pool: sqlx::PgPool) 
     // A leader whose legajo is inactive: the admins.
     set_manager(&pool, t.olga, Some(t.otto)).await;
     set_status(&pool, t.otto, "inactive").await;
-    own(&app, &olga, &input("permiso", fday(32), fday(32))).await;
+    own(&app, &olga, &input("enfermedad", fday(32), fday(32))).await;
     assert_eq!(
         owned(taken(&pool).await),
         admins("Olga Prueba pidió un permiso")
@@ -183,7 +183,7 @@ async fn a_request_goes_to_the_leader_or_else_to_the_admins(pool: sqlx::PgPool) 
 
     // Lidia's manager is an admin (not a leader): the admins.
     let lidia = login(&app, "lidia@nexo.test").await;
-    own(&app, &lidia, &input("permiso", fday(30), fday(30))).await;
+    own(&app, &lidia, &input("enfermedad", fday(30), fday(30))).await;
     assert_eq!(
         owned(taken(&pool).await),
         admins("Lidia Prueba pidió un permiso")
@@ -191,7 +191,7 @@ async fn a_request_goes_to_the_leader_or_else_to_the_admins(pool: sqlx::PgPool) 
 
     // An admin asking: the other admins, never themselves.
     let admin = login(&app, "admin@nexo.test").await;
-    own(&app, &admin, &input("permiso", fday(30), fday(30))).await;
+    own(&app, &admin, &input("enfermedad", fday(30), fday(30))).await;
     assert_eq!(
         who(&taken(&pool).await),
         [("rrhh@nexo.test", "Ada Prueba pidió un permiso")]
@@ -252,7 +252,7 @@ async fn a_request_loaded_for_someone_goes_to_that_person_and_to_whoever_decides
 
     // An admin loading for themselves through the same form makes their
     // own request: the other admins are told.
-    let mut pairs = input("permiso", fday(40), fday(40));
+    let mut pairs = input("enfermedad", fday(40), fday(40));
     pairs.push(("employee_id", t.admin.to_string()));
     let (status, text) = send(&app, CreateLeaveRequestFor::PATH, &pairs, &admin).await;
     assert_eq!(status, StatusCode::OK, "{text}");
@@ -270,7 +270,7 @@ async fn a_request_loaded_for_someone_goes_to_that_person_and_to_whoever_decides
         .await
         .unwrap();
     let rrhh = login(&app, "rrhh@nexo.test").await;
-    let mut pairs = input("permiso", fday(47), fday(47));
+    let mut pairs = input("enfermedad", fday(47), fday(47));
     pairs.push(("employee_id", t.rita.to_string()));
     let (status, text) = send(&app, CreateLeaveRequestFor::PATH, &pairs, &rrhh).await;
     assert_eq!(status, StatusCode::OK, "{text}");
@@ -285,7 +285,7 @@ async fn a_request_loaded_for_someone_goes_to_that_person_and_to_whoever_decides
     assert!(
         sent[0]
             .3
-            .starts_with("Cargada por Recursos Humanos: Permiso"),
+            .starts_with("Cargada por Recursos Humanos: Enfermedad"),
         "{}",
         sent[0].3
     );
@@ -297,7 +297,7 @@ async fn a_request_loaded_for_someone_goes_to_that_person_and_to_whoever_decides
         .execute(&pool)
         .await
         .unwrap();
-    let mut pairs = input("permiso", fday(49), fday(49));
+    let mut pairs = input("enfermedad", fday(49), fday(49));
     pairs.push(("employee_id", t.raul.to_string()));
     let (status, text) = send(&app, CreateLeaveRequestFor::PATH, &pairs, &admin).await;
     assert_eq!(status, StatusCode::OK, "{text}");
@@ -321,7 +321,7 @@ async fn a_request_loaded_for_someone_goes_to_that_person_and_to_whoever_decides
     .fetch_one(&pool)
     .await
     .unwrap();
-    let mut pairs = input("permiso", fday(40), fday(40));
+    let mut pairs = input("enfermedad", fday(40), fday(40));
     pairs.push(("employee_id", nadia.to_string()));
     let (status, text) = send(&app, CreateLeaveRequestFor::PATH, &pairs, &lidia).await;
     assert_eq!(status, StatusCode::OK, "{text}");

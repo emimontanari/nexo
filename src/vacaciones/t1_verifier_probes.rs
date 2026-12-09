@@ -140,7 +140,7 @@ async fn user_id(pool: &sqlx::PgPool, email: &str) -> Uuid {
 async fn probe_s1_overlap_refusals_over_http(pool: sqlx::PgPool) {
     let t = team(&pool).await;
     let vacation = type_id(&pool, DEMO_ORG_ID, "vacaciones").await;
-    let permiso = type_id(&pool, DEMO_ORG_ID, "permiso").await;
+    let permiso = type_id(&pool, DEMO_ORG_ID, "enfermedad").await;
     let app = app(pool.clone());
     let rita = login(&app, "rita@nexo.test").await;
     let raul = login(&app, "raul@nexo.test").await;
@@ -236,7 +236,7 @@ async fn probe_s1_overlap_refusals_over_http(pool: sqlx::PgPool) {
             new_year,
         ),
     ] {
-        for code in ["vacaciones", "permiso"] {
+        for code in ["vacaciones", "enfermedad"] {
             let (status, text, id) = create_own(&app, &rita, code, range.0, range.1, None).await;
             assert_eq!(
                 status,
@@ -341,7 +341,7 @@ async fn probe_s1_database_backstop_and_a_race_over_http(pool: sqlx::PgPool) {
     // the loser gets the refusal, never a database error.
     let (a, b) = tokio::join!(
         create_own(&app, &olga, "vacaciones", fday(10), fday(12), None),
-        create_own(&app, &olga, "permiso", fday(11), fday(13), None)
+        create_own(&app, &olga, "enfermedad", fday(11), fday(13), None)
     );
     let landed = usize::from(a.0 == StatusCode::OK) + usize::from(b.0 == StatusCode::OK);
     assert_eq!(landed, 1, "exactly one lands: {a:?} {b:?}");
@@ -465,7 +465,7 @@ async fn probe_s1_migration_0020_on_a_0019_database(pool: sqlx::PgPool) {
     sqlx::raw_sql(&format!(
         "INSERT INTO organizations (id, name, slug) VALUES ('{ORG_C}', 'Org C T1', 'org-c-t1'); \
          INSERT INTO leave_types (tenant_id, code, name, deducts_balance) \
-             VALUES ('{ORG_C}', 'vacaciones', 'Vacaciones C', TRUE); \
+             VALUES ('{ORG_C}', 'vacaciones', 'Vacaciones C', TRUE) ON CONFLICT DO NOTHING; \
          INSERT INTO users (id, tenant_id, email, password_hash, role) \
              VALUES ('{PIA}', '{DEMO_ORG_ID}', 'pia@t1-probe.test', 'x', 'admin'); \
          INSERT INTO employees (id, tenant_id, first_name, last_name, email, position, hire_date) VALUES \
@@ -822,7 +822,7 @@ async fn probe_s2_creation_checks_over_http(pool: sqlx::PgPool) {
     let (status, text, id) = create_own(
         &app,
         &rita,
-        "permiso",
+        "enfermedad",
         fday(2),
         fday(4),
         Some(&"ó".repeat(250)),
@@ -834,7 +834,7 @@ async fn probe_s2_creation_checks_over_http(pool: sqlx::PgPool) {
     let (status, text, id) = create_own(
         &app,
         &rita,
-        "permiso",
+        "enfermedad",
         fday(6),
         fday(8),
         Some(&"ó".repeat(251)),
@@ -852,7 +852,7 @@ async fn probe_s2_creation_checks_over_http(pool: sqlx::PgPool) {
     let (status, text, _) = create_own(
         &app,
         &rita,
-        "permiso",
+        "enfermedad",
         today() + Days::new(60),
         today() + Days::new(424),
         None,
@@ -863,7 +863,7 @@ async fn probe_s2_creation_checks_over_http(pool: sqlx::PgPool) {
     let (status, text, id) = create_own(
         &app,
         &rita,
-        "permiso",
+        "enfermedad",
         today() + Days::new(500),
         today() + Days::new(865),
         None,
@@ -881,7 +881,8 @@ async fn probe_s2_creation_checks_over_http(pool: sqlx::PgPool) {
     // leader on behalf; an admin on behalf loads the history.
     let yesterday = today().pred_opt().unwrap();
     let before = digest(&pool, t.rita).await;
-    let (status, text, id) = create_own(&app, &rita, "permiso", yesterday, yesterday, None).await;
+    let (status, text, id) =
+        create_own(&app, &rita, "enfermedad", yesterday, yesterday, None).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
     assert_eq!(id, None);
     assert!(
@@ -889,7 +890,7 @@ async fn probe_s2_creation_checks_over_http(pool: sqlx::PgPool) {
         "{text}"
     );
     let (status, text, id) =
-        create_for(&app, &lidia, t.rita, "permiso", yesterday, yesterday).await;
+        create_for(&app, &lidia, t.rita, "enfermedad", yesterday, yesterday).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
     assert_eq!(id, None);
     assert!(
@@ -898,7 +899,7 @@ async fn probe_s2_creation_checks_over_http(pool: sqlx::PgPool) {
     );
     assert_eq!(digest(&pool, t.rita).await, before);
     let (status, text, id) =
-        create_for(&app, &admin, t.rita, "permiso", yesterday, yesterday).await;
+        create_for(&app, &admin, t.rita, "enfermedad", yesterday, yesterday).await;
     assert_eq!(
         status,
         StatusCode::OK,
@@ -923,7 +924,7 @@ async fn probe_s2_creation_checks_over_http(pool: sqlx::PgPool) {
     let (status, text, id) = create_own(
         &app,
         &rita,
-        "permiso",
+        "enfermedad",
         today() + Days::new(450),
         today() + Days::new(451),
         None,
@@ -938,7 +939,7 @@ async fn probe_s2_creation_checks_over_http(pool: sqlx::PgPool) {
         &app,
         &lidia,
         t.rita,
-        "permiso",
+        "enfermedad",
         today() + Days::new(452),
         today() + Days::new(453),
     )
@@ -959,7 +960,7 @@ async fn probe_s2_creation_checks_over_http(pool: sqlx::PgPool) {
         &app,
         &lidia,
         t.raul,
-        "permiso",
+        "enfermedad",
         today() + Days::new(454),
         today() + Days::new(455),
     )
@@ -989,7 +990,7 @@ async fn probe_s3_author_trail_over_http(pool: sqlx::PgPool) {
     let admin = login(&app, "admin@nexo.test").await;
 
     // Own: the requester's account.
-    let (_, _, id) = create_own(&app, &rita, "permiso", fday(1), fday(2), None).await;
+    let (_, _, id) = create_own(&app, &rita, "enfermedad", fday(1), fday(2), None).await;
     let id = id.unwrap();
     assert_eq!(
         sqlx::query_scalar::<_, Option<Uuid>>(
@@ -1005,7 +1006,7 @@ async fn probe_s3_author_trail_over_http(pool: sqlx::PgPool) {
     assert_eq!(detail_of(&app, &rita, id).await.loaded_by, None);
 
     // On behalf: the acting user, and the detail names them.
-    let (_, _, by_lidia) = create_for(&app, &lidia, t.rita, "permiso", fday(4), fday(5)).await;
+    let (_, _, by_lidia) = create_for(&app, &lidia, t.rita, "enfermedad", fday(4), fday(5)).await;
     let by_lidia = by_lidia.unwrap();
     assert_eq!(
         sqlx::query_scalar::<_, Option<Uuid>>(
@@ -1029,7 +1030,8 @@ async fn probe_s3_author_trail_over_http(pool: sqlx::PgPool) {
     }
 
     // An admin for their own legajo: their own request.
-    let (_, _, admin_self) = create_for(&app, &admin, t.admin, "permiso", fday(6), fday(7)).await;
+    let (_, _, admin_self) =
+        create_for(&app, &admin, t.admin, "enfermedad", fday(6), fday(7)).await;
     let admin_self = admin_self.unwrap();
     assert_eq!(
         sqlx::query_scalar::<_, Option<Uuid>>(
@@ -1055,7 +1057,7 @@ async fn probe_s3_author_trail_over_http(pool: sqlx::PgPool) {
     .await
     .unwrap();
     let hr = login(&app, "rrhh-t1@nexo.test").await;
-    let (_, _, by_hr) = create_for(&app, &hr, t.rita, "permiso", fday(8), fday(9)).await;
+    let (_, _, by_hr) = create_for(&app, &hr, t.rita, "enfermedad", fday(8), fday(9)).await;
     let by_hr = by_hr.unwrap();
     assert_eq!(
         sqlx::query_scalar::<_, Option<Uuid>>(
@@ -1073,7 +1075,7 @@ async fn probe_s3_author_trail_over_http(pool: sqlx::PgPool) {
     );
 
     // A request from before authors were kept: nothing at all.
-    let permiso = type_id(&pool, DEMO_ORG_ID, "permiso").await;
+    let permiso = type_id(&pool, DEMO_ORG_ID, "enfermedad").await;
     let legacy = insert_request(
         &pool,
         DEMO_ORG_ID,
@@ -1104,7 +1106,7 @@ fn probe_s3_the_drawer_shows_cargada_por_only_with_an_author() {
 #[sqlx::test(migrations = "./migrations")]
 async fn probe_s6_inactive_people_over_http(pool: sqlx::PgPool) {
     let t = team(&pool).await;
-    let permiso = type_id(&pool, DEMO_ORG_ID, "permiso").await;
+    let permiso = type_id(&pool, DEMO_ORG_ID, "enfermedad").await;
     let rita_pending = insert_request(
         &pool,
         DEMO_ORG_ID,
@@ -1279,7 +1281,7 @@ async fn probe_s6_inactive_people_over_http(pool: sqlx::PgPool) {
             "Solicitada el",
             "Desde",
             "Hasta",
-            "Días",
+            "Duración",
             "Comentario",
             "Excepción",
             "Motivo del rechazo",

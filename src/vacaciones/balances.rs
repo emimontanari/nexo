@@ -12,8 +12,9 @@ use leptos::web_sys;
 
 use super::admin::icons::leave_icon;
 use super::data::{LeaveBalance, MyBalances};
-use super::format::{carried_line, day_word, period_line, rules};
+use super::format::{carried_line, day_word, dmy, period_line, rules};
 use super::request::RequestDrawer;
+use crate::leaves::hours::{hours_text, HoursBank, BANK_CODE, UNIT_HOURS};
 use crate::ui::{Button, ButtonSize, ButtonVariant, EmptyState, Icon, IconButton, IconName};
 
 /// Cards in view on wide screens.
@@ -148,10 +149,15 @@ fn BalanceCarousel(data: MyBalances) -> impl IntoView {
         "Saldo por tipo de licencia, {count} {}",
         if count == 1 { "tipo" } else { "tipos" }
     );
+    // The "Bolsa de horas" card also shows the bank's latest movements.
+    let bank = data.hours_bank;
     let cards = data
         .balances
         .into_iter()
-        .map(|balance| view! { <BalanceCard balance period period_end/> })
+        .map(|balance| {
+            let bank = (balance.code == BANK_CODE).then(|| bank.clone()).flatten();
+            view! { <BalanceCard balance period period_end bank/> }
+        })
         .collect_view();
     view! {
         <div data-vacaciones="carrusel" class="relative mt-6">
@@ -205,6 +211,8 @@ pub(super) fn BalanceCard(
     balance: LeaveBalance,
     period: i32,
     period_end: chrono::NaiveDate,
+    /// The person's hours bank, for the "Bolsa de horas" card (S3).
+    bank: Option<HoursBank>,
 ) -> impl IntoView {
     let open = RwSignal::new(false);
     let rules_id = format!("vacaciones-reglas-{}", balance.code);
@@ -213,20 +221,64 @@ pub(super) fn BalanceCard(
         let line = carried_line(balance.carried_left_days, balance.carried_older);
         view! { <p data-saldo="arrastre" class="text-xs text-ink-muted">{line}</p> }
     });
-    let (value, caption, tone, icon) = match balance.remaining_days {
-        Some(available) => (
-            available,
-            "Disponible",
-            "text-brand-700",
-            "shrink-0 text-brand-600",
-        ),
-        None => (
-            balance.used_days,
-            "Utilizado en el período",
-            "text-ink",
-            "shrink-0 text-ink",
-        ),
+    // An hours type shows its bank (when it has one) or the hours used in
+    // the period; a day type keeps the days left or used (S2).
+    let (value, unit_word, caption, tone, icon) = if balance.unit == UNIT_HOURS {
+        match balance.bank_minutes {
+            Some(minutes) => (
+                hours_text(minutes),
+                "",
+                "Disponible",
+                "text-brand-700",
+                "shrink-0 text-brand-600",
+            ),
+            None => (
+                hours_text(balance.used_minutes),
+                "",
+                "Utilizado en el período",
+                "text-ink",
+                "shrink-0 text-ink",
+            ),
+        }
+    } else {
+        match balance.remaining_days {
+            Some(available) => (
+                available.to_string(),
+                day_word(available),
+                "Disponible",
+                "text-brand-700",
+                "shrink-0 text-brand-600",
+            ),
+            None => (
+                balance.used_days.to_string(),
+                day_word(balance.used_days),
+                "Utilizado en el período",
+                "text-ink",
+                "shrink-0 text-ink",
+            ),
+        }
     };
+    let movements: AnyView = bank
+        .as_ref()
+        .map(|bank| {
+            bank.movements
+                .iter()
+                .map(|movement| {
+                    view! {
+                        <li data-saldo="movimiento" class="flex justify-between gap-2">
+                            <span>{dmy(movement.on)}</span>
+                            <span class="tabular-nums">{hours_text(movement.minutes)}</span>
+                            <span class="min-w-0 flex-1 truncate text-right">{movement.reason.clone()}</span>
+                        </li>
+                    }
+                    .into_any()
+                })
+                .collect::<Vec<AnyView>>()
+                .into_any()
+        })
+        .unwrap_or_else(|| {
+            view! { <li class="text-ink-muted">"Todavía no hay movimientos."</li> }.into_any()
+        });
     let name = balance.name.clone();
     let glyph = leave_icon(&balance.icon);
     view! {
@@ -253,18 +305,18 @@ pub(super) fn BalanceCard(
                     }
                 />
             </div>
-            <p
-                id=rules_id.clone()
-                hidden=move || !open.get()
-                class="mt-2 min-h-0 flex-1 overflow-y-auto text-sm text-ink-muted"
-            >
-                {rules}
-            </p>
+            <div hidden=move || !open.get() class="mt-2 min-h-0 flex-1 overflow-y-auto text-sm text-ink-muted">
+                <p id=rules_id.clone()>{rules}</p>
+                <ul data-saldo="movimientos" class="mt-2 flex flex-col gap-1">
+                    <li class="font-semibold text-ink">"Últimos movimientos"</li>
+                    {movements}
+                </ul>
+            </div>
             <div hidden=move || open.get() class="mt-auto">
                 <p class=format!("flex items-center gap-2 {tone}")>
                     <Icon name=glyph size=24 class=icon/>
                     <b class="text-[1.75rem] leading-8 font-bold tabular-nums">{value}</b>
-                    <span class="mt-0.5 text-base font-semibold">{day_word(value)}</span>
+                    <span class="mt-0.5 text-base font-semibold">{unit_word}</span>
                 </p>
                 {carried}
                 <p class="mt-1 text-sm font-semibold text-ink">{caption}</p>

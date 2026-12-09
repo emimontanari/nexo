@@ -49,6 +49,10 @@ fn render(viewer: Viewer, (start, end): (&str, &str), checked: bool, reason: &st
             blocked: Vec::new(),
         };
         let balances = vec![LeaveBalance {
+            unit: "days".to_owned(),
+            used_minutes: 0,
+            pending_minutes: 0,
+            bank_minutes: None,
             code: "vacaciones".into(),
             name: "Vacaciones".into(),
             icon: "tree-palm".into(),
@@ -71,6 +75,7 @@ fn render(viewer: Viewer, (start, end): (&str, &str), checked: bool, reason: &st
         form.exception.reason.set(reason);
         let (open, refresh) = (RwSignal::new(true), RwSignal::new(0));
         let data = |balances| MyBalances {
+            hours_bank: None,
             period: 2026,
             period_end: date(2027, 9, 30),
             balances,
@@ -201,6 +206,9 @@ fn exception() -> Exception {
 fn the_detail_shows_the_exception_to_whoever_opens_it() {
     for approver in [true, false] {
         let detail = super::detail::RequestDetail {
+            leave_type_unit: "days".to_owned(),
+            hours: None,
+            hours_bank: None,
             exception: Some(exception()),
             ..sample(approver)
         };

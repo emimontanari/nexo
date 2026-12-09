@@ -24,6 +24,10 @@ fn date(y: i32, m: u32, d: u32) -> NaiveDate {
 
 fn balance(code: &str, deducts: bool) -> LeaveBalance {
     LeaveBalance {
+        unit: "days".to_owned(),
+        used_minutes: 0,
+        pending_minutes: 0,
+        bank_minutes: None,
         code: code.into(),
         name: code.into(),
         icon: "tree-palm".into(),
@@ -90,6 +94,7 @@ fn drawer(
         provide_context(checks);
         let (open, refresh) = (RwSignal::new(true), RwSignal::new(0));
         let data = |balances| MyBalances {
+            hours_bank: None,
             period: 2027,
             period_end: date(2028, 9, 30),
             balances,

@@ -4,6 +4,7 @@
 use chrono::{Datelike, NaiveDate, Weekday};
 
 use super::data::LeaveBalance;
+use crate::leaves::hours::{hours_text, minutes_from_hours, parse_hours, UNIT_HOURS};
 
 const MONTHS: [&str; 12] = [
     "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
@@ -61,6 +62,21 @@ pub fn day_word(count: i64) -> &'static str {
     }
 }
 
+/// A request's length in its type's unit: "7 días", "6 h" (S2 of
+/// `odd/tasks/licencias-referencia.md`).
+pub fn duration(unit: &str, day_count: i64, hours: Option<i32>) -> String {
+    if unit == UNIT_HOURS {
+        // A day request written before its type became an hours one (or a
+        // mis-stored row) still reads as days.
+        match hours {
+            Some(hours) => hours_text(minutes_from_hours(i64::from(hours))),
+            None => days(day_count),
+        }
+    } else {
+        days(day_count)
+    }
+}
+
 /// "dd/mm/aaaa" ("03/02/2027").
 pub fn dmy(date: NaiveDate) -> String {
     date.format("%d/%m/%Y").to_string()
@@ -105,6 +121,21 @@ pub fn carried_line(days: i64, older: bool) -> String {
 
 /// The rules of a leave type that exist in the data, for its info button.
 pub fn rules(balance: &LeaveBalance, period: i32) -> String {
+    if balance.unit == UNIT_HOURS {
+        let used = hours_text(balance.used_minutes);
+        let pending = hours_text(balance.pending_minutes);
+        return match balance.bank_minutes {
+            Some(balance_minutes) => format!(
+                "Tenés {} en la bolsa de horas. En el período {period} usaste {used} y tenés \
+                 {pending} en trámite.",
+                hours_text(balance_minutes)
+            ),
+            None => format!(
+                "Sin tope de horas. En el período {period} usaste {used} y tenés {pending} en \
+                 trámite."
+            ),
+        };
+    }
     if !balance.deducts_balance {
         return format!(
             "Sin tope de días. En el período {period} usaste {} y tenés {} en trámite.",
@@ -129,6 +160,12 @@ pub fn rules(balance: &LeaveBalance, period: i32) -> String {
 /// The choice of a type in the drawer: "Vacaciones · 9 días disponibles",
 /// "Enfermedad · sin tope".
 pub fn type_option(balance: &LeaveBalance) -> String {
+    if balance.unit == UNIT_HOURS {
+        return match balance.bank_minutes {
+            Some(minutes) => format!("{} · {} disponibles", balance.name, hours_text(minutes)),
+            None => format!("{} · sin tope", balance.name),
+        };
+    }
     match balance.remaining_days {
         Some(1) => format!("{} · 1 día disponible", balance.name),
         Some(available) => format!("{} · {available} días disponibles", balance.name),
@@ -149,6 +186,9 @@ pub fn type_option_in(balance: &LeaveBalance, other: Option<i32>) -> String {
 pub fn type_help(balance: Option<&LeaveBalance>, period: i32) -> String {
     match balance {
         None => "Ves el saldo de cada tipo en la lista.".to_owned(),
+        Some(balance) if balance.unit == UNIT_HOURS => {
+            "Se descuentan de tu bolsa de horas.".to_owned()
+        }
         Some(balance) if balance.deducts_balance => {
             format!("Se descuentan días corridos de tu saldo del período {period}.")
         }
@@ -159,6 +199,8 @@ pub fn type_help(balance: Option<&LeaveBalance>, period: i32) -> String {
 /// What the drawer's fields say right now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Check {
+    /// Error under "¿Cuántas horas?" (an hours type only).
+    pub hours_error: Option<String>,
     /// Error under "¿Qué día empezás?".
     pub start_error: Option<String>,
     /// Error under "¿Qué día terminás?".
@@ -219,11 +261,77 @@ pub fn check(leave_type: &str, start: &str, end: &str) -> Check {
         _ => "Completá el tipo y las fechas para enviar la solicitud.".to_owned(),
     };
     Check {
+        hours_error: None,
         start_error,
         end_error,
         valid,
         note,
     }
+}
+
+/// [`check`] for a type with its own unit: an hours request also needs its
+/// hours, a whole number from 1 to 999 (S2 of
+/// `odd/tasks/licencias-referencia.md`).
+pub fn check_for(leave_type: &str, unit: &str, hours: &str, start: &str, end: &str) -> Check {
+    if unit != UNIT_HOURS {
+        return check(leave_type, start, end);
+    }
+    let mut state = check(leave_type, start, end);
+    let asked = parse_hours(hours);
+    state.hours_error = (asked.is_err() && !leave_type.trim().is_empty())
+        .then(|| crate::leaves::hours::HOURS_INVALID.to_owned());
+    state.valid = state.valid && asked.is_ok();
+    let (from, to) = (parse(start), parse(end));
+    state.note = match (asked, from, to) {
+        (Ok(hours), Some(from), Some(to)) if to >= from => {
+            let when = if from == to {
+                format!(" para el {}", day_month(from))
+            } else {
+                format!(" del {} al {}", day_month(from), day_month(to))
+            };
+            format!("Pedís {}{when}.", hours_text(minutes_from_hours(hours)))
+        }
+        _ if state.hours_error.is_some() => "Poné las horas para enviar la solicitud.".to_owned(),
+        _ => state.note,
+    };
+    state
+}
+
+/// The callout of an hours request: the hours asked for and what is left
+/// in the person's bank (when the type has one).
+pub fn hours_summary(
+    balance: Option<&LeaveBalance>,
+    start: &str,
+    end: &str,
+    hours: &str,
+) -> Option<RequestSummary> {
+    let (from, to) = (parse(start)?, parse(end)?);
+    if to < from {
+        return None;
+    }
+    let hours = parse_hours(hours).ok()?;
+    let asked = minutes_from_hours(hours);
+    let when = if from == to {
+        format!(" el {}", day_month(from))
+    } else {
+        format!(" del {} al {}", day_month(from), day_month(to))
+    };
+    let mut parts = Vec::new();
+    let mut over = false;
+    if let Some(available) = balance.and_then(|b| b.bank_minutes) {
+        let left = available - asked;
+        over = left < 0;
+        parts.push(if over {
+            format!("Supera tu bolsa de {}", hours_text(available))
+        } else {
+            format!("Te quedarán {} en la bolsa", hours_text(left))
+        });
+    }
+    Some(RequestSummary {
+        title: format!("Estás pidiendo {}{when}", hours_text(asked)),
+        detail: format!("{}.", parts.join(" · ")),
+        over,
+    })
 }
 
 /// The callout above the drawer's submit once the dates are valid.
@@ -346,6 +454,10 @@ mod tests {
 
     fn balance(deducts: bool) -> LeaveBalance {
         LeaveBalance {
+            unit: "days".to_owned(),
+            used_minutes: 0,
+            pending_minutes: 0,
+            bank_minutes: None,
             code: "vacaciones".into(),
             name: "Vacaciones".into(),
             icon: "tree-palm".into(),

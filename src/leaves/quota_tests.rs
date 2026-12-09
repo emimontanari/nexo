@@ -153,7 +153,7 @@ async fn pending_and_approved_requests_of_any_type_count(pool: sqlx::PgPool) {
     absent(&pool, DEMO_ORG_ID, ana, "enfermedad", "approved").await;
     assert_eq!(check().await.unwrap(), None, "2 of 2");
     let bea = person(&pool, DEMO_ORG_ID, "Bea", Some(ops)).await;
-    absent(&pool, DEMO_ORG_ID, bea, "permiso", "pending").await;
+    absent(&pool, DEMO_ORG_ID, bea, "enfermedad", "pending").await;
     let three = LeaveWarning::AreaQuota {
         area: "Operaciones".into(),
         absent: 3,
@@ -193,7 +193,8 @@ async fn pending_and_approved_requests_of_any_type_count(pool: sqlx::PgPool) {
     let gil = person(&pool, other, "Gil", Some(other_ops)).await;
     sqlx::query(
         "INSERT INTO leave_types (tenant_id, code, name, deducts_balance) \
-         VALUES ($1, 'vacaciones', 'Vacaciones B', true)",
+         VALUES ($1, 'vacaciones', 'Vacaciones B', true)
+         ON CONFLICT DO NOTHING",
     )
     .bind(other)
     .execute(&pool)

@@ -27,6 +27,7 @@ mod holiday_card;
 pub mod holiday_db;
 mod holiday_form;
 pub mod holiday_types;
+mod hours_card;
 pub mod limits;
 #[cfg(feature = "ssr")]
 pub mod limits_db;

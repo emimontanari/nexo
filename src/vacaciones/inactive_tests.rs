@@ -28,7 +28,7 @@ fn fday(n: u64) -> NaiveDate {
 /// raúl pending)`.
 async fn seed(pool: &sqlx::PgPool) -> (Uuid, Uuid, Uuid, Uuid) {
     let t = team(pool).await;
-    let kind = type_id(pool, DEMO_ORG_ID, "permiso").await;
+    let kind = type_id(pool, DEMO_ORG_ID, "enfermedad").await;
     let mut ids = Vec::new();
     for (person, n, status) in [
         (t.rita, 1, "pending"),
@@ -117,7 +117,7 @@ async fn the_csv_marks_the_legajo_and_starts_with_a_bom(pool: sqlx::PgPool) {
             "Solicitada el",
             "Desde",
             "Hasta",
-            "Días",
+            "Duración",
             "Comentario",
             "Excepción",
             "Motivo del rechazo",

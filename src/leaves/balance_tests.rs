@@ -99,7 +99,8 @@ pub(super) async fn org_with(pool: &sqlx::PgPool, slug: &str, rule: CarryOver) -
             .unwrap();
     sqlx::query(
         "INSERT INTO leave_types (tenant_id, code, name, deducts_balance) \
-         VALUES ($1, 'vacaciones', 'Vacaciones', TRUE)",
+         VALUES ($1, 'vacaciones', 'Vacaciones', TRUE)
+         ON CONFLICT DO NOTHING",
     )
     .bind(tenant)
     .execute(pool)

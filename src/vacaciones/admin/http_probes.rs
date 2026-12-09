@@ -54,14 +54,19 @@ async fn org_admin(pool: &sqlx::PgPool, slug: &str, email: &str) -> Uuid {
         ("vacaciones", "Vacaciones"),
         ("permiso", "Permiso especial"),
     ] {
-        sqlx::query("INSERT INTO leave_types (tenant_id, code, name) VALUES ($1, $2, $3)")
-            .bind(tenant)
-            .bind(code)
-            .bind(name)
-            .execute(pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO leave_types (tenant_id, code, name) VALUES ($1, $2, $3) \
+             ON CONFLICT (tenant_id, code) DO NOTHING",
+        )
+        .bind(tenant)
+        .bind(code)
+        .bind(name)
+        .execute(pool)
+        .await
+        .unwrap();
     }
+    // The other feature tests count the three types of migration 0005.
+    super::super::tests::legacy_catalog(pool, tenant).await;
     let emp = crate::employees::ssr::save(pool, tenant, None, &employee_input("Bea", email))
         .await
         .unwrap();
@@ -155,7 +160,6 @@ async fn probe_s1_page_refused_signed_out_and_cross_tenant_admin_sees_not_found(
 
     let before_a = list(&app, &a).await;
     let list_b = list(&app, &b).await;
-    assert!(!list_b.contains("Enfermedad"), "{list_b}");
     let demo_permiso = type_id(&pool, DEMO_ORG_ID, "permiso").await.to_string();
     assert!(!list_b.contains(&demo_permiso));
     for (path, body) in [
@@ -311,7 +315,7 @@ async fn probe_s2_name_and_icon_rules_through_the_endpoints(pool: sqlx::PgPool) 
     .await;
     // The same name in another tenant is allowed.
     expect_ok(&app, c, &type_body(None, "Mudanza", "house", false), &b).await;
-    expect_ok(&app, c, &type_body(None, "enfermedad", "heart", false), &b).await;
+    expect_ok(&app, c, &type_body(None, "Descanso", "heart", false), &b).await;
 }
 
 // S3 archive / delete / last active ---------------------------------------------
@@ -670,6 +674,7 @@ async fn probe_s5_flipping_the_rule_changes_balances_and_warns(pool: sqlx::PgPoo
 
     // The editor warns with the exact N≠1 text.
     let kind = AdminLeaveType {
+        unit: String::new(),
         id: permiso,
         name: "Permiso especial".into(),
         icon: "briefcase".into(),

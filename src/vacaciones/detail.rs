@@ -40,6 +40,12 @@ pub struct Requester {
 pub struct RequestDetail {
     pub id: Uuid,
     pub leave_type_name: String,
+    /// `days` or `hours` (S2 of `odd/tasks/licencias-referencia.md`).
+    #[serde(default)]
+    pub leave_type_unit: String,
+    /// An hours request's total hours; `None` for a day request.
+    #[serde(default)]
+    pub hours: Option<i32>,
     /// `pending`, `approved`, `rejected`, `cancelled` or `annulled`.
     pub status: String,
     pub start_date: NaiveDate,
@@ -93,6 +99,11 @@ pub struct RequestDetail {
     /// two.
     #[serde(default)]
     pub resolution: super::resolution::Resolution,
+    /// The person's hours bank (balance and latest movements) for an hours
+    /// request, when the company enabled it (S3 of
+    /// `odd/tasks/licencias-referencia.md`).
+    #[serde(default)]
+    pub hours_bank: Option<crate::leaves::hours::HoursBank>,
 }
 
 /// The detail of request `id` for the session's user.
@@ -120,6 +131,8 @@ pub mod ssr {
     struct Row {
         id: Uuid,
         leave_type_name: String,
+        leave_type_unit: String,
+        hours: Option<i32>,
         deducts_balance: bool,
         status: String,
         start_date: NaiveDate,
@@ -159,7 +172,8 @@ pub mod ssr {
         // `odd/tasks/zona-horaria-empresa.md`).
         let zone = crate::leaves::clock::time_zone(pool, user.tenant_id).await?;
         let row = sqlx::query_as::<_, Row>(
-            "SELECT lr.id, lt.name AS leave_type_name, lt.deducts_balance, lr.status, \
+            "SELECT lr.id, lt.name AS leave_type_name, lt.unit AS leave_type_unit, \
+                    lr.hours, lt.deducts_balance, lr.status, \
                     lr.start_date, lr.end_date, \
                     (lr.created_at AT TIME ZONE $3)::date AS requested_on, \
                     lr.reason, e.id AS employee_id, \
@@ -327,6 +341,17 @@ pub mod ssr {
             row.created_by,
         )
         .await?;
+        // S3 of `licencias-referencia`: an hours request's detail carries
+        // the person's bank and its latest movements, as the card does.
+        let hours_bank = if row.leave_type_unit == crate::leaves::hours::UNIT_HOURS {
+            let mut conn = pool.acquire().await?;
+            Some(
+                crate::leaves::hours::ssr::bank(&mut conn, user.tenant_id, row.employee_id, &zone)
+                    .await?,
+            )
+        } else {
+            None
+        };
         Ok(RequestDetail {
             id: row.id,
             days: crate::leaves::ssr::days_between(row.start_date, row.end_date),
@@ -342,6 +367,8 @@ pub mod ssr {
             responder,
             responder_until,
             leave_type_name: row.leave_type_name,
+            leave_type_unit: row.leave_type_unit,
+            hours: row.hours,
             status: row.status,
             start_date: row.start_date,
             end_date: row.end_date,
@@ -352,6 +379,7 @@ pub mod ssr {
             exception,
             loaded_by,
             resolution,
+            hours_bank,
         })
     }
 

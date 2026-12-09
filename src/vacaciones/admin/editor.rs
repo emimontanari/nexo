@@ -10,8 +10,10 @@ use super::errors::{error_field, error_focus, ErrorField};
 use super::icons::{DEFAULT_ICON, LEAVE_ICONS};
 use super::server::{create_leave_type, update_leave_type};
 use super::types::{balance_warning, AdminLeaveType, LeaveTypeInput, NAME_MAX, NAME_TOO_LONG};
+use crate::leaves::hours::{UNIT_DAYS, UNIT_HOURS};
 use crate::ui::{
-    Drawer, DrawerFooter, DrawerSection, DrawerSubmit, Icon, IconName, TextField, Toggle,
+    Drawer, DrawerFooter, DrawerSection, DrawerSubmit, Icon, IconName, SelectField, SelectOption,
+    TextField, Toggle,
 };
 
 /// Id of the dialog.
@@ -30,6 +32,8 @@ pub struct EditorState {
     pub editing: RwSignal<Option<AdminLeaveType>>,
     pub name: RwSignal<String>,
     pub icon: RwSignal<String>,
+    /// `days` or `hours` (S2 of `odd/tasks/licencias-referencia.md`).
+    pub unit: RwSignal<String>,
     pub deducts: RwSignal<bool>,
     pub name_error: RwSignal<Option<String>>,
     pub icon_error: RwSignal<Option<String>>,
@@ -47,6 +51,7 @@ impl EditorState {
             editing: RwSignal::new(None),
             name: RwSignal::new(String::new()),
             icon: RwSignal::new(DEFAULT_ICON.to_owned()),
+            unit: RwSignal::new(UNIT_DAYS.to_owned()),
             deducts: RwSignal::new(false),
             name_error: RwSignal::new(None),
             icon_error: RwSignal::new(None),
@@ -57,12 +62,27 @@ impl EditorState {
     }
 
     fn reset(self, editing: Option<AdminLeaveType>) {
-        let (name, icon, deducts) = match &editing {
-            Some(kind) => (kind.name.clone(), kind.icon.clone(), kind.deducts_balance),
-            None => (String::new(), DEFAULT_ICON.to_owned(), false),
+        let (name, icon, unit, deducts) = match &editing {
+            Some(kind) => (
+                kind.name.clone(),
+                kind.icon.clone(),
+                if kind.unit == UNIT_HOURS {
+                    UNIT_HOURS.to_owned()
+                } else {
+                    UNIT_DAYS.to_owned()
+                },
+                kind.deducts_balance,
+            ),
+            None => (
+                String::new(),
+                DEFAULT_ICON.to_owned(),
+                UNIT_DAYS.to_owned(),
+                false,
+            ),
         };
         self.name.set(name);
         self.icon.set(icon);
+        self.unit.set(unit);
         self.deducts.set(deducts);
         self.editing.set(editing);
         for error in [self.name_error, self.icon_error, self.form_error] {
@@ -195,6 +215,7 @@ pub fn LeaveTypeEditor(state: EditorState, refresh: RwSignal<i64>) -> impl IntoV
         let input = LeaveTypeInput {
             name: state.name.get_untracked(),
             icon: state.icon.get_untracked(),
+            unit: state.unit.get_untracked(),
             deducts_balance: state.deducts.get_untracked(),
         };
         let editing = state
@@ -262,6 +283,19 @@ pub fn LeaveTypeEditor(state: EditorState, refresh: RwSignal<i64>) -> impl IntoV
                 </DrawerSection>
                 <DrawerSection>
                     <IconPicker state/>
+                </DrawerSection>
+                <DrawerSection>
+                    <SelectField
+                        label="Unidad"
+                        value=state.unit
+                        options=vec![
+                            SelectOption::new(UNIT_DAYS, "Días"),
+                            SelectOption::new(UNIT_HOURS, "Horas"),
+                        ]
+                        help="Un tipo en horas se pide indicando las horas y las fechas."
+                        required=true
+                        id="licencia-unidad"
+                    />
                 </DrawerSection>
                 <DrawerSection>
                     <Toggle

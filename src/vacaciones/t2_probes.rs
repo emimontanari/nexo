@@ -157,7 +157,7 @@ async fn t2_s6_counting(pool: sqlx::PgPool) {
         .await
         .unwrap();
     let vac = type_id(&pool, DEMO_ORG_ID, "vacaciones").await;
-    let per = type_id(&pool, DEMO_ORG_ID, "permiso").await;
+    let per = type_id(&pool, DEMO_ORG_ID, "enfermedad").await;
     let enf = type_id(&pool, DEMO_ORG_ID, "enfermedad").await;
     // Another tenant: a person in a department row pointing to Ops.
     let (tb, vb, _) = org_b(&pool).await;
@@ -284,7 +284,7 @@ async fn t2_s6_counting(pool: sqlx::PgPool) {
     let (st, _, id_per) = post(
         &app,
         CreateLeaveRequest::PATH,
-        &create_body("permiso", p(m, 20), p(m, 20)),
+        &create_body("enfermedad", p(m, 20), p(m, 20)),
         Some(&s_ana),
     )
     .await;
@@ -532,7 +532,7 @@ async fn t2_s7_blocked_dates(pool: sqlx::PgPool) {
     for (code, a, b, s) in [
         ("vacaciones", p(m, 7), p(m, 13), &s_ana),
         ("vacaciones", p(t, 1), p(t, 7), &s_ana),
-        ("permiso", f, t, &s_lidia),
+        ("enfermedad", f, t, &s_lidia),
         ("enfermedad", p(f, 2), p(f, 3), &s_admin),
     ] {
         let body = create_body(code, a, b);

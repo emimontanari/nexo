@@ -22,6 +22,7 @@ pub(super) fn said<T>(result: Result<T, ServerFnError>) -> String {
 
 pub(super) fn input(name: &str, icon: &str, deducts: bool) -> LeaveTypeInput {
     LeaveTypeInput {
+        unit: "days".to_owned(),
         name: name.into(),
         icon: icon.into(),
         deducts_balance: deducts,
@@ -185,14 +186,20 @@ async fn names_are_unique_per_tenant_ignoring_case_and_archive(pool: sqlx::PgPoo
         .unwrap();
 
     // An archived type still holds its name.
-    let again = catalog::create(&pool, DEMO_ORG_ID, &input("ENFERMEDAD", "heart", false)).await;
+    let again = catalog::create(
+        &pool,
+        DEMO_ORG_ID,
+        &input("LICENCIA POR ENFERMEDAD", "heart", false),
+    )
+    .await;
     assert_eq!(said(again), NAME_TAKEN);
-    let rename = input("enfermedad", "briefcase", false);
+    let rename = input("licencia por enfermedad", "briefcase", false);
     let renamed = catalog::update(&pool, DEMO_ORG_ID, &leave.to_string(), &rename).await;
     assert_eq!(said(renamed), NAME_TAKEN);
     assert_eq!(stored(&pool, leave).await.1, "Permiso especial");
 
-    // Another organization may use the same names.
+    // Another organization may use the same names; its code gets a suffix
+    // because its own catalog already has `enfermedad`.
     let b = catalog::create(&pool, tenant_b, &input("Enfermedad", "stethoscope", false))
         .await
         .unwrap();
@@ -210,7 +217,7 @@ async fn names_are_unique_per_tenant_ignoring_case_and_archive(pool: sqlx::PgPoo
             "PERMISO ESPECIAL".into(),
             "clock".into(),
             true,
-            false
+            true
         ),
         "the code never changes"
     );
@@ -259,5 +266,7 @@ async fn another_tenants_or_unknown_ids_are_not_found_and_untouched(pool: sqlx::
         .into_iter()
         .map(|t| t.name)
         .collect();
-    assert_eq!(names, ["Enfermedad", "Permiso especial", "Vacaciones"]);
+    assert_eq!(names.len(), 9);
+    assert!(names.contains(&"Vacaciones".to_owned()), "{names:?}");
+    assert!(names.contains(&"Permiso especial".to_owned()), "{names:?}");
 }

@@ -117,6 +117,9 @@ pub async fn load(pool: &PgPool, tenant_id: Uuid) -> Result<PolicyPage, ServerFn
         policy.rules_for(current_period + 1),
     );
     let time_zone = crate::leaves::clock::time_zone_in(&mut conn, tenant_id).await?;
+    let hours_bank = crate::leaves::hours::ssr::enabled(&mut conn, tenant_id).await?;
+    let hours_movements =
+        crate::leaves::hours::ssr::company_movements(&mut conn, tenant_id, &time_zone).await?;
     let mut zones: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT name FROM pg_timezone_names WHERE name ~ $1 ORDER BY name",
     )
@@ -141,6 +144,8 @@ pub async fn load(pool: &PgPool, tenant_id: Uuid) -> Result<PolicyPage, ServerFn
         people: super::approver_db::people(&mut conn, tenant_id).await?,
         areas: super::approver_db::areas(&mut conn, tenant_id).await?,
         approvers: super::approver_db::approvers(&mut conn, tenant_id).await?,
+        hours_bank,
+        hours_movements,
         time_zone,
         zones,
     })

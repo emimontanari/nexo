@@ -87,9 +87,10 @@ pub mod ssr {
         ensure_active_user(&mut *pool.acquire().await?, tenant_id, user.id).await?;
         let not_found = || ServerFnError::new(REQUEST_NOT_FOUND);
         let id = Uuid::parse_str(raw_id.trim()).map_err(|_| not_found())?;
-        let row: Option<(Uuid, String, bool)> = sqlx::query_as(
-            "SELECT e.id, lr.status, e.status = 'active' \
+        let row: Option<(Uuid, String, bool, String, String, Option<i32>)> = sqlx::query_as(
+            "SELECT e.id, lr.status, e.status = 'active', lt.code, lt.unit, lr.hours \
              FROM leave_requests lr \
+             JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
              JOIN employees e ON e.id = lr.employee_id AND e.tenant_id = lr.tenant_id \
              WHERE lr.id = $1 AND lr.tenant_id = $2",
         )
@@ -97,7 +98,7 @@ pub mod ssr {
         .bind(tenant_id)
         .fetch_optional(pool)
         .await?;
-        let Some((requester_id, status, active)) = row else {
+        let Some((requester_id, status, active, code, unit, hours)) = row else {
             return Err(not_found());
         };
         if user.employee_id == Some(requester_id) {
@@ -119,8 +120,20 @@ pub mod ssr {
         let reason =
             crate::leaves::reasons::annulment_reason(reason).map_err(ServerFnError::new)?;
 
+        let bank_minutes = if unit == crate::leaves::hours::UNIT_HOURS
+            && code == crate::leaves::hours::BANK_CODE
+        {
+            hours.map_or(0, |hours| {
+                crate::leaves::hours::minutes_from_hours(i64::from(hours))
+            })
+        } else {
+            0
+        };
         let mut tx = pool.begin().await?;
         lock_balance(&mut tx, "leave", tenant_id, requester_id).await?;
+        if bank_minutes > 0 {
+            lock_balance(&mut tx, "hours", tenant_id, requester_id).await?;
+        }
         let annulled = sqlx::query(
             "UPDATE leave_requests lr \
              SET status = 'annulled', annulled_by = $1, annulled_at = now(), \
@@ -149,6 +162,12 @@ pub mod ssr {
             } else {
                 NOT_APPROVED
             }));
+        }
+        // S3 of `licencias-referencia`: an annulled hours request returns
+        // its hours to the bank, whatever the company's switch says now.
+        if bank_minutes > 0 {
+            crate::leaves::hours::ssr::refund(&mut tx, tenant_id, requester_id, bank_minutes)
+                .await?;
         }
         // S7: the person is told, with the reason, in this transaction.
         crate::vacaciones::notices::ssr::resolved(&mut tx, tenant_id, id, user.id).await?;

@@ -19,6 +19,7 @@ fn period_of(date: NaiveDate) -> i32 {
 
 fn input(start: NaiveDate, end: NaiveDate) -> LeaveRequestInput {
     LeaveRequestInput {
+        hours: None,
         leave_type_code: "vacaciones".into(),
         start_date: start.to_string(),
         end_date: end.to_string(),

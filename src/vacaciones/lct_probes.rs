@@ -75,7 +75,7 @@ async fn new_org(pool: &sqlx::PgPool, slug: &str) -> Uuid {
             .fetch_one(pool)
             .await
             .unwrap();
-    sqlx::query("INSERT INTO leave_types (tenant_id, code, name, deducts_balance) VALUES ($1, 'vacaciones', 'Vacaciones', true)")
+    sqlx::query("INSERT INTO leave_types (tenant_id, code, name, deducts_balance) VALUES ($1, 'vacaciones', 'Vacaciones', true) ON CONFLICT DO NOTHING")
         .bind(tenant)
         .execute(pool)
         .await

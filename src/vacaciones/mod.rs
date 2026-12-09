@@ -42,8 +42,10 @@
 //! its owner cancels a pending one with
 //! [`crate::leaves::cancel_leave_request`] (row menu and detail drawer).
 //! Controls the artboard shows without a Nexo feature behind them ("Ver
-//! políticas", "Enviar recordatorio", hour-based types) are not rendered
-//! (S4 of `odd/tasks/vacaciones-humand.md`).
+//! políticas", "Enviar recordatorio") are not rendered (S4 of
+//! `odd/tasks/vacaciones-humand.md`). Types requested in hours ask their
+//! hours in the drawer and show them on every table (S2 of
+//! `odd/tasks/licencias-referencia.md`).
 
 pub mod absences;
 pub mod admin;
@@ -53,13 +55,13 @@ mod calendar;
 mod calendar_blocked;
 mod calendar_holidays;
 pub mod cancellation;
-mod data;
+pub mod data;
 pub mod detail;
 mod detail_view;
 pub mod exception;
 mod exception_view;
 mod export;
-mod format;
+pub mod format;
 mod gestion;
 pub mod notices;
 mod page;

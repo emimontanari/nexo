@@ -353,6 +353,8 @@ async fn blocked_dates_are_checked_and_every_change_is_logged(pool: sqlx::PgPool
 fn cards(quotas: Vec<AreaQuotaRow>, blocked: Vec<BlockedDateRow>) -> String {
     Owner::new().with(move || {
         let page = super::types::PolicyPage {
+            hours_bank: false,
+            hours_movements: Vec::new(),
             current_period: 2026,
             balance_now: super::types::BalanceValues {
                 carry_over: "all".into(),
