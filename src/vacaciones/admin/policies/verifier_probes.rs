@@ -92,7 +92,7 @@ async fn rows(pool: &sqlx::PgPool, tenant: Uuid) -> Vec<String> {
 async fn log(pool: &sqlx::PgPool, tenant: Uuid) -> Vec<String> {
     sqlx::query_scalar(
         "SELECT concat_ws('|', changed_by, field, coalesce(effective_from_period::text, '-'), old_value, new_value) \
-         FROM leave_policy_changes WHERE tenant_id = $1 ORDER BY changed_at, field",
+         FROM leave_policy_changes WHERE tenant_id = $1 ORDER BY changed_at, field, seq",
     )
     .bind(tenant)
     .fetch_all(pool)

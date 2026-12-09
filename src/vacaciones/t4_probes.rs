@@ -598,6 +598,16 @@ type Trail = (
     Option<Uuid>,
     Option<chrono::DateTime<chrono::Utc>>,
 );
+
+/// The company's day of a stored instant, through the same function the
+/// server uses: the raw UTC date differs from what the app renders between
+/// 21:00 and 24:00 in Argentina.
+async fn company_day(pool: &sqlx::PgPool, at: chrono::DateTime<chrono::Utc>) -> NaiveDate {
+    crate::leaves::clock::today_at(pool, DEMO_ORG_ID, at)
+        .await
+        .unwrap()
+}
+
 async fn trail(pool: &sqlx::PgPool, id: Uuid) -> Trail {
     sqlx::query_as("SELECT status, approver_id, decided_at, cancelled_by, cancelled_at FROM leave_requests WHERE id = $1")
         .bind(id).fetch_one(pool).await.unwrap()
@@ -669,7 +679,7 @@ async fn t4_probes_s8_cancellation_trail(pool: sqlx::PgPool) {
         ("cancelled", None, None, Some(rita_u))
     );
     assert!(tr.4.is_some());
-    let on = tr.4.unwrap().date_naive();
+    let on = company_day(&pool, tr.4.unwrap()).await;
     for (who, s) in [
         ("rita", r.clone()),
         ("lidia", l.clone()),
@@ -735,7 +745,7 @@ async fn t4_probes_s8_cancellation_trail(pool: sqlx::PgPool) {
         (w.0.as_str(), w.1, w.2, w.3),
         ("cancelled", None, None, Some(admin_u))
     );
-    let on = after.4.unwrap().date_naive();
+    let on = company_day(&pool, after.4.unwrap()).await;
     for (who, s) in [("lidia", l.clone()), ("admin", ad.clone())] {
         let x = det(s.clone(), appr).await;
         println!(

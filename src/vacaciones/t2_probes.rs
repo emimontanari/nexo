@@ -864,7 +864,7 @@ async fn t2_admin_fns(pool: sqlx::PgPool) {
         let pool = pool.clone();
         async move {
             let rows: Vec<(String, String, String, Uuid, Uuid)> = sqlx::query_as(
-                "SELECT field, old_value, new_value, changed_by, tenant_id FROM leave_policy_changes ORDER BY changed_at, id",
+                "SELECT field, old_value, new_value, changed_by, tenant_id FROM leave_policy_changes ORDER BY changed_at, seq",
             ).fetch_all(&pool).await.unwrap();
             rows
         }

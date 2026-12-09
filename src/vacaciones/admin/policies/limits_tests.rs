@@ -46,7 +46,7 @@ async fn rows(pool: &sqlx::PgPool, tenant: Uuid) -> Vec<String> {
 async fn log(pool: &sqlx::PgPool, tenant: Uuid) -> Vec<(String, String, String)> {
     sqlx::query_as(
         "SELECT field, old_value, new_value FROM leave_policy_changes WHERE tenant_id = $1 \
-         ORDER BY changed_at, field",
+         ORDER BY changed_at, field, seq",
     )
     .bind(tenant)
     .fetch_all(pool)

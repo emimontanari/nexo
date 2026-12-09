@@ -260,7 +260,7 @@ async fn holiday_probe_s8_admin_fns(pool: sqlx::PgPool) {
         "move",
     )
     .await;
-    let hist: Vec<(String, String, String)> = sqlx::query_as("SELECT field, old_value, new_value FROM leave_policy_changes WHERE tenant_id = $1 ORDER BY changed_at, field").bind(DEMO_ORG_ID).fetch_all(&pool).await.unwrap();
+    let hist: Vec<(String, String, String)> = sqlx::query_as("SELECT field, old_value, new_value FROM leave_policy_changes WHERE tenant_id = $1 ORDER BY changed_at, field, seq").bind(DEMO_ORG_ID).fetch_all(&pool).await.unwrap();
     for h in &hist {
         println!("PROBE hist {h:?}");
     }
