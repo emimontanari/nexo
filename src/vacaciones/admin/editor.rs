@@ -1,6 +1,9 @@
 //! The create/edit drawer of a leave type (S2, S5): name, icon picker,
-//! "Descuenta del saldo anual" and the optional "Descripción de la
-//! política" (S7 of `odd/tasks/licencias-referencia.md`). Errors stay inline, next to the field
+//! "Descuenta del saldo anual", the type's own cap per cycle (S4 of
+//! `odd/tasks/licencias-referencia.md`: "No aplica", "Avisa" or "Impide
+//! pedir" and its amount; a capped type does not deduct, and Vacaciones
+//! and the hours bank have none) and the optional "Descripción de la
+//! política" (S7). Errors stay inline, next to the field
 //! they are about; when the balance rule of a type with approved requests
 //! changes, the drawer warns before saving. Saving closes it and bumps
 //! `refresh`.
@@ -14,7 +17,10 @@ use super::types::{
     balance_warning, AdminLeaveType, LeaveTypeInput, DESCRIPTION_MAX, DESCRIPTION_TOO_LONG,
     NAME_MAX, NAME_TOO_LONG,
 };
+use crate::leaves::caps::{may_cap, parse_amount, CAP_INVALID};
 use crate::leaves::hours::{UNIT_DAYS, UNIT_HOURS};
+use crate::leaves::rules::{Choice, RuleLevel};
+use crate::ui::form::InputKind;
 use crate::ui::{
     Drawer, DrawerFooter, DrawerSection, DrawerSubmit, Icon, IconName, SelectField, SelectOption,
     TextAreaField, TextField, Toggle,
@@ -27,6 +33,10 @@ const ICON_FIELD: &str = "licencia-icono";
 /// Help of the balance switch (S2).
 const DEDUCTS_HELP: &str =
     "Los días aprobados de este tipo se restan del saldo anual de la persona.";
+/// Help of the cap (S4 of `odd/tasks/licencias-referencia.md`).
+const CAP_HELP: &str = "Lo máximo que una persona puede pedir de este tipo en cada ciclo. \
+     \"Avisa\" muestra un aviso a quien pide; \"Impide pedir\" no deja pedir ni aprobar más. \
+     Con tope, el tipo tiene su propio saldo y no descuenta del saldo anual.";
 
 /// The drawer's values and state, shared with the page that opens it.
 #[derive(Clone, Copy)]
@@ -41,6 +51,10 @@ pub struct EditorState {
     pub deducts: RwSignal<bool>,
     /// The policy description as typed (S7).
     pub description: RwSignal<String>,
+    /// The cap's level code and its amount as typed (S4).
+    pub cap_level: RwSignal<String>,
+    pub cap_amount: RwSignal<String>,
+    pub cap_error: RwSignal<Option<String>>,
     pub name_error: RwSignal<Option<String>>,
     pub icon_error: RwSignal<Option<String>>,
     pub description_error: RwSignal<Option<String>>,
@@ -61,6 +75,9 @@ impl EditorState {
             unit: RwSignal::new(UNIT_DAYS.to_owned()),
             deducts: RwSignal::new(false),
             description: RwSignal::new(String::new()),
+            cap_level: RwSignal::new(RuleLevel::Off.code().to_owned()),
+            cap_amount: RwSignal::new(String::new()),
+            cap_error: RwSignal::new(None),
             name_error: RwSignal::new(None),
             icon_error: RwSignal::new(None),
             description_error: RwSignal::new(None),
@@ -96,6 +113,16 @@ impl EditorState {
         self.unit.set(unit);
         self.deducts.set(deducts);
         self.description.set(description);
+        let (level, amount) = editing.as_ref().map_or((RuleLevel::Off, None), |kind| {
+            (crate::leaves::caps::level(&kind.cap_level), kind.cap_amount)
+        });
+        self.cap_level.set(level.code().to_owned());
+        self.cap_amount
+            .set(amount.map(|amount| amount.to_string()).unwrap_or_default());
+        // A capped type never deducts (the database says so too).
+        if level != RuleLevel::Off {
+            self.deducts.set(false);
+        }
         self.editing.set(editing);
         for error in self.errors() {
             error.set(None);
@@ -106,13 +133,35 @@ impl EditorState {
     }
 
     /// Every inline error of the drawer.
-    fn errors(self) -> [RwSignal<Option<String>>; 4] {
+    fn errors(self) -> [RwSignal<Option<String>>; 5] {
         [
             self.name_error,
             self.icon_error,
             self.description_error,
+            self.cap_error,
             self.form_error,
         ]
+    }
+
+    /// The cap is on ("Avisa" or "Impide pedir").
+    fn capped(self) -> bool {
+        self.cap_level
+            .with(|level| crate::leaves::caps::level(level) != RuleLevel::Off)
+    }
+
+    /// The type may carry a cap (every new one; not Vacaciones nor the
+    /// hours bank).
+    fn may_cap(self) -> bool {
+        self.editing
+            .with(|editing| editing.as_ref().is_none_or(|kind| may_cap(&kind.code)))
+    }
+
+    /// The amount typed fits the unit, or the cap is off.
+    fn cap_fits(self) -> bool {
+        !self.capped()
+            || self.cap_amount.with(|amount| {
+                parse_amount(amount, self.unit.with(|unit| unit == UNIT_HOURS)).is_ok()
+            })
     }
 
     /// Opens the drawer empty, for a new type.
@@ -133,6 +182,7 @@ impl EditorState {
             ErrorField::Name => self.name_error.set(Some(message)),
             ErrorField::Icon => self.icon_error.set(Some(message)),
             ErrorField::Description => self.description_error.set(Some(message)),
+            ErrorField::Cap => self.cap_error.set(Some(message)),
             ErrorField::Form => self.form_error.set(Some(message)),
         }
         // After the re-render (the submit is enabled again).
@@ -225,10 +275,21 @@ pub fn LeaveTypeEditor(state: EditorState, refresh: RwSignal<i64>) -> impl IntoV
         state.name.track();
         state.name_error.set(None);
     });
-    // Likewise for the description.
+    // Likewise for the description, and for the cap.
     Effect::new(move |_| {
         state.description.track();
         state.description_error.set(None);
+    });
+    Effect::new(move |_| {
+        state.cap_amount.track();
+        state.unit.track();
+        state.cap_error.set(None);
+    });
+    // S4: turning the cap on turns the balance rule off.
+    Effect::new(move |_| {
+        if state.capped() {
+            state.deducts.set(false);
+        }
     });
     let description_fits = move || {
         state
@@ -240,6 +301,7 @@ pub fn LeaveTypeEditor(state: EditorState, refresh: RwSignal<i64>) -> impl IntoV
             let name = name.trim();
             !name.is_empty() && name.chars().count() <= NAME_MAX
         }) && description_fits()
+            && state.cap_fits()
             && !state.saving.get()
     };
     let submit = Callback::new(move |()| {
@@ -252,6 +314,8 @@ pub fn LeaveTypeEditor(state: EditorState, refresh: RwSignal<i64>) -> impl IntoV
             unit: state.unit.get_untracked(),
             deducts_balance: state.deducts.get_untracked(),
             policy_description: state.description.get_untracked(),
+            cap_level: state.cap_level.get_untracked(),
+            cap_amount: state.cap_amount.get_untracked(),
         };
         let editing = state
             .editing
@@ -297,6 +361,54 @@ pub fn LeaveTypeEditor(state: EditorState, refresh: RwSignal<i64>) -> impl IntoV
             .get()
             .or_else(|| (!description_fits()).then(|| DESCRIPTION_TOO_LONG.to_owned()))
     });
+    let cap_error = Signal::derive(move || {
+        state.cap_error.get().or_else(|| {
+            let typed = state.cap_amount.with(|amount| !amount.trim().is_empty());
+            (typed && !state.cap_fits()).then(|| CAP_INVALID.to_owned())
+        })
+    });
+    let cap_section = move || {
+        state.may_cap().then(|| {
+            let amount = move || {
+                state.capped().then(|| {
+                    let label = if state.unit.with(|unit| unit == UNIT_HOURS) {
+                        "Tope (horas por ciclo)"
+                    } else {
+                        "Tope (días por ciclo)"
+                    };
+                    view! {
+                        <TextField
+                            label=label
+                            value=state.cap_amount
+                            kind=InputKind::Number
+                            required=true
+                            error=cap_error
+                            id="licencia-tope-cantidad"
+                        />
+                    }
+                })
+            };
+            let levels = RuleLevel::ALL
+                .iter()
+                .map(|level| SelectOption::new(level.code(), level.label()))
+                .collect::<Vec<_>>();
+            view! {
+                <DrawerSection>
+                    <div class="flex flex-col gap-3">
+                        <SelectField
+                            label="Tope propio por ciclo"
+                            value=state.cap_level
+                            options=levels
+                            help=CAP_HELP
+                            required=true
+                            id="licencia-tope"
+                        />
+                        {amount}
+                    </div>
+                </DrawerSection>
+            }
+        })
+    };
     let drawer = move || {
         let editing = state.editing.with(Option::is_some);
         let title = if editing {
@@ -343,6 +455,7 @@ pub fn LeaveTypeEditor(state: EditorState, refresh: RwSignal<i64>) -> impl IntoV
                         label="Descuenta del saldo anual"
                         checked=state.deducts
                         description=DEDUCTS_HELP
+                        disabled=Signal::derive(move || state.capped())
                         id="licencia-descuenta"
                     />
                     <div aria-live="polite">
@@ -357,6 +470,7 @@ pub fn LeaveTypeEditor(state: EditorState, refresh: RwSignal<i64>) -> impl IntoV
                         })}
                     </div>
                 </DrawerSection>
+                {cap_section}
                 <DrawerSection>
                     <TextAreaField
                         label="Descripción de la política"

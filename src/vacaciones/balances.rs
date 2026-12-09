@@ -17,7 +17,7 @@ use leptos::web_sys;
 use super::admin::icons::leave_icon;
 use super::balance_panel::BalancePanels;
 use super::data::{LeaveBalance, MyBalances};
-use super::format::{carried_line, day_word, dmy, period_line, rules};
+use super::format::{cap_left_minutes, carried_line, day_word, dmy, period_line, rules};
 use super::request::{RequestDrawer, RequestForm};
 use crate::leaves::hours::{hours_text, HoursBank, BANK_CODE, UNIT_HOURS};
 use crate::ui::{Button, ButtonSize, ButtonVariant, EmptyState, Icon, IconButton, IconName};
@@ -260,7 +260,8 @@ pub(super) fn BalanceCard(
     // An hours type shows its bank (when it has one) or the hours used in
     // the period; a day type keeps the days left or used (S2).
     let (value, unit_word, caption, tone, icon) = if balance.unit == UNIT_HOURS {
-        match balance.bank_minutes {
+        // The bank's balance, or what is left of the type's cap (S4).
+        match balance.bank_minutes.or_else(|| cap_left_minutes(&balance)) {
             Some(minutes) => (
                 hours_text(minutes),
                 "",

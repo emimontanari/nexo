@@ -33,6 +33,19 @@ pub const LAST_ACTIVE: &str =
 pub const IN_USE: &str = "Este tipo ya tiene solicitudes: archivalo en lugar de eliminarlo.";
 /// A new request for an archived type.
 pub const ARCHIVED_TYPE: &str = "Ese tipo de licencia ya no está disponible.";
+/// Hiding (or archiving, or deleting) the only visible active type (S5 of
+/// `odd/tasks/licencias-referencia.md`).
+pub const LAST_VISIBLE: &str =
+    "Tiene que quedar al menos un tipo de licencia visible: mostrá otro antes.";
+/// A cap level outside "No aplica", "Avisa" and "Impide pedir" (S4).
+pub const CAP_LEVEL_INVALID: &str = "Elegí cómo se controla el tope.";
+/// A capped type that also deducts from the vacation balance (S4): the
+/// cap replaces it.
+pub const CAP_DEDUCTS: &str = "Un tipo con tope propio no descuenta del saldo anual: \
+     apagá \"Descuenta del saldo anual\" o elegí \"No aplica\" en el tope.";
+/// A new request for a type RR.HH. hid (S5 of
+/// `odd/tasks/licencias-referencia.md`).
+pub const HIDDEN_TYPE: &str = "Ese tipo de licencia no está disponible.";
 
 /// One leave type as the admin page lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +66,18 @@ pub struct AdminLeaveType {
     /// The text behind "Descripción de la política" (S7), when it has one.
     #[serde(default)]
     pub policy_description: Option<String>,
+    /// Catalog code (S4: "vacaciones" and "bolsa_horas" carry no cap).
+    #[serde(default)]
+    pub code: String,
+    /// People see it: its card and the request drawer (S5).
+    #[serde(default)]
+    pub visible: bool,
+    /// The cap's level code: `off`, `warn` or `block` (S4).
+    #[serde(default)]
+    pub cap_level: String,
+    /// The cap in the type's unit, kept while the level is `off`.
+    #[serde(default)]
+    pub cap_amount: Option<i64>,
 }
 
 /// The editor's values (create and update).
@@ -67,6 +92,12 @@ pub struct LeaveTypeInput {
     /// The policy description as typed (blank: none).
     #[serde(default)]
     pub policy_description: String,
+    /// The cap's level code (`off` when empty, S4).
+    #[serde(default)]
+    pub cap_level: String,
+    /// The cap as typed; ignored while the level is `off`.
+    #[serde(default)]
+    pub cap_amount: String,
 }
 
 /// The name as stored: trimmed, required and at most [`NAME_MAX`]

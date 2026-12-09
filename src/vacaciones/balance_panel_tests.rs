@@ -15,12 +15,17 @@ use crate::leaves::hours::{HoursBank, HoursMovement};
 use crate::leaves::LeaveSummary;
 use crate::test_support::{attr, nesting_violations, open_tags};
 
-fn date(y: i32, m: u32, d: u32) -> NaiveDate {
+pub(super) fn date(y: i32, m: u32, d: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(y, m, d).unwrap()
 }
 
 /// A day type: `remaining` days left when it deducts, 3 used, 1 pending.
-fn day_type(code: &str, name: &str, remaining: Option<i64>, text: Option<&str>) -> LeaveBalance {
+pub(super) fn day_type(
+    code: &str,
+    name: &str,
+    remaining: Option<i64>,
+    text: Option<&str>,
+) -> LeaveBalance {
     LeaveBalance {
         code: code.into(),
         name: name.into(),
@@ -31,6 +36,8 @@ fn day_type(code: &str, name: &str, remaining: Option<i64>, text: Option<&str>) 
         used_minutes: 0,
         pending_minutes: 0,
         bank_minutes: None,
+        cap: None,
+        cap_blocks: false,
         base_days: 14,
         carried_days: 6,
         total_days: 20,
@@ -49,6 +56,8 @@ fn bank_type() -> LeaveBalance {
         unit: "hours".into(),
         used_minutes: 120,
         bank_minutes: Some(360),
+        cap: None,
+        cap_blocks: false,
         icon: "clock".into(),
         ..day_type("bolsa_horas", "Bolsa de horas", None, Some("Horas extra."))
     }
@@ -66,7 +75,7 @@ fn bank() -> HoursBank {
 }
 
 /// Period 2027 as the engine projects it: 14 new days, 11 carried.
-fn projected() -> LeaveSummary {
+pub(super) fn projected() -> LeaveSummary {
     LeaveSummary {
         period: 2027,
         period_end: date(2028, 9, 30),
@@ -82,7 +91,7 @@ fn projected() -> LeaveSummary {
 }
 
 /// The panel of `balance`, open on `initial`.
-fn panel(
+pub(super) fn panel(
     balance: LeaveBalance,
     projected: Option<LeaveSummary>,
     bank: Option<HoursBank>,
@@ -109,7 +118,7 @@ fn panel(
 }
 
 /// The `<dd>` after the `<dt>` named `term`.
-fn field<'a>(html: &'a str, term: &str) -> Option<&'a str> {
+pub(super) fn field<'a>(html: &'a str, term: &str) -> Option<&'a str> {
     let at = html.find(&format!(">{term}</dt>"))?;
     let rest = &html[at..];
     let start = rest.find("<dd")?;

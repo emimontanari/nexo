@@ -27,6 +27,8 @@ pub(super) fn input(name: &str, icon: &str, deducts: bool) -> LeaveTypeInput {
         icon: icon.into(),
         deducts_balance: deducts,
         policy_description: String::new(),
+        cap_level: String::new(),
+        cap_amount: String::new(),
     }
 }
 
@@ -104,11 +106,12 @@ async fn seeded_types_get_icons_and_the_list_counts_requests(pool: sqlx::PgPool)
     assert_eq!(
         rows,
         [
-            ("Permiso especial", "briefcase", false, false, 0, 0),
             ("Vacaciones", "tree-palm", true, false, 5, 2),
+            ("Permiso especial", "briefcase", false, false, 0, 0),
             ("Enfermedad", "stethoscope", false, true, 1, 0),
         ],
-        "active first, then by name; archived last"
+        "active first, then archived, each in the order RR.HH. chose (S5 of \
+         `licencias-referencia`)"
     );
 }
 

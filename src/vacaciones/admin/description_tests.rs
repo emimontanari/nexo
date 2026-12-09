@@ -119,6 +119,10 @@ fn editing(description: Option<&str>) -> AdminLeaveType {
         requests: 0,
         approved_requests: 0,
         policy_description: description.map(str::to_owned),
+        code: String::new(),
+        visible: true,
+        cap_level: "off".into(),
+        cap_amount: None,
     }
 }
 

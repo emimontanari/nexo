@@ -53,6 +53,8 @@ fn render(viewer: Viewer, (start, end): (&str, &str), checked: bool, reason: &st
             used_minutes: 0,
             pending_minutes: 0,
             bank_minutes: None,
+            cap: None,
+            cap_blocks: false,
             policy_description: None,
             code: "vacaciones".into(),
             name: "Vacaciones".into(),

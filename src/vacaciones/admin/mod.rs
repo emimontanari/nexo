@@ -12,9 +12,12 @@
 //! - [`editor`]: the create/edit drawer with the icon picker and the S5
 //!   warning (S2, S5).
 //!
-//! One balance per person stays the rule: `deducts_balance` only decides
-//! whether a type's approved days count against it
-//! ([`crate::leaves::balance`]).
+//! One vacation balance per person stays the rule: `deducts_balance` only
+//! decides whether a type's approved days count against it
+//! ([`crate::leaves::balance`]). A type with its own cap has its own
+//! balance instead ([`crate::leaves::caps`]); each type can be hidden from
+//! people and moved in the order of the cards (S4, S5 of
+//! `odd/tasks/licencias-referencia.md`).
 
 #[cfg(feature = "ssr")]
 pub mod db;
@@ -31,6 +34,10 @@ pub use page::LeaveTypesAdminPage;
 
 #[cfg(all(test, feature = "ssr"))]
 mod action_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod cards_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod cards_view_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod db_tests;
 #[cfg(all(test, feature = "ssr"))]

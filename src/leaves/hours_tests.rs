@@ -15,7 +15,7 @@ use crate::employees::{ssr as legajo, EmployeeInput};
 use crate::tenant::DEMO_ORG_ID;
 
 /// A demo employee with `email`.
-async fn person(pool: &sqlx::PgPool, email: &str) -> Uuid {
+pub(super) async fn person(pool: &sqlx::PgPool, email: &str) -> Uuid {
     let input = EmployeeInput {
         first_name: "Ana".into(),
         last_name: "Prueba".into(),
@@ -34,7 +34,7 @@ async fn person(pool: &sqlx::PgPool, email: &str) -> Uuid {
 
 /// A user of the demo company with `role` and no legajo (an admin decides
 /// every request; a leader decides nothing yet).
-async fn account(pool: &sqlx::PgPool, email: &str, role: Role) -> AuthUser {
+pub(super) async fn account(pool: &sqlx::PgPool, email: &str, role: Role) -> AuthUser {
     let hash = crate::auth::ssr::hash_password("secreta-123").unwrap();
     let (id,): (Uuid,) = sqlx::query_as(
         "INSERT INTO users (tenant_id, email, password_hash, role) \
@@ -58,7 +58,12 @@ async fn account(pool: &sqlx::PgPool, email: &str, role: Role) -> AuthUser {
 }
 
 /// The account linked to `employee`, as the person themselves.
-async fn linked(pool: &sqlx::PgPool, employee: Uuid, email: &str, role: Role) -> AuthUser {
+pub(super) async fn linked(
+    pool: &sqlx::PgPool,
+    employee: Uuid,
+    email: &str,
+    role: Role,
+) -> AuthUser {
     let hash = crate::auth::ssr::hash_password("secreta-123").unwrap();
     let (id,): (Uuid,) = sqlx::query_as(
         "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
@@ -82,15 +87,20 @@ async fn linked(pool: &sqlx::PgPool, employee: Uuid, email: &str, role: Role) ->
     }
 }
 
-fn today() -> NaiveDate {
+pub(super) fn today() -> NaiveDate {
     super::clock_tests::demo_today()
 }
 
-fn future(days: u64) -> NaiveDate {
+pub(super) fn future(days: u64) -> NaiveDate {
     today().checked_add_days(Days::new(days)).unwrap()
 }
 
-fn input(code: &str, start: NaiveDate, end: NaiveDate, hours: Option<&str>) -> LeaveRequestInput {
+pub(super) fn input(
+    code: &str,
+    start: NaiveDate,
+    end: NaiveDate,
+    hours: Option<&str>,
+) -> LeaveRequestInput {
     LeaveRequestInput {
         leave_type_code: code.into(),
         start_date: start.to_string(),
@@ -100,7 +110,7 @@ fn input(code: &str, start: NaiveDate, end: NaiveDate, hours: Option<&str>) -> L
     }
 }
 
-fn said<T>(result: Result<T, leptos::prelude::ServerFnError>) -> String {
+pub(super) fn said<T>(result: Result<T, leptos::prelude::ServerFnError>) -> String {
     match result {
         Ok(_) => "ok".into(),
         Err(err) => match err {

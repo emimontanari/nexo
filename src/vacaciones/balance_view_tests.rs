@@ -25,6 +25,8 @@ fn vacation(base: i64, carried: i64, remaining: i64) -> LeaveBalance {
         used_minutes: 0,
         pending_minutes: 0,
         bank_minutes: None,
+        cap: None,
+        cap_blocks: false,
         policy_description: None,
         code: "vacaciones".into(),
         name: "Vacaciones".into(),

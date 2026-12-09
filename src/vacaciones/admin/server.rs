@@ -92,6 +92,36 @@ pub async fn delete_leave_type(id: String) -> Result<(), ServerFnError> {
     crate::leaves::failures::logged("delete_leave_type", admin.tenant_id, result.await)
 }
 
+/// Shows (`visible`) or hides a leave type from people: its card and the
+/// request drawer (S5 of `odd/tasks/licencias-referencia.md`).
+#[server]
+pub async fn set_leave_type_visible(id: String, visible: bool) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let result = async {
+        let pool = pool().await?;
+        ssr::set_visible(&pool, admin.tenant_id, &id, visible).await
+    };
+    crate::leaves::failures::logged("set_leave_type_visible", admin.tenant_id, result.await)
+}
+
+/// Moves a leave type one place `up` (or down) in the order of the cards,
+/// the request drawer and this list (S5).
+#[server]
+pub async fn move_leave_type(id: String, up: bool) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let result = async {
+        let pool = pool().await?;
+        ssr::move_type(&pool, admin.tenant_id, &id, up).await
+    };
+    crate::leaves::failures::logged("move_leave_type", admin.tenant_id, result.await)
+}
+
 /// The database side of these server fns (also used by the tests).
 #[cfg(feature = "ssr")]
 pub use super::db as ssr;

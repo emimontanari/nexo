@@ -38,6 +38,9 @@ mod balance_tests;
 pub mod blocked;
 #[cfg(all(test, feature = "ssr"))]
 mod blocked_tests;
+pub mod caps;
+#[cfg(all(test, feature = "ssr"))]
+mod caps_tests;
 pub mod carry;
 #[cfg(all(test, feature = "ssr"))]
 mod carry_tests;
@@ -71,6 +74,8 @@ mod migration_0025_tests;
 mod migration_0026_tests;
 #[cfg(all(test, feature = "ssr"))]
 pub(crate) mod migration_0027_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod migration_0028_tests;
 pub mod offboarding;
 #[cfg(all(test, feature = "ssr"))]
 mod offboarding_tests;
@@ -452,6 +457,9 @@ pub mod ssr {
         code: String,
         unit: String,
         hours: Option<i32>,
+        leave_type_id: Uuid,
+        /// The type has its own cap (S4 of `odd/tasks/licencias-referencia.md`).
+        capped: bool,
     }
 
     /// [`decide`] with the rejection's `reason` (S4 of
@@ -472,7 +480,8 @@ pub mod ssr {
         let row: Option<Decidable> = sqlx::query_as(
             "SELECT lr.start_date, lr.end_date, lt.deducts_balance, \
                     e.id AS employee_id, lr.status, e.status = 'active' AS active, \
-                    lt.code, lt.unit, lr.hours \
+                    lt.code, lt.unit, lr.hours, lt.id AS leave_type_id, \
+                    lt.cap_level <> 'off' AS capped \
              FROM leave_requests lr \
              JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
              JOIN employees e ON e.id = lr.employee_id AND e.tenant_id = lr.tenant_id \
@@ -492,6 +501,8 @@ pub mod ssr {
             code,
             unit,
             hours,
+            leave_type_id,
+            capped,
         }) = row
         else {
             return Err(ServerFnError::new(REQUEST_NOT_FOUND));
@@ -539,7 +550,7 @@ pub mod ssr {
             };
         let consumes_bank = bank_minutes > 0;
         let mut tx = pool.begin().await?;
-        if consumes {
+        if consumes || (approve && capped) {
             lock_balance(&mut tx, "leave", tenant_id, requester_id).await?;
         }
         if consumes_bank {
@@ -588,6 +599,33 @@ pub mod ssr {
             {
                 tx.rollback().await?;
                 return Err(err);
+            }
+        }
+
+        // S4 of `licencias-referencia`: the approved requests of the type
+        // in the cycle (now including it) must fit its own cap, as it
+        // stands now, under the lock above.
+        if approve && capped {
+            let cap = super::caps::ssr::of_type(&mut tx, tenant_id, leave_type_id).await?;
+            if let Some(cap) = cap {
+                let amount = if cap.hours {
+                    hours.map_or(0, i64::from)
+                } else {
+                    days_between(start, end)
+                };
+                let checked = super::caps::ssr::check_approval(
+                    &mut tx,
+                    tenant_id,
+                    requester_id,
+                    &cap,
+                    start,
+                    amount,
+                )
+                .await;
+                if let Err(err) = checked {
+                    tx.rollback().await?;
+                    return Err(err);
+                }
             }
         }
 

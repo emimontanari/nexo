@@ -28,6 +28,8 @@ fn balance(code: &str, deducts: bool) -> LeaveBalance {
         used_minutes: 0,
         pending_minutes: 0,
         bank_minutes: None,
+        cap: None,
+        cap_blocks: false,
         policy_description: None,
         code: code.into(),
         name: code.into(),

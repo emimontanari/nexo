@@ -11,7 +11,8 @@ use uuid::Uuid;
 
 use super::editor::{EditorState, LeaveTypeEditor};
 use super::server::{
-    admin_leave_types, archive_leave_type, delete_leave_type, unarchive_leave_type,
+    admin_leave_types, archive_leave_type, delete_leave_type, move_leave_type,
+    set_leave_type_visible, unarchive_leave_type,
 };
 use crate::ui::{use_active_tab, Button, IconName, Skeleton, SkeletonKind, Tab, Tabs};
 
@@ -48,6 +49,27 @@ pub enum CatalogAction {
     AskDelete,
     /// The confirmed delete.
     Delete,
+    /// Shows the type to people, or hides it (S5 of
+    /// `odd/tasks/licencias-referencia.md`): the card's switch.
+    Show,
+    Hide,
+    /// One place up or down in the order: the card's arrows.
+    MoveUp,
+    MoveDown,
+}
+
+impl CatalogAction {
+    /// The id of the card control that runs a S5 action, so the focus
+    /// returns to it once the grid is drawn again.
+    pub fn control_id(self, id: Uuid) -> Option<String> {
+        let what = match self {
+            CatalogAction::Show | CatalogAction::Hide => "visible",
+            CatalogAction::MoveUp => "subir",
+            CatalogAction::MoveDown => "bajar",
+            _ => return None,
+        };
+        Some(format!("licencia-{id}-{what}"))
+    }
 }
 
 /// The page's shared state.
@@ -63,6 +85,8 @@ pub struct CatalogState {
     pub notice: RwSignal<Option<String>>,
     /// Bumped by every menu action: only the latest one's error shows.
     pub generation: RwSignal<u64>,
+    /// The card control to focus once the grid is drawn again (S5).
+    pub focus: RwSignal<Option<String>>,
     pub editor: EditorState,
 }
 
@@ -74,18 +98,21 @@ impl CatalogState {
             busy: RwSignal::new(false),
             notice: RwSignal::new(None),
             generation: RwSignal::new(0),
+            focus: RwSignal::new(None),
             editor: EditorState::new(),
         }
     }
 
-    /// Runs `action` on the server for `id` (archive, reactivate or the
-    /// confirmed delete); success re-fetches the grid, a failure shows
-    /// above it unless a newer action replaced it. The other actions stay
-    /// on the page and do nothing here.
+    /// Runs `action` on the server for `id` (archive, reactivate, the
+    /// confirmed delete, show, hide, move); success re-fetches the grid, a
+    /// failure shows above it unless a newer action replaced it. A show,
+    /// hide or move always re-fetches (the switch shows what was saved)
+    /// and gives the focus back to its control. The other actions stay on
+    /// the page and do nothing here.
     pub(super) fn act(self, action: CatalogAction, id: Uuid) {
         let server = match action {
-            CatalogAction::Archive | CatalogAction::Unarchive | CatalogAction::Delete => action,
             CatalogAction::Edit | CatalogAction::AskDelete => return,
+            other => other,
         };
         if self.busy.get_untracked() {
             return;
@@ -95,16 +122,27 @@ impl CatalogState {
         self.notice.set(None);
         self.busy.set(true);
         leptos::task::spawn_local(async move {
+            let control = server.control_id(id);
             let id = id.to_string();
             let result = match server {
                 CatalogAction::Archive => archive_leave_type(id).await,
                 CatalogAction::Unarchive => unarchive_leave_type(id).await,
                 CatalogAction::Delete => delete_leave_type(id).await,
+                CatalogAction::Show => set_leave_type_visible(id, true).await,
+                CatalogAction::Hide => set_leave_type_visible(id, false).await,
+                CatalogAction::MoveUp => move_leave_type(id, true).await,
+                CatalogAction::MoveDown => move_leave_type(id, false).await,
                 CatalogAction::Edit | CatalogAction::AskDelete => Ok(()),
             };
             // The tab may be gone by now (another tab was chosen): every
             // write below is a `try_` one.
             self.busy.try_set(false);
+            if control.is_some() {
+                self.focus.try_set(control);
+                if result.is_err() {
+                    self.refresh.try_update(|n| *n += 1);
+                }
+            }
             if result.is_ok() {
                 self.confirm_delete.try_set(None);
                 self.refresh.try_update(|n| *n += 1);
@@ -158,7 +196,8 @@ fn TypesPanel() -> impl IntoView {
             <div class="min-w-0">
                 <h2 id=TITLE_ID class="text-2xl font-semibold text-ink">"Tipos de licencia"</h2>
                 <p class="mt-1 text-ink-muted">
-                    "Definí qué puede pedir tu equipo y si cada tipo descuenta del saldo anual."
+                    "Definí qué puede pedir tu equipo, en qué orden lo ve y si cada tipo descuenta \
+                     del saldo anual o tiene su propio tope."
                 </p>
             </div>
             <Button

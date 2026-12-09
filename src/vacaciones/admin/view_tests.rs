@@ -23,6 +23,10 @@ fn kind(name: &str, icon: &str, deducts: bool, archived: bool, requests: i64) ->
         requests,
         approved_requests: requests / 2,
         policy_description: None,
+        code: String::new(),
+        visible: true,
+        cap_level: "off".into(),
+        cap_amount: None,
     }
 }
 

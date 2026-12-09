@@ -119,8 +119,40 @@ pub fn carried_line(days: i64, older: bool) -> String {
     }
 }
 
+/// A capped hours type's hours left in the cycle, in minutes: the cap
+/// minus the approved and the pending hours (S4 of
+/// `odd/tasks/licencias-referencia.md`); `None` without a cap.
+pub fn cap_left_minutes(balance: &LeaveBalance) -> Option<i64> {
+    let cap = balance.cap.filter(|_| balance.unit == UNIT_HOURS)?;
+    Some((minutes_from_hours(cap) - balance.used_minutes - balance.pending_minutes).max(0))
+}
+
+/// A type's cap in its unit: "9 días", "8 h".
+pub fn cap_text(balance: &LeaveBalance, cap: i64) -> String {
+    if balance.unit == UNIT_HOURS {
+        hours_text(minutes_from_hours(cap))
+    } else {
+        days(cap)
+    }
+}
+
 /// The rules of a leave type that exist in the data, for its info button.
 pub fn rules(balance: &LeaveBalance, period: i32) -> String {
+    if let Some(cap) = balance.cap {
+        let (used, pending) = if balance.unit == UNIT_HOURS {
+            (
+                hours_text(balance.used_minutes),
+                hours_text(balance.pending_minutes),
+            )
+        } else {
+            (days(balance.used_days), days(balance.pending_days))
+        };
+        return format!(
+            "Tope de {} por ciclo. En el período {period} usaste {used} y tenés {pending} en \
+             trámite.",
+            cap_text(balance, cap)
+        );
+    }
     if balance.unit == UNIT_HOURS {
         let used = hours_text(balance.used_minutes);
         let pending = hours_text(balance.pending_minutes);
@@ -161,7 +193,7 @@ pub fn rules(balance: &LeaveBalance, period: i32) -> String {
 /// "Enfermedad · sin tope".
 pub fn type_option(balance: &LeaveBalance) -> String {
     if balance.unit == UNIT_HOURS {
-        return match balance.bank_minutes {
+        return match balance.bank_minutes.or_else(|| cap_left_minutes(balance)) {
             Some(minutes) => format!("{} · {} disponibles", balance.name, hours_text(minutes)),
             None => format!("{} · sin tope", balance.name),
         };
@@ -186,6 +218,10 @@ pub fn type_option_in(balance: &LeaveBalance, other: Option<i32>) -> String {
 pub fn type_help(balance: Option<&LeaveBalance>, period: i32) -> String {
     match balance {
         None => "Ves el saldo de cada tipo en la lista.".to_owned(),
+        Some(balance) if balance.cap.is_some() => format!(
+            "No descuenta de tu saldo anual: tiene su propio tope de {} por ciclo.",
+            cap_text(balance, balance.cap.unwrap_or_default())
+        ),
         Some(balance) if balance.unit == UNIT_HOURS => {
             "Se descuentan de tu bolsa de horas.".to_owned()
         }
@@ -326,6 +362,21 @@ pub fn hours_summary(
         } else {
             format!("Te quedarán {} en la bolsa", hours_text(left))
         });
+    } else if let Some((balance, available)) =
+        balance.and_then(|b| cap_left_minutes(b).map(|left| (b, left)))
+    {
+        // S4: what is left of the type's own cap in the cycle.
+        let left = available - asked;
+        over = left < 0;
+        parts.push(if over {
+            format!(
+                "Supera el tope de {}: te quedan {}",
+                balance.name,
+                hours_text(available)
+            )
+        } else {
+            format!("Te quedarán {} del tope", hours_text(left))
+        });
     }
     Some(RequestSummary {
         title: format!("Estás pidiendo {}{when}", hours_text(asked)),
@@ -367,13 +418,20 @@ pub fn request_summary_in(
     let of_period = of_period.as_deref().unwrap_or("");
     let mut parts = Vec::new();
     let mut over = false;
-    if let Some(available) = balance
-        .filter(|b| b.deducts_balance)
-        .and_then(|b| b.remaining_days)
+    // A type with a balance: the vacation one, or its own cap (S4).
+    if let Some((balance, available)) = balance
+        .filter(|b| b.deducts_balance || b.cap.is_some())
+        .and_then(|b| b.remaining_days.map(|left| (b, left)))
     {
         let left = available - count;
         over = left < 0;
-        parts.push(if over {
+        parts.push(if over && balance.cap.is_some() {
+            format!(
+                "Supera el tope de {}: te quedan {}{of_period}",
+                balance.name,
+                days(available)
+            )
+        } else if over {
             format!(
                 "Supera tu saldo disponible de {}{of_period}",
                 days(available)
@@ -458,6 +516,8 @@ mod tests {
             used_minutes: 0,
             pending_minutes: 0,
             bank_minutes: None,
+            cap: None,
+            cap_blocks: false,
             policy_description: None,
             code: "vacaciones".into(),
             name: "Vacaciones".into(),

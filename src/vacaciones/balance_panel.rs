@@ -17,7 +17,7 @@ use chrono::NaiveDate;
 use leptos::prelude::*;
 
 use super::data::{LeaveBalance, MyBalances};
-use super::format::days;
+use super::format::{cap_left_minutes, days};
 use crate::leaves::hours::{hours_text, HoursBank, BANK_CODE, UNIT_HOURS};
 use crate::leaves::LeaveSummary;
 use crate::ui::{Button, ButtonVariant, Drawer, DrawerFooter, Icon, IconName};
@@ -85,10 +85,14 @@ fn used(balance: &LeaveBalance) -> String {
     }
 }
 
-/// The time left, only for a type with a balance.
+/// The time left, only for a type with a balance (the vacation one, the
+/// bank or its own cap).
 fn available(balance: &LeaveBalance) -> Option<String> {
     if balance.unit == UNIT_HOURS {
-        balance.bank_minutes.map(hours_text)
+        balance
+            .bank_minutes
+            .or_else(|| cap_left_minutes(balance))
+            .map(hours_text)
     } else {
         balance.remaining_days.map(days)
     }
@@ -190,10 +194,42 @@ fn policy(id: &str, text: String, show: Callback<PanelView>) -> AnyView {
     .into_any()
 }
 
+/// The parts of a type's own cap (S4): the cap, what is pending, what is
+/// left, and "Consumidos: N de M" with the type's own numbers.
+fn cap_parts(balance: &LeaveBalance, cap: i64) -> AnyView {
+    let hours = balance.unit == UNIT_HOURS;
+    let (amount, used, pending, show): (i64, i64, i64, fn(i64) -> String) = if hours {
+        (
+            cap * 60,
+            balance.used_minutes,
+            balance.pending_minutes,
+            hours_text,
+        )
+    } else {
+        (cap, balance.used_days, balance.pending_days, days)
+    };
+    let left = (amount - used - pending).max(0);
+    let consumed = if hours {
+        format!("Consumidos: {} de {}", show(used), show(amount))
+    } else {
+        format!("Consumidos: {used} de {}", show(amount))
+    };
+    view! {
+        <dl class=LIST>
+            {row("Tope del ciclo", show(amount))}
+            {(pending > 0).then(|| row("En solicitudes pendientes", show(pending)))}
+            {row("Saldo final", show(left))}
+        </dl>
+        <p class="text-sm font-semibold text-ink">{consumed}</p>
+    }
+    .into_any()
+}
+
 /// The current cycle: for a type with a balance its parts and "Consumidos:
 /// N de M días"; otherwise what was used.
 fn current(balance: &LeaveBalance, start: Option<NaiveDate>, end: NaiveDate) -> AnyView {
     let parts = match (balance.unit == UNIT_HOURS, balance.remaining_days) {
+        _ if balance.cap.is_some() => cap_parts(balance, balance.cap.unwrap_or_default()),
         (false, Some(left)) => {
             let consumed = balance.total_days - left;
             let pending = (balance.pending_days > 0)
@@ -338,8 +374,11 @@ pub(super) fn BalancePanel(
     });
     let view_on = RwSignal::new(initial);
     let projected_tab = RwSignal::new(false);
-    // A projection only for a day type with a balance.
-    let next = projected.filter(|_| balance.unit != UNIT_HOURS && balance.remaining_days.is_some());
+    // A projection only for a day type with the vacation balance (the
+    // engine's), never for one with its own cap.
+    let next = projected.filter(|_| {
+        balance.unit != UNIT_HOURS && balance.remaining_days.is_some() && balance.cap.is_none()
+    });
     let text = balance
         .policy_description
         .clone()

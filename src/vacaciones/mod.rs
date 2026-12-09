@@ -106,6 +106,8 @@ mod cancel_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod cancel_trail_tests;
 #[cfg(all(test, feature = "ssr"))]
+mod cap_view_tests;
+#[cfg(all(test, feature = "ssr"))]
 mod create_checks_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod detail_tests;

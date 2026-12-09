@@ -1359,7 +1359,13 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 || x.starts_with("employee_hours_bank|")
                 || x.starts_with("hours_extra_entries|")
                 // 0027 (policy description, S7 of `licencias-referencia`) too.
-                || x.as_str() == "leave_types|policy_description|text"),
+                || x.as_str() == "leave_types|policy_description|text"
+                // 0028 (caps and card order, S4 and S5 of
+                // `licencias-referencia`) too.
+                || x.as_str() == "leave_types|cap_level|text"
+                || x.as_str() == "leave_types|cap_amount|integer"
+                || x.as_str() == "leave_types|visible|boolean"
+                || x.as_str() == "leave_types|position|integer"),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

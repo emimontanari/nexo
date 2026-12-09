@@ -12,6 +12,7 @@ pub fn error_focus(message: &str) -> &'static str {
         ErrorField::Name => "#licencia-nombre",
         ErrorField::Icon => r#"input[name="licencia-icono"]:checked"#,
         ErrorField::Description => "#licencia-descripcion",
+        ErrorField::Cap => "#licencia-tope-cantidad",
         ErrorField::Form => r#"#licencia-editor button[type="submit"]"#,
     }
 }
@@ -22,6 +23,8 @@ pub(super) enum ErrorField {
     Icon,
     /// The policy description (S7 of `odd/tasks/licencias-referencia.md`).
     Description,
+    /// The cap's amount (S4).
+    Cap,
     /// Anything else: shown above the submit.
     Form,
 }
@@ -33,6 +36,8 @@ pub(super) fn error_field(message: &str) -> ErrorField {
         ErrorField::Icon
     } else if message == DESCRIPTION_TOO_LONG {
         ErrorField::Description
+    } else if message == crate::leaves::caps::CAP_INVALID {
+        ErrorField::Cap
     } else {
         ErrorField::Form
     }

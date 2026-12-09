@@ -223,15 +223,15 @@ pub mod ssr {
         if code.is_empty() {
             return Err(ServerFnError::new("Elegí un tipo de permiso."));
         }
-        let Some((leave_type_id, archived, deducts, unit)): Option<(Uuid, bool, bool, String)> =
-            sqlx::query_as(
-                "SELECT id, archived_at IS NOT NULL, deducts_balance, unit FROM leave_types \
-                 WHERE tenant_id = $1 AND code = $2",
-            )
-            .bind(tenant_id)
-            .bind(code)
-            .fetch_optional(pool)
-            .await?
+        type Kind = (Uuid, bool, bool, String, bool);
+        let Some((leave_type_id, archived, deducts, unit, visible)): Option<Kind> = sqlx::query_as(
+            "SELECT id, archived_at IS NOT NULL, deducts_balance, unit, visible \
+                 FROM leave_types WHERE tenant_id = $1 AND code = $2",
+        )
+        .bind(tenant_id)
+        .bind(code)
+        .fetch_optional(pool)
+        .await?
         else {
             return Err(ServerFnError::new("Ese tipo de permiso no existe."));
         };
@@ -239,6 +239,12 @@ pub mod ssr {
         if archived {
             return Err(ServerFnError::new(
                 crate::vacaciones::admin::types::ARCHIVED_TYPE,
+            ));
+        }
+        // S5 of `licencias-referencia`: nor for one RR.HH. hid.
+        if !visible {
+            return Err(ServerFnError::new(
+                crate::vacaciones::admin::types::HIDDEN_TYPE,
             ));
         }
         // S2, S3 of `licencias-referencia`: a type is asked in days or in
@@ -348,6 +354,22 @@ pub mod ssr {
                 to,
                 author.behalf(),
             )));
+        }
+        // S4 of `licencias-referencia`: what is left of the type's own cap
+        // in the cycle, under the same lock.
+        if let Some(cap) =
+            crate::leaves::caps::ssr::of_type(&mut tx, tenant_id, leave_type_id).await?
+        {
+            let amount = hours.unwrap_or_else(|| crate::leaves::ssr::days_between(start, end));
+            crate::leaves::caps::ssr::check_request(
+                &mut tx,
+                tenant_id,
+                employee_id,
+                &cap,
+                start,
+                amount,
+            )
+            .await?;
         }
         let inserted: Result<Uuid, sqlx::Error> = sqlx::query_scalar(
             "INSERT INTO leave_requests \
