@@ -682,6 +682,7 @@ async fn probe_s5_flipping_the_rule_changes_balances_and_warns(pool: sqlx::PgPoo
         archived: false,
         requests: 3,
         approved_requests: 2,
+        policy_description: None,
     };
     let html = Owner::new().with(move || {
         let state = EditorState::new();

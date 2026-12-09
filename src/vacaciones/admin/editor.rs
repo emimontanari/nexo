@@ -1,5 +1,6 @@
-//! The create/edit drawer of a leave type (S2, S5): name, icon picker and
-//! "Descuenta del saldo anual". Errors stay inline, next to the field
+//! The create/edit drawer of a leave type (S2, S5): name, icon picker,
+//! "Descuenta del saldo anual" and the optional "Descripción de la
+//! política" (S7 of `odd/tasks/licencias-referencia.md`). Errors stay inline, next to the field
 //! they are about; when the balance rule of a type with approved requests
 //! changes, the drawer warns before saving. Saving closes it and bumps
 //! `refresh`.
@@ -9,11 +10,14 @@ use leptos::prelude::*;
 use super::errors::{error_field, error_focus, ErrorField};
 use super::icons::{DEFAULT_ICON, LEAVE_ICONS};
 use super::server::{create_leave_type, update_leave_type};
-use super::types::{balance_warning, AdminLeaveType, LeaveTypeInput, NAME_MAX, NAME_TOO_LONG};
+use super::types::{
+    balance_warning, AdminLeaveType, LeaveTypeInput, DESCRIPTION_MAX, DESCRIPTION_TOO_LONG,
+    NAME_MAX, NAME_TOO_LONG,
+};
 use crate::leaves::hours::{UNIT_DAYS, UNIT_HOURS};
 use crate::ui::{
     Drawer, DrawerFooter, DrawerSection, DrawerSubmit, Icon, IconName, SelectField, SelectOption,
-    TextField, Toggle,
+    TextAreaField, TextField, Toggle,
 };
 
 /// Id of the dialog.
@@ -35,8 +39,11 @@ pub struct EditorState {
     /// `days` or `hours` (S2 of `odd/tasks/licencias-referencia.md`).
     pub unit: RwSignal<String>,
     pub deducts: RwSignal<bool>,
+    /// The policy description as typed (S7).
+    pub description: RwSignal<String>,
     pub name_error: RwSignal<Option<String>>,
     pub icon_error: RwSignal<Option<String>>,
+    pub description_error: RwSignal<Option<String>>,
     /// Any other server error, above the submit.
     pub form_error: RwSignal<Option<String>>,
     pub saving: RwSignal<bool>,
@@ -53,8 +60,10 @@ impl EditorState {
             icon: RwSignal::new(DEFAULT_ICON.to_owned()),
             unit: RwSignal::new(UNIT_DAYS.to_owned()),
             deducts: RwSignal::new(false),
+            description: RwSignal::new(String::new()),
             name_error: RwSignal::new(None),
             icon_error: RwSignal::new(None),
+            description_error: RwSignal::new(None),
             form_error: RwSignal::new(None),
             saving: RwSignal::new(false),
             generation: RwSignal::new(0),
@@ -62,7 +71,7 @@ impl EditorState {
     }
 
     fn reset(self, editing: Option<AdminLeaveType>) {
-        let (name, icon, unit, deducts) = match &editing {
+        let (name, icon, unit, deducts, description) = match &editing {
             Some(kind) => (
                 kind.name.clone(),
                 kind.icon.clone(),
@@ -72,25 +81,38 @@ impl EditorState {
                     UNIT_DAYS.to_owned()
                 },
                 kind.deducts_balance,
+                kind.policy_description.clone().unwrap_or_default(),
             ),
             None => (
                 String::new(),
                 DEFAULT_ICON.to_owned(),
                 UNIT_DAYS.to_owned(),
                 false,
+                String::new(),
             ),
         };
         self.name.set(name);
         self.icon.set(icon);
         self.unit.set(unit);
         self.deducts.set(deducts);
+        self.description.set(description);
         self.editing.set(editing);
-        for error in [self.name_error, self.icon_error, self.form_error] {
+        for error in self.errors() {
             error.set(None);
         }
         self.saving.set(false);
         self.generation.update(|generation| *generation += 1);
         self.open.set(true);
+    }
+
+    /// Every inline error of the drawer.
+    fn errors(self) -> [RwSignal<Option<String>>; 4] {
+        [
+            self.name_error,
+            self.icon_error,
+            self.description_error,
+            self.form_error,
+        ]
     }
 
     /// Opens the drawer empty, for a new type.
@@ -110,6 +132,7 @@ impl EditorState {
         match error_field(&message) {
             ErrorField::Name => self.name_error.set(Some(message)),
             ErrorField::Icon => self.icon_error.set(Some(message)),
+            ErrorField::Description => self.description_error.set(Some(message)),
             ErrorField::Form => self.form_error.set(Some(message)),
         }
         // After the re-render (the submit is enabled again).
@@ -202,11 +225,22 @@ pub fn LeaveTypeEditor(state: EditorState, refresh: RwSignal<i64>) -> impl IntoV
         state.name.track();
         state.name_error.set(None);
     });
+    // Likewise for the description.
+    Effect::new(move |_| {
+        state.description.track();
+        state.description_error.set(None);
+    });
+    let description_fits = move || {
+        state
+            .description
+            .with(|text| text.trim().chars().count() <= DESCRIPTION_MAX)
+    };
     let valid = move || {
         state.name.with(|name| {
             let name = name.trim();
             !name.is_empty() && name.chars().count() <= NAME_MAX
-        }) && !state.saving.get()
+        }) && description_fits()
+            && !state.saving.get()
     };
     let submit = Callback::new(move |()| {
         if !valid() {
@@ -217,12 +251,13 @@ pub fn LeaveTypeEditor(state: EditorState, refresh: RwSignal<i64>) -> impl IntoV
             icon: state.icon.get_untracked(),
             unit: state.unit.get_untracked(),
             deducts_balance: state.deducts.get_untracked(),
+            policy_description: state.description.get_untracked(),
         };
         let editing = state
             .editing
             .with_untracked(|e| e.as_ref().map(|k| k.id.to_string()));
         let generation = state.generation.get_untracked();
-        for error in [state.name_error, state.icon_error, state.form_error] {
+        for error in state.errors() {
             error.set(None);
         }
         state.saving.set(true);
@@ -255,6 +290,12 @@ pub fn LeaveTypeEditor(state: EditorState, refresh: RwSignal<i64>) -> impl IntoV
             (state.name.with(|name| name.trim().chars().count()) > NAME_MAX)
                 .then(|| NAME_TOO_LONG.to_owned())
         })
+    });
+    let description_error = Signal::derive(move || {
+        state
+            .description_error
+            .get()
+            .or_else(|| (!description_fits()).then(|| DESCRIPTION_TOO_LONG.to_owned()))
     });
     let drawer = move || {
         let editing = state.editing.with(Option::is_some);
@@ -315,6 +356,18 @@ pub fn LeaveTypeEditor(state: EditorState, refresh: RwSignal<i64>) -> impl IntoV
                             </p>
                         })}
                     </div>
+                </DrawerSection>
+                <DrawerSection>
+                    <TextAreaField
+                        label="Descripción de la política"
+                        optional=true
+                        value=state.description
+                        max_length=DESCRIPTION_MAX
+                        rows=5
+                        help="Un resumen de la regla o de la ley. Si queda vacío, no se muestra."
+                        error=description_error
+                        id="licencia-descripcion"
+                    />
                 </DrawerSection>
                 <DrawerFooter slot>
                     <div class="flex flex-col gap-2">

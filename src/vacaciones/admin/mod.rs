@@ -34,6 +34,8 @@ mod action_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod db_tests;
 #[cfg(all(test, feature = "ssr"))]
+mod description_tests;
+#[cfg(all(test, feature = "ssr"))]
 mod guard_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod http_probes;

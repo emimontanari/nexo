@@ -23,6 +23,7 @@ fn kind(name: &str, icon: &str, deducts: bool, archived: bool, requests: i64) ->
         archived,
         requests,
         approved_requests: requests / 2,
+        policy_description: None,
     }
 }
 

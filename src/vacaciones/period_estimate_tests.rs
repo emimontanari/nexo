@@ -23,6 +23,7 @@ fn balance(code: &str, name: &str, remaining: Option<i64>) -> LeaveBalance {
         used_minutes: 0,
         pending_minutes: 0,
         bank_minutes: None,
+        policy_description: None,
         code: code.into(),
         name: name.into(),
         icon: "tree-palm".into(),
@@ -45,6 +46,8 @@ fn data() -> MyBalances {
         hours_bank: None,
         period: 2026,
         period_end: date(2027, 9, 30),
+        period_start: None,
+        projected: None,
         balances: vec![
             balance("vacaciones", "Vacaciones", Some(9)),
             balance("enfermedad", "Enfermedad", None),

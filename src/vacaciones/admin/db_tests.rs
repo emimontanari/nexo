@@ -26,6 +26,7 @@ pub(super) fn input(name: &str, icon: &str, deducts: bool) -> LeaveTypeInput {
         name: name.into(),
         icon: icon.into(),
         deducts_balance: deducts,
+        policy_description: String::new(),
     }
 }
 

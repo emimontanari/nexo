@@ -5,15 +5,20 @@
 //! their side: on the server, while there are more than four; in the
 //! browser, measured on the track on mount, scroll and resize. Cards snap
 //! to the start; Tab into an off-screen card's info button scrolls it in.
+//!
+//! Every card is a button that opens the type's side panel
+//! ([`super::balance_panel`], S7 of `odd/tasks/licencias-referencia.md`);
+//! which panel is open is the page's state.
 
 use leptos::html;
 use leptos::prelude::*;
 use leptos::web_sys;
 
 use super::admin::icons::leave_icon;
+use super::balance_panel::BalancePanels;
 use super::data::{LeaveBalance, MyBalances};
 use super::format::{carried_line, day_word, dmy, period_line, rules};
-use super::request::RequestDrawer;
+use super::request::{RequestDrawer, RequestForm};
 use crate::leaves::hours::{hours_text, HoursBank, BANK_CODE, UNIT_HOURS};
 use crate::ui::{Button, ButtonSize, ButtonVariant, EmptyState, Icon, IconButton, IconName};
 
@@ -37,16 +42,32 @@ pub(super) fn BalancesTitle(#[prop(optional)] children: Option<Children>) -> imp
     }
 }
 
-/// Title with Solicitar, the carousel and the request drawer.
+/// Title with Solicitar, the carousel, each card's panel and the request
+/// drawer. `panel` holds the code of the open panel (the page's state).
 #[component]
-pub(super) fn BalancesSection(data: MyBalances, refresh: RwSignal<i64>) -> impl IntoView {
+pub(super) fn BalancesSection(
+    data: MyBalances,
+    refresh: RwSignal<i64>,
+    panel: RwSignal<Option<String>>,
+) -> impl IntoView {
     let open = RwSignal::new(false);
+    let form = RequestForm::new();
     // Archived types keep their card but cannot be requested (S3).
     let can_request = data.balances.iter().any(|balance| !balance.archived);
     let drawer = can_request.then(|| {
         let data = data.clone();
-        view! { <RequestDrawer open data refresh/> }
+        view! { <RequestDrawer open data refresh form/> }
     });
+    // A panel's "Solicitar": the drawer on that type, opened once the
+    // closing panel gave the focus back to its card (so the drawer gives
+    // it back there too).
+    let request = Callback::new(move |code: String| {
+        form.leave_type.set(code);
+        request_animation_frame(move || open.set(true));
+    });
+    let panels = view! {
+        <BalancePanels data=data.clone() panel request=can_request.then_some(request)/>
+    };
     view! {
         <BalancesTitle>
             <Button
@@ -61,7 +82,7 @@ pub(super) fn BalancesSection(data: MyBalances, refresh: RwSignal<i64>) -> impl 
             </Button>
         </BalancesTitle>
         {if !data.balances.is_empty() {
-            view! { <BalanceCarousel data/> }.into_any()
+            view! { <BalanceCarousel data panel/> }.into_any()
         } else {
             view! {
                 <div class="mt-6 rounded-card border border-line bg-surface shadow-card">
@@ -74,6 +95,7 @@ pub(super) fn BalancesSection(data: MyBalances, refresh: RwSignal<i64>) -> impl 
             }
             .into_any()
         }}
+        {panels}
         {drawer}
     }
 }
@@ -86,7 +108,7 @@ const ARROW: &str = "absolute top-1/2 z-10 -mt-5 inline-flex size-10 items-cente
 
 /// The cards with their prev/next arrows.
 #[component]
-fn BalanceCarousel(data: MyBalances) -> impl IntoView {
+fn BalanceCarousel(data: MyBalances, panel: RwSignal<Option<String>>) -> impl IntoView {
     let count = data.balances.len();
     let (period, period_end) = (data.period, data.period_end);
     let track = NodeRef::<html::Ul>::new();
@@ -156,7 +178,7 @@ fn BalanceCarousel(data: MyBalances) -> impl IntoView {
         .into_iter()
         .map(|balance| {
             let bank = (balance.code == BANK_CODE).then(|| bank.clone()).flatten();
-            view! { <BalanceCard balance period period_end bank/> }
+            view! { <BalanceCard balance period period_end bank panel/> }
         })
         .collect_view();
     view! {
@@ -213,8 +235,22 @@ pub(super) fn BalanceCard(
     period_end: chrono::NaiveDate,
     /// The person's hours bank, for the "Bolsa de horas" card (S3).
     bank: Option<HoursBank>,
+    /// The code of the open side panel (S7), owned by the page.
+    panel: RwSignal<Option<String>>,
 ) -> impl IntoView {
     let open = RwSignal::new(false);
+    let code = balance.code.clone();
+    let expanded = {
+        let code = code.clone();
+        move || {
+            let mine = panel.with(|open| open.as_deref() == Some(code.as_str()));
+            if mine {
+                "true"
+            } else {
+                "false"
+            }
+        }
+    };
     let rules_id = format!("vacaciones-reglas-{}", balance.code);
     let rules = rules(&balance, period);
     let carried = (balance.deducts_balance && balance.carried_left_days > 0).then(|| {
@@ -284,9 +320,22 @@ pub(super) fn BalanceCard(
     view! {
         <li
             data-balance=balance.code.clone()
-            class="flex min-h-[147px] min-w-60 shrink-0 basis-[calc((100%-8px)/2)] snap-start flex-col \
+            class="relative flex min-h-[147px] min-w-60 shrink-0 basis-[calc((100%-8px)/2)] snap-start flex-col \
                 rounded-card border border-line bg-surface p-4 shadow-card lg:basis-[calc((100%-24px)/4)]"
         >
+            // The whole card opens its panel; the info button and the rules
+            // stay above it.
+            <button
+                type="button"
+                data-saldo="abrir"
+                aria-haspopup="dialog"
+                aria-expanded=expanded
+                aria-label=format!("Ver detalle de {name}")
+                class="absolute inset-0 cursor-pointer rounded-card transition-colors \
+                    hover:bg-brand-50/40 focus-visible:outline-2 focus-visible:outline-offset-2 \
+                    focus-visible:outline-brand-600"
+                on:click=move |_| panel.set(Some(code.clone()))
+            ></button>
             <div class="flex items-start justify-between gap-2">
                 <h3 class="text-base font-semibold text-ink">{name.clone()}</h3>
                 <IconButton
@@ -294,7 +343,7 @@ pub(super) fn BalanceCard(
                     label=format!("Reglas de {name}")
                     variant=ButtonVariant::Text
                     size=ButtonSize::Sm
-                    class="-mt-1 -mr-1.5"
+                    class="relative z-10 -mt-1 -mr-1.5"
                     attr:aria-expanded=move || if open.get() { "true" } else { "false" }
                     attr:aria-controls=rules_id.clone()
                     on:click=move |_| open.update(|open| *open = !*open)
@@ -305,7 +354,7 @@ pub(super) fn BalanceCard(
                     }
                 />
             </div>
-            <div hidden=move || !open.get() class="mt-2 min-h-0 flex-1 overflow-y-auto text-sm text-ink-muted">
+            <div hidden=move || !open.get() class="relative z-10 mt-2 min-h-0 flex-1 overflow-y-auto text-sm text-ink-muted">
                 <p id=rules_id.clone()>{rules}</p>
                 <ul data-saldo="movimientos" class="mt-2 flex flex-col gap-1">
                     <li class="font-semibold text-ink">"Últimos movimientos"</li>

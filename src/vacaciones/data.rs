@@ -55,6 +55,9 @@ pub struct LeaveBalance {
     pub used_days: i64,
     /// Pending days of this type whose start falls in the period.
     pub pending_days: i64,
+    /// RR.HH.'s summary of the type's rule or law (S7), when it has one.
+    #[serde(default)]
+    pub policy_description: Option<String>,
 }
 
 /// Every balance card of the page, for one vacation period.
@@ -64,6 +67,15 @@ pub struct MyBalances {
     /// date) and its last day.
     pub period: i32,
     pub period_end: NaiveDate,
+    /// The period's first day (S7: the cycle of every type, as the
+    /// engine counts them); `None` when the payload is not one person's.
+    #[serde(default)]
+    pub period_start: Option<NaiveDate>,
+    /// The next period's vacation balance as the engine computes it with
+    /// the requests known today (S7: "Saldo proyectado"); only in one
+    /// person's payload.
+    #[serde(default)]
+    pub projected: Option<crate::leaves::LeaveSummary>,
     /// One per leave type of the tenant (archived ones only when used in
     /// the period): capped types first, then by name.
     pub balances: Vec<LeaveBalance>,
@@ -146,6 +158,10 @@ pub mod ssr {
                 .label(),
         );
         let mut conn = pool.acquire().await?;
+        data.projected = Some(
+            crate::leaves::balance::period_summary(&mut conn, tenant_id, employee_id, period + 1)
+                .await?,
+        );
         if crate::leaves::hours::ssr::enabled(&mut conn, tenant_id).await? {
             let zone = crate::leaves::clock::time_zone_in(&mut conn, tenant_id).await?;
             data.hours_bank = Some(
@@ -236,6 +252,7 @@ pub mod ssr {
             i64,
             i64,
             i64,
+            Option<String>,
         );
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT e.id, lt.code, lt.name, lt.icon, lt.archived_at IS NOT NULL, \
@@ -249,7 +266,8 @@ pub mod ssr {
                                        AND lr.hours IS NOT NULL), 0)::bigint, \
                     COALESCE(SUM(lr.hours * 60) \
                              FILTER (WHERE lr.status = 'pending' \
-                                       AND lr.hours IS NOT NULL), 0)::bigint \
+                                       AND lr.hours IS NOT NULL), 0)::bigint, \
+                    lt.policy_description \
              FROM unnest($2::uuid[]) AS e(id) \
              CROSS JOIN leave_types lt \
              LEFT JOIN leave_requests lr \
@@ -291,6 +309,8 @@ pub mod ssr {
                 let empty = MyBalances {
                     period: summary.period,
                     period_end: summary.period_end,
+                    period_start: Some(start),
+                    projected: None,
                     balances: Vec::new(),
                     warning_rules: warning_rules.clone(),
                     approver: None,
@@ -311,6 +331,7 @@ pub mod ssr {
             pending_days,
             used_minutes,
             pending_minutes,
+            policy_description,
         ) in rows
         {
             let (Some(summary), Some(mine)) = (summaries.get(&id), all.get_mut(&id)) else {
@@ -336,6 +357,7 @@ pub mod ssr {
                 carried_older: summary.carried_older,
                 used_days,
                 pending_days,
+                policy_description,
             });
         }
         Ok(all)

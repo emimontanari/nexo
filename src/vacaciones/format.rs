@@ -458,6 +458,7 @@ mod tests {
             used_minutes: 0,
             pending_minutes: 0,
             bank_minutes: None,
+            policy_description: None,
             code: "vacaciones".into(),
             name: "Vacaciones".into(),
             icon: "tree-palm".into(),

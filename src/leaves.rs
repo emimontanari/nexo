@@ -69,6 +69,8 @@ mod migration_0022_tests;
 mod migration_0025_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod migration_0026_tests;
+#[cfg(all(test, feature = "ssr"))]
+pub(crate) mod migration_0027_tests;
 pub mod offboarding;
 #[cfg(all(test, feature = "ssr"))]
 mod offboarding_tests;

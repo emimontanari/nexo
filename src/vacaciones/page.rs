@@ -59,6 +59,9 @@ pub fn VacacionesPage() -> impl IntoView {
 #[component]
 fn RequestsPanel() -> impl IntoView {
     let refresh = RwSignal::new(0i64);
+    // The open balance card's side panel (S7 of
+    // `odd/tasks/licencias-referencia.md`), kept above the Suspense too.
+    let panel = RwSignal::new(None::<String>);
     // The drawer's estimate in another period, kept above the Suspense
     // that rebuilds the drawer on every refresh.
     provide_context(super::period_estimate::PeriodBalances::new());
@@ -74,7 +77,7 @@ fn RequestsPanel() -> impl IntoView {
             }>
                 {move || Suspend::new(async move {
                     match balances.await {
-                        Ok(data) => view! { <BalancesSection data refresh/> }.into_any(),
+                        Ok(data) => view! { <BalancesSection data refresh panel/> }.into_any(),
                         Err(err) => view! { <BalancesTitle/> {load_error(err)} }.into_any(),
                     }
                 })}
