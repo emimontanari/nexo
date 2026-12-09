@@ -361,6 +361,16 @@ pub mod ssr {
             }
             Err(err) => return Err(err.into()),
         };
+        // S7: whoever decides it (or the person it was loaded for) is told,
+        // in this transaction.
+        crate::vacaciones::notices::ssr::requested(
+            &mut tx,
+            tenant_id,
+            id,
+            author.user(),
+            author.behalf(),
+        )
+        .await?;
         tx.commit().await?;
         Ok(id)
     }
