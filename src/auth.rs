@@ -1193,6 +1193,13 @@ pub mod ssr {
         Ok(())
     }
 
+    /// Whether an account may sign in, given `e`, its own legajo joined
+    /// only within the account's tenant (`LEFT JOIN employees e ON e.id =
+    /// u.employee_id AND e.tenant_id = u.tenant_id`): no legajo, or one that
+    /// is not inactive (S11). The session lookup and the guard that keeps a
+    /// company with an admin who can sign in share it.
+    pub const LEGAJO_ALLOWS_SIGN_IN: &str = "e.status IS DISTINCT FROM 'inactive'";
+
     /// Resolves the user behind a session token, or `None` when the token is
     /// unknown or expired, or the user's legajo is inactive (S11 of
     /// `odd/tasks/vacaciones-cierre.md`): all of them behave exactly like
@@ -1213,14 +1220,14 @@ pub mod ssr {
         // Only the user's own tenant's legajo: a link to another tenant's
         // employee (no composite FK prevents one) resolves to no employee
         // at all, neither id nor name nor status.
-        let row = sqlx::query_as::<_, Row>(
+        let row = sqlx::query_as::<_, Row>(&format!(
             "SELECT u.id, u.tenant_id, u.email, u.role, e.id, e.first_name, e.last_name \
              FROM sessions s \
              JOIN users u ON u.id = s.user_id \
              LEFT JOIN employees e ON e.id = u.employee_id AND e.tenant_id = u.tenant_id \
              WHERE s.token_hash = $1 AND s.expires_at > now() \
-               AND e.status IS DISTINCT FROM 'inactive'",
-        )
+               AND {LEGAJO_ALLOWS_SIGN_IN}"
+        ))
         .bind(hash_token(token))
         .fetch_optional(pool)
         .await?;

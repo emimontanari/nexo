@@ -3,7 +3,10 @@
 //! person's future leave and cannot be undone, so it asks first, inline,
 //! saying how many requests go away ([`future_leave_to_cancel`]). Only
 //! "Sí, desactivar" posts to [`DeactivateEmployee`], and only once that
-//! count arrived; the form closes on success as before.
+//! count arrived; the form closes on success as before. When the server
+//! would refuse the deactivation (the admin's own legajo, or the last
+//! admin account able to sign in), the count comes back as that reason:
+//! it is shown and "Sí, desactivar" stays disabled.
 //!
 //! The count is asked from the click (browser only) with the legajo's id;
 //! an answer about another legajo, or one landing after the confirmation
