@@ -67,10 +67,14 @@ async fn seeded_types_get_icons_and_the_list_counts_requests(pool: sqlx::PgPool)
     let ana = user_with_legajo(&pool, "ana@nexo.test", "Ana", Role::Employee).await;
     let vacation = type_id(&pool, DEMO_ORG_ID, "vacaciones").await;
     let illness = type_id(&pool, DEMO_ORG_ID, "enfermedad").await;
-    let range = (day(2, 2), day(2, 4));
-    for status in ["approved", "approved", "pending", "rejected", "cancelled"] {
+    // Each on its own days: a person's pending and approved requests never
+    // share one (S1 of `odd/tasks/vacaciones-cierre.md`).
+    let statuses = ["approved", "approved", "pending", "rejected", "cancelled"];
+    for (week, status) in (0u32..).zip(statuses) {
+        let range = (day(2, 2 + 5 * week), day(2, 4 + 5 * week));
         insert_request(&pool, DEMO_ORG_ID, ana, vacation, range, status, None).await;
     }
+    let range = (day(3, 2), day(3, 4));
     insert_request(&pool, DEMO_ORG_ID, ana, illness, range, "pending", None).await;
     sqlx::query("UPDATE leave_types SET archived_at = now() WHERE id = $1")
         .bind(illness)

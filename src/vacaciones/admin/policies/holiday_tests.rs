@@ -94,6 +94,32 @@ fn body(id: &str, year: i32, day: &str, name: &str, kind: &str) -> String {
     ])
 }
 
+/// The year in force in the demo company (the test clock), so the edits
+/// stay inside the years the card shows in any year (S10 of
+/// `odd/tasks/vacaciones-cierre.md`), and one of its days ("05-25").
+fn this_year() -> i32 {
+    crate::leaves::clock_tests::demo_today().year()
+}
+
+fn on(month_day: &str) -> String {
+    format!("{}-{month_day}", this_year())
+}
+
+/// The demo company's holiday on `day`, added when the catalog the
+/// migration loaded has none that day (any year but 2026 and 2027).
+async fn ensure(pool: &sqlx::PgPool, day: &str, name: &str) {
+    sqlx::query(
+        "INSERT INTO company_holidays (tenant_id, day, name, kind) \
+         VALUES ($1, $2::date, $3, 'holiday') ON CONFLICT (tenant_id, day) DO NOTHING",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(day)
+    .bind(name)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 fn year_body(year: i32) -> String {
     form_body(&[("year", &year.to_string())])
 }
@@ -205,52 +231,50 @@ async fn holidays_are_checked_and_one_per_day(pool: sqlx::PgPool) {
     user_with_legajo(&pool, "admin@nexo.test", "Ada", Role::Admin).await;
     let app = app(pool.clone());
     let admin = login(&app, "admin@nexo.test").await;
-    let mayo = holiday_id(&pool, DEMO_ORG_ID, "2026-05-25").await;
+    let y = this_year();
+    ensure(&pool, &on("05-25"), "Día de la Revolución de Mayo").await;
+    ensure(&pool, &on("12-25"), "Navidad").await;
+    let mayo = holiday_id(&pool, DEMO_ORG_ID, &on("05-25")).await;
     let before = rows(&pool, DEMO_ORG_ID).await;
     let long = "x".repeat(81);
-    let outside = day_outside(2026);
+    let outside = day_outside(y);
+    let next_year = format!("{}-01-05", y + 1);
     for (body, expected) in [
         (
-            body("", 2026, "2026-05-04", "  ", "holiday"),
+            body("", y, &on("05-04"), "  ", "holiday"),
             HOLIDAY_NAME_REQUIRED,
         ),
         (
-            body("", 2026, "2026-05-04", &long, "holiday"),
+            body("", y, &on("05-04"), &long, "holiday"),
             HOLIDAY_NAME_TOO_LONG,
         ),
-        (body("", 2026, "", "Día", "holiday"), HOLIDAY_DAY_REQUIRED),
+        (body("", y, "", "Día", "holiday"), HOLIDAY_DAY_REQUIRED),
         (
-            body("", 2026, "2026-02-30", "Día", "holiday"),
+            body("", y, &on("02-30"), "Día", "holiday"),
             HOLIDAY_DAY_REQUIRED,
         ),
+        (body("", y, &next_year, "Día", "holiday"), outside.as_str()),
+        (body("", y, &on("05-04"), "Día", "fiesta"), OPTION_INVALID),
         (
-            body("", 2026, "2027-01-05", "Día", "holiday"),
-            outside.as_str(),
-        ),
-        (
-            body("", 2026, "2026-05-04", "Día", "fiesta"),
-            OPTION_INVALID,
-        ),
-        (
-            body("", 2026, "2026-05-25", "Otro", "holiday"),
+            body("", y, &on("05-25"), "Otro", "holiday"),
             HOLIDAY_DAY_TAKEN,
         ),
         (
-            body(&mayo, 2026, "2026-12-25", "Mayo", "holiday"),
+            body(&mayo, y, &on("12-25"), "Mayo", "holiday"),
             HOLIDAY_DAY_TAKEN,
         ),
         (
             body(
                 &Uuid::new_v4().to_string(),
-                2026,
-                "2026-05-04",
+                y,
+                &on("05-04"),
                 "Día",
                 "holiday",
             ),
             HOLIDAY_UNKNOWN,
         ),
         (
-            body("zzz", 2026, "2026-05-04", "Día", "holiday"),
+            body("zzz", y, &on("05-04"), "Día", "holiday"),
             HOLIDAY_UNKNOWN,
         ),
     ] {
@@ -272,6 +296,10 @@ async fn only_real_changes_reach_the_history(pool: sqlx::PgPool) {
     user_with_legajo(&pool, "admin@nexo.test", "Ada", Role::Admin).await;
     let app = app(pool.clone());
     let admin = login(&app, "admin@nexo.test").await;
+    let y = this_year();
+    // 1/5 and 25/5 of the year in force (the catalog's in 2026 and 2027).
+    ensure(&pool, &on("05-01"), "Día del Trabajo").await;
+    ensure(&pool, &on("05-25"), "Día de la Revolución de Mayo").await;
     let save = |body: String| {
         let (app, admin) = (app.clone(), admin.clone());
         async move {
@@ -279,40 +307,38 @@ async fn only_real_changes_reach_the_history(pool: sqlx::PgPool) {
             assert_eq!(status, StatusCode::OK, "{text}");
         }
     };
-    save(body(
+    save(body("", y, &on("05-04"), " Día de la empresa ", "holiday")).await;
+    let first = triple(
+        &format!("holiday:{y}-05-04"),
         "",
-        2026,
-        "2026-05-04",
-        " Día de la empresa ",
-        "holiday",
-    ))
-    .await;
-    let first = triple("holiday:2026-05-04", "", "Día de la empresa (Feriado)");
+        "Día de la empresa (Feriado)",
+    );
     assert_eq!(log(&pool, DEMO_ORG_ID).await, std::slice::from_ref(&first));
-    let id = holiday_id(&pool, DEMO_ORG_ID, "2026-05-04").await;
+    let id = holiday_id(&pool, DEMO_ORG_ID, &on("05-04")).await;
     // The same values again: nothing.
-    save(body(
-        &id,
-        2026,
-        "2026-05-04",
-        "Día de la empresa",
-        "holiday",
-    ))
-    .await;
+    save(body(&id, y, &on("05-04"), "Día de la empresa", "holiday")).await;
     assert_eq!(log(&pool, DEMO_ORG_ID).await.len(), 1);
     // Renamed: one row on its day.
-    save(body(&id, 2026, "2026-05-04", "Aniversario", "non_working")).await;
+    save(body(&id, y, &on("05-04"), "Aniversario", "non_working")).await;
     let renamed = triple(
-        "holiday:2026-05-04",
+        &format!("holiday:{y}-05-04"),
         "Día de la empresa (Feriado)",
         "Aniversario (Día no laborable)",
     );
     // Moved: it leaves one day and arrives on the other.
-    save(body(&id, 2026, "2026-05-05", "Aniversario", "non_working")).await;
-    let left = triple("holiday:2026-05-04", "Aniversario (Día no laborable)", "");
-    let arrived = triple("holiday:2026-05-05", "", "Aniversario (Día no laborable)");
+    save(body(&id, y, &on("05-05"), "Aniversario", "non_working")).await;
+    let left = triple(
+        &format!("holiday:{y}-05-04"),
+        "Aniversario (Día no laborable)",
+        "",
+    );
+    let arrived = triple(
+        &format!("holiday:{y}-05-05"),
+        "",
+        "Aniversario (Día no laborable)",
+    );
     assert_eq!(
-        holidays(&pool, DEMO_ORG_ID, 2026)
+        holidays(&pool, DEMO_ORG_ID, y)
             .await
             .iter()
             .filter(|h| h.0.month() == 5)
@@ -328,7 +354,11 @@ async fn only_real_changes_reach_the_history(pool: sqlx::PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    let deleted = triple("holiday:2026-05-05", "Aniversario (Día no laborable)", "");
+    let deleted = triple(
+        &format!("holiday:{y}-05-05"),
+        "Aniversario (Día no laborable)",
+        "",
+    );
     assert_eq!(
         log(&pool, DEMO_ORG_ID).await,
         [first, renamed, left, arrived, deleted]

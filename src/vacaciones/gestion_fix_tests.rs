@@ -248,6 +248,7 @@ fn decided_detail() -> super::detail::RequestDetail {
         warnings: Vec::new(),
         cancellation: None,
         exception: None,
+        loaded_by: None,
     }
 }
 
@@ -508,23 +509,14 @@ async fn only_the_viewer_own_pending_request_is_cancellable_in_the_list(pool: sq
     let t = team(&pool).await;
     let vacation = type_id(&pool, DEMO_ORG_ID, "vacaciones").await;
     let mut ids = Vec::new();
-    for (who, status) in [
-        (t.admin, "pending"),
-        (t.admin, "approved"),
-        (t.rita, "pending"),
+    // The admin's two on different days: never a shared one (S1 of
+    // `odd/tasks/vacaciones-cierre.md`).
+    for (who, status, on) in [
+        (t.admin, "pending", day(2, 2)),
+        (t.admin, "approved", day(2, 3)),
+        (t.rita, "pending", day(2, 2)),
     ] {
-        ids.push(
-            insert_request(
-                &pool,
-                DEMO_ORG_ID,
-                who,
-                vacation,
-                (day(2, 2), day(2, 2)),
-                status,
-                None,
-            )
-            .await,
-        );
+        ids.push(insert_request(&pool, DEMO_ORG_ID, who, vacation, (on, on), status, None).await);
     }
     let admin = super::gestion_tests::auth(&pool, "admin@nexo.test").await;
     let rows = team::ssr::requests(&pool, &admin).await.unwrap();

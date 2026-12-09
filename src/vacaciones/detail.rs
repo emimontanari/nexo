@@ -76,6 +76,11 @@ pub struct RequestDetail {
     /// `odd/tasks/politicas-empresa.md`); every viewer sees it.
     #[serde(default)]
     pub exception: Option<super::exception::Exception>,
+    /// "Cargada por": who loaded it, only when that was not the person (S3
+    /// of `odd/tasks/vacaciones-cierre.md`, [`super::author`]); every
+    /// viewer sees it.
+    #[serde(default)]
+    pub loaded_by: Option<String>,
 }
 
 /// The detail of request `id` for the session's user.
@@ -84,8 +89,8 @@ pub async fn leave_request_detail(id: String) -> Result<RequestDetail, ServerFnE
     use crate::auth::ssr::{pool, require_user};
 
     let user = require_user().await?;
-    let pool = pool().await?;
-    ssr::detail(&pool, &user, &id).await
+    let result = async { ssr::detail(&pool().await?, &user, &id).await };
+    crate::leaves::failures::logged("leave_request_detail", user.tenant_id, result.await)
 }
 
 #[cfg(feature = "ssr")]
@@ -119,6 +124,8 @@ pub mod ssr {
         exception_reason: Option<String>,
         exception_by: Option<Uuid>,
         exception_on: Option<NaiveDate>,
+        created_by: Option<Uuid>,
+        active: bool,
     }
 
     fn not_found() -> ServerFnError {
@@ -144,7 +151,8 @@ pub mod ssr {
                     COALESCE(d.name, e.position) AS area, e.manager_id, lr.approver_id, \
                     lr.cancelled_by, (lr.cancelled_at AT TIME ZONE $3)::date AS cancelled_on, \
                     lr.exception_reason, lr.exception_by, \
-                    (lr.exception_at AT TIME ZONE $3)::date AS exception_on \
+                    (lr.exception_at AT TIME ZONE $3)::date AS exception_on, \
+                    lr.created_by, e.status = 'active' AS active \
              FROM leave_requests lr \
              JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
              JOIN employees e ON e.id = lr.employee_id AND e.tenant_id = lr.tenant_id \
@@ -181,9 +189,14 @@ pub mod ssr {
             None
         };
         // The rule `decide` enforces (an admin, or the Leader who manages
-        // the person; never one's own).
-        let can_decide =
-            crate::leaves::ssr::can_decide(user, row.employee_id, row.manager_id, &row.status);
+        // the person; never one's own, nor an inactive person's).
+        let can_decide = crate::leaves::ssr::can_decide(
+            user,
+            row.employee_id,
+            row.manager_id,
+            row.active,
+            &row.status,
+        );
         let can_cancel = owner && row.status == "pending";
         // S5: an approver of a pending request sees its warnings, with the
         // day it was asked for as the reference of the notice.
@@ -255,6 +268,13 @@ pub mod ssr {
             ),
             None => None,
         };
+        let loaded_by = super::super::author::ssr::loaded_by(
+            pool,
+            user.tenant_id,
+            row.employee_id,
+            row.created_by,
+        )
+        .await?;
         Ok(RequestDetail {
             id: row.id,
             days: crate::leaves::ssr::days_between(row.start_date, row.end_date),
@@ -277,6 +297,7 @@ pub mod ssr {
             warnings,
             cancellation,
             exception,
+            loaded_by,
         })
     }
 

@@ -191,8 +191,9 @@ async fn an_admin_loads_a_blocked_request_for_someone_else_with_a_reason(pool: s
         )
     );
 
-    // Nothing blocks (a Monday start): a reason sent changes nothing.
-    let monday = tue - Days::new(1);
+    // Nothing blocks (a Monday start, two weeks later: the week above is
+    // taken, S1 of `vacaciones-cierre`): a reason sent changes nothing.
+    let monday = tue + Days::new(13);
     let id = created(&app, &behalf(p.rita, monday, Some("Por las dudas")), &admin).await;
     assert_eq!(
         trail_of(&pool, id).await,
@@ -303,9 +304,19 @@ async fn blocked_dates_and_rules_both_yield_to_the_exception(pool: sqlx::PgPool)
     let id = created(&app, &behalf(p.rita, monday, Some("Cierre")), &admin).await;
     assert_eq!(trail_of(&pool, id).await.1, Some(p.admin_user));
 
-    // Both at once: one refusal naming both, one exception for both.
+    // Both at once, the week after (the first one takes these days, S1 of
+    // `vacaciones-cierre`): one refusal naming both, one exception for both.
     monday_blocks(&pool).await;
-    let body = behalf(p.rita, tue, None);
+    let next = tue + Days::new(7);
+    closing(&pool, next, next + Days::new(2)).await;
+    let closed = LeaveWarning::BlockedDates {
+        name: "Cierre".into(),
+        start: next,
+        end: next + Days::new(2),
+        blocks: true,
+    }
+    .text();
+    let body = behalf(p.rita, next, None);
     let call = (CreateLeaveRequestFor::PATH, body.as_str());
     refused(
         &pool,
@@ -315,7 +326,7 @@ async fn blocked_dates_and_rules_both_yield_to_the_exception(pool: sqlx::PgPool)
         &format!("{} {closed}", not_monday()),
     )
     .await;
-    let id = created(&app, &behalf(p.rita, tue, Some("Ambas")), &admin).await;
+    let id = created(&app, &behalf(p.rita, next, Some("Ambas")), &admin).await;
     assert_eq!(trail_of(&pool, id).await.0.as_deref(), Some("Ambas"));
 }
 
@@ -384,8 +395,10 @@ async fn an_exception_still_needs_its_approval_and_the_balance(pool: sqlx::PgPoo
     assert_eq!(trail_of(&pool, id).await.3, "pending");
 
     // Within the balance: the leader approves it like any other, and the
-    // approver still sees the broken rule.
-    let id = created(&app, &behalf(p.rita, tue, Some("Corto")), &admin).await;
+    // approver still sees the broken rule. (After the long one, still
+    // pending: never a shared day, S1 of `vacaciones-cierre`.)
+    let after = tue + Days::new(63);
+    let id = created(&app, &behalf(p.rita, after, Some("Corto")), &admin).await;
     let detail = form_body(&[("id", &id.to_string())]);
     let (status, _, text) = post(&app, LeaveRequestDetail::PATH, &detail, Some(&leader)).await;
     assert_eq!(status, StatusCode::OK, "{text}");
@@ -414,9 +427,10 @@ async fn the_detail_list_and_csv_show_the_exception(pool: sqlx::PgPool) {
         &sessions[0],
     )
     .await;
+    // A Monday two weeks later: never a day shared with the first one.
     let plain = created(
         &app,
-        &behalf(p.rita, tue - Days::new(1), None),
+        &behalf(p.rita, tue + Days::new(13), None),
         &sessions[0],
     )
     .await;

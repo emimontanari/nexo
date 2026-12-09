@@ -35,8 +35,8 @@ use crate::ui::{
 pub(super) const DRAWER_ID: &str = "vacaciones-solicitud";
 /// Id of the "Solicitar por alguien" dialog.
 pub(super) const BEHALF_DRAWER_ID: &str = "gestion-por-alguien";
-/// Longest comment, as the artboard counts it.
-const COMMENT_MAX: usize = 250;
+/// Longest comment, as the artboard counts it and the server checks it.
+const COMMENT_MAX: usize = crate::leaves::create::COMMENT_MAX;
 
 /// The values of the drawer's fields.
 #[derive(Clone, Copy)]

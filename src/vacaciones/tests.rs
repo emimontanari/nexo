@@ -242,6 +242,84 @@ pub(super) async fn post(
     (status, session_cookie, text(response).await)
 }
 
+/// The balance of the period in force as the removed `my_leave_summary`
+/// answered it, read from the live "Mis saldos" payload of `session`
+/// ([`super::data::MyLeaveBalances`], S10 of
+/// `odd/tasks/vacaciones-cierre.md`): the vacation card's numbers, with
+/// the used and pending days of every capped type, as the period's balance
+/// counts them.
+pub(super) async fn my_summary(app: &axum::Router, session: &str) -> crate::leaves::LeaveSummary {
+    let (status, _, body) = post(app, super::data::MyLeaveBalances::PATH, "", Some(session)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let data: MyBalances = leptos::serde_json::from_str(&body).unwrap();
+    let vacation = data
+        .balances
+        .iter()
+        .find(|b| b.code == "vacaciones")
+        .expect("the vacation card");
+    let capped = || data.balances.iter().filter(|b| b.deducts_balance);
+    crate::leaves::LeaveSummary {
+        period: data.period,
+        period_end: data.period_end,
+        base_days: vacation.base_days,
+        carried_days: vacation.carried_days,
+        total_days: vacation.total_days,
+        used_days: capped().map(|b| b.used_days).sum(),
+        pending_days: capped().map(|b| b.pending_days).sum(),
+        remaining_days: vacation.remaining_days.unwrap_or_default(),
+        carried_left_days: vacation.carried_left_days,
+        carried_older: vacation.carried_older,
+    }
+}
+
+/// A vacation request of the person signed in as `session`, from `from`
+/// to `to`; returns its id. Starting today or later it is their own
+/// request through the router. An earlier start only RR.HH. may load (S2
+/// of `odd/tasks/vacaciones-cierre.md`): it is written as such a
+/// historical load, pending, with no author.
+pub(super) async fn request_as(
+    pool: &sqlx::PgPool,
+    app: &axum::Router,
+    session: &str,
+    (from, to): (NaiveDate, NaiveDate),
+) -> Uuid {
+    if from >= crate::leaves::clock_tests::demo_today() {
+        let body = form_body(&[
+            ("input[leave_type_code]", "vacaciones"),
+            ("input[start_date]", &from.to_string()),
+            ("input[end_date]", &to.to_string()),
+        ]);
+        let (status, _, text) = post(
+            app,
+            crate::leaves::CreateLeaveRequest::PATH,
+            &body,
+            Some(session),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{from} {to}: {text}");
+        return leptos::serde_json::from_str(&text).unwrap();
+    }
+    let (tenant, employee): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT u.tenant_id, u.employee_id FROM sessions s JOIN users u ON u.id = s.user_id \
+         WHERE s.token_hash = $1",
+    )
+    .bind(crate::auth::ssr::hash_token(session))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let vacation = type_id(pool, tenant, "vacaciones").await;
+    insert_request(
+        pool,
+        tenant,
+        employee,
+        vacation,
+        (from, to),
+        "pending",
+        None,
+    )
+    .await
+}
+
 /// Signs `email` in through the login server fn; returns the session token.
 pub(super) async fn login(app: &axum::Router, email: &str) -> String {
     let body = form_body(&[("email", email), ("password", PASSWORD)]);

@@ -145,11 +145,14 @@ fn set(ids: &[Uuid]) -> BTreeSet<Uuid> {
     ids.iter().copied().collect()
 }
 
+/// Three days from a month from today: a leader loads no past dates (S2
+/// of `odd/tasks/vacaciones-cierre.md`).
 fn input(code: &str) -> LeaveRequestInput {
+    let start = crate::leaves::clock_tests::demo_today() + chrono::Days::new(30);
     LeaveRequestInput {
         leave_type_code: code.into(),
-        start_date: day(5, 4).to_string(),
-        end_date: day(5, 6).to_string(),
+        start_date: start.to_string(),
+        end_date: (start + chrono::Days::new(2)).to_string(),
         reason: Some("Cargada por su líder".into()),
     }
 }
@@ -290,11 +293,13 @@ async fn csv_exports_the_filtered_rows_of_the_viewer(pool: sqlx::PgPool) {
     let text: String = leptos::serde_json::from_str(&body).unwrap();
     let lines: Vec<&str> = text.split("\r\n").filter(|l| !l.is_empty()).collect();
     assert_eq!(lines.len(), 3, "header + Lidia's two reports: {text}");
-    assert!(lines[0].starts_with("Nombre,Correo,Área,Tipo de licencia,Estado"));
+    // A BOM first, and the legajo's state after the área (S6, S10 of
+    // `odd/tasks/vacaciones-cierre.md`).
+    assert!(lines[0].starts_with("\u{FEFF}Nombre,Correo,Área,Legajo,Tipo de licencia,Estado"));
     assert!(!text.contains("Olga") && !text.contains("Bruno"), "{text}");
     let y = day(1, 1).format("%Y").to_string();
     assert!(
-        text.contains("Rita Prueba,rita@nexo.test,Analista,Vacaciones,Pendiente,"),
+        text.contains("Rita Prueba,rita@nexo.test,Analista,Activo,Vacaciones,Pendiente,"),
         "{text}"
     );
     assert!(
@@ -367,7 +372,8 @@ async fn on_behalf_follows_the_reporting_line(pool: sqlx::PgPool) {
 
     // Same validation as one's own request.
     let mut bad = input("vacaciones");
-    bad.end_date = day(5, 1).to_string();
+    let start = chrono::NaiveDate::parse_from_str(&bad.start_date, "%Y-%m-%d").unwrap();
+    bad.end_date = (start - chrono::Days::new(3)).to_string();
     let result = ssr::create_for(&pool, &leader, &t.rita.to_string(), &bad).await;
     assert_eq!(
         outcome(result),
@@ -749,6 +755,7 @@ pub(super) fn row(name: &str, status: &str, can_decide: bool) -> team::TeamReque
         can_decide,
         can_cancel: false,
         exception: None,
+        inactive: false,
     }
 }
 

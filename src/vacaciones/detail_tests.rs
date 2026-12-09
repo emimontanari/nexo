@@ -466,6 +466,7 @@ pub(super) fn sample(approver: bool) -> RequestDetail {
         warnings: Vec::new(),
         cancellation: None,
         exception: None,
+        loaded_by: None,
     }
 }
 

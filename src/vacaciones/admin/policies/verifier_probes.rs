@@ -702,11 +702,14 @@ async fn zz_s3_request_rules(pool: sqlx::PgPool) {
         assert!(body.contains(&all_text), "{who}: {body}\n{all_text}");
         assert_eq!(request_count(&pool).await, before);
         report.push(format!("all4 {who}: {body}"));
-        // Non-deducting type: never blocked.
+        // Non-deducting type: never blocked. Each path on its own week, as
+        // the person's requests never share a day (S1 of
+        // `vacaciones-cierre`).
+        let week = Days::new(7 * (1 + paths.iter().position(|p| p.0 == who).unwrap() as u64));
         let (st, _, body) = post(
             &app,
             path,
-            &req_body("permiso", tue_n, tue_n + Days::new(2), behalf),
+            &req_body("permiso", tue_n + week, tue_n + week + Days::new(2), behalf),
             Some(session),
         )
         .await;
@@ -1323,7 +1326,9 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 // 0018 (holidays, S8) too.
                 || x.starts_with("company_holidays|")
                 // 0019 (RR.HH.'s exception, S9) too.
-                || x.starts_with("leave_requests|exception_")),
+                || x.starts_with("leave_requests|exception_")
+                // 0020 (the request's author, S3 of `vacaciones-cierre`) too.
+                || x.as_str() == "leave_requests|created_by|uuid"),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

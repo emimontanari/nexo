@@ -19,9 +19,7 @@ use super::team::{TeamBalances, TeamLeaveBalances};
 use super::tests::{app, form_body, login, org_b, page, period, post, region, PASSWORD};
 use crate::auth::Role;
 use crate::leaves::policy::{BalanceRules, CarryOver, FirstYear};
-use crate::leaves::{
-    no_balance_later, CreateLeaveRequest, DecideLeave, LeaveSummary, MyLeaveSummary, NO_BALANCE,
-};
+use crate::leaves::{no_balance_later, DecideLeave, LeaveSummary, NO_BALANCE};
 use crate::tenant::DEMO_ORG_ID;
 
 /// `tenant` carries over under `rule` from long before anyone was hired
@@ -177,13 +175,16 @@ fn snums(v: &LeaveSummary) -> Nums {
     )
 }
 
-async fn create(app: &axum::Router, s: &str, from: NaiveDate, to: NaiveDate) -> Uuid {
-    let body = form_body(&[
-        ("input[leave_type_code]", "vacaciones"),
-        ("input[start_date]", &from.to_string()),
-        ("input[end_date]", &to.to_string()),
-    ]);
-    ok_json(app, CreateLeaveRequest::PATH, &body, s).await
+/// A vacation request of session `s` (an own request, or a historical
+/// load for a start in the past: [`super::tests::request_as`]).
+async fn create(
+    pool: &sqlx::PgPool,
+    app: &axum::Router,
+    s: &str,
+    from: NaiveDate,
+    to: NaiveDate,
+) -> Uuid {
+    super::tests::request_as(pool, app, s, (from, to)).await
 }
 
 async fn decide(app: &axum::Router, s: &str, id: Uuid, approve: bool) -> (StatusCode, String) {
@@ -309,22 +310,24 @@ async fn probe_s1_period_of_start(pool: sqlx::PgPool) {
     set_hire(&pool, t.rita, d(p - 3, 3, 1)).await; // 14 in P-1, P, P+1
     let r = login(&app, "rita@nexo.test").await;
     let l = login(&app, "lidia@nexo.test").await;
-    let feb_prev = create(&app, &r, d(p, 2, 10), d(p, 2, 11)).await; // 2 days -> P-1
-    let sep30 = create(&app, &r, d(p + 1, 9, 30), d(p + 1, 10, 2)).await; // 3 -> P
-    let oct1 = create(&app, &r, d(p + 1, 10, 1), d(p + 1, 10, 2)).await; // 2 -> P+1
-    let xmas = create(&app, &r, d(p, 12, 28), d(p + 1, 1, 3)).await; // 7 -> P
-    let feb = create(&app, &r, d(p + 1, 2, 10), d(p + 1, 2, 11)).await; // 2 -> P
+    let feb_prev = create(&pool, &app, &r, d(p, 2, 10), d(p, 2, 11)).await; // 2 days -> P-1
+    let sep30 = create(&pool, &app, &r, d(p + 1, 9, 30), d(p + 1, 10, 2)).await; // 3 -> P
+                                                                                 // The day after Sep 30's request ends: never a shared day (S1 of
+                                                                                 // `vacaciones-cierre`).
+    let oct1 = create(&pool, &app, &r, d(p + 1, 10, 3), d(p + 1, 10, 4)).await; // 2 -> P+1
+    let xmas = create(&pool, &app, &r, d(p, 12, 28), d(p + 1, 1, 3)).await; // 7 -> P
+    let feb = create(&pool, &app, &r, d(p + 1, 2, 10), d(p + 1, 2, 11)).await; // 2 -> P
     for id in [feb_prev, sep30, xmas, feb, oct1] {
         approve(&app, &l, id).await;
     }
     // pending: Sep 30 of P -> P-1, Oct 1 of P -> P
-    create(&app, &r, d(p, 9, 30), d(p, 9, 30)).await;
-    create(&app, &r, d(p, 10, 1), d(p, 10, 1)).await;
+    create(&pool, &app, &r, d(p, 9, 30), d(p, 9, 30)).await;
+    create(&pool, &app, &r, d(p, 10, 1), d(p, 10, 1)).await;
     let got = |b: MyBalances| (b.period, b.period_end, nums(&vac(&b)));
     let prev = got(bal(&app, &r, "", p - 1).await);
     let now = got(bal(&app, &r, "", p).await);
     let next = got(bal(&app, &r, "", p + 1).await);
-    let summary: LeaveSummary = ok_json(&app, MyLeaveSummary::PATH, "", &r).await;
+    let summary: LeaveSummary = super::tests::my_summary(&app, &r).await;
     println!(
         "S1 P-1 {prev:?}\nS1 P {now:?}\nS1 P+1 {next:?}\nS1 summary {:?} end {}",
         snums(&summary),
@@ -363,14 +366,14 @@ async fn probe_s3_reference_case_and_accumulation(pool: sqlx::PgPool) {
     // Reference: company since P-1, 14 base, 8 taken in P-1 -> 6 carried, 20 total.
     set_since(&pool, DEMO_ORG_ID, d(p - 1, 10, 15)).await;
     set_hire(&pool, t.rita, d(p - 3, 3, 1)).await;
-    let id = create(&app, &r, d(p - 1, 11, 2), d(p - 1, 11, 9)).await;
+    let id = create(&pool, &app, &r, d(p - 1, 11, 2), d(p - 1, 11, 9)).await;
     approve(&app, &l, id).await;
     let now = nums(&vac(&bal(&app, &r, "", p).await));
     out.push(format!(
         "S3 reference P: {now:?} (expected (14,6,20,0,0,20,6,false))"
     ));
     assert_eq!(now, (14, 6, 20, 0, 0, 20, 6, false));
-    let id = create(&app, &r, d(p, 11, 2), d(p, 11, 4)).await;
+    let id = create(&pool, &app, &r, d(p, 11, 2), d(p, 11, 4)).await;
     approve(&app, &l, id).await;
     let now = nums(&vac(&bal(&app, &r, "", p).await));
     out.push(format!(
@@ -382,9 +385,9 @@ async fn probe_s3_reference_case_and_accumulation(pool: sqlx::PgPool) {
     set_since(&pool, DEMO_ORG_ID, d(p - 3, 11, 1)).await;
     set_hire(&pool, t.raul, d(p - 4, 3, 1)).await;
     let ra = login(&app, "raul@nexo.test").await;
-    let a = create(&app, &ra, d(p - 3, 11, 2), d(p - 3, 11, 5)).await; // 4 in P-3
+    let a = create(&pool, &app, &ra, d(p - 3, 11, 2), d(p - 3, 11, 5)).await; // 4 in P-3
     approve(&app, &l, a).await;
-    let b = create(&app, &ra, d(p - 2, 11, 2), d(p - 2, 11, 11)).await; // 10 in P-2
+    let b = create(&pool, &app, &ra, d(p - 2, 11, 2), d(p - 2, 11, 11)).await; // 10 in P-2
     approve(&app, &l, b).await;
     let series: Vec<(i32, Nums)> = {
         let mut v = Vec::new();
@@ -465,7 +468,7 @@ async fn probe_s3_third_and_none_via_saved_rules(pool: sqlx::PgPool) {
     set_hire(&pool, e, d(p - 4, 3, 1)).await;
     let es = login(&app, "e@third.test").await;
     let ad = login(&app, "a@third.test").await;
-    let x = create(&app, &es, d(p - 1, 11, 2), d(p - 1, 11, 3)).await; // 2 in P-1
+    let x = create(&pool, &app, &es, d(p - 1, 11, 2), d(p - 1, 11, 3)).await; // 2 in P-1
     approve(&app, &ad, x).await;
     let a1 = nums(&vac(&bal(&app, &es, "", p).await));
     out.push(format!(
@@ -484,7 +487,7 @@ async fn probe_s3_third_and_none_via_saved_rules(pool: sqlx::PgPool) {
     out.push(format!(
         "Third, base(P-1)=10 used 2: P {a2:?} expected carried 3"
     ));
-    let y = create(&app, &es, d(p - 1, 12, 2), d(p - 1, 12, 9)).await; // 8 more in P-1 -> 10 used
+    let y = create(&pool, &app, &es, d(p - 1, 12, 2), d(p - 1, 12, 9)).await; // 8 more in P-1 -> 10 used
     approve(&app, &ad, y).await;
     let a3 = nums(&vac(&bal(&app, &es, "", p).await));
     out.push(format!(
@@ -538,9 +541,9 @@ async fn probe_approval_integrity(pool: sqlx::PgPool) {
     let l = login(&app, "lidia@nexo.test").await;
 
     // Own period does not fit: 10 approved + 5 > 14.
-    let a = create(&app, &r, d(p, 11, 2), d(p, 11, 11)).await;
+    let a = create(&pool, &app, &r, d(p, 11, 2), d(p, 11, 11)).await;
     approve(&app, &l, a).await;
-    let b = create(&app, &r, d(p, 12, 1), d(p, 12, 5)).await;
+    let b = create(&pool, &app, &r, d(p, 12, 1), d(p, 12, 5)).await;
     let before = snapshot(&pool).await;
     let (st, body) = decide(&app, &l, b, true).await;
     println!("own period short: {} {}", st.as_u16(), body);
@@ -549,15 +552,15 @@ async fn probe_approval_integrity(pool: sqlx::PgPool) {
     assert_eq!(status_of(&pool, b).await, "pending");
 
     // Later period overdrawn: Raúl, P+1 has 20 approved (14 + 14 carried = 28).
-    let n = create(&app, &ra, d(p + 1, 10, 5), d(p + 1, 10, 24)).await;
+    let n = create(&pool, &app, &ra, d(p + 1, 10, 5), d(p + 1, 10, 24)).await;
     approve(&app, &l, n).await;
-    let ten = create(&app, &ra, d(p, 11, 2), d(p, 11, 11)).await;
+    let ten = create(&pool, &app, &ra, d(p, 11, 2), d(p, 11, 11)).await;
     let before = snapshot(&pool).await;
     let (st, body) = decide(&app, &l, ten, true).await;
     println!("later period short: {} {}", st.as_u16(), body);
     assert!(body.contains(&no_balance_later(p + 1)), "{body}");
     assert_eq!(snapshot(&pool).await, before);
-    let eight = create(&app, &ra, d(p, 12, 1), d(p, 12, 8)).await;
+    let eight = create(&pool, &app, &ra, d(p, 12, 1), d(p, 12, 8)).await;
     approve(&app, &l, eight).await;
     let nb = nums(&vac(&bal(&app, &ra, "", p + 1).await));
     let nowb = nums(&vac(&bal(&app, &ra, "", p).await));
@@ -577,8 +580,8 @@ async fn probe_pending_later_does_not_block(pool: sqlx::PgPool) {
     set_hire(&pool, t.rita, d(p - 3, 3, 1)).await;
     let r = login(&app, "rita@nexo.test").await;
     let l = login(&app, "lidia@nexo.test").await;
-    create(&app, &r, d(p + 1, 10, 5), d(p + 2, 1, 1)).await; // big pending in P+1
-    let a = create(&app, &r, d(p, 11, 2), d(p, 11, 15)).await; // 14 in P
+    create(&pool, &app, &r, d(p + 1, 10, 5), d(p + 2, 1, 1)).await; // big pending in P+1
+    let a = create(&pool, &app, &r, d(p, 11, 2), d(p, 11, 15)).await; // 14 in P
     let (st, body) = decide(&app, &l, a, true).await;
     println!("pending later: {} {}", st.as_u16(), body);
     assert_eq!(st, StatusCode::OK, "{body}");
@@ -616,8 +619,8 @@ async fn probe_concurrent_approvals_across_periods(pool: sqlx::PgPool) {
     let l = login(&app, "lidia@nexo.test").await;
     let ad = login(&app, "admin@nexo.test").await;
     // Each fits alone; together P+1 (14 + carry) cannot hold 20 after 10 in P.
-    let next = create(&app, &r, d(p + 1, 10, 5), d(p + 1, 10, 24)).await; // 20 in P+1
-    let now = create(&app, &r, d(p, 11, 2), d(p, 11, 11)).await; // 10 in P
+    let next = create(&pool, &app, &r, d(p + 1, 10, 5), d(p + 1, 10, 24)).await; // 20 in P+1
+    let now = create(&pool, &app, &r, d(p, 11, 2), d(p, 11, 11)).await; // 10 in P
     let outs = race_two(&pool, &app, &l, &ad, next, now).await;
     println!("cross-period race: {outs:?}");
     let oks = outs.iter().filter(|o| o.starts_with("200")).count();
@@ -630,8 +633,8 @@ async fn probe_concurrent_approvals_across_periods(pool: sqlx::PgPool) {
     // Same period race.
     set_hire(&pool, t.raul, d(p - 3, 3, 1)).await;
     let ra = login(&app, "raul@nexo.test").await;
-    let x = create(&app, &ra, d(p, 11, 2), d(p, 11, 11)).await;
-    let y = create(&app, &ra, d(p + 1, 2, 2), d(p + 1, 2, 11)).await;
+    let x = create(&pool, &app, &ra, d(p, 11, 2), d(p, 11, 11)).await;
+    let y = create(&pool, &app, &ra, d(p + 1, 2, 2), d(p + 1, 2, 11)).await;
     let outs = race_two(&pool, &app, &l, &ad, x, y).await;
     println!("same-period race: {outs:?}");
     assert_eq!(
@@ -655,14 +658,14 @@ async fn probe_consumers_agree(pool: sqlx::PgPool) {
     let r = login(&app, "rita@nexo.test").await;
     let l = login(&app, "lidia@nexo.test").await;
     let ad = login(&app, "admin@nexo.test").await;
-    let old = create(&app, &r, d(p - 1, 11, 2), d(p - 1, 11, 9)).await; // 8 in P-1
+    let old = create(&pool, &app, &r, d(p - 1, 11, 2), d(p - 1, 11, 9)).await; // 8 in P-1
     approve(&app, &l, old).await;
-    let in_p = create(&app, &r, d(p, 12, 1), d(p, 12, 3)).await; // 3 pending in P
-    let in_next = create(&app, &r, d(p + 1, 10, 4), d(p + 1, 10, 8)).await; // 5 pending in P+1
+    let in_p = create(&pool, &app, &r, d(p, 12, 1), d(p, 12, 3)).await; // 3 pending in P
+    let in_next = create(&pool, &app, &r, d(p + 1, 10, 4), d(p + 1, 10, 8)).await; // 5 pending in P+1
     let want_p: Nums = (14, 6, 20, 0, 3, 20, 6, false);
     let want_n: Nums = (14, 20, 34, 0, 5, 34, 20, true);
 
-    let summary: LeaveSummary = ok_json(&app, MyLeaveSummary::PATH, "", &r).await;
+    let summary: LeaveSummary = super::tests::my_summary(&app, &r).await;
     let mine: MyBalances = ok_json(&app, MyLeaveBalances::PATH, "", &r).await;
     let own_p = bal(&app, &r, "", p).await;
     let own_n = bal(&app, &r, "", p + 1).await;
@@ -695,7 +698,7 @@ async fn probe_consumers_agree(pool: sqlx::PgPool) {
     let d_l_n = det(l.clone(), in_next).await;
     let d_own = det(r.clone(), in_p).await;
     let rows = vec![
-        ("my_leave_summary", snums(&summary)),
+        ("summary of Mis saldos", snums(&summary)),
         ("my_leave_balances", nums(&vac(&mine))),
         ("leave_balances_in_period own P", nums(&vac(&own_p))),
         ("leave_balances_in_period leader P", nums(&vac(&lead_p))),

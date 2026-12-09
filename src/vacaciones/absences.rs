@@ -159,10 +159,13 @@ pub async fn area_absences(month: String) -> Result<AbsenceCalendar, ServerFnErr
     use crate::auth::ssr::{pool, require_user};
 
     let user = require_user().await?;
-    let pool = pool().await?;
-    // Today in the company's zone (S2 of `odd/tasks/zona-horaria-empresa.md`).
-    let today = crate::leaves::clock::today(&pool, user.tenant_id).await?;
-    ssr::calendar(&pool, &user, ssr::Scope::Area, &month, today).await
+    let result = async {
+        let pool = pool().await?;
+        // Today in the company's zone (S2 of `odd/tasks/zona-horaria-empresa.md`).
+        let today = crate::leaves::clock::today(&pool, user.tenant_id).await?;
+        ssr::calendar(&pool, &user, ssr::Scope::Area, &month, today).await
+    };
+    crate::leaves::failures::logged("area_absences", user.tenant_id, result.await)
 }
 
 /// Who of the área of `employee_id` (empty: the viewer; otherwise someone
@@ -178,8 +181,11 @@ pub async fn area_overlaps(
     use crate::auth::ssr::{pool, require_user};
 
     let user = require_user().await?;
-    let pool = pool().await?;
-    ssr::overlaps(&pool, &user, &employee_id, &start, &end).await
+    let result = async {
+        let pool = pool().await?;
+        ssr::overlaps(&pool, &user, &employee_id, &start, &end).await
+    };
+    crate::leaves::failures::logged("area_overlaps", user.tenant_id, result.await)
 }
 
 /// The team calendar of `month`: the people the viewer manages (admins:
@@ -190,10 +196,13 @@ pub async fn team_absence_calendar(month: String) -> Result<AbsenceCalendar, Ser
     use crate::auth::Role;
 
     let user = require_any_role(&[Role::Leader]).await?;
-    let pool = pool().await?;
-    // Today in the company's zone (S2 of `odd/tasks/zona-horaria-empresa.md`).
-    let today = crate::leaves::clock::today(&pool, user.tenant_id).await?;
-    ssr::calendar(&pool, &user, ssr::Scope::Team, &month, today).await
+    let result = async {
+        let pool = pool().await?;
+        // Today in the company's zone (S2 of `odd/tasks/zona-horaria-empresa.md`).
+        let today = crate::leaves::clock::today(&pool, user.tenant_id).await?;
+        ssr::calendar(&pool, &user, ssr::Scope::Team, &month, today).await
+    };
+    crate::leaves::failures::logged("team_absence_calendar", user.tenant_id, result.await)
 }
 
 #[cfg(feature = "ssr")]

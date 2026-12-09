@@ -66,10 +66,13 @@ pub async fn my_leave_balances() -> Result<MyBalances, ServerFnError> {
     use crate::leaves::ssr as leaves;
 
     let user = require_user().await?;
-    let pool = pool().await?;
-    let employee_id = leaves::linked_employee_id(&user)?;
-    let period = leaves::current_period(&pool, user.tenant_id).await?;
-    ssr::balances(&pool, user.tenant_id, employee_id, period).await
+    let result = async {
+        let pool = pool().await?;
+        let employee_id = leaves::linked_employee_id(&user)?;
+        let period = leaves::current_period(&pool, user.tenant_id).await?;
+        ssr::balances(&pool, user.tenant_id, employee_id, period).await
+    };
+    crate::leaves::failures::logged("my_leave_balances", user.tenant_id, result.await)
 }
 
 /// The balances of `employee_id` (empty or their own id: the viewer) for
@@ -86,8 +89,11 @@ pub async fn leave_balances_in_period(
     use crate::auth::ssr::{pool, require_user};
 
     let user = require_user().await?;
-    let pool = pool().await?;
-    ssr::balances_in_period(&pool, &user, &employee_id, &period).await
+    let result = async {
+        let pool = pool().await?;
+        ssr::balances_in_period(&pool, &user, &employee_id, &period).await
+    };
+    crate::leaves::failures::logged("leave_balances_in_period", user.tenant_id, result.await)
 }
 
 #[cfg(feature = "ssr")]

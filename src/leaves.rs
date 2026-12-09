@@ -1,9 +1,19 @@
-//! Vacaciones y permisos: time-off requests with a vacation balance per
-//! vacation period ([`policy`], [`carry`], [`balance`]), an approval
-//! workflow with strict permission rules, and the approved
-//! absences of a month in the caller's scope ([`team_absences`]). The
-//! absences calendar of both Calendario tabs lives in
-//! [`crate::vacaciones`].
+//! Vacaciones y permisos: the server side of time-off requests.
+//!
+//! - Creating one ([`create`]): who loads it, the checks of its type,
+//!   dates, comment and length, the blocking rules and no day shared with
+//!   another pending or approved request of the person (S1–S3 of
+//!   `odd/tasks/vacaciones-cierre.md`).
+//! - Deciding and cancelling it ([`ssr::decide`], [`ssr::cancel`]) under
+//!   strict permission rules; inactive legajos are out of both.
+//! - The vacation balance per vacation period ([`policy`], [`carry`],
+//!   [`balance`]), the company's clock ([`clock`]), rules, blocked dates,
+//!   holidays, área quotas and RR.HH.'s exception.
+//! - [`failures`]: the server log of unexpected failures of the module.
+//!
+//! The pages ("Mis vacaciones", "Gestión", the calendars, the detail) and
+//! their server fns live in [`crate::vacaciones`]; the own list and the
+//! single decision and cancel are the server fns of this file.
 
 use chrono::{Datelike, NaiveDate};
 use leptos::prelude::*;
@@ -26,9 +36,12 @@ mod carry_tests;
 pub mod clock;
 #[cfg(all(test, feature = "ssr"))]
 pub(crate) mod clock_tests;
+pub mod create;
 pub mod exception;
 #[cfg(all(test, feature = "ssr"))]
 mod exception_tests;
+#[cfg(feature = "ssr")]
+pub mod failures;
 pub mod holidays;
 #[cfg(all(test, feature = "ssr"))]
 mod holidays_tests;
@@ -36,6 +49,8 @@ mod holidays_tests;
 mod migration_0014_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod migration_0019_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod migration_0020_tests;
 pub mod offboarding;
 #[cfg(all(test, feature = "ssr"))]
 mod offboarding_tests;
@@ -62,16 +77,6 @@ mod versioning_tests;
 pub mod warnings;
 #[cfg(all(test, feature = "ssr"))]
 mod warnings_tests;
-
-/// A time-off type from the catalog (seeded by migration 0005).
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
-pub struct LeaveType {
-    pub id: Uuid,
-    pub code: String,
-    pub name: String,
-    pub deducts_balance: bool,
-}
 
 /// A leave request as shown in lists (own history, approval queue, month view).
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -143,65 +148,40 @@ pub struct LeaveRequestInput {
     pub reason: Option<String>,
 }
 
-/// The time-off type catalog, for the request form's `<select>`.
-#[server]
-pub async fn leave_types() -> Result<Vec<LeaveType>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
-    use crate::leaves::ssr as db;
-
-    let user = require_user().await?;
-    let pool = pool().await?;
-    db::list_types(&pool, user.tenant_id).await
-}
-
-/// The signed-in employee's balance for the vacation period in force.
-#[server]
-pub async fn my_leave_summary() -> Result<LeaveSummary, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
-    use crate::leaves::ssr as db;
-
-    let user = require_user().await?;
-    let pool = pool().await?;
-    let employee_id = db::linked_employee_id(&user)?;
-    let period = db::current_period(&pool, user.tenant_id).await?;
-    db::summary(&pool, user.tenant_id, employee_id, period).await
-}
-
 /// The signed-in employee's own requests, newest first.
 #[server]
 pub async fn my_leave_requests() -> Result<Vec<LeaveRequestView>, ServerFnError> {
     use crate::auth::ssr::{pool, require_user};
+    use crate::leaves::failures::logged;
     use crate::leaves::ssr as db;
 
     let user = require_user().await?;
-    let pool = pool().await?;
-    let employee_id = db::linked_employee_id(&user)?;
-    db::list_own(&pool, user.tenant_id, employee_id).await
+    let result = async {
+        let pool = pool().await?;
+        let employee_id = db::linked_employee_id(&user)?;
+        db::list_own(&pool, user.tenant_id, employee_id).await
+    };
+    logged("my_leave_requests", user.tenant_id, result.await)
 }
 
-/// Creates a PENDING request for the signed-in employee.
+/// Creates a PENDING request for the signed-in employee, who is its author
+/// (S3 of `odd/tasks/vacaciones-cierre.md`).
 #[server]
 pub async fn create_leave_request(input: LeaveRequestInput) -> Result<Uuid, ServerFnError> {
     use crate::auth::ssr::{pool, require_user};
+    use crate::leaves::failures::logged;
     use crate::leaves::ssr as db;
 
     let user = require_user().await?;
-    let pool = pool().await?;
-    let employee_id = db::linked_employee_id(&user)?;
-    db::create(&pool, user.tenant_id, employee_id, &input).await
-}
-
-/// The pending queue: every pending request for admins, only the caller's
-/// reports for leaders. Employees are rejected by the role guard.
-#[server]
-pub async fn pending_approvals() -> Result<Vec<LeaveRequestView>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
-    use crate::leaves::ssr as db;
-
-    let user = require_any_role(&[Role::Leader]).await?;
-    let pool = pool().await?;
-    db::pending_queue(&pool, &user).await
+    let result = async {
+        let pool = pool().await?;
+        let employee_id = db::linked_employee_id(&user)?;
+        let author = db::Author::Own {
+            user: Some(user.id),
+        };
+        db::create_with(&pool, user.tenant_id, employee_id, &input, author, None).await
+    };
+    logged("create_leave_request", user.tenant_id, result.await)
 }
 
 /// Approves or rejects a request. Only an admin or the Leader who manages
@@ -210,19 +190,23 @@ pub async fn pending_approvals() -> Result<Vec<LeaveRequestView>, ServerFnError>
 pub async fn decide_leave(id: String, approve: String) -> Result<(), ServerFnError> {
     use crate::auth::ssr::{pool, require_any_role};
     use crate::auth::Role;
+    use crate::leaves::failures::logged;
     use crate::leaves::ssr as db;
 
     let user = require_any_role(&[Role::Leader]).await?;
-    let pool = pool().await?;
-    let Some(id) = Uuid::parse_str(id.trim()).ok() else {
-        return Err(ServerFnError::new("Id inválido."));
+    let result = async {
+        let pool = pool().await?;
+        let Some(id) = Uuid::parse_str(id.trim()).ok() else {
+            return Err(ServerFnError::new("Id inválido."));
+        };
+        let approve = match approve.trim() {
+            "true" => true,
+            "false" => false,
+            _ => return Err(ServerFnError::new("Decisión inválida.")),
+        };
+        db::decide(&pool, &user, id, approve).await
     };
-    let approve = match approve.trim() {
-        "true" => true,
-        "false" => false,
-        _ => return Err(ServerFnError::new("Decisión inválida.")),
-    };
-    db::decide(&pool, &user, id, approve).await
+    logged("decide_leave", user.tenant_id, result.await)
 }
 
 /// Cancels the signed-in employee's own pending request. Nobody else may
@@ -232,26 +216,15 @@ pub async fn decide_leave(id: String, approve: String) -> Result<(), ServerFnErr
 #[server]
 pub async fn cancel_leave_request(id: String) -> Result<(), ServerFnError> {
     use crate::auth::ssr::{pool, require_user};
+    use crate::leaves::failures::logged;
     use crate::leaves::ssr as db;
 
     let user = require_user().await?;
-    let pool = pool().await?;
-    db::cancel(&pool, &user, &id).await
-}
-
-/// Approved absences overlapping a month ("YYYY-MM"; empty = the current
-/// month), plus the selectable month options. The wasm client has no
-/// reliable clock, so the server hands the `<select>` its values.
-#[server]
-pub async fn team_absences(
-    month: String,
-) -> Result<(Vec<String>, Vec<LeaveRequestView>), ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
-    use crate::leaves::ssr as db;
-
-    let user = require_user().await?;
-    let pool = pool().await?;
-    db::team_absences_for(&pool, &user, &month).await
+    let result = async {
+        let pool = pool().await?;
+        db::cancel(&pool, &user, &id).await
+    };
+    logged("cancel_leave_request", user.tenant_id, result.await)
 }
 
 // ---------------------------------------------------------------------------
@@ -281,14 +254,14 @@ pub(crate) fn month_last_day(first: NaiveDate) -> Option<NaiveDate> {
 
 #[cfg(feature = "ssr")]
 pub mod ssr {
-    use super::month_first_day;
-    use super::month_last_day;
-    use super::{LeaveRequestInput, LeaveRequestView, LeaveSummary, LeaveType};
+    use super::{LeaveRequestView, LeaveSummary};
     use crate::auth::{AuthUser, Role};
-    use chrono::{Datelike, NaiveDate};
+    use chrono::NaiveDate;
     use leptos::prelude::*;
     use sqlx::{PgConnection, PgPool};
     use uuid::Uuid;
+
+    pub use super::create::ssr::{create, create_at, create_with, ensure_active_user, Author};
 
     /// The shared request SELECT: a request joined with its type and requester.
     /// Days are calendar days, both ends inclusive. Type and requester must
@@ -322,6 +295,11 @@ pub mod ssr {
     /// is no longer pending.
     const CANNOT_CANCEL: &str = "No podés cancelar esta solicitud.";
 
+    /// The error for deciding a pending request of someone whose legajo is
+    /// inactive (S6 of `odd/tasks/vacaciones-cierre.md`).
+    pub const INACTIVE_REQUESTER: &str =
+        "Esa persona tiene el legajo inactivo: su solicitud ya no se puede resolver.";
+
     /// The single error for a requester without a legajo in the tenant.
     const NO_LINKED_EMPLOYEE: &str = "Tu usuario no tiene un legajo asociado.";
 
@@ -353,15 +331,19 @@ pub mod ssr {
     }
 
     /// Whether `approver` may approve or reject the request now: it is
-    /// pending, it is not their own and they hold authority over it. The
-    /// list and detail payloads use it, so they match [`decide`].
+    /// pending, it is not their own, they hold authority over it and the
+    /// person's legajo is still active (S6 of
+    /// `odd/tasks/vacaciones-cierre.md`). The list and detail payloads use
+    /// it, so they match [`decide`].
     pub fn can_decide(
         approver: &AuthUser,
         requester_id: Uuid,
         requester_manager: Option<Uuid>,
+        requester_active: bool,
         status: &str,
     ) -> bool {
         status == "pending"
+            && requester_active
             && approver.employee_id != Some(requester_id)
             && has_decision_authority(approver, requester_manager)
     }
@@ -370,22 +352,6 @@ pub mod ssr {
     pub fn linked_employee_id(user: &AuthUser) -> Result<Uuid, ServerFnError> {
         user.employee_id
             .ok_or_else(|| ServerFnError::new(NO_LINKED_EMPLOYEE))
-    }
-
-    /// The tenant's time-off types that can be requested (archived ones
-    /// are left out, S3 of `odd/tasks/tipos-licencia.md`), ordered by name.
-    pub async fn list_types(
-        pool: &PgPool,
-        tenant_id: Uuid,
-    ) -> Result<Vec<LeaveType>, ServerFnError> {
-        let rows = sqlx::query_as::<_, LeaveType>(
-            "SELECT id, code, name, deducts_balance FROM leave_types \
-             WHERE tenant_id = $1 AND archived_at IS NULL ORDER BY name",
-        )
-        .bind(tenant_id)
-        .fetch_all(pool)
-        .await?;
-        Ok(rows)
     }
 
     /// Serializes every balance-consuming write of one employee's `ledger`
@@ -419,153 +385,6 @@ pub mod ssr {
         super::balance::period_summary(&mut conn, tenant_id, employee_id, period).await
     }
 
-    /// Validates input and inserts a PENDING request into `tenant_id`; the
-    /// requester must be an employee of that tenant (another tenant's id gets
-    /// the same error as a nonexistent one) and the leave type is looked up
-    /// in that tenant's catalog, and must not be archived. A deducting
-    /// request that breaks a blocking rule is refused ([`blocked_refusal`]).
-    /// Returns its id.
-    pub async fn create(
-        pool: &PgPool,
-        tenant_id: Uuid,
-        employee_id: Uuid,
-        input: &LeaveRequestInput,
-    ) -> Result<Uuid, ServerFnError> {
-        create_with(pool, tenant_id, employee_id, input, None).await
-    }
-
-    /// [`create`], with RR.HH.'s exception (S9 of
-    /// `odd/tasks/politicas-empresa.md`): with a `grant` (only an admin for
-    /// someone else, [`super::exception::grant_for`]), a request that
-    /// breaks a blocking rule is created anyway when its reason is valid,
-    /// keeping who, when and why (the author must be a user of
-    /// `tenant_id`); without one it is refused as always. A request
-    /// nothing blocks ignores the grant.
-    pub async fn create_with(
-        pool: &PgPool,
-        tenant_id: Uuid,
-        employee_id: Uuid,
-        input: &LeaveRequestInput,
-        grant: Option<&super::exception::ExceptionGrant>,
-    ) -> Result<Uuid, ServerFnError> {
-        if crate::employees::ssr::get_in_tenant(pool, tenant_id, employee_id)
-            .await?
-            .is_none()
-        {
-            return Err(ServerFnError::new(NO_LINKED_EMPLOYEE));
-        }
-        let code = input.leave_type_code.trim();
-        if code.is_empty() {
-            return Err(ServerFnError::new("Elegí un tipo de permiso."));
-        }
-        let Some((leave_type_id, archived, deducts)): Option<(Uuid, bool, bool)> = sqlx::query_as(
-            "SELECT id, archived_at IS NOT NULL, deducts_balance FROM leave_types \
-             WHERE tenant_id = $1 AND code = $2",
-        )
-        .bind(tenant_id)
-        .bind(code)
-        .fetch_optional(pool)
-        .await?
-        else {
-            return Err(ServerFnError::new("Ese tipo de permiso no existe."));
-        };
-        // An archived type is no longer offered: no new requests for it.
-        if archived {
-            return Err(ServerFnError::new(
-                crate::vacaciones::admin::types::ARCHIVED_TYPE,
-            ));
-        }
-
-        let start = NaiveDate::parse_from_str(input.start_date.trim(), "%Y-%m-%d")
-            .map_err(|_| ServerFnError::new("La fecha de inicio debe ser AAAA-MM-DD."))?;
-        let end = NaiveDate::parse_from_str(input.end_date.trim(), "%Y-%m-%d")
-            .map_err(|_| ServerFnError::new("La fecha de fin debe ser AAAA-MM-DD."))?;
-        if end < start {
-            return Err(ServerFnError::new(
-                "La fecha de fin no puede ser anterior a la de inicio.",
-            ));
-        }
-        let refusal = if deducts {
-            blocked_refusal(pool, tenant_id, start, end).await?
-        } else {
-            None
-        };
-        // S9: what blocks it yields only to a granted, valid reason.
-        let exception = match (refusal, grant) {
-            (None, _) => None,
-            (Some(message), None) => return Err(ServerFnError::new(message)),
-            (Some(_), Some(grant)) => Some((
-                super::exception::exception_reason(&grant.reason).map_err(ServerFnError::new)?,
-                grant.by,
-            )),
-        };
-        let (exception_reason, exception_by) = exception.unzip();
-        // The author is always a user of the request's company. The
-        // foreign key of migration 0019 only refuses an unknown id, not
-        // another company's; the grant carries the caller's own user, so
-        // this never fails from a session, but the trail is never written
-        // with someone else's.
-        if let Some(by) = exception_by {
-            let ours: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND tenant_id = $2)",
-            )
-            .bind(by)
-            .bind(tenant_id)
-            .fetch_one(pool)
-            .await?;
-            if !ours {
-                return Err(ServerFnError::new(super::exception::EXCEPTION_DENIED));
-            }
-        }
-
-        let (id,): (Uuid,) = sqlx::query_as(
-            "INSERT INTO leave_requests \
-                 (tenant_id, employee_id, leave_type_id, start_date, end_date, reason, \
-                  exception_reason, exception_by, exception_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, \
-                     CASE WHEN $7::text IS NULL THEN NULL ELSE now() END) \
-             RETURNING id",
-        )
-        .bind(tenant_id)
-        .bind(employee_id)
-        .bind(leave_type_id)
-        .bind(start)
-        .bind(end)
-        .bind(normalize_optional(&input.reason))
-        .bind(exception_reason)
-        .bind(exception_by)
-        .fetch_one(pool)
-        .await?;
-        Ok(id)
-    }
-
-    /// The refusal of a request of a deducting type that breaks a rule the
-    /// company set to "impide pedir" (S3 of `odd/tasks/politicas-empresa.md`)
-    /// or falls on blocked dates at that level (S7),
-    /// naming every one ([`super::warnings::blocked_message`]); asked today
-    /// in the company's zone, as the approver's detail counts the notice.
-    /// `None` when nothing blocks it.
-    async fn blocked_refusal(
-        pool: &PgPool,
-        tenant_id: Uuid,
-        start: NaiveDate,
-        end: NaiveDate,
-    ) -> Result<Option<String>, ServerFnError> {
-        let mut conn = pool.acquire().await?;
-        let advice = super::policy_store::request_rules(&mut conn, tenant_id)
-            .await?
-            .advice();
-        let today = super::clock::today_in(&mut conn, tenant_id).await?;
-        // S7: the blocked dates at "impide pedir" refuse it with the rules.
-        let blocked =
-            super::blocked::ssr::blocked_ranges(&mut conn, tenant_id, Some(start), Some(end))
-                .await?;
-        let found = super::warnings::request_warnings(&advice, &blocked, start, end, today, true);
-        Ok(super::warnings::blocked_message(
-            &super::warnings::blocking(&advice, &found),
-        ))
-    }
-
     /// Decides a request under the approval rules: the requester can never
     /// decide their own request (even as admin), and anyone else must hold
     /// [`has_decision_authority`]. Approvals of deducting types also
@@ -579,6 +398,9 @@ pub mod ssr {
     /// concurrent approvals of different requests never exceed it. The status is
     /// checked only after authorization, so a caller without authority gets
     /// the same permission error for a pending and a resolved request.
+    /// Nobody decides with an inactive legajo of their own, nor a pending
+    /// request of someone whose legajo is inactive (S2, S6 of
+    /// `odd/tasks/vacaciones-cierre.md`).
     pub async fn decide(
         pool: &PgPool,
         approver: &AuthUser,
@@ -586,10 +408,11 @@ pub mod ssr {
         approve: bool,
     ) -> Result<(), ServerFnError> {
         let tenant_id = approver.tenant_id;
-        type Row = (NaiveDate, NaiveDate, bool, Uuid, Option<Uuid>, String);
+        ensure_active_user(&mut *pool.acquire().await?, tenant_id, approver.id).await?;
+        type Row = (NaiveDate, NaiveDate, bool, Uuid, Option<Uuid>, String, bool);
         let row: Option<Row> = sqlx::query_as(
             "SELECT lr.start_date, lr.end_date, lt.deducts_balance, \
-                    e.id, e.manager_id, lr.status \
+                    e.id, e.manager_id, lr.status, e.status = 'active' \
              FROM leave_requests lr \
              JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
              JOIN employees e ON e.id = lr.employee_id AND e.tenant_id = lr.tenant_id \
@@ -599,7 +422,8 @@ pub mod ssr {
         .bind(tenant_id)
         .fetch_optional(pool)
         .await?;
-        let Some((start, end, deducts, requester_id, requester_manager, status)) = row else {
+        let Some((start, end, deducts, requester_id, requester_manager, status, active)) = row
+        else {
             return Err(ServerFnError::new(REQUEST_NOT_FOUND));
         };
 
@@ -621,6 +445,9 @@ pub mod ssr {
         if status != "pending" {
             return Err(ServerFnError::new(REQUEST_ALREADY_DECIDED));
         }
+        if !active {
+            return Err(ServerFnError::new(INACTIVE_REQUESTER));
+        }
 
         // An approval of a deducting type consumes balance: wait for any
         // other one of the same employee to finish first.
@@ -630,12 +457,16 @@ pub mod ssr {
             lock_balance(&mut tx, "leave", tenant_id, requester_id).await?;
         }
 
-        // Conditional on still pending: a decision that landed since the
-        // read above wins, and this one writes nothing.
+        // Conditional on still pending, and on the person still active: a
+        // decision or a deactivation that landed since the read above wins,
+        // and this one writes nothing.
         let decided = sqlx::query(
-            "UPDATE leave_requests \
+            "UPDATE leave_requests lr \
              SET status = $1, approver_id = $2, decided_at = now() \
-             WHERE id = $3 AND tenant_id = $4 AND status = 'pending'",
+             WHERE lr.id = $3 AND lr.tenant_id = $4 AND lr.status = 'pending' \
+               AND EXISTS (SELECT 1 FROM employees e \
+                           WHERE e.id = lr.employee_id AND e.tenant_id = lr.tenant_id \
+                             AND e.status = 'active')",
         )
         .bind(if approve { "approved" } else { "rejected" })
         .bind(approver.id)
@@ -644,7 +475,18 @@ pub mod ssr {
         .execute(&mut *tx)
         .await?;
         if decided.rows_affected() == 0 {
-            return Err(ServerFnError::new(REQUEST_ALREADY_DECIDED));
+            let still_pending: bool = sqlx::query_scalar(
+                "SELECT status = 'pending' FROM leave_requests WHERE id = $1 AND tenant_id = $2",
+            )
+            .bind(id)
+            .bind(tenant_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            return Err(ServerFnError::new(if still_pending {
+                INACTIVE_REQUESTER
+            } else {
+                REQUEST_ALREADY_DECIDED
+            }));
         }
 
         // The approved days of the request's period (now including it)
@@ -681,8 +523,10 @@ pub mod ssr {
     /// a pending request never consumed balance. The canceller and the
     /// moment are stored in their own columns (`cancelled_by`,
     /// `cancelled_at`, S8 of `odd/tasks/vacaciones-periodo-lct.md`), never
-    /// in the approval's.
+    /// in the approval's. A user whose legajo is inactive cancels nothing
+    /// (S2 of `odd/tasks/vacaciones-cierre.md`).
     pub async fn cancel(pool: &PgPool, user: &AuthUser, raw_id: &str) -> Result<(), ServerFnError> {
+        ensure_active_user(&mut *pool.acquire().await?, user.tenant_id, user.id).await?;
         let not_found = || ServerFnError::new(REQUEST_NOT_FOUND);
         let id = Uuid::parse_str(raw_id.trim()).map_err(|_| not_found())?;
         // Another tenant's id behaves exactly like a nonexistent one.
@@ -742,41 +586,17 @@ pub mod ssr {
         Ok(rows)
     }
 
-    /// The approval queue within the caller's tenant: every pending request
-    /// for admins, the caller's reports for anyone else (the server fn
-    /// role-guards callers).
-    pub async fn pending_queue(
-        pool: &PgPool,
-        user: &AuthUser,
-    ) -> Result<Vec<LeaveRequestView>, ServerFnError> {
-        scoped_requests(pool, user, true).await
-    }
-
-    /// Every request (any status) the caller manages, newest first, under
-    /// the same scope as [`pending_queue`]: the whole tenant for admins,
-    /// the caller's direct reports for anyone else.
+    /// Every request (any status) the caller manages, newest first, within
+    /// the caller's tenant: the whole tenant for admins, the caller's direct
+    /// reports for anyone else (nothing for an unlinked caller).
     pub async fn team_requests(
         pool: &PgPool,
         user: &AuthUser,
     ) -> Result<Vec<LeaveRequestView>, ServerFnError> {
-        scoped_requests(pool, user, false).await
-    }
-
-    async fn scoped_requests(
-        pool: &PgPool,
-        user: &AuthUser,
-        pending_only: bool,
-    ) -> Result<Vec<LeaveRequestView>, ServerFnError> {
-        let status = if pending_only {
-            " AND lr.status = 'pending'"
-        } else {
-            ""
-        };
         let zone = super::clock::time_zone(pool, user.tenant_id).await?;
         if user.role == Role::Admin {
             let rows = sqlx::query_as::<_, LeaveRequestView>(&format!(
-                "{} WHERE lr.tenant_id = $1{status} \
-                 ORDER BY lr.created_at DESC",
+                "{} WHERE lr.tenant_id = $1 ORDER BY lr.created_at DESC",
                 request_select("$2")
             ))
             .bind(user.tenant_id)
@@ -790,7 +610,7 @@ pub mod ssr {
             return Ok(Vec::new());
         };
         let rows = sqlx::query_as::<_, LeaveRequestView>(&format!(
-            "{} WHERE lr.tenant_id = $1{status} AND e.manager_id = $2 \
+            "{} WHERE lr.tenant_id = $1 AND e.manager_id = $2 \
              ORDER BY lr.created_at DESC",
             request_select("$3")
         ))
@@ -800,72 +620,6 @@ pub mod ssr {
         .fetch_all(pool)
         .await?;
         Ok(rows)
-    }
-
-    /// Approved absences overlapping the shown month, plus the selectable
-    /// month options, within the caller's tenant. Scope: admins see everyone,
-    /// leaders their reports, employees themselves.
-    pub async fn team_absences_for(
-        pool: &PgPool,
-        user: &AuthUser,
-        month: &str,
-    ) -> Result<(Vec<String>, Vec<LeaveRequestView>), ServerFnError> {
-        // Today in the company's zone (S2).
-        let now = super::clock::today(pool, user.tenant_id).await?;
-        // The select's options: the current month plus the two before it.
-        let months: Vec<String> = (0..3)
-            .filter_map(|back| {
-                now.checked_sub_months(chrono::Months::new(back))
-                    .map(|date| date.format("%Y-%m").to_string())
-            })
-            .collect();
-
-        // An empty or malformed month falls back to the current month.
-        let first = month_first_day(month).unwrap_or(first_day_of_month(now));
-        let last = month_last_day(first).unwrap_or(first);
-
-        // Role scope: admins see everyone, leaders their reports, employees
-        // themselves. Unlinked non-admins have nothing to show.
-        let scope_sql = match user.role {
-            Role::Admin => "",
-            Role::Leader => " AND e.manager_id = $5",
-            Role::Employee => " AND lr.employee_id = $5",
-        };
-        let sql = format!(
-            "{} \
-             WHERE lr.tenant_id = $3 AND lr.status = 'approved' \
-               AND lr.start_date <= $2 AND lr.end_date >= $1{scope_sql} \
-             ORDER BY lr.start_date, e.last_name, e.first_name",
-            request_select("$4")
-        );
-        let zone = super::clock::time_zone(pool, user.tenant_id).await?;
-        let mut query = sqlx::query_as::<_, LeaveRequestView>(&sql)
-            .bind(first)
-            .bind(last)
-            .bind(user.tenant_id)
-            .bind(zone);
-        if user.role != Role::Admin {
-            let Some(linked) = user.employee_id else {
-                return Ok((months, Vec::new()));
-            };
-            query = query.bind(linked);
-        }
-        let rows = query.fetch_all(pool).await?;
-        Ok((months, rows))
-    }
-
-    /// The first day of `date`'s month.
-    fn first_day_of_month(date: NaiveDate) -> NaiveDate {
-        NaiveDate::from_ymd_opt(date.year(), date.month(), 1).unwrap_or(date)
-    }
-
-    /// Trims an optional field; empty strings become `None`.
-    fn normalize_optional(value: &Option<String>) -> Option<String> {
-        value
-            .as_deref()
-            .map(str::trim)
-            .filter(|trimmed| !trimmed.is_empty())
-            .map(str::to_string)
     }
 }
 
@@ -1172,7 +926,14 @@ pub(crate) mod tests {
         let manager_user = linked_user(&pool, "jefe@nexo.dev", manager, Role::Leader).await;
 
         // 12 vacation days of the period in force already approved, against
-        // its 14.
+        // its 14: at its start, or after the 3 days asked below when today
+        // is too close to it (a person's requests never share a day, S1 of
+        // `odd/tasks/vacaciones-cierre.md`).
+        let approved = if (today() - pday(10, 1)).num_days() >= 12 {
+            (pday(10, 1), pday(10, 12))
+        } else {
+            (today() + Days::new(3), today() + Days::new(14))
+        };
         let (vacation_type,): (Uuid,) = sqlx::query_as(
             "SELECT id FROM leave_types WHERE tenant_id = $1 AND code = 'vacaciones'",
         )
@@ -1188,8 +949,8 @@ pub(crate) mod tests {
         .bind(DEMO_ORG_ID)
         .bind(report)
         .bind(vacation_type)
-        .bind(pday(10, 2))
-        .bind(pday(10, 13))
+        .bind(approved.0)
+        .bind(approved.1)
         .execute(&pool)
         .await
         .unwrap();
@@ -1424,34 +1185,65 @@ pub(crate) mod tests {
         // B's employee is (wrongly) linked to A's leader as manager.
         let b = create_org_b(&pool, Some(manager)).await;
 
+        // A request never shares a day with another pending or approved
+        // one of the same person and company (migration 0020).
         let day = (today(), today());
+        let next = (today() + Days::new(1), today() + Days::new(1));
         let a_type = demo_vacation_type(&pool).await;
-        let a_pending = insert_request(&pool, DEMO_ORG_ID, report, a_type, day, "pending").await;
+        let a_pending = insert_request(&pool, DEMO_ORG_ID, report, a_type, next, "pending").await;
         let a_approved = insert_request(&pool, DEMO_ORG_ID, report, a_type, day, "approved").await;
-        for status in ["pending", "approved"] {
+        for (status, range) in [("pending", next), ("approved", day)] {
             // B's own request, and a B row pointing at A's employee.
             insert_request(
                 &pool,
                 b.tenant_id,
                 b.employee_id,
                 b.vacation_type_id,
-                day,
+                range,
                 status,
             )
             .await;
-            insert_request(&pool, b.tenant_id, report, b.vacation_type_id, day, status).await;
+            insert_request(
+                &pool,
+                b.tenant_id,
+                report,
+                b.vacation_type_id,
+                range,
+                status,
+            )
+            .await;
         }
 
-        // Approval queue: admin (everything pending) and leader (reports).
-        let queue = ssr::pending_queue(&pool, &admin).await.unwrap();
-        assert_eq!(ids(&queue), vec![a_pending], "admin queue");
-        let queue = ssr::pending_queue(&pool, &leader).await.unwrap();
-        assert_eq!(ids(&queue), vec![a_pending], "leader queue");
+        // Approval queue (the Gestión list's pending rows): admin and
+        // leader (reports).
+        for user in [&admin, &leader] {
+            let rows = ssr::team_requests(&pool, user).await.unwrap();
+            let queue: Vec<Uuid> = rows
+                .iter()
+                .filter(|r| r.status == "pending")
+                .map(|r| r.id)
+                .collect();
+            assert_eq!(queue, vec![a_pending], "queue of {:?}", user.role);
+        }
 
-        // Team month view, for every role scope.
-        for user in [&admin, &leader, &employee] {
-            let (_, rows) = ssr::team_absences_for(&pool, user, "").await.unwrap();
-            assert_eq!(ids(&rows), vec![a_approved], "team view of {:?}", user.role);
+        // The absences calendars of this month, for every role scope: the
+        // person's approved days are only the tenant's.
+        use crate::vacaciones::absences::ssr::{calendar, Scope};
+        let scopes = [
+            (&admin, Scope::Team),
+            (&leader, Scope::Team),
+            (&employee, Scope::Area),
+        ];
+        for (user, scope) in scopes {
+            let month = calendar(&pool, user, scope, "", today()).await.unwrap();
+            let approved: Vec<(NaiveDate, NaiveDate)> = month
+                .people
+                .iter()
+                .filter(|p| p.id == report)
+                .flat_map(|p| p.absences.iter().filter(|a| !a.pending))
+                .map(|a| (a.start, a.end))
+                .collect();
+            assert_eq!(approved, vec![day], "calendar of {:?}", user.role);
         }
 
         // Own history.
@@ -1609,13 +1401,20 @@ pub(crate) mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        // …and an A row typed with B's deducting catalog entry.
+        // …and an A row typed with B's deducting catalog entry, on days
+        // the 14 asked below (from today) never touch: a person's requests
+        // never share a day (S1 of `odd/tasks/vacaciones-cierre.md`).
+        let foreign_typed = if today() + Days::new(13) < jan(20) || today() > jan(24) {
+            (jan(20), jan(24))
+        } else {
+            (today() + Days::new(20), today() + Days::new(24))
+        };
         insert_request(
             &pool,
             DEMO_ORG_ID,
             report,
             b.sabbatical_type_id,
-            (jan(20), jan(24)),
+            foreign_typed,
             "approved",
         )
         .await;
@@ -1651,31 +1450,6 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!((summary.used_days, summary.remaining_days), (14, 0));
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn leave_types_list_excludes_other_tenant(pool: sqlx::PgPool) {
-        let b = create_org_b(&pool, None).await;
-
-        let types = ssr::list_types(&pool, DEMO_ORG_ID).await.unwrap();
-        let mut codes: Vec<&str> = types.iter().map(|t| t.code.as_str()).collect();
-        codes.sort();
-        assert_eq!(codes, vec!["enfermedad", "permiso", "vacaciones"]);
-        assert!(types
-            .iter()
-            .all(|t| t.id != b.vacation_type_id && t.id != b.sabbatical_type_id));
-
-        // B sees exactly its own catalog.
-        let mut b_ids: Vec<Uuid> = ssr::list_types(&pool, b.tenant_id)
-            .await
-            .unwrap()
-            .iter()
-            .map(|t| t.id)
-            .collect();
-        b_ids.sort();
-        let mut expected = vec![b.vacation_type_id, b.sabbatical_type_id];
-        expected.sort();
-        assert_eq!(b_ids, expected);
     }
 
     /// Makes the check-then-act race of a decision deterministic: another
@@ -1886,8 +1660,10 @@ pub(crate) mod tests {
         }
 
         // Concurrent: another decision lands between this one's read and
-        // its write; this one is refused instead of overwriting it.
-        let id = insert_request(&pool, DEMO_ORG_ID, report, a_type, day, "pending").await;
+        // its write; this one is refused instead of overwriting it. (The
+        // next day: the approved one above already takes today.)
+        let next = (today() + Days::new(1), today() + Days::new(1));
+        let id = insert_request(&pool, DEMO_ORG_ID, report, a_type, next, "pending").await;
         let decide = ssr::decide(&pool, &admin, id, true);
         let raced = decide_racing_a_resolution(&pool, "leave_requests", id, "rejected", decide);
         let raced = outcome(raced.await);
@@ -1944,8 +1720,11 @@ pub(crate) mod tests {
         ];
         let day = (today(), today());
         let a_type = demo_vacation_type(&pool).await;
+        // The approved one the next day: never a day shared with the
+        // pending one.
+        let next = (today() + Days::new(1), today() + Days::new(1));
         let pending = insert_request(&pool, DEMO_ORG_ID, report, a_type, day, "pending").await;
-        let approved = insert_request(&pool, DEMO_ORG_ID, report, a_type, day, "approved").await;
+        let approved = insert_request(&pool, DEMO_ORG_ID, report, a_type, next, "approved").await;
         let rejected = insert_request(&pool, DEMO_ORG_ID, report, a_type, day, "rejected").await;
         let ids = [pending, approved, rejected];
         let mut before = Vec::new();
@@ -2031,14 +1810,16 @@ pub(crate) mod tests {
         let unlinked_leader = unlinked(&pool, DEMO_ORG_ID, Role::Leader).await;
         let unlinked_employee = unlinked(&pool, DEMO_ORG_ID, Role::Employee).await;
 
-        let day = (today(), today());
+        // Rita's two requests on two days: never a shared one.
+        let day = |n: u64| (today() + Days::new(n), today() + Days::new(n));
         let kind = demo_vacation_type(&pool).await;
-        let pending =
-            |employee: Uuid| insert_request(&pool, DEMO_ORG_ID, employee, kind, day, "pending");
-        let orphan_req = pending(orphan).await;
-        let plain_req = pending(led_by_plain).await;
-        let led_req = pending(led).await;
-        let led_req_for_admin = pending(led).await;
+        let pending = |employee: Uuid, n: u64| {
+            insert_request(&pool, DEMO_ORG_ID, employee, kind, day(n), "pending")
+        };
+        let orphan_req = pending(orphan, 0).await;
+        let plain_req = pending(led_by_plain, 0).await;
+        let led_req = pending(led, 0).await;
+        let led_req_for_admin = pending(led, 1).await;
 
         // Denials: (who, request, why).
         let no_permission = outcome::<()>(Err(denied()));

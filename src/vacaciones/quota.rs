@@ -46,22 +46,31 @@ pub async fn area_quota(
     use crate::auth::ssr::{pool, require_user};
 
     let user = require_user().await?;
-    let pool = pool().await?;
-    let target = super::absences::ssr::target(&pool, &user, &employee_id).await?;
-    let (from, to) = super::absences::ssr::range(&start, &end)?;
-    let warning = match target {
-        Some(person) => {
-            crate::leaves::quota::ssr::area_quota_warning(&pool, user.tenant_id, person, from, to)
+    let result = async {
+        let pool = pool().await?;
+        let target = super::absences::ssr::target(&pool, &user, &employee_id).await?;
+        let (from, to) = super::absences::ssr::range(&start, &end)?;
+        let warning = match target {
+            Some(person) => {
+                crate::leaves::quota::ssr::area_quota_warning(
+                    &pool,
+                    user.tenant_id,
+                    person,
+                    from,
+                    to,
+                )
                 .await?
-        }
-        None => None,
+            }
+            None => None,
+        };
+        Ok(QuotaAnswer {
+            person: employee_id,
+            start: from,
+            end: to,
+            warning,
+        })
     };
-    Ok(QuotaAnswer {
-        person: employee_id,
-        start: from,
-        end: to,
-        warning,
-    })
+    crate::leaves::failures::logged("area_quota", user.tenant_id, result.await)
 }
 
 /// What an answer is about: the person (`""`: the viewer) and the ISO

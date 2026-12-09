@@ -43,11 +43,12 @@ pub(super) fn DownloadCsv(state: ListState) -> impl IntoView {
     }
 }
 
-/// `text` as a `data:` URL (UTF-8 with a BOM, so spreadsheets read the
-/// accents), percent-encoded.
+/// `text` as a `data:` URL, percent-encoded. The server's CSV already
+/// starts with a UTF-8 BOM ([`super::team::csv`]), so spreadsheets read
+/// the accents.
 #[cfg(any(feature = "hydrate", test))]
 fn data_url(text: &str) -> String {
-    let mut url = String::from("data:text/csv;charset=utf-8,%EF%BB%BF");
+    let mut url = String::from("data:text/csv;charset=utf-8,");
     for byte in text.bytes() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
@@ -91,9 +92,9 @@ mod tests {
     use super::data_url;
 
     #[test]
-    fn data_url_has_a_bom_and_encodes_every_reserved_byte() {
+    fn data_url_keeps_the_csv_bom_once_and_encodes_every_reserved_byte() {
         assert_eq!(
-            data_url("Nombre,Área\r\n\"Ana\""),
+            data_url("\u{FEFF}Nombre,Área\r\n\"Ana\""),
             "data:text/csv;charset=utf-8,%EF%BB%BFNombre%2C%C3%81rea%0D%0A%22Ana%22"
         );
     }

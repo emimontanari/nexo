@@ -338,6 +338,13 @@ async fn t34_s9_matrix(pool: sqlx::PgPool) {
             (Some("Viaje acordado".to_owned()), Some(p.ada_user), true),
             "{case}"
         );
+        // Out of the way: the next one takes the same days, and a person's
+        // requests never share one (S1 of `vacaciones-cierre`).
+        sqlx::query("DELETE FROM leave_requests WHERE id = $1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
         // 300 chars exactly is accepted.
         let id = created(
             &app,
@@ -489,12 +496,15 @@ async fn t34_s9_bypasses_nothing_else(pool: sqlx::PgPool) {
     assert_eq!(kinds(&w1), kinds(&w2));
 
     // Non-deducting type: not refused by blocking rules; reason ignored.
+    // After the requests above (a person's never share a day, S1 of
+    // `vacaciones-cierre`).
+    let later = tue + Days::new(49);
     set_rules(&pool, "block").await;
-    block_dates(&pool, tue, tue + Days::new(3), "block").await;
+    block_dates(&pool, later, later + Days::new(3), "block").await;
     let id = created(
         &app,
         f,
-        &behalf(p.rita, "enfermedad", tue, 2, None),
+        &behalf(p.rita, "enfermedad", later, 2, None),
         &ada,
         "non-deducting no reason",
     )
@@ -503,7 +513,7 @@ async fn t34_s9_bypasses_nothing_else(pool: sqlx::PgPool) {
     let id = created(
         &app,
         f,
-        &behalf(p.rita, "enfermedad", tue + Days::new(7), 2, Some("x")),
+        &behalf(p.rita, "enfermedad", later + Days::new(7), 2, Some("x")),
         &ada,
         "non-deducting with reason",
     )
@@ -555,9 +565,14 @@ async fn t34_s9_visibility(pool: sqlx::PgPool) {
         "create plain",
     )
     .await;
-    // Day in the company's zone: 01:30Z on Dec 8 is Dec 7 in Buenos Aires.
-    sqlx::query("UPDATE leave_requests SET exception_at = '2026-12-08T01:30:00Z' WHERE id = $1")
+    // Day in the company's zone: 01:30Z of a day is the day before in
+    // Buenos Aires (today's date, whatever the year).
+    let utc_day = today();
+    let local_day = utc_day.pred_opt().unwrap();
+    let at: chrono::DateTime<chrono::Utc> = format!("{utc_day}T01:30:00Z").parse().unwrap();
+    sqlx::query("UPDATE leave_requests SET exception_at = $2 WHERE id = $1")
         .bind(id)
+        .bind(at)
         .execute(&pool)
         .await
         .unwrap();
@@ -568,7 +583,7 @@ async fn t34_s9_visibility(pool: sqlx::PgPool) {
         assert_eq!(status, StatusCode::OK);
         let v: leptos::serde_json::Value = leptos::serde_json::from_str(&t).unwrap();
         assert_eq!(v["exception"]["by"], "Ada Prueba");
-        assert_eq!(v["exception"]["on"], "2026-12-07");
+        assert_eq!(v["exception"]["on"], local_day.to_string());
         assert_eq!(v["exception"]["reason"], "Motivo, con \"comillas\"");
         let (_, _, t) = post(
             &app,
@@ -598,7 +613,7 @@ async fn t34_s9_visibility(pool: sqlx::PgPool) {
         .unwrap();
     let (_, _, t) = post(&app, LeaveRequestDetail::PATH, &body, Some(&rita)).await;
     let v: leptos::serde_json::Value = leptos::serde_json::from_str(&t).unwrap();
-    assert_eq!(v["exception"]["on"], "2026-12-08", "{t}");
+    assert_eq!(v["exception"]["on"], utc_day.to_string(), "{t}");
     sqlx::query(
         "UPDATE organizations SET time_zone = 'America/Argentina/Buenos_Aires' WHERE id = $1",
     )
@@ -647,7 +662,9 @@ async fn t34_s9_visibility(pool: sqlx::PgPool) {
         let csv: String = leptos::serde_json::from_str(&b).unwrap();
         println!("PROBE csv:\n{csv}");
         let lines: Vec<&str> = csv.split("\r\n").filter(|l| !l.is_empty()).collect();
-        assert_eq!(lines[0], "Nombre,Correo,Área,Tipo de licencia,Estado,Solicitada el,Desde,Hasta,Días,Comentario,Excepción");
+        // A BOM first and the legajo's state after the área (S6, S10 of
+        // `vacaciones-cierre`).
+        assert_eq!(lines[0], "\u{FEFF}Nombre,Correo,Área,Legajo,Tipo de licencia,Estado,Solicitada el,Desde,Hasta,Días,Comentario,Excepción");
         assert_eq!(
             lines
                 .iter()

@@ -37,6 +37,11 @@ pub struct TeamRequest {
     /// `odd/tasks/politicas-empresa.md`).
     #[serde(default)]
     pub exception: Option<String>,
+    /// The person's legajo is inactive (S6 of
+    /// `odd/tasks/vacaciones-cierre.md`): only their resolved requests are
+    /// listed, marked "Inactivo".
+    #[serde(default)]
+    pub inactive: bool,
 }
 
 /// Search, status filter and order of the team table (the CSV export
@@ -171,18 +176,22 @@ pub fn csv_field(value: &str) -> String {
     }
 }
 
-/// The CSV of `rows` (header first, CRLF line ends, ISO dates).
+/// The CSV of `rows`: a UTF-8 BOM first, so a spreadsheet reads the
+/// accents (S10 of `odd/tasks/vacaciones-cierre.md`), then the header, CRLF
+/// line ends and ISO dates.
 pub fn csv(rows: &[TeamRequest]) -> String {
     let mut out = String::from(
-        "Nombre,Correo,Área,Tipo de licencia,Estado,Solicitada el,Desde,Hasta,Días,Comentario,\
-         Excepción\r\n",
+        "\u{FEFF}Nombre,Correo,Área,Legajo,Tipo de licencia,Estado,Solicitada el,Desde,Hasta,\
+         Días,Comentario,Excepción\r\n",
     );
     for row in rows {
         let r = &row.request;
+        let legajo = if row.inactive { "Inactivo" } else { "Activo" };
         let fields = [
             r.requester_name.clone(),
             row.email.clone(),
             row.area.clone(),
+            legajo.to_owned(),
             r.leave_type_name.clone(),
             status_label(&r.status).to_owned(),
             r.requested_on.to_string(),
@@ -233,8 +242,8 @@ pub async fn team_leave_requests() -> Result<Vec<TeamRequest>, ServerFnError> {
     use crate::auth::Role;
 
     let user = require_any_role(&[Role::Leader]).await?;
-    let pool = pool().await?;
-    ssr::requests(&pool, &user).await
+    let result = async { ssr::requests(&pool().await?, &user).await };
+    crate::leaves::failures::logged("team_leave_requests", user.tenant_id, result.await)
 }
 
 /// The CSV of the team rows `query` shows.
@@ -244,9 +253,11 @@ pub async fn team_requests_csv(query: RequestQuery) -> Result<String, ServerFnEr
     use crate::auth::Role;
 
     let user = require_any_role(&[Role::Leader]).await?;
-    let pool = pool().await?;
-    let rows = ssr::requests(&pool, &user).await?;
-    Ok(csv(&visible(&rows, &query)))
+    let result = async {
+        let rows = ssr::requests(&pool().await?, &user).await?;
+        Ok(csv(&visible(&rows, &query)))
+    };
+    crate::leaves::failures::logged("team_requests_csv", user.tenant_id, result.await)
 }
 
 /// Approves (`approve` = `"true"`) or rejects every request of `ids`, one
@@ -261,13 +272,13 @@ pub async fn bulk_decide_leaves(
     use crate::auth::Role;
 
     let user = require_any_role(&[Role::Leader]).await?;
-    let pool = pool().await?;
     let approve = match approve.trim() {
         "true" => true,
         "false" => false,
         _ => return Err(ServerFnError::new("Decisión inválida.")),
     };
-    ssr::bulk_decide(&pool, &user, &ids, approve).await
+    let result = async { ssr::bulk_decide(&pool().await?, &user, &ids, approve).await };
+    crate::leaves::failures::logged("bulk_decide_leaves", user.tenant_id, result.await)
 }
 
 /// The balances of everyone the viewer manages.
@@ -278,9 +289,12 @@ pub async fn team_leave_balances() -> Result<TeamBalances, ServerFnError> {
     use crate::leaves::ssr as leaves;
 
     let user = require_any_role(&[Role::Leader]).await?;
-    let pool = pool().await?;
-    let period = leaves::current_period(&pool, user.tenant_id).await?;
-    ssr::team_balances(&pool, &user, period).await
+    let result = async {
+        let pool = pool().await?;
+        let period = leaves::current_period(&pool, user.tenant_id).await?;
+        ssr::team_balances(&pool, &user, period).await
+    };
+    crate::leaves::failures::logged("team_leave_balances", user.tenant_id, result.await)
 }
 
 /// Creates a PENDING request for `employee_id`, someone the viewer
@@ -298,14 +312,18 @@ pub async fn create_leave_request_for(
     use crate::auth::Role;
 
     let user = require_any_role(&[Role::Leader]).await?;
-    let pool = pool().await?;
-    ssr::create_for_with(&pool, &user, &employee_id, &input, exception_reason).await
+    let result = async {
+        let pool = pool().await?;
+        ssr::create_for_with(&pool, &user, &employee_id, &input, exception_reason).await
+    };
+    crate::leaves::failures::logged("create_leave_request_for", user.tenant_id, result.await)
 }
 
 #[cfg(feature = "ssr")]
 pub mod ssr {
     use super::{BulkOutcome, BulkRow, MemberBalances, TeamBalances, TeamRequest, BULK_MAX};
     use crate::auth::{AuthUser, Role};
+    use crate::leaves::ssr::Author;
     use crate::leaves::LeaveRequestInput;
     use leptos::prelude::*;
     use sqlx::PgPool;
@@ -347,15 +365,18 @@ pub mod ssr {
 
     /// The viewer's team requests ([`crate::leaves::ssr::team_requests`])
     /// with each requester's email and área, and whether the viewer may
-    /// decide each one now.
+    /// decide each one now. The pending requests of someone whose legajo is
+    /// inactive are left out: nobody can decide them any more (S6 of
+    /// `odd/tasks/vacaciones-cierre.md`); their resolved ones stay, marked.
     pub async fn requests(
         pool: &PgPool,
         user: &AuthUser,
     ) -> Result<Vec<TeamRequest>, ServerFnError> {
         let rows = crate::leaves::ssr::team_requests(pool, user).await?;
         let requesters: Vec<Uuid> = rows.iter().map(|row| row.requester_id).collect();
-        let people: Vec<(Uuid, String, String, Option<Uuid>)> = sqlx::query_as(
-            "SELECT e.id, e.email, COALESCE(d.name, e.position), e.manager_id \
+        let people: Vec<(Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(
+            "SELECT e.id, e.email, COALESCE(d.name, e.position), e.manager_id, \
+                    e.status = 'active' \
              FROM employees e \
              LEFT JOIN departments d ON d.id = e.department_id AND d.tenant_id = e.tenant_id \
              WHERE e.tenant_id = $1 AND e.id = ANY($2)",
@@ -378,30 +399,37 @@ pub mod ssr {
         .collect();
         Ok(rows
             .into_iter()
-            .map(|request| {
-                let (email, area, manager) = people
+            .filter_map(|request| {
+                let (email, area, manager, active) = people
                     .iter()
-                    .find(|(id, _, _, _)| *id == request.requester_id)
-                    .map(|(_, email, area, manager)| (email.clone(), area.clone(), *manager))
+                    .find(|person| person.0 == request.requester_id)
+                    .map(|(_, email, area, manager, active)| {
+                        (email.clone(), area.clone(), *manager, *active)
+                    })
                     .unwrap_or_default();
+                if !active && request.status == "pending" {
+                    return None;
+                }
                 // The rule `decide` enforces, so the table never offers
                 // what the server refuses.
                 let can_decide = crate::leaves::ssr::can_decide(
                     user,
                     request.requester_id,
                     manager,
+                    active,
                     &request.status,
                 );
                 let can_cancel =
                     request.status == "pending" && user.employee_id == Some(request.requester_id);
-                TeamRequest {
+                Some(TeamRequest {
                     exception: exceptions.remove(&request.id),
                     request,
                     email,
                     area,
                     can_decide,
                     can_cancel,
-                }
+                    inactive: !active,
+                })
             })
             .collect())
     }
@@ -498,6 +526,9 @@ pub mod ssr {
     /// [`create_for`] with RR.HH.'s exception: `exception_reason` counts
     /// only for an admin requesting for someone else
     /// ([`crate::leaves::exception::grant_for`]); anyone else's is ignored.
+    /// The viewer is the request's author (S3 of
+    /// `odd/tasks/vacaciones-cierre.md`); for their own legajo it is their
+    /// own request, under its rules.
     pub async fn create_for_with(
         pool: &PgPool,
         user: &AuthUser,
@@ -506,10 +537,12 @@ pub mod ssr {
         exception_reason: Option<String>,
     ) -> Result<Uuid, ServerFnError> {
         let target = Uuid::parse_str(employee_id.trim()).ok();
-        let people = managed_people(pool, user).await?;
-        let Some(target) = target.filter(|id| people.iter().any(|p| p.0 == *id)) else {
+        let Some(target) = target else {
             return Err(ServerFnError::new(DENIED));
         };
+        if !manages(pool, user, target).await? {
+            return Err(ServerFnError::new(DENIED));
+        }
         let grant = crate::leaves::exception::grant_for(
             user.id,
             user.role,
@@ -517,6 +550,39 @@ pub mod ssr {
             target,
             exception_reason,
         );
-        crate::leaves::ssr::create_with(pool, user.tenant_id, target, input, grant.as_ref()).await
+        let author = if user.employee_id == Some(target) {
+            Author::Own {
+                user: Some(user.id),
+            }
+        } else {
+            Author::OnBehalf {
+                user: user.id,
+                role: user.role,
+            }
+        };
+        let tenant = user.tenant_id;
+        crate::leaves::ssr::create_with(pool, tenant, target, input, author, grant.as_ref()).await
+    }
+
+    /// Whether `target` is someone `user` manages, active or not (a request
+    /// for an inactive legajo is then refused as such): anyone of the
+    /// tenant for admins, a direct report for anyone else.
+    async fn manages(pool: &PgPool, user: &AuthUser, target: Uuid) -> Result<bool, ServerFnError> {
+        let manager = match (user.role, user.employee_id) {
+            (Role::Admin, _) => None,
+            (_, Some(linked)) => Some(linked),
+            (_, None) => return Ok(false),
+        };
+        let found: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM employees \
+                            WHERE id = $1 AND tenant_id = $2 \
+                              AND ($3::uuid IS NULL OR manager_id = $3))",
+        )
+        .bind(target)
+        .bind(user.tenant_id)
+        .bind(manager)
+        .fetch_one(pool)
+        .await?;
+        Ok(found)
     }
 }

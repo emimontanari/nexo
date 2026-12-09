@@ -1,6 +1,9 @@
 //! Verifier probes for the S8 admin fns ("Feriados" card of
 //! `odd/tasks/politicas-empresa.md`) through the router (adopted from the
-//! independent verification of T3).
+//! independent verification of T3). The holidays edited are of the year
+//! in force (from the test clock, so the probe holds in any year); the
+//! national catalog's loads keep its 2026 and 2027 lists (S10 of
+//! `odd/tasks/vacaciones-cierre.md`).
 
 use axum::http::StatusCode;
 use leptos::server_fn::ServerFn;
@@ -35,6 +38,30 @@ async fn id_of(pool: &sqlx::PgPool, t: Uuid, day: &str) -> String {
     id.to_string()
 }
 
+/// The year in force in the demo company, and a day of it ("12-25").
+fn year() -> i32 {
+    chrono::Datelike::year(&crate::leaves::clock_tests::demo_today())
+}
+
+fn on(month_day: &str) -> String {
+    format!("{}-{month_day}", year())
+}
+
+/// The demo company's holiday on `day` named `name`, added when the
+/// catalog the migration loaded has none that day (any year but 2026).
+async fn ensure(pool: &sqlx::PgPool, day: &str, name: &str) {
+    sqlx::query(
+        "INSERT INTO company_holidays (tenant_id, day, name, kind) \
+         VALUES ($1, $2::date, $3, 'holiday') ON CONFLICT (tenant_id, day) DO NOTHING",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(day)
+    .bind(name)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 fn save(id: &str, year: &str, day: &str, name: &str, kind: &str) -> String {
     form_body(&[
         ("input[id]", id),
@@ -58,7 +85,11 @@ async fn holiday_probe_s8_admin_fns(pool: sqlx::PgPool) {
     let lidia = login(&app, "lidia@nexo.test").await;
     let rita = login(&app, "rita@nexo.test").await;
     let boss = login(&app, "boss@b.test").await;
-    let xmas = id_of(&pool, DEMO_ORG_ID, "2026-12-25").await;
+    let (y, next) = (year().to_string(), (year() + 1).to_string());
+    let y = y.as_str();
+    ensure(&pool, &on("12-25"), "Navidad").await;
+    ensure(&pool, &on("12-08"), "Inmaculada Concepción de María").await;
+    let xmas = id_of(&pool, DEMO_ORG_ID, &on("12-25")).await;
 
     // Refusals: nothing changes in either tenant.
     let a0 = state(&pool, DEMO_ORG_ID).await;
@@ -67,12 +98,12 @@ async fn holiday_probe_s8_admin_fns(pool: sqlx::PgPool) {
         (
             "save new",
             SaveHoliday::PATH,
-            save("", "2026", "2026-03-05", "Nuevo", "holiday"),
+            save("", y, &on("03-05"), "Nuevo", "holiday"),
         ),
         (
             "save edit",
             SaveHoliday::PATH,
-            save(&xmas, "2026", "2026-12-25", "Navidad X", "holiday"),
+            save(&xmas, y, &on("12-25"), "Navidad X", "holiday"),
         ),
         ("delete", DeleteHoliday::PATH, form_body(&[("id", &xmas)])),
         (
@@ -105,50 +136,47 @@ async fn holiday_probe_s8_admin_fns(pool: sqlx::PgPool) {
     assert_eq!(state(&pool, tb).await, b0, "b unchanged");
 
     // Validation.
+    let outside = format!("Elegí una fecha de {y}.");
     let cases = [
         (
             "empty name",
-            save("", "2026", "2026-03-05", "  ", "holiday"),
+            save("", y, &on("03-05"), "  ", "holiday"),
             "Poné un nombre.",
         ),
         (
             "81 name",
-            save("", "2026", "2026-03-05", &"a".repeat(81), "holiday"),
+            save("", y, &on("03-05"), &"a".repeat(81), "holiday"),
             "El nombre puede tener hasta 80 caracteres.",
         ),
         (
             "bad date",
-            save("", "2026", "2026-02-30", "X", "holiday"),
+            save("", y, &format!("{y}-02-30"), "X", "holiday"),
             "Elegí la fecha.",
         ),
         (
             "no date",
-            save("", "2026", "", "X", "holiday"),
+            save("", y, "", "X", "holiday"),
             "Elegí la fecha.",
         ),
         (
             "outside year",
-            save("", "2026", "2027-03-05", "X", "holiday"),
-            "Elegí una fecha de 2026.",
+            save("", y, &format!("{next}-03-05"), "X", "holiday"),
+            outside.as_str(),
         ),
-        (
-            "bad kind",
-            save("", "2026", "2026-03-05", "X", "feriado"),
-            "",
-        ),
+        ("bad kind", save("", y, &on("03-05"), "X", "feriado"), ""),
         (
             "dup day",
-            save("", "2026", "2026-12-25", "Otra", "holiday"),
+            save("", y, &on("12-25"), "Otra", "holiday"),
             "Ya hay un feriado cargado ese día.",
         ),
         (
             "move onto other",
-            save(&xmas, "2026", "2026-12-08", "Navidad", "holiday"),
+            save(&xmas, y, &on("12-08"), "Navidad", "holiday"),
             "Ya hay un feriado cargado ese día.",
         ),
         (
             "bad id",
-            save("nope", "2026", "2026-03-05", "X", "holiday"),
+            save("nope", y, &on("03-05"), "X", "holiday"),
             "Ese feriado ya no existe",
         ),
     ];
@@ -175,7 +203,7 @@ async fn holiday_probe_s8_admin_fns(pool: sqlx::PgPool) {
     let (status, _, t) = post(
         &app,
         SaveHoliday::PATH,
-        &save("", "2026", "2026-03-05", &"ñ".repeat(80), "non_working"),
+        &save("", y, &on("03-05"), &"ñ".repeat(80), "non_working"),
         Some(&ada),
     )
     .await;
@@ -197,37 +225,37 @@ async fn holiday_probe_s8_admin_fns(pool: sqlx::PgPool) {
         }
     };
     step(
-        save(&xmas, "2026", "2026-12-25", "Navidad", "holiday"),
+        save(&xmas, y, &on("12-25"), "Navidad", "holiday"),
         0,
         "no-op save",
     )
     .await;
     step(
-        save(&xmas, "2026", "2026-12-25", "  Navidad  ", "holiday"),
+        save(&xmas, y, &on("12-25"), "  Navidad  ", "holiday"),
         0,
         "whitespace-only",
     )
     .await;
     step(
-        save(&xmas, "2026", "2026-12-25", "Navidad", "non_working"),
+        save(&xmas, y, &on("12-25"), "Navidad", "non_working"),
         1,
         "kind change",
     )
     .await;
     step(
-        save(&xmas, "2026", "2026-12-25", "Navidad", "holiday"),
+        save(&xmas, y, &on("12-25"), "Navidad", "holiday"),
         1,
         "kind back",
     )
     .await;
     step(
-        save(&xmas, "2026", "2026-12-25", "Nochebuena+1", "holiday"),
+        save(&xmas, y, &on("12-25"), "Nochebuena+1", "holiday"),
         1,
         "rename",
     )
     .await;
     step(
-        save(&xmas, "2026", "2026-12-26", "Nochebuena+1", "holiday"),
+        save(&xmas, y, &on("12-26"), "Nochebuena+1", "holiday"),
         2,
         "move",
     )
@@ -237,7 +265,13 @@ async fn holiday_probe_s8_admin_fns(pool: sqlx::PgPool) {
         println!("PROBE hist {h:?}");
     }
 
-    // Load missing: 2026 adds the 25/12 back (moved away) and nothing renamed.
+    // Load missing: 2026 adds the 25/12 back (moved away in 2026; in any
+    // other year it is taken out here) and nothing renamed.
+    sqlx::query("DELETE FROM company_holidays WHERE tenant_id = $1 AND day = '2026-12-25'")
+        .bind(DEMO_ORG_ID)
+        .execute(&pool)
+        .await
+        .unwrap();
     let load = |year: &'static str| {
         let (app, ada) = (app.clone(), ada.clone());
         async move {
@@ -256,9 +290,10 @@ async fn holiday_probe_s8_admin_fns(pool: sqlx::PgPool) {
     assert_eq!(t, "1");
     assert_eq!(state(&pool, DEMO_ORG_ID).await.1, before + 1);
     let name26: String = sqlx::query_scalar(
-        "SELECT name FROM company_holidays WHERE tenant_id = $1 AND day = '2026-12-26'",
+        "SELECT name FROM company_holidays WHERE tenant_id = $1 AND day = $2::date",
     )
     .bind(DEMO_ORG_ID)
+    .bind(on("12-26"))
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -272,7 +307,9 @@ async fn holiday_probe_s8_admin_fns(pool: sqlx::PgPool) {
         st,
         "idempotent, no history"
     );
-    // Delete two 2027 rows, load adds 2.
+    // Delete two 2027 rows, load adds 2 (its 25/12 is there: in 2027 the
+    // edits above moved it away).
+    ensure(&pool, "2027-12-25", "Navidad").await;
     for d in ["2027-03-25", "2027-11-20"] {
         let id = id_of(&pool, DEMO_ORG_ID, d).await;
         let (status, _, t) = post(

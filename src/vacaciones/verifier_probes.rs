@@ -15,7 +15,6 @@ use super::team::{TeamLeaveRequests, TeamRequestsCsv};
 use super::tests::{app, day, form_body, insert_request, login, pday, period, post, type_id};
 use crate::leaves::{
     CancelLeaveRequest, DecideLeave, LeaveRequestView, LeaveSummary, MyLeaveRequests,
-    MyLeaveSummary, PendingApprovals,
 };
 use axum::http::StatusCode;
 use leptos::server_fn::ServerFn;
@@ -96,6 +95,18 @@ async fn http_json<T: DeserializeOwned>(
     let (status, _, text) = post(app, path, &body, Some(session)).await;
     assert_eq!(status, StatusCode::OK, "{path}: {text}");
     leptos::serde_json::from_str(&text).unwrap_or_else(|_| panic!("{path}: {text}"))
+}
+
+/// The approval queue of `session`: the pending rows of the Gestión list
+/// (the removed `pending_approvals` answered the same, S10 of
+/// `odd/tasks/vacaciones-cierre.md`).
+async fn pending_queue(app: &axum::Router, session: &str) -> Vec<LeaveRequestView> {
+    let rows: Vec<super::team::TeamRequest> =
+        http_json(app, TeamLeaveRequests::PATH, &[], session).await;
+    rows.into_iter()
+        .filter(|row| row.request.status == "pending")
+        .map(|row| row.request)
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -306,11 +317,10 @@ async fn http_a_cancelled_request_leaves_every_public_count(pool: sqlx::PgPool) 
     assert!(overlaps.names.iter().any(|name| name.contains("Rita")));
     assert!(overlaps.pending >= 1);
 
-    let summary: LeaveSummary = http_json(&app, MyLeaveSummary::PATH, &[], &rita_session).await;
+    let summary: LeaveSummary = super::tests::my_summary(&app, &rita_session).await;
     assert_eq!(summary.pending_days, 5);
 
-    let queue: Vec<LeaveRequestView> =
-        http_json(&app, PendingApprovals::PATH, &[], &lidia_session).await;
+    let queue: Vec<LeaveRequestView> = pending_queue(&app, &lidia_session).await;
     assert!(queue.iter().any(|r| r.id == id));
 
     let mine: Vec<LeaveRequestView> =
@@ -352,7 +362,7 @@ async fn http_a_cancelled_request_leaves_every_public_count(pool: sqlx::PgPool) 
     );
 
     // "Mis saldos": neither pending nor used; the period is untouched.
-    let summary: LeaveSummary = http_json(&app, MyLeaveSummary::PATH, &[], &rita_session).await;
+    let summary: LeaveSummary = super::tests::my_summary(&app, &rita_session).await;
     assert_eq!(
         (summary.pending_days, summary.used_days),
         (0, 0),
@@ -361,8 +371,7 @@ async fn http_a_cancelled_request_leaves_every_public_count(pool: sqlx::PgPool) 
     assert_eq!(summary.remaining_days, summary.total_days);
 
     // The approval queue of Gestión keeps only the real pending one.
-    let queue: Vec<LeaveRequestView> =
-        http_json(&app, PendingApprovals::PATH, &[], &lidia_session).await;
+    let queue: Vec<LeaveRequestView> = pending_queue(&app, &lidia_session).await;
     assert_eq!(
         queue.iter().map(|r| r.id).collect::<Vec<_>>(),
         vec![other],
@@ -451,6 +460,7 @@ fn own_pending() -> super::detail::RequestDetail {
         warnings: Vec::new(),
         cancellation: None,
         exception: None,
+        loaded_by: None,
     }
 }
 
