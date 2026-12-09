@@ -236,6 +236,23 @@ pub async fn deactivate_employee(id: String) -> Result<u64, ServerFnError> {
     db::deactivate(&pool, &user, id, today).await
 }
 
+/// Reactivates a deactivated employee (admin only): the person can sign in
+/// again. The leave requests the deactivation cancelled stay cancelled and
+/// their sessions do not come back (`ssr::reactivate`, S11 of
+/// `odd/tasks/vacaciones-cierre.md`).
+#[server]
+pub async fn reactivate_employee(id: String) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::employees::ssr as db;
+
+    let user = require_any_role(&[Role::Admin]).await?;
+    let pool = pool().await?;
+    let Some(id) = parse_id(Some(id))? else {
+        return Err(ServerFnError::new("Id inválido."));
+    };
+    db::reactivate(&pool, &user, id).await
+}
+
 /// How many leave requests of legajo `id` deactivating it would cancel
 /// (admin only, read-only): its confirmation says so first. Refused with
 /// the reason when the deactivation itself would be (`ssr::future_leave`).
@@ -771,6 +788,48 @@ pub mod ssr {
         Ok(cancelled)
     }
 
+    /// Reactivates legajo `id` of `actor`'s tenant (admins only), under the
+    /// same per-tenant deactivation lock as [`deactivate`]: the person can
+    /// sign in again (S11 of `odd/tasks/vacaciones-cierre.md`). Nothing else
+    /// comes back: the leave requests the deactivation cancelled stay
+    /// cancelled and their sessions were deleted for good. Reactivating an
+    /// active legajo changes nothing. Another tenant's id is rejected like a
+    /// nonexistent one.
+    pub async fn reactivate(
+        pool: &PgPool,
+        actor: &AuthUser,
+        id: Uuid,
+    ) -> Result<(), ServerFnError> {
+        if actor.role != Role::Admin {
+            return Err(ServerFnError::new("No tenés permisos para esta acción."));
+        }
+        let tenant_id = actor.tenant_id;
+        let mut tx = pool.begin().await?;
+        // The same lock the deactivations take: a reactivation and a
+        // deactivation of the tenant's admins never interleave.
+        lock_deactivations(&mut tx, tenant_id).await?;
+        let previous: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM employees WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+        )
+        .bind(id)
+        .bind(tenant_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(previous) = previous else {
+            return Err(ServerFnError::new(EMPLOYEE_NOT_FOUND));
+        };
+        if previous == "active" {
+            return Ok(());
+        }
+        sqlx::query("UPDATE employees SET status = 'active' WHERE id = $1 AND tenant_id = $2")
+            .bind(id)
+            .bind(tenant_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Rejects a manager chain that loops back to `employee_id` (or itself).
     /// The walk stays inside `tenant_id`: a chain never leaves the tenant.
     pub async fn ensure_no_cycle(
@@ -1080,6 +1139,12 @@ fn EmployeeForm(
     data: EmployeeFormData,
 ) -> impl IntoView {
     let editing = data.employee.as_ref().map(|employee| employee.id);
+    // S11: a deactivated legajo offers its reactivation instead of the
+    // deactivation.
+    let active = data
+        .employee
+        .as_ref()
+        .is_none_or(|employee| employee.status == "active");
     let values = EmployeeInput::for_form(&data);
     let opening = data.opening_leave_days.to_string();
     let EmployeeFormData {
@@ -1115,8 +1180,10 @@ fn EmployeeForm(
     let no_manager = values.manager_id.is_none();
     let save_action = ServerAction::<SaveEmployee>::new();
     let deactivate_action = ServerAction::<DeactivateEmployee>::new();
+    let reactivate_action = ServerAction::<ReactivateEmployee>::new();
     let save_value = save_action.value();
     let deactivate_value = deactivate_action.value();
+    let reactivate_value = reactivate_action.value();
 
     // On success, close the form; the list branch re-fetches because the
     // branch signal flips.
@@ -1128,6 +1195,11 @@ fn EmployeeForm(
         }
         if let Some(Ok(_)) = deactivate_value.get() {
             deactivate_value.set(None);
+            creating.set(false);
+            editing_id.set(None);
+        }
+        if let Some(Ok(_)) = reactivate_value.get() {
+            reactivate_value.set(None);
             creating.set(false);
             editing_id.set(None);
         }
@@ -1253,12 +1325,97 @@ fn EmployeeForm(
                         }}
                     </div>
                 </ActionForm>
-                // Asks first, saying how much leave it cancels (S6).
-                {editing.map(|id| view! {
-                    <DeactivateLegajo id action=deactivate_action/>
-                })}
+                // Asks first: how much leave it cancels (S6), or that it
+                // reactivates a deactivated legajo (S11).
+                {match (editing, active) {
+                    (Some(id), true) => view! {
+                        <DeactivateLegajo id action=deactivate_action/>
+                    }
+                    .into_any(),
+                    (Some(id), false) => view! {
+                        <ReactivateLegajo id action=reactivate_action/>
+                    }
+                    .into_any(),
+                    (None, _) => ().into_any(),
+                }}
             </div>
         </div>
+    }
+}
+
+/// "Reactivar legajo" in the legajo form (S11 of
+/// `odd/tasks/vacaciones-cierre.md`): it asks first, inline, and only "Sí,
+/// reactivar" posts to [`ReactivateEmployee`]. Reactivating gives the
+/// person their access back; the leave requests the deactivation cancelled
+/// are not restored, and neither are their sessions.
+#[component]
+fn ReactivateLegajo(
+    id: Uuid,
+    action: ServerAction<ReactivateEmployee>,
+    /// Whether the confirmation is open (fresh when absent): the test opens
+    /// it without a click.
+    #[prop(optional)]
+    confirm: Option<RwSignal<bool>>,
+) -> impl IntoView {
+    let confirm = confirm.unwrap_or_default();
+    let ask = move |_| {
+        action.value().set(None);
+        confirm.set(true);
+    };
+    let back = move |_| confirm.set(false);
+    let failed = move || {
+        action.value().get().and_then(Result::err).map(|err| {
+            let text = match &err {
+                ServerFnError::ServerError(message) => message.clone(),
+                other => other.to_string(),
+            };
+            view! { <p role="alert" class="text-sm text-red-600">{text}</p> }
+        })
+    };
+    move || {
+        if !confirm.get() {
+            return view! {
+                <button type="button" on:click=ask class="text-sm text-blue-600 hover:underline">
+                    "Reactivar legajo"
+                </button>
+            }
+            .into_any();
+        }
+        view! {
+            <div
+                data-legajo="confirmar-reactivacion"
+                class="flex flex-col gap-3 rounded-lg bg-slate-50 p-3"
+            >
+                <div>
+                    <p class="font-semibold text-slate-800">"¿Reactivar este legajo?"</p>
+                    <p class="text-sm text-slate-600">
+                        "La persona vuelve a poder iniciar sesión. Las solicitudes de licencia \
+                         que se cancelaron al darla de baja no se restauran."
+                    </p>
+                </div>
+                {failed}
+                <ActionForm action=action>
+                    <input type="hidden" name="id" value=id.to_string()/>
+                    <div class="flex gap-3">
+                        <button
+                            type="button"
+                            on:click=back
+                            class="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium"
+                        >
+                            "Volver"
+                        </button>
+                        <button
+                            type="submit"
+                            disabled=move || action.pending().get()
+                            class="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                        >
+                            "Sí, reactivar"
+                        </button>
+                    </div>
+                </ActionForm>
+            </div>
+        }
+        .into_any()
     }
 }
 
@@ -1336,10 +1493,13 @@ mod t4_form_probe;
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::ssr;
-    use super::EmployeeInput;
+    use super::{EmployeeFormData, EmployeeInput, ReactivateEmployee, ReactivateLegajo};
     use crate::auth::{AuthUser, Role};
     use crate::tenant::DEMO_ORG_ID;
-    use crate::test_support::{attr, open_tags};
+    use crate::test_support::{attr, nesting_violations, open_tags};
+    use chrono::Days;
+    use leptos::prelude::*;
+    use leptos::server_fn::ServerFn;
     use uuid::Uuid;
 
     /// A second tenant ("org B") with its own department, admin user and
@@ -2160,5 +2320,233 @@ mod tests {
         );
         assert!(html.contains(">Ana Ríos</option>"), "{html}");
         assert!(html.contains(">Operaciones</option>"), "{html}");
+    }
+
+    /// A user of the demo company linked to `person`, with one open session.
+    async fn account(pool: &sqlx::PgPool, person: Uuid) -> Uuid {
+        let (user,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
+             VALUES ($1, 'rita@nexo.dev', 'x', 'employee', $2) RETURNING id",
+        )
+        .bind(DEMO_ORG_ID)
+        .bind(person)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO sessions (token_hash, user_id, expires_at) \
+             VALUES (decode(repeat('ab', 32), 'hex'), $1, now() + interval '1 day')",
+        )
+        .bind(user)
+        .execute(pool)
+        .await
+        .unwrap();
+        user
+    }
+
+    async fn status_of(pool: &sqlx::PgPool, id: Uuid) -> String {
+        sqlx::query_scalar("SELECT status FROM employees WHERE id = $1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    /// The admin acting on the legajos: a stored account, because the
+    /// cancellation it causes records who did it.
+    async fn admin_account(pool: &sqlx::PgPool) -> AuthUser {
+        let (id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO users (tenant_id, email, password_hash, role) \
+             VALUES ($1, 'admin@nexo.dev', 'x', 'admin') RETURNING id",
+        )
+        .bind(DEMO_ORG_ID)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        AuthUser {
+            id,
+            ..demo_admin(None)
+        }
+    }
+
+    async fn sessions_of(pool: &sqlx::PgPool, user: Uuid) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE user_id = $1")
+            .bind(user)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    /// A future approved request of `person`; its id.
+    async fn future_request(pool: &sqlx::PgPool, person: Uuid, today: chrono::NaiveDate) -> Uuid {
+        let (from, to) = (today + Days::new(60), today + Days::new(62));
+        sqlx::query_scalar(
+            "INSERT INTO leave_requests \
+                 (tenant_id, employee_id, leave_type_id, start_date, end_date, status) \
+             SELECT $1, $2, id, $3, $4, 'approved' FROM leave_types \
+             WHERE tenant_id = $1 AND code = 'vacaciones' RETURNING id",
+        )
+        .bind(DEMO_ORG_ID)
+        .bind(person)
+        .bind(from)
+        .bind(to)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn status_of_request(pool: &sqlx::PgPool, id: Uuid) -> String {
+        sqlx::query_scalar("SELECT status FROM leave_requests WHERE id = $1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn reactivation_gives_access_back_and_restores_nothing(pool: sqlx::PgPool) {
+        let (_, _, person) = full_legajo(&pool).await;
+        let user = account(&pool, person).await;
+        let admin = admin_account(&pool).await;
+        let today = crate::leaves::clock::today(&pool, DEMO_ORG_ID)
+            .await
+            .unwrap();
+        let leave = future_request(&pool, person, today).await;
+
+        // The deactivation cancels the future leave and ends the sessions.
+        let cancelled = ssr::deactivate(&pool, &admin, person, today).await.unwrap();
+        assert_eq!(cancelled, 1);
+        assert_eq!(status_of(&pool, person).await, "inactive");
+        assert_eq!(status_of_request(&pool, leave).await, "cancelled");
+        assert_eq!(sessions_of(&pool, user).await, 0);
+
+        // Reactivating gives the access back: the person can sign in again.
+        ssr::reactivate(&pool, &admin, person).await.unwrap();
+        assert_eq!(status_of(&pool, person).await, "active");
+        // Nothing else comes back: the cancelled leave stays cancelled and
+        // the sessions stay gone.
+        assert_eq!(status_of_request(&pool, leave).await, "cancelled");
+        assert_eq!(sessions_of(&pool, user).await, 0);
+
+        // Already active: a no-op that writes nothing.
+        let before = row_snapshot(&pool, person).await;
+        ssr::reactivate(&pool, &admin, person).await.unwrap();
+        assert_eq!(row_snapshot(&pool, person).await, before);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn reactivation_is_the_tenants_admins_and_nothing_else(pool: sqlx::PgPool) {
+        let b = create_org_b(&pool).await;
+        let admin = demo_admin(None);
+        // A legajo of another company, deactivated in its own tenant, is
+        // not found for this tenant's admin.
+        sqlx::query("UPDATE employees SET status = 'inactive' WHERE id = $1")
+            .bind(b.employee_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let before = row_snapshot(&pool, b.employee_id).await;
+        let foreign = err_text(ssr::reactivate(&pool, &admin, b.employee_id).await);
+        let missing = err_text(ssr::reactivate(&pool, &admin, Uuid::new_v4()).await);
+        assert_eq!(foreign, missing);
+        assert!(foreign.contains("El legajo no existe."), "{foreign}");
+        assert_eq!(row_snapshot(&pool, b.employee_id).await, before);
+
+        // Employees and leaders cannot reactivate anything.
+        let (_, _, person) = full_legajo(&pool).await;
+        sqlx::query("UPDATE employees SET status = 'inactive' WHERE id = $1")
+            .bind(person)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for role in [Role::Employee, Role::Leader] {
+            let viewer = AuthUser {
+                role,
+                ..demo_admin(None)
+            };
+            let denied = err_text(ssr::reactivate(&pool, &viewer, person).await);
+            assert!(
+                denied.contains("No tenés permisos para esta acción."),
+                "{denied}"
+            );
+        }
+        assert_eq!(status_of(&pool, person).await, "inactive");
+    }
+
+    /// The reactivation block, rendered with its confirmation `open`.
+    fn render_reactivation(id: Uuid, open: bool) -> String {
+        Owner::new().with(move || {
+            let confirm = RwSignal::new(open);
+            let action = ServerAction::<ReactivateEmployee>::new();
+            view! { <ReactivateLegajo id action confirm/> }
+                .into_view()
+                .to_html()
+        })
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_form_offers_reactivation_only_for_a_deactivated_legajo(pool: sqlx::PgPool) {
+        let (_, _, person) = full_legajo(&pool).await;
+        let today = day(2026, 12, 7);
+        let form = |data| render_form(data);
+
+        // Active: the deactivation, never the reactivation.
+        let data: EmployeeFormData = ssr::form_data(&pool, &demo_admin(None), Some(person), today)
+            .await
+            .unwrap();
+        let html = form(data);
+        assert!(html.contains(">Desactivar legajo</button>"), "{html}");
+        assert!(!html.contains("Reactivar legajo"), "{html}");
+
+        // Inactive: the reactivation, never the deactivation.
+        ssr::set_status(&pool, DEMO_ORG_ID, person, "inactive")
+            .await
+            .unwrap();
+        let data = ssr::form_data(&pool, &demo_admin(None), Some(person), today)
+            .await
+            .unwrap();
+        let html = form(data);
+        assert!(html.contains(">Reactivar legajo</button>"), "{html}");
+        assert!(!html.contains("Desactivar legajo"), "{html}");
+
+        // A new legajo offers neither.
+        let blank = ssr::form_data(&pool, &demo_admin(None), None, today)
+            .await
+            .unwrap();
+        let html = form(blank);
+        assert!(!html.contains("Desactivar legajo"), "{html}");
+        assert!(!html.contains("Reactivar legajo"), "{html}");
+    }
+
+    #[test]
+    fn the_reactivation_confirmation_says_what_comes_back_and_what_does_not() {
+        let id = Uuid::new_v4();
+        // Closed: only the button that asks.
+        let html = render_reactivation(id, false);
+        assert!(html.contains(">Reactivar legajo</button>"), "{html}");
+        assert!(!html.contains("¿Reactivar este legajo?"), "{html}");
+        assert!(!html.contains("Sí, reactivar"), "{html}");
+
+        // Open: the question, what comes back, and both ways out.
+        let html = render_reactivation(id, true);
+        assert_eq!(nesting_violations(&html), Vec::<String>::new());
+        assert!(html.contains(">¿Reactivar este legajo?</p>"), "{html}");
+        assert!(
+            html.contains(
+                "La persona vuelve a poder iniciar sesión. Las solicitudes de licencia que se \
+                 cancelaron al darla de baja no se restauran."
+            ),
+            "{html}"
+        );
+        assert!(html.contains(">Volver</button>"), "{html}");
+        assert!(html.contains(">Sí, reactivar</button>"), "{html}");
+        // Its own form, posting the legajo's id to the reactivation.
+        let forms = open_tags(&html, "<form")
+            .iter()
+            .filter(|tag| attr(tag, "action") == Some(ReactivateEmployee::PATH))
+            .count();
+        assert_eq!(forms, 1, "{html}");
+        let hidden = open_tags(&html, r#"name="id""#)[0];
+        assert_eq!(attr(hidden, "value"), Some(id.to_string().as_str()));
     }
 }

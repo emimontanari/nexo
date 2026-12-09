@@ -28,7 +28,9 @@ fn count(n: i64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// What the confirmation of a deactivation says about `leave`.
+/// What the confirmation of a deactivation says about `leave`. The legajo
+/// can be reactivated afterwards (S11 of `odd/tasks/vacaciones-cierre.md`),
+/// but the requests it cancels are not restored.
 pub fn confirmation_text(leave: &FutureLeave) -> String {
     let n = leave.total();
     if n == 0 {
@@ -41,7 +43,7 @@ pub fn confirmation_text(leave: &FutureLeave) -> String {
     };
     format!(
         "Se {verb} a cancelar {n} {noun} ({}, {}) y sus fechas quedan libres. \
-         No se puede deshacer.",
+         Podés reactivar el legajo después, pero estas solicitudes no se restauran.",
         count(leave.approved, "aprobada", "aprobadas"),
         count(leave.pending, "pendiente", "pendientes"),
     )

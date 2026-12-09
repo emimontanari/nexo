@@ -46,6 +46,10 @@ pub struct TeamRequest {
     /// approved, not their own, theirs to decide, the person active).
     #[serde(default)]
     pub can_annul: bool,
+    /// An annulled request: who annulled it, the day in the company's zone
+    /// and why (S5, the CSV's three columns).
+    #[serde(default)]
+    pub annulment: Option<crate::vacaciones::resolution::Annulment>,
 }
 
 /// Search, status filter and order of the team table (the CSV export
@@ -188,11 +192,16 @@ pub fn csv_field(value: &str) -> String {
 pub fn csv(rows: &[TeamRequest]) -> String {
     let mut out = String::from(
         "\u{FEFF}Nombre,Correo,Área,Legajo,Tipo de licencia,Estado,Solicitada el,Desde,Hasta,\
-         Días,Comentario,Excepción,Motivo del rechazo\r\n",
+         Días,Comentario,Excepción,Motivo del rechazo,Anulada por,Anulada el,\
+         Motivo de la anulación\r\n",
     );
     for row in rows {
         let r = &row.request;
         let legajo = if row.inactive { "Inactivo" } else { "Activo" };
+        let annulment = row.annulment.as_ref();
+        let annulled = |of: fn(&crate::vacaciones::resolution::Annulment) -> String| {
+            annulment.map(of).unwrap_or_default()
+        };
         let fields = [
             r.requester_name.clone(),
             row.email.clone(),
@@ -209,6 +218,9 @@ pub fn csv(rows: &[TeamRequest]) -> String {
                 .as_ref()
                 .map_or_else(|| "No".to_owned(), |reason| format!("Sí: {reason}")),
             r.rejection_reason.clone().unwrap_or_default(),
+            annulled(|a| a.by.clone()),
+            annulled(|a| a.on.to_string()),
+            annulled(|a| a.reason.clone()),
         ];
         let line: Vec<String> = fields.iter().map(|field| csv_field(field)).collect();
         out.push_str(&line.join(","));
@@ -338,6 +350,7 @@ pub mod ssr {
     use crate::auth::{AuthUser, Role};
     use crate::leaves::ssr::Author;
     use crate::leaves::LeaveRequestInput;
+    use chrono::NaiveDate;
     use leptos::prelude::*;
     use sqlx::PgPool;
     use uuid::Uuid;
@@ -410,6 +423,31 @@ pub mod ssr {
         .await?
         .into_iter()
         .collect();
+        // S5: who annulled the annulled ones, the day in the company's zone
+        // and why (the CSV's three columns), named as the detail names them.
+        let mut annulments: std::collections::HashMap<
+            Uuid,
+            crate::vacaciones::resolution::Annulment,
+        > = std::collections::HashMap::new();
+        let mut conn = pool.acquire().await?;
+        let zone = crate::leaves::clock::time_zone_in(&mut conn, user.tenant_id).await?;
+        let annulled: Vec<(Uuid, Uuid, NaiveDate, String)> = sqlx::query_as(
+            "SELECT id, annulled_by, (annulled_at AT TIME ZONE $3)::date, annulment_reason \
+             FROM leave_requests \
+             WHERE tenant_id = $1 AND id = ANY($2) AND annulled_by IS NOT NULL",
+        )
+        .bind(user.tenant_id)
+        .bind(&ids)
+        .bind(&zone)
+        .fetch_all(&mut *conn)
+        .await?;
+        drop(conn);
+        for (id, by, on, reason) in annulled {
+            let annulment =
+                crate::vacaciones::resolution::ssr::annulment(pool, user.tenant_id, by, on, reason)
+                    .await?;
+            annulments.insert(id, annulment);
+        }
         Ok(rows
             .into_iter()
             .filter_map(|request| {
@@ -443,6 +481,7 @@ pub mod ssr {
                     request.status == "pending" && user.employee_id == Some(request.requester_id);
                 Some(TeamRequest {
                     exception: exceptions.remove(&request.id),
+                    annulment: annulments.remove(&request.id),
                     request,
                     email,
                     area,

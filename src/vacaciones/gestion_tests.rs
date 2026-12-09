@@ -760,6 +760,7 @@ pub(super) fn row(name: &str, status: &str, can_decide: bool) -> team::TeamReque
         exception: None,
         inactive: false,
         can_annul: false,
+        annulment: None,
     }
 }
 

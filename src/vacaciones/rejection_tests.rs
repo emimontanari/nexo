@@ -221,13 +221,13 @@ async fn the_reason_reaches_the_requester_the_leader_and_admins(pool: sqlx::PgPo
     let csv = super::team::csv(&super::team::visible(&rows, &RequestQuery::default()));
     let mut lines = csv.lines();
     assert!(
-        lines
-            .next()
-            .unwrap()
-            .ends_with(",Comentario,Excepción,Motivo del rechazo"),
+        lines.next().unwrap().ends_with(
+            ",Comentario,Excepción,Motivo del rechazo,Anulada por,Anulada el,\
+                       Motivo de la anulación"
+        ),
         "{csv}"
     );
     let line = lines.next().unwrap();
     assert!(line.contains(",Rechazada,"), "{line}");
-    assert!(line.ends_with(",No,Falta cobertura"), "{line}");
+    assert!(line.ends_with(",No,Falta cobertura,,,"), "{line}");
 }

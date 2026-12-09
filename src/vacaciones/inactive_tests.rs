@@ -120,7 +120,10 @@ async fn the_csv_marks_the_legajo_and_starts_with_a_bom(pool: sqlx::PgPool) {
             "Días",
             "Comentario",
             "Excepción",
-            "Motivo del rechazo"
+            "Motivo del rechazo",
+            "Anulada por",
+            "Anulada el",
+            "Motivo de la anulación"
         ]
     );
     let mut people: Vec<(&str, &str, &str)> = lines[1..]

@@ -117,6 +117,8 @@ mod inactive_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod lct_probes;
 #[cfg(all(test, feature = "ssr"))]
+mod m0024_tests;
+#[cfg(all(test, feature = "ssr"))]
 mod notice_api_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod notice_decision_tests;
@@ -138,6 +140,8 @@ mod resolution_view_tests;
 mod t1_verifier_probes;
 #[cfg(all(test, feature = "ssr"))]
 mod t2_probes;
+#[cfg(all(test, feature = "ssr"))]
+mod t2v_probes;
 #[cfg(all(test, feature = "ssr"))]
 mod t34_probes;
 #[cfg(all(test, feature = "ssr"))]

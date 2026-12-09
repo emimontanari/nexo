@@ -97,12 +97,19 @@ fn route_list() -> Vec<leptos_axum::AxumRouteListing> {
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
+    // The verifier probes of T6 (S11 of `odd/tasks/vacaciones-cierre.md`):
+    // they use this module's helpers, so they live beside it.
+    mod t6_common;
+    mod t6_only;
+
     use super::{build_router, build_router_with, build_router_with_limiter};
     use crate::auth::ssr::{hash_password, LoginRateLimiter, MAX_LOGIN_EMAIL_LEN};
     use crate::auth::{CurrentUser, Login, Logout};
     use crate::config::{HttpSettings, TrustedProxies};
     use crate::culture::PendingRedemptions;
-    use crate::employees::{DeactivateEmployee, FutureLeaveToCancel, SaveEmployee};
+    use crate::employees::{
+        DeactivateEmployee, FutureLeaveToCancel, ReactivateEmployee, SaveEmployee,
+    };
     use crate::shell::CheckAdminAccess;
     use crate::tenant::DEMO_ORG_ID;
     use crate::test_support::{
@@ -2737,5 +2744,92 @@ mod tests {
                 .count();
             assert_eq!(active, 1, "round {round}: one admin remains");
         }
+    }
+    // --- S11: a deactivated legajo can be reactivated ----------------------
+
+    /// S11: reactivating a legajo gives the person their access back; the
+    /// sessions and the leave the deactivation took stay as they were.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_reactivated_legajo_signs_in_again_and_restores_nothing(pool: sqlx::PgPool) {
+        seed_user(&pool, "admin@nexo.test", "admin").await;
+        seed_linked_user(&pool, DEMO_ORG_ID, "bruno@nexo.test", "employee").await;
+        let rita = seed_linked_user(&pool, DEMO_ORG_ID, "rita@nexo.test", "employee").await;
+        let org_b = seed_org(&pool, "empresa-b").await;
+        seed_user_in(&pool, org_b, "admin@empresa-b.test", "admin").await;
+        // A leave request that has not started: the deactivation cancels it.
+        let leave: Uuid = sqlx::query_scalar(
+            "INSERT INTO leave_requests \
+                 (tenant_id, employee_id, leave_type_id, start_date, end_date, status) \
+             SELECT $1, $2, id, CURRENT_DATE + 60, CURRENT_DATE + 62, 'approved' \
+             FROM leave_types WHERE tenant_id = $1 AND code = 'vacaciones' RETURNING id",
+        )
+        .bind(DEMO_ORG_ID)
+        .bind(rita)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let app = test_router(pool.clone());
+        let admin = login(app.clone(), "admin@nexo.test").await;
+        let rita_session = login(app.clone(), "rita@nexo.test").await;
+
+        // Deactivated: her open session stops working at once.
+        let (status, text) =
+            about_legajo(app.clone(), DeactivateEmployee::PATH, rita, &admin).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(legajo_status(&pool, rita).await, "inactive");
+        assert_signed_out(app.clone(), &rita_session, "rita").await;
+
+        // The admin reactivates her: she signs in again, and the cookie she
+        // had before the deactivation stays dead.
+        let (status, text) =
+            about_legajo(app.clone(), ReactivateEmployee::PATH, rita, &admin).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(legajo_status(&pool, rita).await, "active");
+        let fresh = login(app.clone(), "rita@nexo.test").await;
+        let (status, _, _) = page_get(app.clone(), "/panel", Some(&fresh)).await;
+        assert_eq!(status, StatusCode::OK, "rita signs in again");
+        assert_signed_out(app.clone(), &rita_session, "rita's old cookie").await;
+        // Nothing the deactivation removed comes back.
+        let leave_status: String =
+            sqlx::query_scalar("SELECT status FROM leave_requests WHERE id = $1")
+                .bind(leave)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(leave_status, "cancelled");
+
+        // Only an admin of the company reactivates: an employee and another
+        // company's admin are refused, and nothing changes.
+        let (status, text) =
+            about_legajo(app.clone(), DeactivateEmployee::PATH, rita, &admin).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let bruno = login(app.clone(), "bruno@nexo.test").await;
+        let (status, text) =
+            about_legajo(app.clone(), ReactivateEmployee::PATH, rita, &bruno).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+        assert!(
+            text.contains("No tenés permisos para esta acción."),
+            "{text}"
+        );
+        assert_eq!(legajo_status(&pool, rita).await, "inactive");
+        let foreign = login(app.clone(), "admin@empresa-b.test").await;
+        let (status, text) =
+            about_legajo(app.clone(), ReactivateEmployee::PATH, rita, &foreign).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+        let (_, missing) = about_legajo(
+            app.clone(),
+            ReactivateEmployee::PATH,
+            Uuid::new_v4(),
+            &admin,
+        )
+        .await;
+        assert_eq!(text, missing, "another company's id is an unknown one");
+        assert_eq!(legajo_status(&pool, rita).await, "inactive");
+
+        // The admin of the company still can.
+        let (status, text) =
+            about_legajo(app.clone(), ReactivateEmployee::PATH, rita, &admin).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(legajo_status(&pool, rita).await, "active");
     }
 }

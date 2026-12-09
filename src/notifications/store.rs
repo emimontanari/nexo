@@ -8,7 +8,7 @@ use leptos::prelude::*;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::{is_local_link, when_label, Notification, LIST_MAX};
+use super::{fit, is_local_link, when_label, Notification, BODY_MAX, LIST_MAX, TITLE_MAX};
 
 /// The refusal of a link that is not a path inside the app (a programming
 /// error of the caller: lower case, so it is logged).
@@ -31,6 +31,11 @@ pub struct Notice {
 /// it is rolled back with it). A user of another company (or none) gets
 /// nothing: the row is only written when the account is the company's.
 /// Returns whether it was written.
+///
+/// `title` and `body` are cut to their columns' length ([`TITLE_MAX`],
+/// [`BODY_MAX`]) before they are stored: they are built from what a person
+/// wrote (a reason, a name), and writing the notice must never fail for
+/// length and roll the event back.
 pub async fn notify(
     conn: &mut PgConnection,
     tenant: Uuid,
@@ -43,6 +48,8 @@ pub async fn notify(
     if !is_local_link(link) {
         return Err(ServerFnError::new(NOT_LOCAL));
     }
+    let title = fit(title, TITLE_MAX);
+    let body = fit(body, BODY_MAX);
     let written = sqlx::query(
         "INSERT INTO notifications (tenant_id, user_id, kind, title, body, link) \
          SELECT tenant_id, id, $3, $4, $5, $6 FROM users WHERE tenant_id = $1 AND id = $2",
@@ -50,8 +57,8 @@ pub async fn notify(
     .bind(tenant)
     .bind(recipient)
     .bind(kind)
-    .bind(title)
-    .bind(body)
+    .bind(&title)
+    .bind(&body)
     .bind(link)
     .execute(conn)
     .await?;
