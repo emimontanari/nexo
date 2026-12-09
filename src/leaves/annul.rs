@@ -1,5 +1,6 @@
 //! Annulling an approved request (S5 of `odd/tasks/vacaciones-cierre.md`):
-//! the person's direct leader or an admin of the company takes it back,
+//! whoever may decide it (S8: the configured approver, a substitute in
+//! force, the person's leader or an admin of the company) takes it back,
 //! with a mandatory reason. The request becomes `annulled`: its days
 //! return to the balance and its dates are free again, because every
 //! balance, calendar, overlap and quota reader (and the exclusion
@@ -31,9 +32,8 @@ pub async fn annul_leave(id: String, reason: Option<String>) -> Result<(), Serve
 #[cfg(feature = "ssr")]
 pub mod ssr {
     use crate::auth::AuthUser;
-    use crate::leaves::ssr::{
-        ensure_active_user, has_decision_authority, lock_balance, REQUEST_NOT_FOUND,
-    };
+    use crate::leaves::approver::ssr::Deciders;
+    use crate::leaves::ssr::{ensure_active_user, lock_balance, REQUEST_NOT_FOUND};
     use leptos::prelude::*;
     use sqlx::PgPool;
     use uuid::Uuid;
@@ -51,21 +51,20 @@ pub mod ssr {
     /// The permission error of a caller without authority.
     const DENIED: &str = "No tenés permisos para esta acción.";
 
-    /// Whether `user` may annul a request of `requester_id` (managed by
-    /// `requester_manager`) now: it is approved, it is not their own, they
-    /// hold [`has_decision_authority`] and the person is still active. The
+    /// Whether `user` may annul a request of `requester_id` now: it is
+    /// approved, it is not their own, they are one of its [`Deciders`] (or an
+    /// admin, whose override stands) and the person is still active. The
     /// list and detail payloads use it, so they match [`annul`].
     pub fn can_annul(
         user: &AuthUser,
         requester_id: Uuid,
-        requester_manager: Option<Uuid>,
+        deciders: &Deciders,
         requester_active: bool,
         status: &str,
     ) -> bool {
         status == "approved"
             && requester_active
-            && user.employee_id != Some(requester_id)
-            && has_decision_authority(user, requester_manager)
+            && crate::leaves::approver::ssr::decides(user, requester_id, deciders)
     }
 
     /// Annuls request `raw_id` for `user` (see the module docs). In order:
@@ -88,8 +87,8 @@ pub mod ssr {
         ensure_active_user(&mut *pool.acquire().await?, tenant_id, user.id).await?;
         let not_found = || ServerFnError::new(REQUEST_NOT_FOUND);
         let id = Uuid::parse_str(raw_id.trim()).map_err(|_| not_found())?;
-        let row: Option<(Uuid, Option<Uuid>, String, bool)> = sqlx::query_as(
-            "SELECT e.id, e.manager_id, lr.status, e.status = 'active' \
+        let row: Option<(Uuid, String, bool)> = sqlx::query_as(
+            "SELECT e.id, lr.status, e.status = 'active' \
              FROM leave_requests lr \
              JOIN employees e ON e.id = lr.employee_id AND e.tenant_id = lr.tenant_id \
              WHERE lr.id = $1 AND lr.tenant_id = $2",
@@ -98,13 +97,17 @@ pub mod ssr {
         .bind(tenant_id)
         .fetch_optional(pool)
         .await?;
-        let Some((requester_id, manager, status, active)) = row else {
+        let Some((requester_id, status, active)) = row else {
             return Err(not_found());
         };
         if user.employee_id == Some(requester_id) {
             return Err(ServerFnError::new(OWN_REQUEST));
         }
-        if !has_decision_authority(user, manager) {
+        // S8: the same resolution `decide` uses (a person's rule, their
+        // área's, their manager, the admins; a substitute in force included).
+        let deciders =
+            crate::leaves::approver::ssr::resolve_at(pool, tenant_id, requester_id).await?;
+        if !crate::leaves::approver::ssr::decides(user, requester_id, &deciders) {
             return Err(ServerFnError::new(DENIED));
         }
         if status != "approved" {

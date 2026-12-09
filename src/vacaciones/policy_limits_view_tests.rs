@@ -94,6 +94,7 @@ fn drawer(
             period_end: date(2028, 9, 30),
             balances,
             warning_rules: warning_rules.clone(),
+            approver: None,
         };
         if behalf {
             let team = TeamBalances {

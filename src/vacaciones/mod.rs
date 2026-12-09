@@ -85,6 +85,10 @@ mod annul_effects_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod annul_tests;
 #[cfg(all(test, feature = "ssr"))]
+mod approver_substitute_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod approver_tests;
+#[cfg(all(test, feature = "ssr"))]
 mod author_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod balance_view_tests;

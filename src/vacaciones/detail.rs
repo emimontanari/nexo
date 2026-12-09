@@ -3,7 +3,9 @@
 //!
 //! Who may open it (checked on the server, within the session's tenant):
 //! the person who asked, their leader (`employees.manager_id`, Leader
-//! role) and admins. Anyone else, another tenant's request, an unknown or
+//! role), admins and whoever decides it (S8 of
+//! `odd/tasks/vacaciones-cierre.md`: the configured approver or a
+//! substitute in force). Anyone else, another tenant's request, an unknown or
 //! a malformed id get the same [`NOT_FOUND`] error, so the answer never
 //! tells whether the request exists.
 //!
@@ -49,8 +51,13 @@ pub struct RequestDetail {
     /// The comment for whoever approves, if any.
     pub reason: Option<String>,
     /// "Responsable de respuesta": who decided it when stored, otherwise
-    /// the person's leader, otherwise [`HR`].
+    /// the person's effective approver ([`crate::leaves::approver`]) or
+    /// [`HR`].
     pub responder: String,
+    /// A substitute in force decides it: the last day of their range
+    /// ("hasta el 5/1").
+    #[serde(default)]
+    pub responder_until: Option<NaiveDate>,
     /// Approver view only.
     pub requester: Option<Requester>,
     /// Approver view, capped types only: the person's balance for the
@@ -177,20 +184,30 @@ pub mod ssr {
         .await?
         .ok_or_else(not_found)?;
 
-        // Who may open it: the person, their leader, an admin. Anyone
-        // else gets the error of an unknown id.
+        // Who may open it: the person, their leader, an admin and, since
+        // S8 of `odd/tasks/vacaciones-cierre.md`, whoever decides it (a
+        // configured approver or a substitute in force). Anyone else gets
+        // the error of an unknown id.
+        let deciders =
+            crate::leaves::approver::ssr::resolve_at(pool, user.tenant_id, row.employee_id).await?;
         let me = user.employee_id;
         let owner = me == Some(row.employee_id);
         let leads = me.is_some() && me == row.manager_id;
         let admin = user.role == Role::Admin;
         let leader = user.role == Role::Leader && leads;
-        if !(owner || leader || admin) {
+        let decides = deciders.users.contains(&user.id);
+        if !(owner || leader || admin || decides) {
             return Err(not_found());
         }
         // The person's own view carries no approver-only data.
         let approver = !owner;
 
-        let responder = responder(pool, user.tenant_id, &row).await?;
+        let responder = responder(pool, user.tenant_id, &row, &deciders).await?;
+        let responder_until = if row.status == "pending" {
+            deciders.substitute_until
+        } else {
+            None
+        };
         let balance = if approver && row.deducts_balance {
             let period = crate::leaves::policy::LeavePolicy::default().period_of(row.start_date);
             let summary =
@@ -199,12 +216,12 @@ pub mod ssr {
         } else {
             None
         };
-        // The rule `decide` enforces (an admin, or the Leader who manages
-        // the person; never one's own, nor an inactive person's).
+        // The rule `decide` enforces (one of the resolved deciders, or an
+        // admin; never one's own, nor an inactive person's).
         let can_decide = crate::leaves::ssr::can_decide(
             user,
             row.employee_id,
-            row.manager_id,
+            &deciders,
             row.active,
             &row.status,
         );
@@ -298,7 +315,7 @@ pub mod ssr {
             can_annul: crate::leaves::annul::ssr::can_annul(
                 user,
                 row.employee_id,
-                row.manager_id,
+                &deciders,
                 row.active,
                 &row.status,
             ),
@@ -323,6 +340,7 @@ pub mod ssr {
             can_cancel,
             as_admin: can_decide && admin && !leads,
             responder,
+            responder_until,
             leave_type_name: row.leave_type_name,
             status: row.status,
             start_date: row.start_date,
@@ -338,11 +356,17 @@ pub mod ssr {
     }
 
     /// "Responsable de respuesta": the decider of a decided request when
-    /// stored (their legajo's name; an account without one is HR), else
-    /// the person's leader, else HR. A cancelled request keeps its approver
-    /// only when it had been approved ("Aprobada por"); the canceller is
-    /// never read from `approver_id` (S8).
-    async fn responder(pool: &PgPool, tenant: Uuid, row: &Row) -> Result<String, ServerFnError> {
+    /// stored (their legajo's name; an account without one is HR), else the
+    /// person's effective approver ([`crate::leaves::approver`]), else HR. A
+    /// cancelled request keeps its approver only when it had been approved
+    /// ("Aprobada por"); the canceller is never read from `approver_id`
+    /// (S8).
+    async fn responder(
+        pool: &PgPool,
+        tenant: Uuid,
+        row: &Row,
+        deciders: &crate::leaves::approver::ssr::Deciders,
+    ) -> Result<String, ServerFnError> {
         if row.status != "pending" {
             if let Some(approver) = row.approver_id {
                 let decider: Option<(Option<String>,)> = sqlx::query_as(
@@ -360,17 +384,6 @@ pub mod ssr {
                 }
             }
         }
-        let Some(manager) = row.manager_id else {
-            return Ok(HR.to_owned());
-        };
-        let name: Option<String> = sqlx::query_scalar(
-            "SELECT first_name || ' ' || last_name FROM employees \
-             WHERE id = $1 AND tenant_id = $2",
-        )
-        .bind(manager)
-        .bind(tenant)
-        .fetch_optional(pool)
-        .await?;
-        Ok(name.unwrap_or_else(|| HR.to_owned()))
+        Ok(deciders.name.clone())
     }
 }

@@ -122,6 +122,10 @@ async fn detail_opens_for_the_person_their_leader_and_admins(pool: sqlx::PgPool)
     assert!(admin.can_decide && admin.as_admin);
 
     // An admin who leads the person is not "as admin" (Ada leads Lidia).
+    // Since S8 of `odd/tasks/vacaciones-cierre.md` "Responsable de
+    // respuesta" names the effective approver, and a manager who is an
+    // admin approves as one: that is Recursos Humanos, as the notices and
+    // `decide` already treated it.
     let vacation = type_id(&pool, DEMO_ORG_ID, "vacaciones").await;
     let lidia = insert_request(
         &pool,
@@ -137,7 +141,7 @@ async fn detail_opens_for_the_person_their_leader_and_admins(pool: sqlx::PgPool)
         .await
         .unwrap();
     assert!(led.can_decide && !led.as_admin);
-    assert_eq!(led.responder, "Ada Prueba");
+    assert_eq!(led.responder, HR);
 
     // An admin's own request: the person's view.
     let mine = pending(&pool, t.admin, (5, 5)).await;
@@ -443,6 +447,7 @@ pub(super) fn sample(approver: bool) -> RequestDetail {
         requested_on: date(2027, 2, 3),
         reason: Some("Viaje familiar".into()),
         responder: "Lidia Prueba".into(),
+        responder_until: None,
         requester: approver.then(|| Requester {
             id: Uuid::new_v4(),
             name: "Rita Prueba".into(),

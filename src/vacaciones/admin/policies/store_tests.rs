@@ -45,6 +45,12 @@ pub(super) async fn snapshot(pool: &sqlx::PgPool, tenant: Uuid) -> Vec<String> {
          UNION ALL SELECT concat_ws('|', 'c', field, old_value, new_value) \
            FROM leave_policy_changes WHERE tenant_id = $1 \
          UNION ALL SELECT concat_ws('|', 'z', time_zone) FROM organizations WHERE id = $1 \
+         UNION ALL SELECT concat_ws('|', 'a', id, scope, employee_id, department_id, \
+                                   approver_user_id) \
+           FROM leave_approver_rules WHERE tenant_id = $1 \
+         UNION ALL SELECT concat_ws('|', 's', id, approver_user_id, substitute_user_id, \
+                                   from_date, to_date) \
+           FROM leave_approver_substitutes WHERE tenant_id = $1 \
          ORDER BY 1",
     )
     .bind(tenant)

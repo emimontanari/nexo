@@ -136,6 +136,11 @@ pub async fn load(pool: &PgPool, tenant_id: Uuid) -> Result<PolicyPage, ServerFn
         quotas: super::limits_db::quotas(&mut conn, tenant_id).await?,
         blocked: super::limits_db::blocked(&mut conn, tenant_id).await?,
         holidays: super::holiday_db::years(&mut conn, tenant_id).await?,
+        approver_rules: super::approver_db::rules(&mut conn, tenant_id).await?,
+        substitutes: super::approver_db::substitutes(&mut conn, tenant_id).await?,
+        people: super::approver_db::people(&mut conn, tenant_id).await?,
+        areas: super::approver_db::areas(&mut conn, tenant_id).await?,
+        approvers: super::approver_db::approvers(&mut conn, tenant_id).await?,
         time_zone,
         zones,
     })

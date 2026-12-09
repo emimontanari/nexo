@@ -73,6 +73,7 @@ fn data(balances: Vec<LeaveBalance>) -> MyBalances {
         period_end: date(2027, 9, 30),
         balances,
         warning_rules: rules(),
+        approver: None,
     }
 }
 
@@ -188,6 +189,7 @@ fn detail_with(warnings: Vec<LeaveWarning>, approver: bool) -> String {
         requested_on: date(2027, 5, 3),
         reason: None,
         responder: "Lidia Prueba".into(),
+        responder_until: None,
         requester: approver.then(|| Requester {
             id: Uuid::new_v4(),
             name: "Rita Prueba".into(),

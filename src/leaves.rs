@@ -9,6 +9,10 @@
 //!   rejection carries its reason ([`reasons`], S4 of
 //!   `odd/tasks/vacaciones-cierre.md`) and an approved request can be
 //!   annulled by whoever may decide it ([`annul`], S5).
+//! - Who decides it ([`approver`], S8): the rule for the person, the one
+//!   for their área, their leader or the company's admins, with each
+//!   approver's substitute while their range lasts. One resolution for
+//!   every reader and writer.
 //! - The vacation balance per vacation period ([`policy`], [`carry`],
 //!   [`balance`]), the company's clock ([`clock`]), rules, blocked dates,
 //!   holidays, área quotas and RR.HH.'s exception.
@@ -26,6 +30,7 @@ use uuid::Uuid;
 pub mod annul;
 #[cfg(all(test, feature = "ssr"))]
 mod approval_tests;
+pub mod approver;
 #[cfg(feature = "ssr")]
 pub mod balance;
 #[cfg(all(test, feature = "ssr"))]
@@ -57,6 +62,8 @@ mod migration_0019_tests;
 mod migration_0020_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod migration_0022_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod migration_0025_tests;
 pub mod offboarding;
 #[cfg(all(test, feature = "ssr"))]
 mod offboarding_tests;
@@ -332,38 +339,22 @@ pub mod ssr {
         super::clock::current_period_at(pool, tenant_id, chrono::Utc::now()).await
     }
 
-    /// Whether `approver` holds authority over a request of someone whose
-    /// manager is `requester_manager` (the request must already be read
-    /// within the approver's tenant): an admin, or a Leader linked to a
-    /// legajo that is that manager. A user without a legajo never leads
-    /// anyone, and an Employee who appears as someone's manager decides
-    /// nothing (S1 of `odd/tasks/gestion-aprobaciones-fixes.md`).
-    pub fn has_decision_authority(approver: &AuthUser, requester_manager: Option<Uuid>) -> bool {
-        match approver.role {
-            Role::Admin => true,
-            Role::Leader => approver
-                .employee_id
-                .is_some_and(|me| Some(me) == requester_manager),
-            Role::Employee => false,
-        }
-    }
-
     /// Whether `approver` may approve or reject the request now: it is
-    /// pending, it is not their own, they hold authority over it and the
-    /// person's legajo is still active (S6 of
+    /// pending, it is not their own, they are one of the request's
+    /// [`approver::ssr::Deciders`] (or an admin, whose override stands) and
+    /// the person's legajo is still active (S6 of
     /// `odd/tasks/vacaciones-cierre.md`). The list and detail payloads use
     /// it, so they match [`decide`].
     pub fn can_decide(
         approver: &AuthUser,
         requester_id: Uuid,
-        requester_manager: Option<Uuid>,
+        deciders: &super::approver::ssr::Deciders,
         requester_active: bool,
         status: &str,
     ) -> bool {
         status == "pending"
             && requester_active
-            && approver.employee_id != Some(requester_id)
-            && has_decision_authority(approver, requester_manager)
+            && super::approver::ssr::decides(approver, requester_id, deciders)
     }
 
     /// The employee id linked to `user`; time off requires a legajo.
@@ -404,8 +395,10 @@ pub mod ssr {
     }
 
     /// Decides a request under the approval rules: the requester can never
-    /// decide their own request (even as admin), and anyone else must hold
-    /// [`has_decision_authority`]. Approvals of deducting types also
+    /// decide their own request (even as admin), and anyone else must be one
+    /// of its [`approver::ssr::Deciders`] (S8 of
+    /// `odd/tasks/vacaciones-cierre.md`; an admin always is). Approvals of
+    /// deducting types also
     /// check the balance of the vacation period of their start date. Only requests of the approver's tenant are
     /// visible: another tenant's id behaves exactly like a nonexistent one.
     /// Only a pending request can be decided, once: the write is conditional
@@ -444,10 +437,10 @@ pub mod ssr {
     ) -> Result<(), ServerFnError> {
         let tenant_id = approver.tenant_id;
         ensure_active_user(&mut *pool.acquire().await?, tenant_id, approver.id).await?;
-        type Row = (NaiveDate, NaiveDate, bool, Uuid, Option<Uuid>, String, bool);
+        type Row = (NaiveDate, NaiveDate, bool, Uuid, String, bool);
         let row: Option<Row> = sqlx::query_as(
             "SELECT lr.start_date, lr.end_date, lt.deducts_balance, \
-                    e.id, e.manager_id, lr.status, e.status = 'active' \
+                    e.id, lr.status, e.status = 'active' \
              FROM leave_requests lr \
              JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
              JOIN employees e ON e.id = lr.employee_id AND e.tenant_id = lr.tenant_id \
@@ -457,8 +450,7 @@ pub mod ssr {
         .bind(tenant_id)
         .fetch_optional(pool)
         .await?;
-        let Some((start, end, deducts, requester_id, requester_manager, status, active)) = row
-        else {
+        let Some((start, end, deducts, requester_id, status, active)) = row else {
             return Err(ServerFnError::new(REQUEST_NOT_FOUND));
         };
 
@@ -468,10 +460,11 @@ pub mod ssr {
             return Err(ServerFnError::new("No podés resolver tu propia solicitud."));
         }
 
-        // Admins decide anything; otherwise only a Leader who is the
-        // requester's manager (another team's leader, an unlinked user and
-        // an Employee listed as manager are denied here).
-        if !has_decision_authority(approver, requester_manager) {
+        // S8: the request's deciders, resolved once for every reader (the
+        // person's rule, their área's, their manager, the admins). Admins
+        // keep deciding anything.
+        let deciders = super::approver::ssr::resolve_at(pool, tenant_id, requester_id).await?;
+        if !super::approver::ssr::decides(approver, requester_id, &deciders) {
             return Err(ServerFnError::new("No tenés permisos para esta acción."));
         }
 
@@ -653,18 +646,33 @@ pub mod ssr {
             .await?;
             return Ok(rows);
         }
-        // Non-admins only see their own reports; unlinked callers see nothing.
+        // Non-admins see their own reports and, since S8 of
+        // `odd/tasks/vacaciones-cierre.md`, the requests the approver
+        // resolution names them for (a person's rule, their área's, a
+        // substitute in force): whoever may decide one has to reach it.
+        // Unlinked callers with no one to decide see nothing.
+        let decided = super::approver::ssr::decided_by(pool, user.tenant_id, user.id).await?;
         let Some(manager_id) = user.employee_id else {
-            return Ok(Vec::new());
+            return Ok(sqlx::query_as::<_, LeaveRequestView>(&format!(
+                "{} WHERE lr.tenant_id = $1 AND e.id = ANY($2) \
+                 ORDER BY lr.created_at DESC",
+                request_select("$3")
+            ))
+            .bind(user.tenant_id)
+            .bind(&decided)
+            .bind(&zone)
+            .fetch_all(pool)
+            .await?);
         };
         let rows = sqlx::query_as::<_, LeaveRequestView>(&format!(
-            "{} WHERE lr.tenant_id = $1 AND e.manager_id = $2 \
+            "{} WHERE lr.tenant_id = $1 AND (e.manager_id = $2 OR e.id = ANY($4)) \
              ORDER BY lr.created_at DESC",
             request_select("$3")
         ))
         .bind(user.tenant_id)
         .bind(manager_id)
         .bind(&zone)
+        .bind(&decided)
         .fetch_all(pool)
         .await?;
         Ok(rows)

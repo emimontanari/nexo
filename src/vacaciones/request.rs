@@ -438,6 +438,9 @@ pub(super) fn RequestDrawer(
     } else {
         ("Nueva solicitud", DRAWER_ID)
     };
+    // S8: who decides it, said before sending (a substitute in force
+    // included, "hasta el d/m").
+    let approver = StoredValue::new(data.approver.clone());
     let (start_help, end_help) = if behalf {
         (
             "Su primer día de ausencia.",
@@ -541,6 +544,11 @@ pub(super) fn RequestDrawer(
                             })
                     }}
                     <div aria-live="polite" class="flex flex-col gap-2">{summary}</div>
+                    {move || approver.get_value().map(|who| view! {
+                        <p data-vacaciones="aprobador" class="text-center text-sm text-ink-muted">
+                            "Lo aprueba " <span class="font-semibold text-ink">{who}</span>
+                        </p>
+                    })}
                     <div data-vacaciones="solapamiento" aria-live="polite">{overlap_notice}</div>
                     <div data-vacaciones="avisos" aria-live="polite" class="empty:hidden">
                         {warnings}
@@ -591,12 +599,51 @@ mod tests {
                 today: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
                 blocked: Vec::new(),
             },
+            approver: None,
         }
     }
 
     /// The drawer, open, with the fields set to `values`.
     fn render(values: [&'static str; 4]) -> String {
         render_with(values, None)
+    }
+
+    /// The drawer, open, with the fields set to `values` and the approver
+    /// the server sent (S8 of `odd/tasks/vacaciones-cierre.md`).
+    fn render_approver(values: [&'static str; 4], approver: Option<&'static str>) -> String {
+        Owner::new().with(move || {
+            let form = RequestForm::new();
+            for (field, value) in [form.leave_type, form.start, form.end, form.comment]
+                .into_iter()
+                .zip(values)
+            {
+                field.set(value.to_owned());
+            }
+            let mut data = data();
+            data.approver = approver.map(str::to_owned);
+            let open = RwSignal::new(true);
+            let refresh = RwSignal::new(0);
+            view! { <RequestDrawer open data refresh form/> }
+                .into_view()
+                .to_html()
+        })
+    }
+
+    #[test]
+    fn the_drawer_says_who_approves_it() {
+        let html = render_approver(
+            ["vacaciones", "2026-12-28", "2026-12-30", ""],
+            Some("Otto Prueba (hasta el 5/1)"),
+        );
+        assert_eq!(nesting_violations(&html), Vec::<String>::new());
+        let line = open_tags(&html, r#"data-vacaciones="aprobador""#);
+        assert_eq!(line.len(), 1, "{html}");
+        let at = html.find(line[0]).unwrap();
+        assert!(html[at..].contains("Lo aprueba "), "{html}");
+        assert!(html[at..].contains("Otto Prueba (hasta el 5/1)"), "{html}");
+        // Without one (a request on someone's behalf) the line is absent.
+        let html = render_approver(["vacaciones", "2026-12-28", "2026-12-30", ""], None);
+        assert!(!html.contains("Lo aprueba "), "{html}");
     }
 
     /// The drawer, open, with the fields set to `values` and the área
@@ -882,6 +929,7 @@ mod tests {
                     today: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
                     blocked: Vec::new(),
                 },
+                approver: None,
             };
             view! { <RequestDrawer open data refresh form team/> }
                 .into_view()
@@ -955,6 +1003,7 @@ mod tests {
                     today: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
                     blocked: Vec::new(),
                 },
+                approver: None,
             };
             view! { <RequestDrawer open data refresh form team/> }
                 .into_view()

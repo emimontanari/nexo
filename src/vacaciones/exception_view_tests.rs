@@ -75,6 +75,7 @@ fn render(viewer: Viewer, (start, end): (&str, &str), checked: bool, reason: &st
             period_end: date(2027, 9, 30),
             balances,
             warning_rules: warning_rules.clone(),
+            approver: None,
         };
         if let Viewer::Own = viewer {
             let data = data(balances);

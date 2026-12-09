@@ -8,6 +8,7 @@ use std::future::Future;
 
 use leptos::prelude::*;
 
+use super::approver_card::ApproverCard;
 use super::balance_card::BalanceCard;
 use super::blocked_card::BlockedCard;
 use super::history_card::HistoryCard;
@@ -109,6 +110,9 @@ pub struct PolicyState {
     pub holiday_year: RwSignal<String>,
     /// What the last "Cargar los nacionales que falten" added.
     pub holidays_loaded: RwSignal<Option<String>>,
+    /// "Aprobadores" (S8 of `odd/tasks/vacaciones-cierre.md`): its saves
+    /// and deletes.
+    pub approvers: SectionState,
 }
 
 impl PolicyState {
@@ -123,6 +127,7 @@ impl PolicyState {
             holidays: SectionState::new(),
             holiday_year: RwSignal::new("0".to_owned()),
             holidays_loaded: RwSignal::new(None),
+            approvers: SectionState::new(),
         }
     }
 }
@@ -149,6 +154,11 @@ pub fn PolicySections(page: PolicyPage, state: PolicyState) -> impl IntoView {
         quotas,
         blocked,
         holidays,
+        approver_rules,
+        substitutes,
+        people,
+        areas,
+        approvers,
     } = page;
     view! {
         <div data-politicas="secciones" class="mt-6 flex flex-col gap-6">
@@ -169,6 +179,15 @@ pub fn PolicySections(page: PolicyPage, state: PolicyState) -> impl IntoView {
                 state=state.holidays
                 year=state.holiday_year
                 loaded=state.holidays_loaded
+                refresh=state.refresh
+            />
+            <ApproverCard
+                rules=approver_rules
+                substitutes=substitutes
+                people=people
+                areas=areas
+                approvers=approvers
+                state=state.approvers
                 refresh=state.refresh
             />
             <ZoneCard time_zone zones state=state.zone refresh=state.refresh/>
