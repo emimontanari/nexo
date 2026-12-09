@@ -32,8 +32,10 @@
 //! "Detalle de la solicitud" (S8), from the row menu of both tables:
 //! [`detail`] (its server fn; who may open a request and what each viewer
 //! gets is decided there), [`detail_view`] (the drawer), [`period`] (the
-//! dates of a request with an arrow) and [`author`] ("Cargada por", S3 of
-//! `odd/tasks/vacaciones-cierre.md`).
+//! dates of a request with an arrow), [`author`] ("Cargada por", S3 of
+//! `odd/tasks/vacaciones-cierre.md`), [`resolution`] and [`resolution_view`]
+//! (the rejection's reason and the annulment, S4 and S5) and
+//! [`reason_form`] (the inline reason form of a rejection or annulment).
 //!
 //! Creating a request keeps using [`crate::leaves::create_leave_request`]
 //! (its checks: [`crate::leaves::create`]);
@@ -63,8 +65,11 @@ mod page;
 mod period;
 mod period_estimate;
 pub mod quota;
+mod reason_form;
 mod request;
 mod requests;
+pub mod resolution;
+mod resolution_view;
 pub mod team;
 mod team_balances;
 mod team_requests;
@@ -74,6 +79,10 @@ pub use data::*;
 pub use gestion::AprobacionesPage;
 pub use page::VacacionesPage;
 
+#[cfg(all(test, feature = "ssr"))]
+mod annul_effects_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod annul_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod author_tests;
 #[cfg(all(test, feature = "ssr"))]
@@ -114,6 +123,10 @@ mod period_estimate_tests;
 mod policy_limits_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod policy_limits_view_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod rejection_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod resolution_view_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod t1_verifier_probes;
 #[cfg(all(test, feature = "ssr"))]

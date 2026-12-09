@@ -5,7 +5,10 @@
 //!   another pending or approved request of the person (S1–S3 of
 //!   `odd/tasks/vacaciones-cierre.md`).
 //! - Deciding and cancelling it ([`ssr::decide`], [`ssr::cancel`]) under
-//!   strict permission rules; inactive legajos are out of both.
+//!   strict permission rules; inactive legajos are out of both. A
+//!   rejection carries its reason ([`reasons`], S4 of
+//!   `odd/tasks/vacaciones-cierre.md`) and an approved request can be
+//!   annulled by whoever may decide it ([`annul`], S5).
 //! - The vacation balance per vacation period ([`policy`], [`carry`],
 //!   [`balance`]), the company's clock ([`clock`]), rules, blocked dates,
 //!   holidays, área quotas and RR.HH.'s exception.
@@ -20,6 +23,7 @@ use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod annul;
 #[cfg(all(test, feature = "ssr"))]
 mod approval_tests;
 #[cfg(feature = "ssr")]
@@ -51,6 +55,8 @@ mod migration_0014_tests;
 mod migration_0019_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod migration_0020_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod migration_0022_tests;
 pub mod offboarding;
 #[cfg(all(test, feature = "ssr"))]
 mod offboarding_tests;
@@ -69,6 +75,7 @@ mod policy_tests;
 pub mod quota;
 #[cfg(all(test, feature = "ssr"))]
 mod quota_tests;
+pub mod reasons;
 #[cfg(all(test, feature = "ssr"))]
 mod request_rules_tests;
 pub mod rules;
@@ -95,6 +102,10 @@ pub struct LeaveRequestView {
     pub requested_on: NaiveDate,
     pub requester_id: Uuid,
     pub requester_name: String,
+    /// Why it was rejected (S4 of `odd/tasks/vacaciones-cierre.md`); `None`
+    /// for any other status and for rejections stored before 0022.
+    #[serde(default)]
+    pub rejection_reason: Option<String>,
 }
 
 /// The refusal of an approval that does not fit the balance of its own
@@ -185,9 +196,15 @@ pub async fn create_leave_request(input: LeaveRequestInput) -> Result<Uuid, Serv
 }
 
 /// Approves or rejects a request. Only an admin or the Leader who manages
-/// the requester may decide, and never the requester themselves.
+/// the requester may decide, and never the requester themselves. A
+/// rejection needs its `reason` (S4 of `odd/tasks/vacaciones-cierre.md`);
+/// an approval takes none (a reason sent with it is ignored).
 #[server]
-pub async fn decide_leave(id: String, approve: String) -> Result<(), ServerFnError> {
+pub async fn decide_leave(
+    id: String,
+    approve: String,
+    reason: Option<String>,
+) -> Result<(), ServerFnError> {
     use crate::auth::ssr::{pool, require_any_role};
     use crate::auth::Role;
     use crate::leaves::failures::logged;
@@ -204,7 +221,7 @@ pub async fn decide_leave(id: String, approve: String) -> Result<(), ServerFnErr
             "false" => false,
             _ => return Err(ServerFnError::new("Decisión inválida.")),
         };
-        db::decide(&pool, &user, id, approve).await
+        db::decide_with(&pool, &user, id, approve, reason.as_deref()).await
     };
     logged("decide_leave", user.tenant_id, result.await)
 }
@@ -277,7 +294,8 @@ pub mod ssr {
                     lr.reason, lr.status, \
                     (lr.created_at AT TIME ZONE {zone})::date AS requested_on, \
                     e.id AS requester_id, \
-                    (e.first_name || ' ' || e.last_name) AS requester_name \
+                    (e.first_name || ' ' || e.last_name) AS requester_name, \
+                    lr.rejection_reason \
              FROM leave_requests lr \
              JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
              JOIN employees e ON e.id = lr.employee_id AND e.tenant_id = lr.tenant_id"
@@ -286,7 +304,7 @@ pub mod ssr {
 
     /// The single error for an unknown request id; another tenant's id gets
     /// exactly this one too.
-    const REQUEST_NOT_FOUND: &str = "La solicitud no existe.";
+    pub(crate) const REQUEST_NOT_FOUND: &str = "La solicitud no existe.";
 
     /// The error for deciding a request that is no longer pending.
     const REQUEST_ALREADY_DECIDED: &str = "La solicitud ya fue resuelta.";
@@ -400,12 +418,29 @@ pub mod ssr {
     /// the same permission error for a pending and a resolved request.
     /// Nobody decides with an inactive legajo of their own, nor a pending
     /// request of someone whose legajo is inactive (S2, S6 of
-    /// `odd/tasks/vacaciones-cierre.md`).
+    /// `odd/tasks/vacaciones-cierre.md`). A rejection needs a reason, so
+    /// this one (without) only ever approves: see [`decide_with`].
     pub async fn decide(
         pool: &PgPool,
         approver: &AuthUser,
         id: Uuid,
         approve: bool,
+    ) -> Result<(), ServerFnError> {
+        decide_with(pool, approver, id, approve, None).await
+    }
+
+    /// [`decide`] with the rejection's `reason` (S4 of
+    /// `odd/tasks/vacaciones-cierre.md`): rejecting needs one, trimmed and
+    /// up to 300 characters ([`super::reasons::rejection_reason`]), stored
+    /// in the decision's own UPDATE; approving ignores it. It is checked
+    /// after authorization, status and the person's legajo, so it reveals
+    /// nothing they would not, and a refused reason writes nothing.
+    pub async fn decide_with(
+        pool: &PgPool,
+        approver: &AuthUser,
+        id: Uuid,
+        approve: bool,
+        reason: Option<&str>,
     ) -> Result<(), ServerFnError> {
         let tenant_id = approver.tenant_id;
         ensure_active_user(&mut *pool.acquire().await?, tenant_id, approver.id).await?;
@@ -448,6 +483,11 @@ pub mod ssr {
         if !active {
             return Err(ServerFnError::new(INACTIVE_REQUESTER));
         }
+        let rejection = if approve {
+            None
+        } else {
+            Some(super::reasons::rejection_reason(reason).map_err(ServerFnError::new)?)
+        };
 
         // An approval of a deducting type consumes balance: wait for any
         // other one of the same employee to finish first.
@@ -462,7 +502,7 @@ pub mod ssr {
         // and this one writes nothing.
         let decided = sqlx::query(
             "UPDATE leave_requests lr \
-             SET status = $1, approver_id = $2, decided_at = now() \
+             SET status = $1, approver_id = $2, decided_at = now(), rejection_reason = $5 \
              WHERE lr.id = $3 AND lr.tenant_id = $4 AND lr.status = 'pending' \
                AND EXISTS (SELECT 1 FROM employees e \
                            WHERE e.id = lr.employee_id AND e.tenant_id = lr.tenant_id \
@@ -472,6 +512,7 @@ pub mod ssr {
         .bind(approver.id)
         .bind(id)
         .bind(tenant_id)
+        .bind(rejection)
         .execute(&mut *tx)
         .await?;
         if decided.rows_affected() == 0 {
@@ -1900,7 +1941,9 @@ pub(crate) mod tests {
             "ok"
         );
         assert_eq!(
-            outcome(ssr::decide(&pool, &admin, led_req_for_admin, false).await),
+            outcome(
+                ssr::decide_with(&pool, &admin, led_req_for_admin, false, Some("Motivo")).await
+            ),
             "ok"
         );
         assert_eq!(

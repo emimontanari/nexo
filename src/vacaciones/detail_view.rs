@@ -13,6 +13,11 @@
 //! (so Aprobar / Rechazar go away when it is no longer pending) and bumps
 //! `refresh` ([`decision_outcome`]).
 //!
+//! Rechazar asks for the reason in place first (S4 of
+//! `odd/tasks/vacaciones-cierre.md`, [`super::reason_form`]); an approved
+//! request the viewer may annul gets "Anular" with the same kind of form
+//! (S5, [`super::resolution_view`]).
+//!
 //! The person who asked for a pending request gets "Cancelar solicitud" in
 //! the footer: it asks for confirmation first ("¿Cancelar esta solicitud?")
 //! and calls [`cancel_leave_request`]; on success the drawer closes and
@@ -45,6 +50,16 @@ pub(super) fn single(id: &str, approve: bool) -> BulkDecideLeaves {
     BulkDecideLeaves {
         ids: vec![id.to_owned()],
         approve: approve.to_string(),
+        reason: None,
+    }
+}
+
+/// The drawer's rejection with its `reason` (S4 of
+/// `odd/tasks/vacaciones-cierre.md`).
+pub(super) fn single_rejection(id: &str, reason: String) -> BulkDecideLeaves {
+    BulkDecideLeaves {
+        reason: Some(reason),
+        ..single(id, false)
     }
 }
 
@@ -130,7 +145,7 @@ impl DecisionOutcome {
 
 /// Bumps `refresh`, if any, without reading it (a write to a disposed
 /// signal is a no-op; a read would panic).
-fn bump(refresh: Option<RwSignal<i64>>) {
+pub(super) fn bump(refresh: Option<RwSignal<i64>>) {
     if let Some(refresh) = refresh {
         refresh.update(|n| *n += 1);
     }
@@ -185,6 +200,13 @@ pub(super) struct DetailState {
     pub error: RwSignal<Option<String>>,
     /// The cancel confirmation is on screen (instead of its trigger).
     pub confirm: RwSignal<bool>,
+    /// The rejection's reason form is on screen (S4 of
+    /// `odd/tasks/vacaciones-cierre.md`), instead of Rechazar / Aprobar.
+    pub rejecting: RwSignal<bool>,
+    /// The annulment's reason form is on screen (S5), instead of Anular.
+    pub annulling: RwSignal<bool>,
+    /// The reason being typed in either form.
+    pub reason: RwSignal<String>,
 }
 
 impl DetailState {
@@ -195,13 +217,35 @@ impl DetailState {
             overlap: RwSignal::new(None),
             error: RwSignal::new(None),
             confirm: RwSignal::new(false),
+            rejecting: RwSignal::new(false),
+            annulling: RwSignal::new(false),
+            reason: RwSignal::new(String::new()),
         }
     }
 
-    /// Opens the drawer on request `id`.
+    /// Opens the drawer on request `id`, with no form open.
     pub fn open(self, id: String) {
         self.selected.set(Some(id));
         self.confirm.set(false);
+        self.rejecting.set(false);
+        self.annulling.set(false);
+        self.reason.set(String::new());
+    }
+
+    /// Opens the drawer on `id` already asking for the rejection's reason
+    /// (the row menu's "Rechazar"), with no error left from before.
+    pub fn open_rejecting(self, id: String) {
+        self.error.set(None);
+        self.open(id);
+        self.rejecting.set(true);
+    }
+
+    /// Opens the drawer on `id` already asking for the annulment's reason
+    /// (the row menu's "Anular").
+    pub fn open_annulling(self, id: String) {
+        self.error.set(None);
+        self.open(id);
+        self.annulling.set(true);
     }
 
     /// Opens the drawer on `id` already asking to confirm its cancellation
@@ -234,7 +278,7 @@ pub(super) fn accept(
 }
 
 /// One grey card: the muted label and the bold value.
-fn card(key: &'static str, label: &'static str, value: AnyView) -> AnyView {
+pub(super) fn card(key: &'static str, label: &'static str, value: AnyView) -> AnyView {
     view! {
         <div data-detalle=key class="flex flex-col gap-1 rounded-card bg-surface-muted p-4">
             <dt class="text-sm text-ink-muted">{label}</dt>
@@ -274,12 +318,12 @@ fn cancelled_by(cancellation: &crate::vacaciones::cancellation::Cancellation) ->
     .into_any()
 }
 
-fn bold(text: String) -> AnyView {
+pub(super) fn bold(text: String) -> AnyView {
     view! { <span class="font-semibold">{text}</span> }.into_any()
 }
 
 /// The last error of the drawer, if any.
-fn error_line(state: DetailState) -> impl IntoView {
+pub(super) fn error_line(state: DetailState) -> impl IntoView {
     move || {
         state.error.get().map(|text| {
             view! {
@@ -302,8 +346,10 @@ fn cards(detail: &RequestDetail) -> impl IntoView {
     let (tone, label) = status(&detail.status);
     let pill = view! { <StatusPill tone>{label}</StatusPill> }.into_any();
     let responder = view! { <PersonCell name=detail.responder.clone()/> }.into_any();
-    // S8: a cancelled request that had been approved keeps its approver.
-    let approved = detail.cancellation.as_ref().is_some_and(|c| c.was_approved);
+    // S8: a cancelled request that had been approved keeps its approver;
+    // so does an annulled one (S5 of `vacaciones-cierre`).
+    let approved =
+        detail.cancellation.as_ref().is_some_and(|c| c.was_approved) || detail.status == "annulled";
     let responder_label = if approved {
         "Aprobada por"
     } else {
@@ -324,6 +370,11 @@ fn cards(detail: &RequestDetail) -> impl IntoView {
             "Cancelada por",
             cancelled_by(cancellation),
         ));
+    }
+    // S4, S5 of `vacaciones-cierre`: why it was rejected, or annulled.
+    cards.extend(super::resolution_view::rejection_card(detail));
+    if let Some(annulment) = &detail.resolution.annulment {
+        cards.extend(super::resolution_view::annulment_cards(annulment));
     }
     cards.push(card(
         "solicitada",
@@ -371,12 +422,14 @@ fn overlap_notice(state: DetailState) -> Option<AnyView> {
 }
 
 /// The footer of a request the viewer may decide: notices, then Rechazar
-/// and Aprobar side by side.
+/// and Aprobar side by side; Rechazar asks for the reason in their place
+/// (S4 of `vacaciones-cierre`) and `reject` sends it.
 fn decision_footer(
     detail: &RequestDetail,
     state: DetailState,
     busy: Signal<bool>,
     send: Callback<bool>,
+    reject: Callback<String>,
 ) -> impl IntoView {
     let admin = detail.as_admin.then(|| {
         callout(
@@ -398,27 +451,55 @@ fn decision_footer(
             </div>
             {warnings}
             {admin}
-            <div class="grid grid-cols-2 gap-3">
-                <Button
-                    variant=ButtonVariant::Outline
-                    size=ButtonSize::Lg
-                    class="w-full"
-                    disabled=busy
-                    on:click=move |_| send.run(false)
-                >
-                    "Rechazar"
-                </Button>
-                <Button
-                    size=ButtonSize::Lg
-                    class="w-full"
-                    disabled=busy
-                    on:click=move |_| send.run(true)
-                >
-                    "Aprobar"
-                </Button>
-            </div>
+            {move || decision_buttons(state, busy, send, reject)}
         </div>
     }
+}
+
+/// Rechazar and Aprobar, or the rejection's reason form once asked.
+fn decision_buttons(
+    state: DetailState,
+    busy: Signal<bool>,
+    send: Callback<bool>,
+    reject: Callback<String>,
+) -> AnyView {
+    if state.rejecting.get() {
+        let back = Callback::new(move |()| {
+            state.rejecting.set(false);
+            state.error.set(None);
+        });
+        let copy = super::reason_form::REJECT;
+        return view! {
+            <super::reason_form::ReasonForm copy value=state.reason busy on_confirm=reject on_back=back/>
+        }
+        .into_any();
+    }
+    let ask = move |_| {
+        state.error.set(None);
+        state.rejecting.set(true);
+    };
+    view! {
+        <div class="grid grid-cols-2 gap-3">
+            <Button
+                variant=ButtonVariant::Outline
+                size=ButtonSize::Lg
+                class="w-full"
+                disabled=busy
+                on:click=ask
+            >
+                "Rechazar"
+            </Button>
+            <Button
+                size=ButtonSize::Lg
+                class="w-full"
+                disabled=busy
+                on:click=move |_| send.run(true)
+            >
+                "Aprobar"
+            </Button>
+        </div>
+    }
+    .into_any()
 }
 
 /// The footer of the viewer's own pending request: "Cancelar solicitud",
@@ -578,6 +659,18 @@ pub(super) fn RequestDetailDrawer(
         asked.set_value(id.clone());
         decide.dispatch(single(&id, approve));
     });
+    let reject = Callback::new(move |reason: String| {
+        if busy.get_untracked() {
+            return;
+        }
+        let Some(id) = state.selected.get_untracked() else {
+            return;
+        };
+        state.error.set(None);
+        asked.set_value(id.clone());
+        decide.dispatch(single_rejection(&id, reason));
+    });
+    let (annul, annulling) = super::resolution_view::annul_action(state, refresh);
 
     let close = Callback::new(move |()| state.selected.set(None));
 
@@ -625,8 +718,11 @@ pub(super) fn RequestDetailDrawer(
     let footer = move || {
         state.loaded.with(|loaded| match loaded {
             Some(Ok(detail)) if detail.can_decide => {
-                Some(decision_footer(detail, state, busy, send).into_any())
+                Some(decision_footer(detail, state, busy, send, reject).into_any())
             }
+            Some(Ok(detail)) if detail.resolution.can_annul => Some(
+                super::resolution_view::annul_footer(state, annulling.into(), annul).into_any(),
+            ),
             Some(Ok(detail)) if detail.can_cancel => {
                 Some(cancel_footer(state, cancelling.into(), cancel, ask, back).into_any())
             }

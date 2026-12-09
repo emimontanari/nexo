@@ -42,6 +42,10 @@ pub struct TeamRequest {
     /// listed, marked "Inactivo".
     #[serde(default)]
     pub inactive: bool,
+    /// The viewer may annul it now (S5 of `odd/tasks/vacaciones-cierre.md`:
+    /// approved, not their own, theirs to decide, the person active).
+    #[serde(default)]
+    pub can_annul: bool,
 }
 
 /// Search, status filter and order of the team table (the CSV export
@@ -51,12 +55,12 @@ pub struct TeamRequest {
 pub struct RequestQuery {
     /// Part of the requester's name or email (case-insensitive).
     pub search: String,
-    /// `pending`, `approved`, `rejected`, `cancelled` or empty (every
-    /// status).
+    /// `pending`, `approved`, `rejected`, `cancelled`, `annulled` or empty
+    /// (every status).
     pub status: String,
     /// [`SORT_REQUESTED`] orders by request date; anything else by status
-    /// (pending, approved, rejected, cancelled), newest first within a
-    /// status.
+    /// (pending, approved, rejected, cancelled, annulled), newest first
+    /// within a status.
     pub sort: String,
     /// Reverses the order (by status: the order of the groups only, each
     /// one stays newest first).
@@ -117,7 +121,8 @@ fn status_rank(status: &str) -> u8 {
         "pending" => 0,
         "approved" => 1,
         "rejected" => 2,
-        _ => 3,
+        "cancelled" => 3,
+        _ => 4,
     }
 }
 
@@ -156,6 +161,7 @@ pub fn status_label(status: &str) -> &'static str {
         "approved" => "Aprobada",
         "rejected" => "Rechazada",
         "cancelled" => "Cancelada",
+        "annulled" => "Anulada",
         _ => "Pendiente",
     }
 }
@@ -182,7 +188,7 @@ pub fn csv_field(value: &str) -> String {
 pub fn csv(rows: &[TeamRequest]) -> String {
     let mut out = String::from(
         "\u{FEFF}Nombre,Correo,Área,Legajo,Tipo de licencia,Estado,Solicitada el,Desde,Hasta,\
-         Días,Comentario,Excepción\r\n",
+         Días,Comentario,Excepción,Motivo del rechazo\r\n",
     );
     for row in rows {
         let r = &row.request;
@@ -202,6 +208,7 @@ pub fn csv(rows: &[TeamRequest]) -> String {
             row.exception
                 .as_ref()
                 .map_or_else(|| "No".to_owned(), |reason| format!("Sí: {reason}")),
+            r.rejection_reason.clone().unwrap_or_default(),
         ];
         let line: Vec<String> = fields.iter().map(|field| csv_field(field)).collect();
         out.push_str(&line.join(","));
@@ -262,11 +269,14 @@ pub async fn team_requests_csv(query: RequestQuery) -> Result<String, ServerFnEr
 
 /// Approves (`approve` = `"true"`) or rejects every request of `ids`, one
 /// by one under the single decision's rules; one failure never stops the
-/// rest.
+/// rest. A rejection carries one `reason` for every row (S4 of
+/// `odd/tasks/vacaciones-cierre.md`): without a valid one no row is
+/// rejected.
 #[server]
 pub async fn bulk_decide_leaves(
     ids: Vec<String>,
     approve: String,
+    reason: Option<String>,
 ) -> Result<BulkOutcome, ServerFnError> {
     use crate::auth::ssr::{pool, require_any_role};
     use crate::auth::Role;
@@ -277,7 +287,10 @@ pub async fn bulk_decide_leaves(
         "false" => false,
         _ => return Err(ServerFnError::new("Decisión inválida.")),
     };
-    let result = async { ssr::bulk_decide(&pool().await?, &user, &ids, approve).await };
+    let result = async {
+        let pool = pool().await?;
+        ssr::bulk_decide_with(&pool, &user, &ids, approve, reason.as_deref()).await
+    };
     crate::leaves::failures::logged("bulk_decide_leaves", user.tenant_id, result.await)
 }
 
@@ -419,6 +432,13 @@ pub mod ssr {
                     active,
                     &request.status,
                 );
+                let can_annul = crate::leaves::annul::ssr::can_annul(
+                    user,
+                    request.requester_id,
+                    manager,
+                    active,
+                    &request.status,
+                );
                 let can_cancel =
                     request.status == "pending" && user.employee_id == Some(request.requester_id);
                 Some(TeamRequest {
@@ -429,18 +449,34 @@ pub mod ssr {
                     can_decide,
                     can_cancel,
                     inactive: !active,
+                    can_annul,
                 })
             })
             .collect())
     }
 
-    /// Decides every id in order with [`crate::leaves::ssr::decide`] (its
-    /// own transaction and balance lock each), collecting each outcome.
+    /// [`bulk_decide_with`] without a reason: it only ever approves.
     pub async fn bulk_decide(
         pool: &PgPool,
         user: &AuthUser,
         ids: &[String],
         approve: bool,
+    ) -> Result<BulkOutcome, ServerFnError> {
+        bulk_decide_with(pool, user, ids, approve, None).await
+    }
+
+    /// Decides every id in order with [`crate::leaves::ssr::decide_with`]
+    /// (its own transaction and balance lock each), collecting each
+    /// outcome. A rejection's one `reason` goes to every row and is checked
+    /// as the single decision checks it (after authorization and status):
+    /// a missing or too long one refuses every row that would otherwise be
+    /// rejected, with its error, and writes nothing.
+    pub async fn bulk_decide_with(
+        pool: &PgPool,
+        user: &AuthUser,
+        ids: &[String],
+        approve: bool,
+        reason: Option<&str>,
     ) -> Result<BulkOutcome, ServerFnError> {
         if ids.len() > BULK_MAX {
             return Err(ServerFnError::new(format!(
@@ -451,7 +487,8 @@ pub mod ssr {
         for raw in ids {
             let (id, error) = match Uuid::parse_str(raw.trim()) {
                 Ok(id) => {
-                    let result = crate::leaves::ssr::decide(pool, user, id, approve).await;
+                    let result =
+                        crate::leaves::ssr::decide_with(pool, user, id, approve, reason).await;
                     (
                         id,
                         result
