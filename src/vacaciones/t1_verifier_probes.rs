@@ -931,7 +931,9 @@ async fn probe_s2_creation_checks_over_http(pool: sqlx::PgPool) {
     .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
     assert_eq!(id, None);
-    assert!(text.contains("Tu legajo está inactivo."), "{text}");
+    // S11 of vacaciones-cierre: an inactive legajo's session is signed out
+    // before `ensure_active_user` (covered in create_checks_tests) runs.
+    assert!(text.contains("Necesitás iniciar sesión."), "{text}");
     let (status, text, id) = create_for(
         &app,
         &lidia,
@@ -964,8 +966,9 @@ async fn probe_s2_creation_checks_over_http(pool: sqlx::PgPool) {
     .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
     assert_eq!(id, None);
+    // S11: the inactive actor's session is signed out.
     assert!(
-        text.contains("Tu legajo está inactivo."),
+        text.contains("Necesitás iniciar sesión."),
         "the actor is inactive: {text}"
     );
     assert_eq!(

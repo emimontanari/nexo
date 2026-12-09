@@ -220,8 +220,8 @@ pub async fn save_employee(
 }
 
 /// Soft-deactivates an employee (admin only; records are never deleted)
-/// and cancels their leave requests that have not started yet; returns
-/// how many (`ssr::deactivate`).
+/// and cancels their leave requests that have not started yet and their
+/// open sessions; returns how many requests (`ssr::deactivate`).
 #[server]
 pub async fn deactivate_employee(id: String) -> Result<u64, ServerFnError> {
     use crate::auth::ssr::{pool, require_any_role};
@@ -641,8 +641,9 @@ pub mod ssr {
     /// goes from active to inactive, the same transaction cancels its
     /// leave requests that start after `today`
     /// ([`crate::leaves::offboarding::cancel_future_requests`], S6 of
-    /// `odd/tasks/vacaciones-periodo-lct.md`); deactivating an inactive
-    /// legajo again changes nothing. Returns how many were cancelled.
+    /// `odd/tasks/vacaciones-periodo-lct.md`) and deletes the sessions of
+    /// the accounts linked to it (S11 of `odd/tasks/vacaciones-cierre.md`);
+    /// deactivating an inactive legajo again changes nothing. Returns how many were cancelled.
     /// Another tenant's id is rejected like a nonexistent one.
     pub async fn deactivate(
         pool: &PgPool,
@@ -679,6 +680,17 @@ pub mod ssr {
         let cancelled = crate::leaves::offboarding::cancel_future_requests(
             &mut tx, tenant_id, id, actor.id, today,
         )
+        .await?;
+        // S11 of `odd/tasks/vacaciones-cierre.md`: the person loses access.
+        // The session lookup already refuses an inactive legajo; deleting
+        // the sessions of the accounts linked to it is defence in depth.
+        sqlx::query(
+            "DELETE FROM sessions WHERE user_id IN \
+             (SELECT id FROM users WHERE tenant_id = $1 AND employee_id = $2)",
+        )
+        .bind(tenant_id)
+        .bind(id)
+        .execute(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(cancelled)
