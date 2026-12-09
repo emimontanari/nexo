@@ -1328,7 +1328,11 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 // 0019 (RR.HH.'s exception, S9) too.
                 || x.starts_with("leave_requests|exception_")
                 // 0020 (the request's author, S3 of `vacaciones-cierre`) too.
-                || x.as_str() == "leave_requests|created_by|uuid"),
+                || x.as_str() == "leave_requests|created_by|uuid"
+                // 0022 (rejection reason and annulment, S4 and S5 of
+                // `vacaciones-cierre`) too.
+                || x.as_str() == "leave_requests|rejection_reason|text"
+                || x.starts_with("leave_requests|annul")),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

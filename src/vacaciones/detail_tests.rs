@@ -467,6 +467,7 @@ pub(super) fn sample(approver: bool) -> RequestDetail {
         cancellation: None,
         exception: None,
         loaded_by: None,
+        resolution: Default::default(),
     }
 }
 

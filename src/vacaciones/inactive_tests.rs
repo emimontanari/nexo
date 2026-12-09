@@ -76,7 +76,8 @@ async fn an_inactive_persons_pending_request_is_not_offered(pool: sqlx::PgPool) 
         // And the server refuses it, alone or in bulk.
         let single = leaves::decide(&pool, &viewer, pending, true).await;
         assert_eq!(super::request::error_text(&single.unwrap_err()), INACTIVE);
-        let bulk = ssr::bulk_decide(&pool, &viewer, &[pending.to_string()], false)
+        let ids = [pending.to_string()];
+        let bulk = ssr::bulk_decide_with(&pool, &viewer, &ids, false, Some("Motivo"))
             .await
             .unwrap();
         assert_eq!(bulk.rows[0].error.as_deref(), Some(INACTIVE), "{email}");
@@ -118,7 +119,8 @@ async fn the_csv_marks_the_legajo_and_starts_with_a_bom(pool: sqlx::PgPool) {
             "Hasta",
             "Días",
             "Comentario",
-            "Excepción"
+            "Excepción",
+            "Motivo del rechazo"
         ]
     );
     let mut people: Vec<(&str, &str, &str)> = lines[1..]

@@ -191,6 +191,7 @@ async fn decide(app: &axum::Router, s: &str, id: Uuid, approve: bool) -> (Status
     let body = form_body(&[
         ("id", &id.to_string()),
         ("approve", if approve { "true" } else { "false" }),
+        ("reason", "Motivo de prueba"),
     ]);
     let (st, _, t) = post(app, DecideLeave::PATH, &body, Some(s)).await;
     (st, t)

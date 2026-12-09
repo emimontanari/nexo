@@ -435,6 +435,7 @@ fn view(status: &str) -> crate::leaves::LeaveRequestView {
         requested_on: day(2, 3),
         requester_id: Uuid::new_v4(),
         requester_name: "Rita Prueba".into(),
+        rejection_reason: None,
     }
 }
 
@@ -482,6 +483,7 @@ fn sample(status: &str, owner: bool) -> super::detail::RequestDetail {
         cancellation: None,
         exception: None,
         loaded_by: None,
+        resolution: Default::default(),
     }
 }
 

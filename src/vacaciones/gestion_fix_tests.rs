@@ -249,6 +249,7 @@ fn decided_detail() -> super::detail::RequestDetail {
         cancellation: None,
         exception: None,
         loaded_by: None,
+        resolution: Default::default(),
     }
 }
 
@@ -495,7 +496,8 @@ fn the_own_pending_row_offers_cancelar_solicitud_in_its_menu() {
     assert_eq!(row_action("cancelar"), RowAction::Cancel);
     assert_eq!(row_action("ver"), RowAction::View);
     assert_eq!(row_action("aprobar"), RowAction::Decide(true));
-    assert_eq!(row_action("rechazar"), RowAction::Decide(false));
+    // Rejecting asks for its reason in the drawer (S4 of `vacaciones-cierre`).
+    assert_eq!(row_action("rechazar"), RowAction::Reject);
 
     // Somebody else's row never offers it.
     for status in ["pending", "approved"] {

@@ -32,7 +32,8 @@ async fn snap(pool: &sqlx::PgPool, id: Uuid) -> String {
 
 async fn reset(pool: &sqlx::PgPool, id: Uuid, original: &str) {
     sqlx::query(
-        "UPDATE leave_requests lr SET status = o.status, approver_id = o.approver_id, decided_at = o.decided_at \
+        "UPDATE leave_requests lr SET status = o.status, approver_id = o.approver_id, decided_at = o.decided_at, \
+             rejection_reason = o.rejection_reason \
          FROM json_populate_record(NULL::leave_requests, $2::json) o WHERE lr.id = $1",
     )
     .bind(id)
@@ -144,8 +145,11 @@ async fn decide_http(
 ) -> Option<String> {
     let a = approve.to_string();
     let raw = id.to_string();
+    // A rejection carries its reason, as the client sends it (S4 of
+    // `vacaciones-cierre`).
+    let reason = ("reason", "Motivo de prueba");
     if endpoint == "single" {
-        let body = form_body(&[("id", &raw), ("approve", &a)]);
+        let body = form_body(&[("id", &raw), ("approve", &a), reason]);
         let (status, _, text) = post(app, DecideLeave::PATH, &body, session).await;
         if status.is_success() {
             None
@@ -153,7 +157,7 @@ async fn decide_http(
             Some(short(status, &text))
         }
     } else {
-        let body = form_body(&[("ids[0]", &raw), ("approve", &a)]);
+        let body = form_body(&[("ids[0]", &raw), ("approve", &a), reason]);
         let (status, _, text) = post(app, BulkDecideLeaves::PATH, &body, session).await;
         if !status.is_success() {
             return Some(short(status, &text));
@@ -339,6 +343,7 @@ async fn probe_bulk_mixed_and_outcome_lines(pool: sqlx::PgPool) {
                 raws.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
             let a = approve.to_string();
             pairs.push(("approve", &a));
+            pairs.push(("reason", "Motivo de prueba"));
             let (status, _, text) =
                 post(&app, BulkDecideLeaves::PATH, &form_body(&pairs), Some(&s)).await;
             assert!(status.is_success(), "{text}");
