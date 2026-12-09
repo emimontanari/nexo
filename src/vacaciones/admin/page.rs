@@ -1,10 +1,11 @@
-//! "Vacaciones y permisos" in the console (`/admin/vacaciones`): two tabs,
-//! with the active one in the URL (`?tab=politicas`). "Tipos de licencia"
+//! "Vacaciones y permisos" in the console (`/admin/vacaciones`): three
+//! tabs, with the active one in the URL (`?tab=politicas`). "Tipos de licencia"
 //! (S1, S3 of `odd/tasks/tipos-licencia.md`): title, subtitle, "Nuevo
 //! tipo" and the grid of type cards (four per row on desktop) with their
 //! menus; archive and reactivate act from the menu, delete asks first,
 //! inside the card. "Políticas" (`odd/tasks/politicas-empresa.md`):
-//! [`super::policies::PoliciesPanel`].
+//! [`super::policies::PoliciesPanel`]. "Planillas" (S9 of
+//! `odd/tasks/vacaciones-cierre.md`): [`super::sheets::SheetsPanel`].
 
 use leptos::prelude::*;
 use uuid::Uuid;
@@ -24,6 +25,8 @@ const PANEL_ID: &str = "licencias-panel";
 const TAB_PARAM: &str = "tab";
 /// Key of the "Políticas" tab.
 pub const POLICIES_TAB: &str = "politicas";
+/// Key of the "Planillas" tab (S9 of `odd/tasks/vacaciones-cierre.md`).
+pub const SHEETS_TAB: &str = "planillas";
 /// Id of the section title.
 pub(super) const TITLE_ID: &str = "licencias-title";
 /// Accessible name of the page and its tab list.
@@ -33,6 +36,7 @@ fn tabs() -> Vec<Tab> {
     vec![
         Tab::new("tipos", "Tipos de licencia"),
         Tab::new(POLICIES_TAB, "Políticas"),
+        Tab::new(SHEETS_TAB, "Planillas"),
     ]
 }
 
@@ -179,6 +183,7 @@ pub fn LeaveTypesAdminPage() -> impl IntoView {
             >
                 {move || match active.get().as_str() {
                     POLICIES_TAB => view! { <super::policies::PoliciesPanel/> }.into_any(),
+                    SHEETS_TAB => view! { <super::sheets::SheetsPanel/> }.into_any(),
                     _ => view! { <TypesPanel/> }.into_any(),
                 }}
             </section>
