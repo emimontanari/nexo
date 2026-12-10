@@ -1,33 +1,28 @@
-//! Control de asistencia + turnos: web clock in/out with the day state, the
-//! own monthly history (per-employee for admins), and weekly shift
-//! assignment from seeded templates.
+//! Control de asistencia + turnos: the Reloj (today's clock and the month
+//! history, [`clock`]) and weekly shift assignment from seeded templates.
 //!
-//! Every "today/month/week" boundary the UI needs is computed server-side
-//! from the database clock (`CURRENT_DATE`/`now()`): the wasm build has no
-//! reliable clock, so the server hands the views their date values.
+//! The Reloj lives in [`clock`] and reads every "today", every day of a
+//! mark and the month it shows in the company's zone
+//! ([`crate::leaves::clock`], S12 of `odd/tasks/asistencia.md`); its text
+//! is in [`format`] and its rules in [`marks`], both pure so the server
+//! renders and the browser hydrates the same strings for the same input.
+//! The week of the shifts page still asks the database clock for its day
+//! (moved to the company's zone with the rest of the roster, later task).
 
-use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime};
+use chrono::{Datelike, NaiveDate, NaiveTime};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use uuid::Uuid;
 
-/// One clock event as shown in lists (wall-clock time of the server).
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
-pub struct AttendanceEventView {
-    pub event_time: NaiveDateTime,
-    pub kind: String,
-}
+pub mod clock;
+pub mod format;
+pub mod marks;
+mod page;
 
-/// The employee's clock state for today: the day's events plus whether the
-/// day is currently open (the last event of today is an `in`).
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ClockState {
-    pub today: NaiveDate,
-    pub events: Vec<AttendanceEventView>,
-    pub is_in: bool,
-}
+pub use page::AsistenciaPage;
+
+#[cfg(all(test, feature = "ssr"))]
+mod clock_tests;
 
 /// A shift template (seeded by migration 0006).
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -58,85 +53,6 @@ pub struct ShiftAssignmentView {
 pub struct EmployeeOption {
     pub id: Uuid,
     pub name: String,
-}
-
-/// The signed-in employee's clock state of today.
-#[server]
-pub async fn my_clock_state() -> Result<ClockState, ServerFnError> {
-    use crate::attendance::ssr as db;
-    use crate::auth::ssr::{pool, require_user};
-
-    let user = require_user().await?;
-    let pool = pool().await?;
-    let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
-    db::current_state(&pool, user.tenant_id, employee_id).await
-}
-
-/// Registers a clock-in for the signed-in employee; rejected when the day
-/// is already open (a double `in` never lands).
-#[server]
-pub async fn clock_in() -> Result<(), ServerFnError> {
-    use crate::attendance::ssr as db;
-    use crate::auth::ssr::{pool, require_user};
-
-    let user = require_user().await?;
-    let pool = pool().await?;
-    let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
-    db::clock_in_for(&pool, user.tenant_id, employee_id).await
-}
-
-/// Registers a clock-out for the signed-in employee; rejected when no open
-/// day exists.
-#[server]
-pub async fn clock_out() -> Result<(), ServerFnError> {
-    use crate::attendance::ssr as db;
-    use crate::auth::ssr::{pool, require_user};
-
-    let user = require_user().await?;
-    let pool = pool().await?;
-    let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
-    db::clock_out_for(&pool, user.tenant_id, employee_id).await
-}
-
-/// The signed-in employee's events of a month ("YYYY-MM"; empty = the
-/// current month), plus the selectable month options. The wasm client has
-/// no reliable clock, so the server hands the `<select>` its values.
-#[server]
-pub async fn my_attendance(
-    month: String,
-) -> Result<(Vec<String>, Vec<AttendanceEventView>), ServerFnError> {
-    use crate::attendance::ssr as db;
-    use crate::auth::ssr::{pool, require_user};
-
-    let user = require_user().await?;
-    let pool = pool().await?;
-    let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
-    let months = db::month_options(&pool).await?;
-    let (first, last) = db::resolved_month(&pool, &month).await?;
-    let events = db::month_events(&pool, user.tenant_id, employee_id, first, last).await?;
-    Ok((months, events))
-}
-
-/// One employee's events of a month ("YYYY-MM"; empty = the current
-/// month) — admin only.
-#[server]
-pub async fn employee_attendance(
-    employee_id: String,
-    month: String,
-) -> Result<(Vec<String>, Vec<AttendanceEventView>), ServerFnError> {
-    use crate::attendance::ssr as db;
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
-
-    let user = require_any_role(&[Role::Admin]).await?;
-    let pool = pool().await?;
-    let Some(employee_id) = Uuid::parse_str(employee_id.trim()).ok() else {
-        return Err(ServerFnError::new("Id inválido."));
-    };
-    let months = db::month_options(&pool).await?;
-    let (first, last) = db::resolved_month(&pool, &month).await?;
-    let events = db::month_events(&pool, user.tenant_id, employee_id, first, last).await?;
-    Ok((months, events))
 }
 
 /// The shift template catalog, for the week legend and the assign form.
@@ -209,37 +125,6 @@ pub async fn team_week(
 // Shared view helpers (pure date/format logic; safe on the client too)
 // ---------------------------------------------------------------------------
 
-/// Groups clock events per calendar day, oldest day first. The SQL already
-/// orders events within a day.
-fn group_by_day(events: &[AttendanceEventView]) -> Vec<(NaiveDate, Vec<AttendanceEventView>)> {
-    let mut grouped: BTreeMap<NaiveDate, Vec<AttendanceEventView>> = BTreeMap::new();
-    for event in events {
-        grouped
-            .entry(event.event_time.date())
-            .or_default()
-            .push(event.clone());
-    }
-    grouped.into_iter().collect()
-}
-
-/// Spanish label + badge classes for a clock event kind.
-fn kind_badge(kind: &str) -> (&'static str, &'static str) {
-    match kind {
-        "in" => (
-            "Entrada",
-            "rounded-full px-2 py-0.5 text-xs font-medium bg-green-100 text-green-700",
-        ),
-        "out" => (
-            "Salida",
-            "rounded-full px-2 py-0.5 text-xs font-medium bg-slate-100 text-slate-600",
-        ),
-        _ => (
-            "—",
-            "rounded-full px-2 py-0.5 text-xs font-medium bg-slate-100 text-slate-600",
-        ),
-    }
-}
-
 /// Spanish weekday name for a date.
 fn weekday_label(date: NaiveDate) -> &'static str {
     use chrono::Weekday;
@@ -264,9 +149,7 @@ const FIELD_CLASS: &str =
 
 #[cfg(feature = "ssr")]
 pub mod ssr {
-    use super::{
-        AttendanceEventView, ClockState, EmployeeOption, ShiftAssignmentView, ShiftTemplateView,
-    };
+    use super::{EmployeeOption, ShiftAssignmentView, ShiftTemplateView};
     use crate::auth::{AuthUser, Role};
     use chrono::{Datelike, Days, NaiveDate};
     use leptos::prelude::*;
@@ -280,130 +163,6 @@ pub mod ssr {
             .fetch_one(pool)
             .await?;
         Ok(today)
-    }
-
-    /// The employee's clock state of today in `tenant_id`: the day's events
-    /// plus whether the day is currently open (the last event of today is
-    /// an `in`). Another tenant's events never count.
-    pub async fn current_state(
-        pool: &PgPool,
-        tenant_id: Uuid,
-        employee_id: Uuid,
-    ) -> Result<ClockState, ServerFnError> {
-        let today = db_today(pool).await?;
-        let events = sqlx::query_as::<_, AttendanceEventView>(
-            "SELECT event_time::timestamp AS event_time, kind \
-             FROM attendance_events \
-             WHERE tenant_id = $1 AND employee_id = $2 \
-               AND event_time::date = CURRENT_DATE \
-             ORDER BY event_time",
-        )
-        .bind(tenant_id)
-        .bind(employee_id)
-        .fetch_all(pool)
-        .await?;
-        let is_in = events.last().is_some_and(|event| event.kind == "in");
-        Ok(ClockState {
-            today,
-            events,
-            is_in,
-        })
-    }
-
-    /// Registers a clock-in (in `tenant_id`) with the database clock;
-    /// rejected when the day is already open.
-    pub async fn clock_in_for(
-        pool: &PgPool,
-        tenant_id: Uuid,
-        employee_id: Uuid,
-    ) -> Result<(), ServerFnError> {
-        let state = current_state(pool, tenant_id, employee_id).await?;
-        if state.is_in {
-            return Err(ServerFnError::new("Ya fichaste la entrada de hoy."));
-        }
-        sqlx::query(
-            "INSERT INTO attendance_events (tenant_id, employee_id, event_time, kind) \
-             VALUES ($1, $2, now(), 'in')",
-        )
-        .bind(tenant_id)
-        .bind(employee_id)
-        .execute(pool)
-        .await?;
-        Ok(())
-    }
-
-    /// Registers a clock-out (in `tenant_id`) with the database clock;
-    /// rejected when the day is not currently open.
-    pub async fn clock_out_for(
-        pool: &PgPool,
-        tenant_id: Uuid,
-        employee_id: Uuid,
-    ) -> Result<(), ServerFnError> {
-        let state = current_state(pool, tenant_id, employee_id).await?;
-        if !state.is_in {
-            return Err(ServerFnError::new("Todavía no fichaste entrada hoy."));
-        }
-        sqlx::query(
-            "INSERT INTO attendance_events (tenant_id, employee_id, event_time, kind) \
-             VALUES ($1, $2, now(), 'out')",
-        )
-        .bind(tenant_id)
-        .bind(employee_id)
-        .execute(pool)
-        .await?;
-        Ok(())
-    }
-
-    /// The selectable month options ("YYYY-MM"): the database clock's
-    /// current month plus the two before it.
-    pub async fn month_options(pool: &PgPool) -> Result<Vec<String>, ServerFnError> {
-        let today = db_today(pool).await?;
-        Ok((0..3)
-            .filter_map(|back| {
-                today
-                    .checked_sub_months(chrono::Months::new(back))
-                    .map(|date| date.format("%Y-%m").to_string())
-            })
-            .collect())
-    }
-
-    /// The (first, last) days of the requested "YYYY-MM" month; an empty or
-    /// malformed month falls back to the database clock's current month.
-    pub async fn resolved_month(
-        pool: &PgPool,
-        requested: &str,
-    ) -> Result<(NaiveDate, NaiveDate), ServerFnError> {
-        let today = db_today(pool).await?;
-        let first = month_first_day(requested).unwrap_or(first_day_of_month(today));
-        let last = month_last_day(first).unwrap_or(first);
-        Ok((first, last))
-    }
-
-    /// One employee's events of a month in `tenant_id`, oldest first. The
-    /// employee must belong to the same tenant: another tenant's employee
-    /// yields no rows, exactly like a nonexistent one.
-    pub async fn month_events(
-        pool: &PgPool,
-        tenant_id: Uuid,
-        employee_id: Uuid,
-        first: NaiveDate,
-        last: NaiveDate,
-    ) -> Result<Vec<AttendanceEventView>, ServerFnError> {
-        let rows = sqlx::query_as::<_, AttendanceEventView>(
-            "SELECT ae.event_time::timestamp AS event_time, ae.kind \
-             FROM attendance_events ae \
-             JOIN employees e ON e.id = ae.employee_id AND e.tenant_id = ae.tenant_id \
-             WHERE ae.tenant_id = $1 AND ae.employee_id = $2 \
-               AND ae.event_time::date BETWEEN $3 AND $4 \
-             ORDER BY ae.event_time",
-        )
-        .bind(tenant_id)
-        .bind(employee_id)
-        .bind(first)
-        .bind(last)
-        .fetch_all(pool)
-        .await?;
-        Ok(rows)
     }
 
     /// The tenant's shift template catalog ordered by start time.
@@ -572,321 +331,11 @@ pub mod ssr {
         date.checked_sub_days(Days::new(date.weekday().num_days_from_monday() as u64))
             .unwrap_or(date)
     }
-
-    /// The first day of a "YYYY-MM" month string, or `None` when malformed.
-    fn month_first_day(value: &str) -> Option<NaiveDate> {
-        NaiveDate::parse_from_str(&format!("{}-01", value.trim()), "%Y-%m-%d").ok()
-    }
-
-    /// The last day of the month containing `first`.
-    fn month_last_day(first: NaiveDate) -> Option<NaiveDate> {
-        let (year, month) = (first.year(), first.month());
-        let next_first = if month == 12 {
-            NaiveDate::from_ymd_opt(year + 1, 1, 1)?
-        } else {
-            NaiveDate::from_ymd_opt(year, month + 1, 1)?
-        };
-        next_first.pred_opt()
-    }
-
-    /// The first day of `date`'s month.
-    fn first_day_of_month(date: NaiveDate) -> NaiveDate {
-        NaiveDate::from_ymd_opt(date.year(), date.month(), 1).unwrap_or(date)
-    }
 }
 
 // ---------------------------------------------------------------------------
 // Pages
 // ---------------------------------------------------------------------------
-
-/// Attendance page for every role: the day status with the single clock
-/// button that applies, and the monthly history (admins may switch the
-/// employee).
-#[component]
-pub fn AsistenciaPage() -> impl IntoView {
-    // Bumped by the clock form: both branches below re-fetch.
-    let refresh = RwSignal::new(0i64);
-    // "" means "the current month" until the server answers with options.
-    let month = RwSignal::new(String::new());
-    // Admin-only: the employee whose history is shown ("" = own).
-    let employee = RwSignal::new(String::new());
-    // Resources, not bare server-fn futures: the server streams their
-    // values with the HTML, so the client hydrates the same content.
-    let clock = Resource::new(move || refresh.get(), |_| my_clock_state());
-    // `(requested month, requested employee, picker options, history)`.
-    let history = Resource::new(
-        move || (refresh.get(), month.get(), employee.get()),
-        |(_, month_req, employee_req)| async move {
-            // The employee picker only exists for admins.
-            let me = crate::auth::current_user().await.ok().flatten();
-            let is_admin = me.is_some_and(|user| user.role == crate::auth::Role::Admin);
-            let options = if is_admin {
-                crate::employees::list_employees()
-                    .await
-                    .ok()
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            // The admin's selected employee switches the history to that
-            // legajo; everyone sees their own.
-            let history = if is_admin && !employee_req.is_empty() {
-                employee_attendance(employee_req.clone(), month_req.clone()).await
-            } else {
-                my_attendance(month_req.clone()).await
-            };
-            (month_req, employee_req, options, history)
-        },
-    );
-
-    view! {
-        <div class="max-w-3xl mx-auto space-y-8">
-            <div>
-                <h1 class="text-2xl font-bold">"Asistencia"</h1>
-                <p class="mt-1 text-sm text-slate-500">
-                    "Fichá tu entrada y salida del día y revisá el historial del mes."
-                </p>
-            </div>
-
-            // Day status + the single clock button that applies.
-            <Suspense fallback=move || {
-                view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-            }>
-                {move || {
-                    Suspend::new(async move {
-                        match clock.await {
-                            Ok(state) => view! { <ClockCard state refresh/> }.into_any(),
-                            Err(err) => view! {
-                                <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                    {err.to_string()}
-                                </p>
-                            }
-                            .into_any(),
-                        }
-                    })
-                    .into_any()
-                }}
-            </Suspense>
-
-            // Monthly history; admins additionally pick an employee.
-            <Suspense fallback=move || {
-                view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-            }>
-                {move || {
-                    Suspend::new(async move {
-                        let (month_req, employee_req, options, history) = history.await;
-                        match history {
-                            Ok((months, events)) => view! {
-                                <HistoryCard
-                                    month
-                                    requested=month_req
-                                    months
-                                    events
-                                    employee
-                                    options
-                                    selected=employee_req
-                                />
-                            }
-                            .into_any(),
-                            Err(err) => view! {
-                                <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                    {err.to_string()}
-                                </p>
-                            }
-                            .into_any(),
-                        }
-                    })
-                    .into_any()
-                }}
-            </Suspense>
-        </div>
-    }
-}
-
-/// Day status card: "En jornada desde HH:MM" / "Fuera de jornada" with the
-/// one clock button that applies (the two server actions are rendered
-/// conditionally).
-#[component]
-fn ClockCard(state: ClockState, refresh: RwSignal<i64>) -> impl IntoView {
-    let clock_in_action = ServerAction::<ClockIn>::new();
-    let clock_out_action = ServerAction::<ClockOut>::new();
-    let in_value = clock_in_action.value();
-    let out_value = clock_out_action.value();
-
-    // Either button's success re-fetches the day state: the parent branch
-    // flips and this card remounts with the new status and button.
-    Effect::new(move |_| {
-        if let Some(Ok(_)) = in_value.get() {
-            in_value.set(None);
-            refresh.set(refresh.get_untracked() + 1);
-        }
-        if let Some(Ok(_)) = out_value.get() {
-            out_value.set(None);
-            refresh.set(refresh.get_untracked() + 1);
-        }
-    });
-
-    // "En jornada desde HH:MM": the time of the day's last `in` event.
-    let since = state
-        .events
-        .last()
-        .filter(|event| event.kind == "in")
-        .map(|event| event.event_time.format("%H:%M").to_string());
-    let is_in = state.is_in;
-
-    view! {
-        <div class="rounded-xl border border-slate-200 bg-white p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div class="flex items-center gap-3">
-                <span class=if is_in {
-                    "h-3 w-3 rounded-full bg-green-500"
-                } else {
-                    "h-3 w-3 rounded-full bg-slate-300"
-                }></span>
-                <div>
-                    <div class="font-semibold">
-                        {if is_in {
-                            format!("En jornada desde {}", since.unwrap_or_default())
-                        } else {
-                            "Fuera de jornada".to_string()
-                        }}
-                    </div>
-                    <div class="text-sm text-slate-500">
-                        {state.today.format("%d/%m/%Y").to_string()}
-                    </div>
-                </div>
-            </div>
-            <div class="flex flex-wrap items-center gap-3">
-                {if is_in {
-                    view! {
-                        <ActionForm action=clock_out_action>
-                            <button
-                                type="submit"
-                                class="rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-semibold px-4 py-2 transition-colors"
-                            >
-                                "Fichar salida"
-                            </button>
-                        </ActionForm>
-                    }
-                    .into_any()
-                } else {
-                    view! {
-                        <ActionForm action=clock_in_action>
-                            <button
-                                type="submit"
-                                class="rounded-lg bg-green-600 hover:bg-green-700 text-white text-sm font-semibold px-4 py-2 transition-colors"
-                            >
-                                "Fichar entrada"
-                            </button>
-                        </ActionForm>
-                    }
-                    .into_any()
-                }}
-                {move || match (in_value.get(), out_value.get()) {
-                    (Some(Err(ref err)), _) | (_, Some(Err(ref err))) => view! {
-                        <span class="text-sm text-red-600">{err.to_string()}</span>
-                    }
-                    .into_any(),
-                    _ => ().into_any(),
-                }}
-            </div>
-        </div>
-    }
-}
-
-/// The monthly history: month select, admin employee select, and the
-/// day-grouped event list.
-#[component]
-fn HistoryCard(
-    month: RwSignal<String>,
-    requested: String,
-    months: Vec<String>,
-    events: Vec<AttendanceEventView>,
-    employee: RwSignal<String>,
-    options: Vec<crate::employees::Employee>,
-    selected: String,
-) -> impl IntoView {
-    // The month actually shown: the requested one, or the current month
-    // (first option) while the page is still on its initial "" value.
-    let shown = if requested.is_empty() {
-        months.first().cloned().unwrap_or_default()
-    } else {
-        requested
-    };
-    let groups = group_by_day(&events);
-    let empty = groups.is_empty();
-    let has_options = !options.is_empty();
-
-    view! {
-        <div class="rounded-xl border border-slate-200 bg-white p-5">
-            <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
-                <h2 class="text-lg font-semibold">"Historial del mes"</h2>
-                <div class="flex flex-wrap gap-2">
-                    {if has_options {
-                        view! {
-                            <select
-                                on:change=move |ev| employee.set(event_target_value(&ev))
-                                class=FIELD_CLASS
-                            >
-                                <option value="">"Mi historial"</option>
-                                {options.iter().map(|person| view! {
-                                    <option
-                                        value=person.id.to_string()
-                                        selected=person.id.to_string() == selected
-                                    >
-                                        {format!("{} {}", person.first_name, person.last_name)}
-                                    </option>
-                                }).collect_view()}
-                            </select>
-                        }
-                        .into_any()
-                    } else {
-                        ().into_any()
-                    }}
-                    <select
-                        on:change=move |ev| month.set(event_target_value(&ev))
-                        class="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    >
-                        {months.iter().map(|option| view! {
-                            <option value=option.clone() selected=*option == shown>
-                                {option.clone()}
-                            </option>
-                        }).collect_view()}
-                    </select>
-                </div>
-            </div>
-            {if empty {
-                view! {
-                    <p class="text-sm text-slate-500">"Sin fichajes este mes."</p>
-                }
-                .into_any()
-            } else {
-                view! {
-                    <ul class="space-y-3">
-                        <For each=move || groups.clone() key=|(day, _)| *day let:group>
-                            <li>
-                                <div class="text-sm font-semibold text-slate-500">
-                                    {group.0.format("%d/%m/%Y").to_string()}
-                                </div>
-                                <ul class="mt-1 space-y-1">
-                                    {group.1.iter().map(|event| {
-                                        let (label, badge) = kind_badge(&event.kind);
-                                        view! {
-                                            <li class="flex items-center gap-2 text-sm text-slate-700">
-                                                <span class=badge>{label}</span>
-                                                <span>{event.event_time.format("%H:%M").to_string()}</span>
-                                            </li>
-                                        }
-                                    }).collect_view()}
-                                </ul>
-                            </li>
-                        </For>
-                    </ul>
-                }
-                .into_any()
-            }}
-        </div>
-    }
-}
 
 /// Shifts page for every role: the week view of the team's assignments.
 /// Admins and leaders additionally get the assign form; employees just
@@ -1118,6 +567,7 @@ fn AssignForm(
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
+    use super::clock::ssr::{self as clock_db, Action};
     use super::ssr;
     use crate::auth::{AuthUser, Role};
     use crate::employees::ssr as legajo;
@@ -1188,101 +638,6 @@ mod tests {
                 .await
                 .unwrap();
         id
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn clock_in_then_out_is_valid(pool: sqlx::PgPool) {
-        let employee = legajo::save(
-            &pool,
-            DEMO_ORG_ID,
-            None,
-            &employee_input("Ana", "Ríos", "rios@nexo.dev", None),
-        )
-        .await
-        .unwrap();
-
-        ssr::clock_in_for(&pool, DEMO_ORG_ID, employee)
-            .await
-            .unwrap();
-        ssr::clock_out_for(&pool, DEMO_ORG_ID, employee)
-            .await
-            .unwrap();
-
-        // Two events, in that order, with the right kinds.
-        let rows: Vec<(String,)> = sqlx::query_as(
-            "SELECT kind FROM attendance_events WHERE employee_id = $1 \
-             ORDER BY event_time",
-        )
-        .bind(employee)
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        let kinds: Vec<String> = rows.into_iter().map(|(kind,)| kind).collect();
-        assert_eq!(kinds, vec!["in".to_string(), "out".to_string()]);
-
-        // The day state reflects the closed day.
-        let state = ssr::current_state(&pool, DEMO_ORG_ID, employee)
-            .await
-            .unwrap();
-        assert_eq!(state.events.len(), 2);
-        assert!(!state.is_in, "after in -> out the day is closed");
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn double_clock_in_rejected(pool: sqlx::PgPool) {
-        let employee = legajo::save(
-            &pool,
-            DEMO_ORG_ID,
-            None,
-            &employee_input("Ana", "Ríos", "rios@nexo.dev", None),
-        )
-        .await
-        .unwrap();
-
-        ssr::clock_in_for(&pool, DEMO_ORG_ID, employee)
-            .await
-            .unwrap();
-
-        // A second `in` while the day is open must be rejected…
-        let second = ssr::clock_in_for(&pool, DEMO_ORG_ID, employee).await;
-        assert!(second.is_err(), "a double clock-in must be rejected");
-
-        // …and leave exactly one event behind.
-        let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM attendance_events WHERE employee_id = $1")
-                .bind(employee)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(count, 1, "a rejected clock-in must not create a row");
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn clock_out_without_open_day_rejected(pool: sqlx::PgPool) {
-        let employee = legajo::save(
-            &pool,
-            DEMO_ORG_ID,
-            None,
-            &employee_input("Ana", "Ríos", "rios@nexo.dev", None),
-        )
-        .await
-        .unwrap();
-
-        // Clocking out with no prior `in` must be rejected…
-        let result = ssr::clock_out_for(&pool, DEMO_ORG_ID, employee).await;
-        assert!(
-            result.is_err(),
-            "clocking out without an open day must be rejected"
-        );
-
-        // …and leave no event behind.
-        let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM attendance_events WHERE employee_id = $1")
-                .bind(employee)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(count, 0, "a rejected clock-out must not create a row");
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1592,43 +947,53 @@ mod tests {
         let option_ids: Vec<Uuid> = options.iter().map(|o| o.id).collect();
         assert_eq!(option_ids, vec![report], "leader options");
 
-        // B's clock events (an open day on A's employee and B's own) never
-        // reach A's day state, monthly history or admin view…
+        // B's clock marks (an open shift on A's employee and B's own) never
+        // reach A's clock or history…
         insert_event(&pool, b.tenant_id, report, "in").await;
         insert_event(&pool, b.tenant_id, b.employee_id, "in").await;
-        // …nor does an A row on B's employee.
+        // …nor does an A mark on B's employee.
         insert_event(&pool, DEMO_ORG_ID, b.employee_id, "in").await;
 
-        let state = ssr::current_state(&pool, DEMO_ORG_ID, report)
-            .await
-            .unwrap();
-        assert!(state.events.is_empty(), "A's day state shows B's events");
-        assert!(!state.is_in, "B's open day must not open A's day");
-
-        let (first, last) = ssr::resolved_month(&pool, "").await.unwrap();
-        let own = ssr::month_events(&pool, DEMO_ORG_ID, report, first, last)
-            .await
-            .unwrap();
-        assert!(own.is_empty(), "A's month history shows B's events");
-        let foreign = ssr::month_events(&pool, DEMO_ORG_ID, b.employee_id, first, last)
-            .await
-            .unwrap();
-        let missing = ssr::month_events(&pool, DEMO_ORG_ID, Uuid::new_v4(), first, last)
+        let clock = clock_db::today_clock(&pool, DEMO_ORG_ID, report)
             .await
             .unwrap();
         assert_eq!(
-            (foreign.len(), missing.len()),
-            (0, 0),
-            "B's employee in the admin view behaves like a nonexistent one"
+            clock.phase,
+            crate::attendance::marks::ClockPhase::Idle,
+            "B's open shift must not open A's"
         );
 
-        // A's clock-in is judged on A's events only (B's open `in` on the
-        // same employee must not block it).
-        ssr::clock_in_for(&pool, DEMO_ORG_ID, report).await.unwrap();
-        let state = ssr::current_state(&pool, DEMO_ORG_ID, report)
+        let own = clock_db::history(&pool, DEMO_ORG_ID, report, "")
             .await
             .unwrap();
-        assert_eq!((state.events.len(), state.is_in), (1, true));
+        assert!(
+            own.days.iter().all(|row| row.marks.is_empty()),
+            "A's month history shows B's marks"
+        );
+        let foreign = clock_db::history(&pool, DEMO_ORG_ID, b.employee_id, "")
+            .await
+            .unwrap();
+        let missing = clock_db::history(&pool, DEMO_ORG_ID, Uuid::new_v4(), "")
+            .await
+            .unwrap();
+        assert!(
+            foreign.days.iter().all(|row| row.marks.is_empty()),
+            "B's employee in A's tenant behaves like a nonexistent one"
+        );
+        assert!(
+            missing.days.iter().all(|row| row.marks.is_empty()),
+            "a nonexistent employee has no marks"
+        );
+
+        // A's start is judged on A's marks only (B's open `in` on the same
+        // employee must not block it).
+        clock_db::act(&pool, DEMO_ORG_ID, report, Action::Start)
+            .await
+            .unwrap();
+        let clock = clock_db::today_clock(&pool, DEMO_ORG_ID, report)
+            .await
+            .unwrap();
+        assert_eq!(clock.phase, crate::attendance::marks::ClockPhase::Running);
     }
 
     #[sqlx::test(migrations = "./migrations")]
