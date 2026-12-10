@@ -6,7 +6,8 @@
 //!   (with its reason): to the person who asked;
 //! - a request made or cancelled by the person: to whoever may decide it
 //!   ([`ssr::deciders`]);
-//! - a request loaded on someone's behalf: to that person.
+//! - a request loaded on someone's behalf: to that person and to whoever
+//!   may decide it.
 //!
 //! Never to the one who acted, nor to an account whose legajo is inactive
 //! (a person without an account gets nothing). Deactivating a legajo
@@ -65,6 +66,12 @@ pub const ANNULLED_TITLE: &str = "Anularon tu solicitud aprobada";
 
 /// Title of a request loaded on the person's behalf.
 pub const LOADED_TITLE: &str = "Te cargaron una solicitud";
+
+/// Title of a request loaded on `name`'s behalf, for whoever may decide
+/// it: "Cargaron una solicitud de Rita Prueba".
+pub fn loaded_title(name: &str) -> String {
+    format!("Cargaron una solicitud de {name}")
+}
 
 /// Title of a cancellation by `name`: "Ana Ríos canceló su solicitud".
 pub fn cancelled_title(name: &str) -> String {
@@ -212,7 +219,7 @@ pub mod ssr {
 
     /// Request `id` was just made by `actor` (none: no account): for the
     /// person themselves, to whoever may decide it; loaded on someone's
-    /// `behalf`, to that person.
+    /// `behalf`, to that person and to whoever may decide it.
     pub async fn requested(
         conn: &mut PgConnection,
         tenant: Uuid,
@@ -223,17 +230,28 @@ pub mod ssr {
         let facts = facts(conn, tenant, id).await?;
         let own = accounts_of(conn, tenant, facts.employee).await?;
         if let (true, Some(author)) = (behalf, actor) {
+            let body = format!(
+                "Cargada por {}: {}",
+                author_name(conn, tenant, author).await?,
+                facts.what()
+            );
             let notice = Notice {
                 kind: "leave.loaded",
                 title: LOADED_TITLE.to_owned(),
-                body: format!(
-                    "Cargada por {}: {}",
-                    author_name(conn, tenant, author).await?,
-                    facts.what()
-                ),
+                body: body.clone(),
                 link: OWN_LINK,
             };
-            return notify_each(conn, tenant, &others(own, actor, &[]), &notice).await;
+            notify_each(conn, tenant, &others(own.clone(), actor, &[]), &notice).await?;
+            // Whoever may decide it sees it too, as they would a request the
+            // person made: it is one they will have to decide.
+            let deciders = deciders(conn, tenant, facts.manager).await?;
+            let notice = Notice {
+                kind: "leave.loaded",
+                title: loaded_title(&facts.name),
+                body,
+                link: DECIDE_LINK,
+            };
+            return notify_each(conn, tenant, &others(deciders, actor, &own), &notice).await;
         }
         let deciders = deciders(conn, tenant, facts.manager).await?;
         let notice = Notice {

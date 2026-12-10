@@ -266,3 +266,43 @@ async fn a_deactivation_cancels_future_leave_without_telling_anyone(pool: sqlx::
     assert_eq!((status, text.as_str()), (StatusCode::OK, "1"));
     assert_eq!(taken(&pool).await, Vec::<Sent>::new());
 }
+
+/// A title or a body built from what a person wrote (their name, a reason)
+/// never fails the columns' length (200 and 1000) and rolls the decision
+/// back: it is cut with an ellipsis instead.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_long_name_and_a_long_reason_are_stored_within_the_columns(pool: sqlx::PgPool) {
+    let t = company(&pool).await;
+    let app = app(pool.clone());
+    // A name that does not fit a title on its own.
+    let name = "A".repeat(240);
+    sqlx::query("UPDATE employees SET first_name = $2 WHERE id = $1")
+        .bind(t.rita)
+        .bind(&name)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let rita = login(&app, "rita@nexo.test").await;
+    let id = own(&app, &rita, &input("vacaciones", fday(70), fday(71))).await;
+    let sent = taken(&pool).await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "lidia@nexo.test");
+    let title = &sent[0].2;
+    assert_eq!(title.chars().count(), crate::notifications::TITLE_MAX);
+    assert_eq!(title, &format!("{}…", "A".repeat(199)));
+
+    // A reason of the longest a rejection accepts: the decision lands and
+    // the stored text fits the body's column, with the whole reason.
+    let reason = "b".repeat(300);
+    let lidia = login(&app, "lidia@nexo.test").await;
+    let (status, text) = decide(&app, &lidia, id, false, Some(&reason)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let sent = taken(&pool).await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "rita@nexo.test");
+    assert_eq!(sent[0].1, "leave.rejected");
+    assert!(sent[0].2.chars().count() <= crate::notifications::TITLE_MAX);
+    assert!(sent[0].3.chars().count() <= crate::notifications::BODY_MAX);
+    assert!(sent[0].3.ends_with(&reason), "{}", sent[0].3);
+}

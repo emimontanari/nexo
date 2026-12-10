@@ -25,6 +25,26 @@ pub mod store;
 /// How many notifications the panel lists.
 pub const LIST_MAX: i64 = 30;
 
+/// Longest `title` the table stores (the column's limit, migration 0023).
+pub const TITLE_MAX: usize = 200;
+
+/// Longest `body` the table stores (the column's limit, migration 0023).
+pub const BODY_MAX: usize = 1000;
+
+/// `text` cut to `max` characters (never inside one) with a final "…" when
+/// it was longer. Notifications are written inside the transaction of the
+/// event they tell about, so a title or body built from what a person wrote
+/// (a reason, a name) must never fail the column's length and roll the
+/// event back: [`store::notify`] stores what this returns.
+pub fn fit(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut cut: String = text.chars().take(max.saturating_sub(1)).collect();
+    cut.push('…');
+    cut
+}
+
 /// One notification as the panel shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Notification {
@@ -192,5 +212,20 @@ mod tests {
     fn the_bell_names_its_unread_count() {
         assert_eq!(bell_label(0), "Avisos");
         assert_eq!(bell_label(3), "Avisos, 3 sin leer");
+    }
+
+    #[test]
+    fn fit_keeps_short_text_and_cuts_long_text_at_a_character_boundary() {
+        assert_eq!(fit("Ana pidió vacaciones", 200), "Ana pidió vacaciones");
+        assert_eq!(fit("", 5), "");
+        assert_eq!(fit("12345", 5), "12345");
+        // Longer: `max` characters, the last one the ellipsis.
+        let cut = fit("123456", 5);
+        assert_eq!(cut, "1234…");
+        assert_eq!(cut.chars().count(), 5);
+        // Never inside a multi-byte character (each `ñ` is two bytes).
+        let wide = fit("ñññññ", 3);
+        assert_eq!(wide, "ññ…");
+        assert_eq!(wide.chars().count(), 3);
     }
 }

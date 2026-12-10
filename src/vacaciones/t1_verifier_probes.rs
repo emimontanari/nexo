@@ -1282,7 +1282,10 @@ async fn probe_s6_inactive_people_over_http(pool: sqlx::PgPool) {
             "Días",
             "Comentario",
             "Excepción",
-            "Motivo del rechazo"
+            "Motivo del rechazo",
+            "Anulada por",
+            "Anulada el",
+            "Motivo de la anulación"
         ]
     );
     let mut people: Vec<(&str, &str, &str)> = lines[1..]

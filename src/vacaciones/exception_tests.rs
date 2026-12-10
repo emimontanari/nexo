@@ -491,16 +491,19 @@ async fn the_detail_list_and_csv_show_the_exception(pool: sqlx::PgPool) {
     let text: String = leptos::serde_json::from_str(&body).unwrap();
     let lines: Vec<&str> = text.split("\r\n").filter(|l| !l.is_empty()).collect();
     assert!(
-        lines[0].ends_with(",Días,Comentario,Excepción,Motivo del rechazo"),
+        lines[0].ends_with(
+            ",Días,Comentario,Excepción,Motivo del rechazo,Anulada por,Anulada el,\
+             Motivo de la anulación"
+        ),
         "{text}"
     );
     assert_eq!(lines.len(), 3, "{text}");
     let marked = lines
         .iter()
-        .filter(|line| line.ends_with(",7,,\"Sí: Viaje, \"\"acordado\"\"\","));
+        .filter(|line| line.ends_with(",7,,\"Sí: Viaje, \"\"acordado\"\"\",,,,"));
     assert_eq!(marked.count(), 1, "{text}");
     assert_eq!(
-        lines.iter().filter(|l| l.ends_with(",7,,No,")).count(),
+        lines.iter().filter(|l| l.ends_with(",7,,No,,,,")).count(),
         1,
         "{text}"
     );

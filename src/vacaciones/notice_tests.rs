@@ -2,7 +2,9 @@
 //! made or cancelled: whoever may decide it (the leader who manages the
 //! person, else the company's admins), or the person when someone else
 //! loaded it; never the one who acted, nor an account whose legajo is
-//! inactive. Cancellations and deactivations: [`super::notice_decision_tests`].
+//! inactive. A request loaded on someone's behalf also tells whoever may
+//! decide it, as one they will have to decide. Cancellations and
+//! deactivations: [`super::notice_decision_tests`].
 
 use axum::http::StatusCode;
 use chrono::{Days, NaiveDate};
@@ -197,9 +199,13 @@ async fn a_request_goes_to_the_leader_or_else_to_the_admins(pool: sqlx::PgPool) 
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn a_request_loaded_for_someone_goes_to_that_person(pool: sqlx::PgPool) {
+async fn a_request_loaded_for_someone_goes_to_that_person_and_to_whoever_decides(
+    pool: sqlx::PgPool,
+) {
     let t = company(&pool).await;
     let app = app(pool.clone());
+    // A leader loading for their own report: only the person (the leader is
+    // the one acting).
     let lidia = login(&app, "lidia@nexo.test").await;
     let mut pairs = input("vacaciones", fday(40), fday(42));
     pairs.push(("employee_id", t.rita.to_string()));
@@ -221,9 +227,31 @@ async fn a_request_loaded_for_someone_goes_to_that_person(pool: sqlx::PgPool) {
     );
     assert_eq!(link, "/panel/vacaciones");
 
+    // An admin loading for someone who has a leader: the person and the
+    // leader, who will have to decide it.
+    let admin = login(&app, "admin@nexo.test").await;
+    let mut pairs = input("vacaciones", fday(44), fday(45));
+    pairs.push(("employee_id", t.rita.to_string()));
+    let (status, text) = send(&app, CreateLeaveRequestFor::PATH, &pairs, &admin).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let sent = taken(&pool).await;
+    assert_eq!(
+        who(&sent),
+        [
+            ("rita@nexo.test", "Te cargaron una solicitud"),
+            ("lidia@nexo.test", "Cargaron una solicitud de Rita Prueba"),
+        ]
+    );
+    let what = range(fday(44), fday(45));
+    assert_eq!(sent[1].1, "leave.loaded");
+    assert_eq!(
+        sent[1].3,
+        format!("Cargada por Ada Prueba: Vacaciones · {what}")
+    );
+    assert_eq!(sent[1].4, "/panel/aprobaciones");
+
     // An admin loading for themselves through the same form makes their
     // own request: the other admins are told.
-    let admin = login(&app, "admin@nexo.test").await;
     let mut pairs = input("permiso", fday(40), fday(40));
     pairs.push(("employee_id", t.admin.to_string()));
     let (status, text) = send(&app, CreateLeaveRequestFor::PATH, &pairs, &admin).await;
@@ -232,7 +260,9 @@ async fn a_request_loaded_for_someone_goes_to_that_person(pool: sqlx::PgPool) {
         who(&taken(&pool).await),
         [("rrhh@nexo.test", "Ada Prueba pidió un permiso")]
     );
-    // An admin without a legajo is "Recursos Humanos".
+
+    // An admin without a legajo is "Recursos Humanos", and the leader is
+    // still told.
     let hash = crate::auth::ssr::hash_password(super::tests::PASSWORD).unwrap();
     sqlx::query("UPDATE users SET password_hash = $1 WHERE email = 'rrhh@nexo.test'")
         .bind(&hash)
@@ -240,14 +270,17 @@ async fn a_request_loaded_for_someone_goes_to_that_person(pool: sqlx::PgPool) {
         .await
         .unwrap();
     let rrhh = login(&app, "rrhh@nexo.test").await;
-    let mut pairs = input("permiso", fday(44), fday(44));
+    let mut pairs = input("permiso", fday(47), fday(47));
     pairs.push(("employee_id", t.rita.to_string()));
     let (status, text) = send(&app, CreateLeaveRequestFor::PATH, &pairs, &rrhh).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let sent = taken(&pool).await;
     assert_eq!(
         who(&sent),
-        [("rita@nexo.test", "Te cargaron una solicitud")]
+        [
+            ("rita@nexo.test", "Te cargaron una solicitud"),
+            ("lidia@nexo.test", "Cargaron una solicitud de Rita Prueba"),
+        ]
     );
     assert!(
         sent[0]
@@ -255,6 +288,25 @@ async fn a_request_loaded_for_someone_goes_to_that_person(pool: sqlx::PgPool) {
             .starts_with("Cargada por Recursos Humanos: Permiso"),
         "{}",
         sent[0].3
+    );
+
+    // Without a manager: whoever decides it is the admins, the one acting
+    // aside.
+    sqlx::query("UPDATE employees SET manager_id = NULL WHERE id = $1")
+        .bind(t.raul)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut pairs = input("permiso", fday(49), fday(49));
+    pairs.push(("employee_id", t.raul.to_string()));
+    let (status, text) = send(&app, CreateLeaveRequestFor::PATH, &pairs, &admin).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(
+        who(&taken(&pool).await),
+        [
+            ("raul@nexo.test", "Te cargaron una solicitud"),
+            ("rrhh@nexo.test", "Cargaron una solicitud de Raúl Prueba"),
+        ]
     );
 
     // A person without an account is told nothing; nothing fails.

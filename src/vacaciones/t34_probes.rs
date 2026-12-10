@@ -664,15 +664,15 @@ async fn t34_s9_visibility(pool: sqlx::PgPool) {
         let lines: Vec<&str> = csv.split("\r\n").filter(|l| !l.is_empty()).collect();
         // A BOM first and the legajo's state after the área (S6, S10 of
         // `vacaciones-cierre`).
-        assert_eq!(lines[0], "\u{FEFF}Nombre,Correo,Área,Legajo,Tipo de licencia,Estado,Solicitada el,Desde,Hasta,Días,Comentario,Excepción,Motivo del rechazo");
+        assert_eq!(lines[0], "\u{FEFF}Nombre,Correo,Área,Legajo,Tipo de licencia,Estado,Solicitada el,Desde,Hasta,Días,Comentario,Excepción,Motivo del rechazo,Anulada por,Anulada el,Motivo de la anulación");
         assert_eq!(
             lines
                 .iter()
-                .filter(|l| l.ends_with(",\"Sí: Motivo, con \"\"comillas\"\"\","))
+                .filter(|l| l.ends_with(",\"Sí: Motivo, con \"\"comillas\"\"\",,,,"))
                 .count(),
             1
         );
-        assert_eq!(lines.iter().filter(|l| l.ends_with(",No,")).count(), 1);
+        assert_eq!(lines.iter().filter(|l| l.ends_with(",No,,,,")).count(), 1);
     }
     let (status, _, b) = post(&app, TeamRequestsCsv::PATH, &q, Some(&rita)).await;
     println!("PROBE csv rita: {status} {b}");

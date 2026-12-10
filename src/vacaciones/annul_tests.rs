@@ -273,3 +273,48 @@ async fn an_inactive_persons_request_is_not_annulled(pool: sqlx::PgPool) {
     let row = rows.iter().find(|r| r.request.id == id).unwrap();
     assert!(!row.can_annul);
 }
+
+/// The CSV says who annulled it, the day in the company's zone and why
+/// (S5), in their own columns after the rejection's reason.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_csv_carries_who_annulled_it_when_and_why(pool: sqlx::PgPool) {
+    let t = team(&pool).await;
+    let lidia = auth(&pool, "lidia@nexo.test").await;
+    let id = request(&pool, t.rita, 2, "approved", None).await;
+    annul(&pool, &lidia, &id.to_string(), Some("Error de carga"))
+        .await
+        .unwrap();
+
+    let rows = super::team::ssr::requests(&pool, &lidia).await.unwrap();
+    let row = rows.iter().find(|row| row.request.id == id).unwrap();
+    let annulment = row.annulment.as_ref().expect("the annulment's trail");
+    let today = crate::leaves::clock::today(&pool, DEMO_ORG_ID)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            annulment.by.as_str(),
+            annulment.on,
+            annulment.reason.as_str()
+        ),
+        ("Lidia Prueba", today, "Error de carga")
+    );
+    // A request that was not annulled carries none.
+    assert!(rows
+        .iter()
+        .filter(|row| row.request.id != id)
+        .all(|row| row.annulment.is_none()));
+
+    let csv = super::team::csv(&super::team::visible(
+        &rows,
+        &super::team::RequestQuery::default(),
+    ));
+    let line = csv
+        .lines()
+        .find(|line| line.contains(",Anulada,"))
+        .expect("the annulled row");
+    assert!(
+        line.ends_with(&format!(",No,,Lidia Prueba,{today},Error de carga")),
+        "{line}"
+    );
+}

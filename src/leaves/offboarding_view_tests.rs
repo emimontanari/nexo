@@ -89,7 +89,8 @@ fn the_confirmation_waits_for_the_count() {
 #[test]
 fn the_confirmation_says_how_much_leave_is_cancelled() {
     let id = Uuid::new_v4();
-    let undo = "y sus fechas quedan libres. No se puede deshacer.";
+    let undo = "y sus fechas quedan libres. Podés reactivar el legajo después, pero estas \
+                solicitudes no se restauran.";
     for (future, text) in [
         (leave(0, 0), "No tiene solicitudes de licencia futuras.".to_owned()),
         (
