@@ -10,6 +10,7 @@ use leptos::prelude::*;
 use super::balances::{BalancesSection, BalancesTitle, TITLE_ID};
 use super::calendar::{AbsencesCalendar, Scope};
 use super::data::my_leave_balances;
+use super::detail_view::{DetailState, RequestDetailDrawer};
 use super::request::error_text;
 use super::requests::MyRequestsTable;
 use crate::leaves::my_leave_requests;
@@ -101,9 +102,13 @@ fn RequestsPanel() -> impl IntoView {
 
 /// Calendario: the absences calendar of the viewer's área
 /// ([`AbsencesCalendar`]): requested and approved days of everyone in it;
-/// the server only sends the types the viewer may see (S6, S7).
+/// the server only sends the types the viewer may see (S6, S7). A bar the
+/// viewer may open opens its "Detalle de la solicitud"; cancelling there
+/// re-fetches the month.
 #[component]
 fn CalendarPanel() -> impl IntoView {
+    let refresh = RwSignal::new(0i64);
+    let detail = DetailState::new();
     view! {
         <section data-vacaciones="calendario" aria-labelledby="vac-cal-title">
             <div class="mt-6">
@@ -112,7 +117,8 @@ fn CalendarPanel() -> impl IntoView {
                 </h2>
                 <p class="text-ink-muted">"Consultá las ausencias de tu área y planificá tus días."</p>
             </div>
-            <AbsencesCalendar scope=Scope::Area/>
+            <AbsencesCalendar scope=Scope::Area refresh detail/>
+            <RequestDetailDrawer state=detail refresh/>
         </section>
     }
 }

@@ -34,6 +34,55 @@ pub fn short_date(date: NaiveDate) -> String {
     format!("{} {} {}", date.day(), month(date), date.year())
 }
 
+/// "diciembre".
+pub fn month_long(date: NaiveDate) -> &'static str {
+    MONTHS_LONG[date.month0() as usize]
+}
+
+/// "14 dic".
+pub fn day_short_month(date: NaiveDate) -> String {
+    format!("{} {}", date.day(), month(date))
+}
+
+/// The days of an absence in a timeline row: "15 dic", "14 y 15 dic",
+/// "14 al 18 dic", "26 feb al 2 mar"; with the years when they differ
+/// ("30 dic 2026 al 3 ene 2027").
+pub fn short_span(start: NaiveDate, end: NaiveDate) -> String {
+    if start.year() != end.year() {
+        format!("{} al {}", short_date(start), short_date(end))
+    } else if start == end {
+        day_short_month(start)
+    } else if start.month() != end.month() {
+        format!("{} al {}", day_short_month(start), day_short_month(end))
+    } else if start.succ_opt() == Some(end) {
+        format!("{} y {}", start.day(), day_short_month(end))
+    } else {
+        format!("{} al {}", start.day(), day_short_month(end))
+    }
+}
+
+/// The days of an absence read aloud: "el 15 de diciembre", "del 14 al
+/// 18 de diciembre", "del 26 de febrero al 2 de marzo", "del 30 de
+/// diciembre de 2026 al 3 de enero de 2027".
+pub fn long_span(start: NaiveDate, end: NaiveDate) -> String {
+    let long = |date: NaiveDate| format!("{} de {}", date.day(), month_long(date));
+    if start.year() != end.year() {
+        format!(
+            "del {} de {} al {} de {}",
+            long(start),
+            start.year(),
+            long(end),
+            end.year()
+        )
+    } else if start == end {
+        format!("el {}", long(start))
+    } else if start.month() != end.month() {
+        format!("del {} al {}", long(start), long(end))
+    } else {
+        format!("del {} al {}", start.day(), long(end))
+    }
+}
+
 /// "20 ene 2027", "11–12 ene 2027", "28 nov – 3 dic 2026" or
 /// "28 dic 2026 – 3 ene 2027".
 pub fn date_range(start: NaiveDate, end: NaiveDate) -> String {

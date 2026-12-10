@@ -24,10 +24,13 @@
 //! bulk decisions), [`export`] (CSV download), [`team_balances`] and
 //! [`team`] (its server fns, tenant- and role-scoped).
 //!
-//! Calendario of both pages (artboard `04-calendario.html`, #46):
-//! [`calendar`] (the month grid, filters and legend) over [`absences`]
-//! (its server fns; the privacy rule of S6, leave types only for the
-//! person, their leader and admins, is applied there, on the server).
+//! Calendario of both pages (artboard
+//! `design/calendario-ausencias/02-linea-de-tiempo.html`, S6 of
+//! `odd/tasks/licencias-referencia.md`): [`calendar`] (toolbar, summary,
+//! legend), [`timeline`] and [`timeline_view`] (the month timeline) over
+//! [`absences`] (its server fns; the privacy rule of S6, leave types only
+//! for the person, their leader and admins, is applied there, on the
+//! server).
 //!
 //! "Detalle de la solicitud" (S8), from the row menu of both tables:
 //! [`detail`] (its server fn; who may open a request and what each viewer
@@ -77,6 +80,8 @@ mod resolution_view;
 pub mod team;
 mod team_balances;
 mod team_requests;
+mod timeline;
+mod timeline_view;
 mod warnings_view;
 
 pub use data::*;
@@ -101,6 +106,8 @@ mod balance_view_tests;
 mod blocking_view_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod calendar_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod calendar_timeline_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod cancel_tests;
 #[cfg(all(test, feature = "ssr"))]

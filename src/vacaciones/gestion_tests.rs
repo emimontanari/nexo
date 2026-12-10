@@ -677,7 +677,7 @@ async fn saldos_and_calendario_tabs_show_the_team(pool: sqlx::PgPool) {
     assert!(body.contains(">Calendario de ausencias</h2>"), "{body}");
     let grid = region(&body, r#"data-calendario="grid""#);
     assert!(
-        grid.contains(">Rita Prueba</p>") && !grid.contains("Olga"),
+        grid.contains(r#"data-persona="Rita Prueba""#) && !grid.contains("Olga"),
         "{grid}"
     );
     assert_eq!(nesting_violations(&body), Vec::<String>::new());

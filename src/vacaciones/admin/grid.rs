@@ -222,6 +222,30 @@ fn delete_confirmation(state: CatalogState, id: Uuid) -> impl IntoView {
     }
 }
 
+/// The balance rule of a card: whether it deducts, and its own cap per
+/// cycle when it has one in force (S4 of `odd/tasks/licencias-referencia.md`),
+/// in the type's unit: "Tope propio: 1 día por ciclo".
+fn balance_rule(kind: &AdminLeaveType) -> String {
+    use crate::leaves::hours::{hours_text, minutes_from_hours, UNIT_HOURS};
+    let cap = kind
+        .cap_amount
+        .filter(|_| kind.cap_level != "off")
+        .map(|amount| {
+            let amount = if kind.unit == UNIT_HOURS {
+                hours_text(minutes_from_hours(amount))
+            } else {
+                crate::vacaciones::format::days(amount)
+            };
+            format!("Tope propio: {amount} por ciclo")
+        });
+    match (kind.deducts_balance, cap) {
+        (true, Some(cap)) => format!("Descuenta saldo · {cap}"),
+        (false, Some(cap)) => cap,
+        (true, None) => "Descuenta saldo".to_owned(),
+        (false, None) => "No descuenta saldo".to_owned(),
+    }
+}
+
 /// One type: icon, name, balance rule, usage, menu, and its switch and
 /// arrows (S5). Archived types are dimmed and labelled; hidden ones are
 /// labelled "Oculta". `first` and `last`: at an end of its group.
@@ -238,11 +262,7 @@ fn TypeCard(
     let items = menu_items(&kind, last_active);
     let chosen = kind.clone();
     let on_select = move |key: String| on_menu(state, &chosen, &key);
-    let rule = if kind.deducts_balance {
-        "Descuenta saldo"
-    } else {
-        "No descuenta saldo"
-    };
+    let rule = balance_rule(&kind);
     let tone = if kind.archived {
         "bg-surface-muted opacity-70"
     } else {
@@ -254,7 +274,7 @@ fn TypeCard(
         } else {
             view! {
                 <div class="flex flex-col gap-1">
-                    <p class="text-sm text-ink-muted">{rule}</p>
+                    <p class="text-sm text-ink-muted">{rule.clone()}</p>
                     <p class="text-sm text-ink-muted">{requests_label(kind.requests)}</p>
                 </div>
             }

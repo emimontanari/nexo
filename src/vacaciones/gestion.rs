@@ -92,7 +92,7 @@ pub fn AprobacionesPage() -> impl IntoView {
             >
                 {move || match active.get().as_str() {
                     SALDOS => view! { <BalancesTab team refresh/> }.into_any(),
-                    CALENDARIO => view! { <CalendarTab team refresh/> }.into_any(),
+                    CALENDARIO => view! { <CalendarTab team refresh detail=state.detail/> }.into_any(),
                     _ => view! { <RequestsTab requests team state refresh/> }.into_any(),
                 }}
             </div>
@@ -191,11 +191,13 @@ fn RequestsTab(
 }
 
 /// Calendario: header with "Solicitar por alguien" and the team's
-/// calendar; a request made here re-fetches the month.
+/// calendar; a request made here re-fetches the month, and a bar opens
+/// its request in the page's detail drawer.
 #[component]
 fn CalendarTab(
     team: Resource<Result<TeamBalances, ServerFnError>>,
     refresh: RwSignal<i64>,
+    detail: super::detail_view::DetailState,
 ) -> impl IntoView {
     let header = move |team: Option<TeamBalances>| {
         view! {
@@ -213,7 +215,7 @@ fn CalendarTab(
             <Transition fallback=move || header(None)>
                 {move || Suspend::new(async move { header(team.await.ok()) })}
             </Transition>
-            <AbsencesCalendar scope=Scope::Team refresh/>
+            <AbsencesCalendar scope=Scope::Team refresh detail/>
         </section>
     }
 }

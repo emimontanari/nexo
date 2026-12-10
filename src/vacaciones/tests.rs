@@ -891,14 +891,16 @@ async fn calendar_tab_shows_the_area_calendar_to_everyone(pool: sqlx::PgPool) {
             "{email}: {panel}"
         );
         assert!(!panel.contains("El calendario llega pronto"), "{email}");
-        // Neither has an área (S7): each sees only themselves, and without
-        // requests the default filter leaves the grid empty.
-        let grid = region(&body, r#"data-calendario="grid""#);
+        // Neither has an área (S7): each sees only themselves, listed
+        // even without requests (S6 of `odd/tasks/licencias-referencia.md`).
+        let toolbar = region(&body, r#"data-calendario="toolbar""#);
         assert!(
-            grid.contains(">No tenés un área asignada: ves solo tus ausencias.</p>"),
-            "{email}: {grid}"
+            toolbar.contains(">No tenés un área asignada: ves solo tus ausencias.</p>"),
+            "{email}: {toolbar}"
         );
-        assert!(grid.contains("No hay solicitudes en este mes. "), "{grid}");
+        let grid = region(&body, r#"data-calendario="grid""#);
+        assert!(grid.contains(">1 de 1 · Sin área</small>"), "{grid}");
+        assert!(grid.contains(">Sin ausencias en "), "{grid}");
         let other = if email.starts_with("paula") {
             "Lidia Prueba"
         } else {

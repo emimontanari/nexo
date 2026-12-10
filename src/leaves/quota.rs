@@ -16,6 +16,34 @@ use super::warnings::LeaveWarning;
 /// Longest request whose days are counted one by one (ten years).
 const MAX_DAYS: usize = 3660;
 
+/// How many distinct people of `requests` (person, start, end) are away
+/// on `day`: the count of the quota rule, shared by the warning and the
+/// calendar's "Ausentes por día".
+pub fn away_on(day: NaiveDate, requests: &[(Uuid, NaiveDate, NaiveDate)]) -> usize {
+    let mut away: Vec<Uuid> = requests
+        .iter()
+        .filter(|(_, from, to)| *from <= day && day <= *to)
+        .map(|(person, ..)| *person)
+        .collect();
+    away.sort_unstable();
+    away.dedup();
+    away.len()
+}
+
+/// [`away_on`] for every day from `first` to `last`, in order.
+pub fn away_per_day(
+    first: NaiveDate,
+    last: NaiveDate,
+    requests: &[(Uuid, NaiveDate, NaiveDate)],
+) -> Vec<u32> {
+    first
+        .iter_days()
+        .take_while(|day| *day <= last)
+        .take(MAX_DAYS)
+        .map(|day| u32::try_from(away_on(day, requests)).unwrap_or(u32::MAX))
+        .collect()
+}
+
 /// The warning of a request from `start` to `end` in `area`, capped at
 /// `max`, given the requests `others` (person, start, end) of the other
 /// active people of the área; `None` when no day goes over.
@@ -31,14 +59,7 @@ pub fn quota_warning(
         .take_while(|day| *day <= end)
         .take(MAX_DAYS)
         .filter_map(|day| {
-            let mut away: Vec<Uuid> = others
-                .iter()
-                .filter(|(_, from, to)| *from <= day && day <= *to)
-                .map(|(person, ..)| *person)
-                .collect();
-            away.sort_unstable();
-            away.dedup();
-            let absent = away.len() as i64 + 1;
+            let absent = away_on(day, others) as i64 + 1;
             (absent > max).then_some((day, absent))
         });
     let (day, absent) = over.next()?;

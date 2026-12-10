@@ -223,7 +223,7 @@ fn month_index(day: NaiveDate) -> usize {
 }
 
 /// "lunes 30 de noviembre".
-fn long_date(day: NaiveDate) -> String {
+pub fn long_date(day: NaiveDate) -> String {
     format!(
         "{} {} de {}",
         WEEKDAYS[weekday_index(day)],
@@ -327,7 +327,7 @@ const fn bar_end_classes(bar: CalendarBar) -> &'static str {
 }
 
 /// One-letter weekday names, Monday first (dense header).
-const WEEKDAYS_LETTER: [&str; 7] = ["L", "M", "M", "J", "V", "S", "D"];
+pub const WEEKDAYS_LETTER: [&str; 7] = ["L", "M", "M", "J", "V", "S", "D"];
 
 /// Month names with a capital ("Diciembre").
 pub fn month_title(day: NaiveDate) -> String {

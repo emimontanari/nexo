@@ -775,12 +775,11 @@ async fn t34_s8_calendars(pool: sqlx::PgPool) {
                 && attr(h20, "title").unwrap().contains("Puente Local")
         );
         assert!(attr(h4, "data-tinted").is_none());
+        // Named in their columns (S6 of `odd/tasks/licencias-referencia.md`).
+        assert!(html.contains(">Fiesta Patronal</span>"), "{path}");
+        assert!(html.contains("Puente Local · "), "{path}");
         let legend = region(&html, r#"data-calendario="leyenda""#);
-        let fer = region(legend, r#"data-calendario="feriados""#);
-        println!("PROBE legend feriados: {fer}");
-        assert!(fer.contains("Feriados"));
-        assert!(fer.contains(&format!("{}/{} Fiesta Patronal", 3, t.month())));
-        assert!(fer.contains(&format!("{}/{} Puente Local", 20, t.month())));
+        assert!(legend.contains("Feriado o fin de semana</li>"), "{path}");
     }
 }
 
