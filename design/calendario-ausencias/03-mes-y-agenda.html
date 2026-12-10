@@ -1,0 +1,464 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calendario de ausencias — Mes y agenda (Nexo)</title>
+<style>
+/* Tokens de Nexo (design/system.md), valores resueltos. */
+:root{
+  --font-sans:"Inter",ui-sans-serif,system-ui,sans-serif,"Apple Color Emoji","Segoe UI Emoji","Segoe UI Symbol","Noto Color Emoji";
+  --color-canvas:oklch(98.4% 0.003 247.858);
+  --color-surface:#fff;
+  --color-surface-muted:oklch(96.8% 0.007 247.896);
+  --color-line:oklch(92.9% 0.013 255.508);
+  --color-line-strong:oklch(86.9% 0.022 252.894);
+  --color-ink:oklch(20.8% 0.042 265.755);
+  --color-ink-muted:oklch(44.6% 0.043 257.281);
+  --color-brand-50:oklch(97% 0.014 254.604);
+  --color-brand-100:oklch(93.2% 0.032 255.585);
+  --color-brand-600:oklch(54.6% 0.245 262.881);
+  --color-brand-700:oklch(48.8% 0.243 264.376);
+  --color-on-brand:#fff;
+  --color-success:oklch(59.6% 0.145 163.225);
+  --color-success-subtle:oklch(97.9% 0.021 166.113);
+  --color-success-fg:oklch(50.8% 0.118 165.612);
+  --color-warning:oklch(66.6% 0.179 58.318);
+  --color-warning-subtle:oklch(98.7% 0.022 95.277);
+  --color-warning-fg:oklch(55.5% 0.163 48.998);
+  --color-info:oklch(58.8% 0.158 241.966);
+  --color-info-subtle:oklch(97.7% 0.013 236.62);
+  --color-info-fg:oklch(50% 0.134 242.749);
+  --color-sidebar-collab-active:oklch(97% 0.014 254.604);
+  --radius-card:1rem;--radius-control:.5rem;--radius-pill:9999px;
+  --shadow-card:0 1px 2px 0 rgb(15 23 42 / .04);
+  --shadow-overlay:0 12px 32px -4px rgb(15 23 42 / .16),0 2px 6px -2px rgb(15 23 42 / .08);
+  --spacing-topbar:4.5rem;--spacing-sidebar:17.5rem;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font-family:var(--font-sans);font-size:16px;line-height:1.5;color:var(--color-ink);background:var(--color-canvas);-webkit-font-smoothing:antialiased}
+button,input,select{font:inherit;color:inherit}
+button{background:none;border:0;padding:0;cursor:pointer}
+a{color:inherit;text-decoration:none}
+h1,h2,h3,h4,p,ul{margin:0}
+ul{padding:0;list-style:none}
+.i{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.i12{width:12px;height:12px}.i16{width:16px;height:16px}.i24{width:24px;height:24px}
+.sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+:focus-visible{outline:2px solid var(--color-brand-600);outline-offset:2px}
+.skip{position:absolute;left:8px;top:-60px;z-index:50;padding:8px 12px;border-radius:var(--radius-control);background:var(--color-surface);box-shadow:var(--shadow-overlay);font-weight:600}
+.skip:focus{top:8px}
+@media (prefers-reduced-motion:no-preference){.tr{transition:background-color .15s ease,color .15s ease,border-color .15s ease}}
+
+/* Shell liviano */
+.topbar{height:var(--spacing-topbar);display:flex;align-items:center;gap:12px;padding:0 16px;background:var(--color-surface);border-bottom:1px solid var(--color-line)}
+.icon-btn{width:40px;height:40px;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-pill);color:var(--color-ink)}
+.icon-btn.sq{border-radius:var(--radius-control)}
+.icon-btn:hover{background:var(--color-surface-muted)}
+.brand{display:flex;align-items:center;gap:10px}
+.brand-mark{width:36px;height:36px;border-radius:var(--radius-control);background:var(--color-brand-600);color:var(--color-on-brand);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:18px}
+.brand-name{font-size:18px;line-height:28px;font-weight:600}
+.top-right{margin-left:auto;display:flex;align-items:center;gap:8px}
+.me{display:flex;align-items:center;gap:8px;padding:4px 8px 4px 4px;border-radius:var(--radius-pill);text-align:left}
+.me:hover{background:var(--color-surface-muted)}
+.me b{display:block;font-size:14px;line-height:20px;font-weight:500}
+.me small{display:block;font-size:12px;line-height:16px;color:var(--color-ink-muted)}
+.avatar{display:inline-flex;align-items:center;justify-content:center;flex:none;width:40px;height:40px;border-radius:var(--radius-pill);background:var(--color-brand-100);color:var(--color-brand-700);font-weight:600;font-size:14px;line-height:1}
+.avatar.sm{width:32px;height:32px;font-size:12px}
+.shell{display:flex;align-items:flex-start}
+.sidebar{width:var(--spacing-sidebar);flex:none;min-height:calc(100vh - var(--spacing-topbar));background:var(--color-surface);border-right:1px solid var(--color-line);padding:12px 16px 24px}
+.gtitle{height:32px;display:flex;align-items:center;padding:0 10px;font-size:12px;line-height:16px;font-weight:600;letter-spacing:.025em;text-transform:uppercase;color:var(--color-ink-muted)}
+.gtitle:not(:first-child){margin-top:16px}
+.nav-list{display:flex;flex-direction:column;gap:8px;margin-top:4px}
+.nav-item{height:48px;display:flex;align-items:center;gap:8px;padding:0 8px;border-radius:var(--radius-card);font-weight:600;color:var(--color-ink-muted)}
+.nav-item:hover{background:var(--color-surface-muted);color:var(--color-ink)}
+.nav-item[aria-current=page]{background:var(--color-sidebar-collab-active);color:var(--color-ink)}
+.nav-item[aria-current=page] .i{color:var(--color-brand-600)}
+.main{flex:1;min-width:0;padding:24px}
+
+/* Pestañas y cabecera */
+.ptabs{display:flex;gap:4px;border-bottom:1px solid var(--color-line)}
+.ptab{display:inline-flex;align-items:center;gap:6px;height:40px;padding:0 8px;margin-bottom:-1px;border-bottom:2px solid transparent;border-radius:var(--radius-control) var(--radius-control) 0 0;font-size:14px;line-height:20px;font-weight:600;color:var(--color-ink-muted)}
+.ptab:hover{background:var(--color-surface-muted);color:var(--color-ink)}
+.ptab[aria-current=page]{border-color:var(--color-brand-600);background:var(--color-brand-50);color:var(--color-brand-700)}
+.badge{display:inline-flex;justify-content:center;min-width:20px;padding:0 6px;border-radius:var(--radius-pill);background:var(--color-surface-muted);color:var(--color-ink-muted);font-size:12px;line-height:20px;font-weight:600;font-variant-numeric:tabular-nums}
+.sec{margin-top:20px}
+.sec h2{font-size:24px;line-height:32px;font-weight:600}
+.sec p{color:var(--color-ink-muted)}
+
+/* Botones y controles */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:40px;padding:0 16px;border-radius:var(--radius-control);border:1px solid transparent;font-size:14px;line-height:20px;font-weight:600;white-space:nowrap}
+.btn-outline{border-color:var(--color-brand-600);background:var(--color-surface);color:var(--color-brand-600)}
+.btn-outline:hover{background:var(--color-brand-50)}
+.btn-text{color:var(--color-brand-600);padding:0 8px;height:32px}
+.btn-text:hover{background:var(--color-brand-50)}
+.nav-btn{width:40px;height:40px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--color-line-strong);border-radius:var(--radius-control);background:var(--color-surface)}
+.nav-btn:hover{background:var(--color-surface-muted)}
+.search{position:relative;width:260px}
+.search .i{position:absolute;left:12px;top:10px;color:var(--color-ink-muted);pointer-events:none}
+.search input{width:100%;height:40px;border:1px solid var(--color-line-strong);border-radius:var(--radius-control);background:var(--color-surface);padding:0 12px 0 40px;font-size:14px}
+.search input::placeholder{color:var(--color-ink-muted)}
+.search input:focus-visible{outline-offset:0}
+/* Toolbar de una sola fila */
+.toolbar{display:flex;align-items:center;gap:8px;margin-top:16px}
+.month{min-width:156px;text-align:center;font-size:18px;line-height:28px;font-weight:600}
+.scope{display:inline-flex;align-items:center;gap:6px;margin-left:12px;padding-left:16px;border-left:1px solid var(--color-line);font-size:14px;color:var(--color-ink-muted)}
+.scope b{color:var(--color-ink);font-weight:600}
+.grow{flex:1}
+.card{background:var(--color-surface);border:1px solid var(--color-line);border-radius:var(--radius-card);box-shadow:var(--shadow-card)}
+.layout{display:grid;grid-template-columns:440px minmax(0,1fr);gap:24px;margin-top:16px;align-items:start}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);padding:10px 16px;border-radius:var(--radius-control);background:var(--color-ink);color:var(--color-surface);font-size:14px;box-shadow:var(--shadow-overlay)}
+.toast:empty{display:none}
+</style>
+<style id="cal-css">
+/* ===== Mes chico + agenda (compartido con 04-estados.html) ===== */
+.mini-card{padding:8px 12px 0}
+.mini{width:100%;border-collapse:separate;border-spacing:3px;table-layout:fixed}
+.mini th{height:24px;font-size:12px;line-height:16px;font-weight:600;letter-spacing:.025em;text-transform:uppercase;color:var(--color-ink-muted)}
+.mini td{height:56px;padding:0;vertical-align:top}
+.mday{position:relative;width:100%;height:100%;display:flex;flex-direction:column;justify-content:space-between;padding:4px 5px 6px;border:1px solid var(--color-line);border-radius:var(--radius-control);background:var(--color-surface);text-align:left}
+.mday:hover{border-color:var(--color-line-strong);background:var(--color-brand-50)}
+.mday .n{align-self:flex-start;min-width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-pill);font-size:14px;line-height:20px;font-weight:600;font-variant-numeric:tabular-nums}
+.mday.today .n{background:var(--color-brand-600);color:var(--color-on-brand)}
+.mday.off{background:var(--color-surface-muted);border-color:transparent}
+.mday.blk{background:repeating-linear-gradient(135deg,var(--color-surface) 0 5px,var(--color-line) 5px 7px)}
+.mday.over{background:var(--color-warning-subtle);border-color:var(--color-warning)}
+.mday[aria-pressed=true]{box-shadow:inset 0 0 0 2px var(--color-ink);border-color:var(--color-ink)}
+.mday .corner{position:absolute;top:6px;right:5px;color:var(--color-ink-muted)}
+.mday.over .corner{color:var(--color-warning-fg)}
+.mks{display:flex;flex-wrap:wrap;gap:3px;min-height:10px}
+.mk{display:inline-block;width:10px;height:10px;border-radius:var(--radius-pill);flex:none}
+.mk.ok{background:var(--color-success)}
+.mk.pend{background:var(--color-surface);border:2px solid var(--color-info)}
+.mk.on-mute{opacity:.35}
+.out-n{display:block;padding:6px;font-size:14px;color:var(--color-ink-muted)}
+.key{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;padding:10px 4px;font-size:12px;line-height:16px;color:var(--color-ink-muted)}
+.key li{display:inline-flex;align-items:center;gap:6px}
+.sw{display:inline-flex;align-items:center;justify-content:center;width:18px;height:16px;border-radius:4px;border:1px solid}
+.sw.off{background:var(--color-surface-muted);border-color:var(--color-line-strong)}
+.sw.blk{background:repeating-linear-gradient(135deg,var(--color-surface) 0 3px,var(--color-line-strong) 3px 5px);border-color:var(--color-line-strong)}
+.sw.over{background:var(--color-warning-subtle);border-color:var(--color-warning);color:var(--color-warning-fg)}
+.sw.today{width:16px;border-radius:var(--radius-pill);background:var(--color-brand-600);border-color:var(--color-brand-600)}
+.dsum{padding:12px 4px 16px;border-top:1px solid var(--color-line)}
+.eyebrow{font-size:12px;line-height:16px;font-weight:600;letter-spacing:.025em;text-transform:uppercase;color:var(--color-ink-muted)}
+.dsum h3{margin-top:2px;font-size:16px;line-height:24px;font-weight:600}
+.dsum .line{margin-top:4px;font-size:14px;line-height:20px;color:var(--color-ink-muted)}
+.dsum .line.warn{display:flex;align-items:center;gap:6px;color:var(--color-warning-fg);font-weight:600}
+.names{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:8px;font-size:14px;line-height:20px}
+.names li{display:inline-flex;align-items:center;gap:6px}
+.names small{color:var(--color-ink-muted);font-size:12px}
+.dsum .acts{display:flex;align-items:center;gap:12px;margin-top:12px}
+.note{display:flex;gap:8px;margin-top:10px;padding:8px 10px;border-radius:var(--radius-control);font-size:12px;line-height:16px}
+.note .i{margin-top:1px}
+.note.warn{background:var(--color-warning-subtle);color:var(--color-warning-fg)}
+.note.neutral{background:var(--color-surface-muted);color:var(--color-ink-muted)}
+.hint{font-size:12px;line-height:16px;color:var(--color-ink-muted)}
+.btn-sm{height:32px;padding:0 12px}
+
+.ag-card{display:flex;flex-direction:column;max-height:var(--ag-h,592px)}
+.ag-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:16px 20px 12px;border-bottom:1px solid var(--color-line)}
+.ag-head h3{font-size:18px;line-height:28px;font-weight:600}
+.ag-head p{font-size:14px;line-height:20px;color:var(--color-ink-muted)}
+.ag-head p b{color:var(--color-ink);font-weight:600}
+.ag-scroll{flex:1;min-height:0;overflow-y:auto;padding:0 8px 12px}
+.ag-past{padding:12px 12px 4px;font-size:14px;line-height:20px;color:var(--color-ink-muted)}
+.wk h4{position:sticky;top:0;z-index:1;display:flex;align-items:baseline;gap:8px;padding:14px 12px 6px;background:var(--color-surface);font-size:14px;line-height:20px;font-weight:600}
+.wk h4 span{font-weight:400;color:var(--color-ink-muted)}
+.wk h4 .cnt{margin-left:auto;font-size:12px;line-height:16px}
+.ag-row{width:100%;display:grid;grid-template-columns:136px 32px minmax(0,1fr) auto 20px;align-items:center;gap:12px;padding:7px 12px;border-radius:var(--radius-control);text-align:left}
+button.ag-row:hover{background:var(--color-surface-muted)}
+.ag-row.on{background:var(--color-brand-50);box-shadow:inset 3px 0 0 var(--color-brand-600)}
+.when b,.who b{display:block;font-size:14px;line-height:20px;font-weight:600}
+.when small,.who small{display:block;font-size:12px;line-height:16px;color:var(--color-ink-muted)}
+.who{min-width:0}
+.who b,.who small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.who .mine{color:var(--color-brand-700)}
+.ag-row .chev{color:var(--color-ink-muted)}
+.pill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:var(--radius-pill);border:1px solid;font-size:12px;line-height:16px;font-weight:600;white-space:nowrap}
+.pill.ok{background:var(--color-success-subtle);border-color:var(--color-success-subtle);color:var(--color-success-fg)}
+.pill.pend{background:var(--color-info-subtle);border:1px dashed var(--color-info);color:var(--color-info-fg)}
+.ag-note{display:grid;grid-template-columns:136px 32px minmax(0,1fr);gap:12px;align-items:center;padding:6px 12px;font-size:14px;line-height:20px;color:var(--color-ink-muted)}
+.ag-note .when b{color:var(--color-ink-muted)}
+.ag-note .ico{display:flex;justify-content:center}
+.ag-note.warn{margin:2px 0;border-radius:var(--radius-control);background:var(--color-warning-subtle);color:var(--color-warning-fg)}
+.ag-note.warn .when b{color:var(--color-warning-fg)}
+.ag-empty{padding:2px 12px 8px;font-size:14px;line-height:20px;color:var(--color-ink-muted)}
+.ag-priv{display:flex;align-items:center;gap:6px;font-size:12px;line-height:16px;color:var(--color-ink-muted)}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4"/></symbol>
+  <symbol id="i-chev-l" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+  <symbol id="i-chev-r" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-house" viewBox="0 0 24 24"><path d="M3 11 12 4l9 7v9H3z"/><path d="M9 20v-6h6v6"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></symbol>
+  <symbol id="i-cal-plus" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M12 13v5M9.5 15.5h5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 20c0-3.5 3-5.5 7-5.5s7 2 7 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.6c2.4.6 4 2.3 4 5.4"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4h11l-2 4 2 4H5"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 22 21H2z"/><path d="M12 10v5M12 18h.01"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+</svg>
+
+<a class="skip" href="#contenido">Saltar al contenido</a>
+
+<header class="topbar">
+  <button class="icon-btn sq tr" type="button" aria-label="Menú lateral" aria-expanded="true" aria-controls="menu-lateral"><svg class="i i24" aria-hidden="true"><use href="#i-menu"/></svg></button>
+  <a class="brand" href="#" aria-label="Nexo, ir al inicio"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name" aria-hidden="true">Nexo</span></a>
+  <div class="top-right">
+    <button class="icon-btn tr" type="button" aria-label="Notificaciones"><svg class="i i24" aria-hidden="true"><use href="#i-bell"/></svg></button>
+    <button class="me tr" type="button" aria-haspopup="menu" aria-expanded="false"><span class="avatar" aria-hidden="true">DF</span><span><b>Diego Fuentes</b><small>Líder · Operaciones</small></span></button>
+  </div>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" id="menu-lateral">
+    <nav aria-label="Navegación principal">
+      <p class="gtitle">Comunicación</p>
+      <ul class="nav-list"><li><a class="nav-item tr" href="#"><svg class="i i24" aria-hidden="true"><use href="#i-house"/></svg><span>Muro</span></a></li></ul>
+      <p class="gtitle">Mi trabajo</p>
+      <ul class="nav-list">
+        <li><a class="nav-item tr" href="#" aria-current="page"><svg class="i i24" aria-hidden="true"><use href="#i-calendar"/></svg><span>Vacaciones y permisos</span></a></li>
+        <li><a class="nav-item tr" href="#"><svg class="i i24" aria-hidden="true"><use href="#i-clock"/></svg><span>Asistencia</span></a></li>
+      </ul>
+      <p class="gtitle">Personas</p>
+      <ul class="nav-list">
+        <li><a class="nav-item tr" href="#"><svg class="i i24" aria-hidden="true"><use href="#i-user"/></svg><span>Mi legajo</span></a></li>
+        <li><a class="nav-item tr" href="#"><svg class="i i24" aria-hidden="true"><use href="#i-users"/></svg><span>Organigrama</span></a></li>
+      </ul>
+    </nav>
+  </aside>
+
+  <main class="main" id="contenido">
+    <h1 class="sr">Vacaciones y permisos</h1>
+    <nav class="ptabs" aria-label="Secciones de Vacaciones y permisos">
+      <a class="ptab tr" href="#">Solicitudes <span class="badge" aria-label="2 pendientes">2</span></a>
+      <a class="ptab tr" href="#">Saldos</a>
+      <a class="ptab tr" href="#" aria-current="page">Calendario</a>
+    </nav>
+
+    <div class="sec">
+      <h2 id="t-cal">Calendario de Operaciones</h2>
+      <p>El mes de un vistazo y, al lado, quién falta y cuándo, semana por semana.</p>
+    </div>
+
+    <div class="toolbar" role="toolbar" aria-label="Navegación del calendario">
+      <button class="nav-btn tr" type="button" aria-label="Mes anterior: noviembre 2026"><svg class="i" aria-hidden="true"><use href="#i-chev-l"/></svg></button>
+      <p class="month" aria-live="polite">Diciembre 2026</p>
+      <button class="nav-btn tr" type="button" aria-label="Mes siguiente: enero 2027"><svg class="i" aria-hidden="true"><use href="#i-chev-r"/></svg></button>
+      <button class="btn btn-outline tr" type="button" id="hoy">Hoy</button>
+      <p class="scope"><svg class="i i16" aria-hidden="true"><use href="#i-users"/></svg><b>Operaciones</b> · 8 personas · máximo 2 ausentes a la vez</p>
+      <span class="grow"></span>
+      <div class="search" role="search">
+        <svg class="i" aria-hidden="true"><use href="#i-search"/></svg>
+        <label class="sr" for="q">Buscar persona</label>
+        <input id="q" type="search" placeholder="Buscar persona" autocomplete="off">
+      </div>
+    </div>
+
+    <div class="layout" id="cal">
+      <section class="card mini-card" aria-labelledby="t-mini">
+        <h3 class="sr" id="t-mini">Diciembre 2026, día por día</h3>
+        <table class="mini">
+          <caption class="sr">Usá las flechas para moverte entre días. Enter muestra quién falta.</caption>
+          <thead><tr><th scope="col" abbr="lunes">Lun</th><th scope="col" abbr="martes">Mar</th><th scope="col" abbr="miércoles">Mié</th><th scope="col" abbr="jueves">Jue</th><th scope="col" abbr="viernes">Vie</th><th scope="col" abbr="sábado">Sáb</th><th scope="col" abbr="domingo">Dom</th></tr></thead>
+          <tbody class="js-mini"></tbody>
+        </table>
+        <ul class="key" aria-label="Referencias">
+          <li><span class="mk ok" aria-hidden="true"></span>Aprobada</li>
+          <li><span class="mk pend" aria-hidden="true"></span>Solicitada</li>
+          <li><span class="sw off"></span>Feriado o fin de semana</li>
+          <li><span class="sw blk"></span>Bloqueada</li>
+          <li><span class="sw over"><svg class="i i12" aria-hidden="true"><use href="#i-alert"/></svg></span>Más de 2 ausentes</li>
+          <li><span class="sw today"></span>Hoy</li>
+        </ul>
+        <div class="dsum js-day" aria-live="polite"></div>
+      </section>
+
+      <section class="card ag-card" aria-labelledby="t-ag">
+        <div class="ag-head">
+          <div><h3 id="t-ag">Quién falta en diciembre</h3><p class="js-sum"></p></div>
+        </div>
+        <div class="ag-scroll js-agenda" tabindex="0" role="region" aria-labelledby="t-ag"></div>
+      </section>
+    </div>
+  </main>
+</div>
+<div class="toast" role="status" id="toast"></div>
+
+<script id="cal-js">
+/* ===== Motor del mes chico + agenda (compartido con 04-estados.html) ===== */
+const WD=['lunes','martes','miércoles','jueves','viernes','sábado','domingo'];
+const WS=['lun','mar','mié','jue','vie','sáb','dom'];
+const ST={ok:'Aprobada',pend:'Solicitada'}, ICON={ok:'i-check',pend:'i-clock'};
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const ic=(id,cls='')=>`<svg class="i ${cls}" aria-hidden="true"><use href="#${id}"/></svg>`;
+const norm=s=>s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
+const OPS=[['ana','Ana Ríos','AR'],['bruno','Bruno Paz','BP'],['camila','Camila Soto','CS'],['diego','Diego Fuentes','DF'],['ivan','Iván Luna','IL'],['julia','Julia Vega','JV'],['kevin','Kevin Mora','KM'],['lucia','Lucía Sosa','LS']].map(([id,n,i])=>({id,n,i}));
+const DIC={month:'diciembre',abbr:'dic',year:2026,days:31,firstDow:1,prevLast:30,prevAbbr:'nov',nextAbbr:'ene',today:9,max:2,area:'Operaciones',
+  hol:{7:'Puente turístico',8:'Inmaculada Concepción de María',25:'Navidad'},blk:{31:true},people:OPS,
+  abs:[{p:'ana',from:14,to:18,st:'ok',type:'Vacaciones'},{p:'bruno',from:21,to:31,st:'ok',type:'Vacaciones'},{p:'camila',from:22,to:24,st:'pend',type:'Días de estudio'},{p:'ivan',from:28,to:30,st:'pend',type:'Vacaciones'},{p:'julia',from:11,to:11,st:'ok',type:'Día de Cumpleaños'},{p:'kevin',from:28,to:29,st:'ok',type:'Vacaciones'}]};
+const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+function toast(msg){const t=document.getElementById('toast');if(!t)return;t.textContent=msg;clearTimeout(toast.h);toast.h=setTimeout(()=>t.textContent='',2600)}
+
+function makeCal(root,cfg){
+  const C=Object.assign({q:'',role:'leader'},cfg);
+  const P=Object.fromEntries(C.people.map(p=>[p.id,p]));
+  const dow=d=>(C.firstDow+d-1)%7, we=d=>dow(d)>=5, working=d=>!we(d)&&!C.hol[d];
+  const wi=d=>Math.floor((C.firstDow+d-1)/7);
+  const canSee=a=>C.role!=='employee'||a.p===C.viewer;
+  const nameOf=id=>P[id].n+(id===C.viewer?' (vos)':'');
+  const typeOf=a=>canSee(a)?a.type:'Ausente';
+  const match=a=>!C.q||norm(P[a.p].n).includes(norm(C.q));
+  const onDay=d=>working(d)?C.abs.filter(a=>d>=a.from&&d<=a.to).sort((x,y)=>x.from-y.from||P[x.p].n.localeCompare(P[y.p].n)):[];
+  const workdays=a=>{let n=0;for(let d=a.from;d<=a.to;d++)if(working(d))n++;return n};
+  const hd=n=>`${n} ${n===1?'día hábil':'días hábiles'}`;
+  const dd=d=>`${WS[dow(d)]} ${d}`;
+  const span=(a,b)=>a===b?dd(a):(b===a+1?`${dd(a)} y ${dd(b)}`:`${dd(a)} al ${dd(b)}`);
+  const fmt=d=>d<1?`${C.prevLast+d} ${C.prevAbbr}`:d>C.days?`${d-C.days} ${C.nextAbbr}`:`${d}`;
+  const mini=root.querySelector('.js-mini'), day=root.querySelector('.js-day'), ag=root.querySelector('.js-agenda'), sum=root.querySelector('.js-sum');
+  const nW=Math.ceil((C.firstDow+C.days)/7), tw=C.today?wi(C.today):-99;
+
+  function dayLabel(d,list){
+    let s=`${WD[dow(d)]} ${d} de ${C.month}`;
+    if(d===C.today)s='Hoy, '+s;
+    if(C.hol[d])s+=`, feriado: ${C.hol[d]}`;else if(we(d))s+=', fin de semana';
+    if(C.blk[d])s+=', fecha bloqueada';
+    if(working(d))s+=list.length?`, faltan ${list.length}: ${list.map(a=>`${nameOf(a.p)} (${ST[a.st].toLowerCase()})`).join(', ')}`:', no falta nadie';
+    if(list.length>C.max)s+=`, supera el máximo de ${C.max}`;
+    return s;
+  }
+
+  function renderMini(){
+    let h='';
+    for(let w=0;w<nW;w++){
+      h+='<tr>';
+      for(let c=0;c<7;c++){
+        const d=w*7+c-C.firstDow+1;
+        if(d<1||d>C.days){h+=`<td><span class="out-n" aria-hidden="true">${d<1?C.prevLast+d:d-C.days}</span></td>`;continue}
+        const list=onDay(d), tab=d===C.sel?0:-1;
+        const cls=['mday','tr']; if(!working(d))cls.push('off'); if(C.blk[d])cls.push('blk'); if(list.length>C.max)cls.push('over'); if(d===C.today)cls.push('today');
+        let corner='';
+        if(C.hol[d])corner=ic('i-flag','i12 corner'); if(C.blk[d])corner=ic('i-lock','i12 corner'); if(list.length>C.max)corner=ic('i-alert','i12 corner');
+        const mks=list.map(a=>`<span class="mk ${a.st}${match(a)?'':' on-mute'}"></span>`).join('');
+        h+=`<td><button class="${cls.join(' ')}" type="button" data-d="${d}" tabindex="${tab}" aria-pressed="${d===C.sel}" aria-label="${esc(dayLabel(d,list))}"${d===C.today?' aria-current="date"':''}><span class="n">${d}</span>${corner}<span class="mks" aria-hidden="true">${mks}</span></button></td>`;
+      }
+      h+='</tr>';
+    }
+    mini.innerHTML=h;
+  }
+
+  function renderDay(){
+    const d=C.sel, list=onDay(d), cnt=list.length;
+    let h=`<p class="eyebrow">${d===C.today?'Hoy':'Día seleccionado'}</p><h3>${WD[dow(d)][0].toUpperCase()+WD[dow(d)].slice(1)} ${d} de ${C.month}</h3>`;
+    if(C.hol[d])h+=`<p class="line">Feriado: ${esc(C.hol[d])}. No es día hábil.</p>`;
+    else if(we(d))h+=`<p class="line">Fin de semana: no es día hábil.</p>`;
+    else if(!cnt)h+=`<p class="line">No falta nadie: están las ${C.people.length} personas.</p>`;
+    else{
+      h+=cnt>C.max?`<p class="line warn">${ic('i-alert','i16')}${cnt} ausentes · supera el máximo de ${C.max}</p>`:`<p class="line">${cnt} ${cnt===1?'ausente':'ausentes'} de ${C.max} permitidos${cnt===C.max?' · al límite':''}</p>`;
+      h+=`<ul class="names">`+list.map(a=>`<li><span class="mk ${a.st}" aria-hidden="true"></span>${esc(nameOf(a.p))} <small>${ST[a.st].toLowerCase()}</small></li>`).join('')+'</ul>';
+    }
+    if(working(d)){
+      const pend=list.filter(a=>a.st==='pend'&&a.p!==C.viewer);
+      if(C.blk[d])h+=`<p class="note neutral">${ic('i-lock','i16')}<span>Fecha bloqueada por la empresa: no se pueden pedir días.</span></p>`;
+      else if(C.today&&d<C.today)h+=`<p class="hint" style="margin-top:8px">Día pasado.</p>`;
+      else{
+        if(cnt>C.max&&C.role!=='employee'&&pend.length)h+=`<p class="note warn">${ic('i-alert','i16')}<span>${esc(pend.map(a=>P[a.p].n).join(' y '))} ${pend.length===1?'tiene una solicitud pendiente':'tienen solicitudes pendientes'}. Si la aprobás, el área queda por encima del máximo.</span></p>`;
+        else if(cnt>=C.max)h+=`<p class="note warn">${ic('i-alert','i16')}<span>Ya ${cnt===1?'falta 1 persona':`faltan ${cnt} personas`}: si pedís este día, tu solicitud supera el máximo y queda para revisión.</span></p>`;
+        h+=`<div class="acts"><button class="btn btn-outline btn-sm tr" type="button" aria-haspopup="dialog">${ic('i-cal-plus','i16')}Solicitar desde el ${dd(d)}</button><span class="hint">Abre “Solicitar” con esta fecha.</span></div>`;
+      }
+    }
+    day.innerHTML=h;
+  }
+
+  function weekLabel(w){
+    const s=w*7-C.firstDow+1;
+    if(w===tw)return 'Esta semana';
+    if(w===tw-1)return 'Semana pasada';
+    return `Semana del ${fmt(s)}`;
+  }
+
+  function row(a,a0,a1){
+    const cont=a.from<a0, more=a.to>a1;
+    const when=cont?`<b>hasta ${dd(a.to)}</b><small>sigue desde el ${a.from}</small>`:`<b>${a.from===a.to?dd(a.from):span(a.from,a.to)}</b><small>${hd(workdays(a))}</small>`;
+    const on=C.sel>=a.from&&C.sel<=a.to&&working(C.sel);
+    const mine=a.p===C.viewer;
+    const inner=`<span class="when">${when}</span><span class="avatar sm" aria-hidden="true">${P[a.p].i}</span><span class="who"><b${mine?' class="mine"':''}>${esc(nameOf(a.p))}</b><small>${esc(typeOf(a))}</small></span><span class="pill ${a.st}">${ic(ICON[a.st],'i12')}${ST[a.st]}</span>`;
+    const label=`${nameOf(a.p)}: ${typeOf(a)}, ${ST[a.st].toLowerCase()}, ${a.from===a.to?`el ${WD[dow(a.from)]} ${a.from}`:`del ${WD[dow(a.from)]} ${a.from} al ${WD[dow(a.to)]} ${a.to}`}`;
+    if(canSee(a))return `<li><button class="ag-row tr${on?' on':''}" type="button" data-p="${a.p}" aria-haspopup="dialog" aria-label="${esc(label+'. Ver detalle')}">${inner}${ic('i-chev-r','chev')}</button></li>`;
+    return `<li><div class="ag-row static${on?' on':''}" aria-label="${esc(label)}" role="group">${inner}<span></span></div></li>`;
+  }
+
+  function renderAgenda(){
+    if(!C.abs.length){ag.innerHTML=C.emptyHTML||'';if(sum)sum.textContent=`Nadie con ausencias en ${C.month}`;return}
+    let h='', anyRow=false;
+    for(let w=0;w<nW;w++){
+      const s=w*7-C.firstDow+1, a0=Math.max(1,s), a1=Math.min(C.days,s+6);
+      const items=[];
+      C.abs.filter(a=>a.from<=a1&&a.to>=a0&&match(a)).forEach(a=>{
+        let first=null;for(let d=Math.max(a.from,a0);d<=Math.min(a.to,a1);d++)if(working(d)){first=d;break}
+        if(first!==null)items.push({k:first,o:0,n:P[a.p].n,html:row(a,a0,a1)});
+      });
+      for(let d=a0;d<=a1;d++){
+        if(C.hol[d])items.push({k:d,o:1,html:`<li class="ag-note"><span class="when"><b>${dd(d)}</b></span><span class="ico">${ic('i-flag','i16')}</span><span>Feriado: ${esc(C.hol[d])}</span></li>`});
+        if(C.blk[d])items.push({k:d,o:2,html:`<li class="ag-note"><span class="when"><b>${dd(d)}</b></span><span class="ico">${ic('i-lock','i16')}</span><span>Fecha bloqueada: no se pueden pedir días</span></li>`});
+      }
+      for(let d=a0;d<=a1;d++){
+        const c=onDay(d).length; if(c<=C.max)continue;
+        let e=d;while(e+1<=a1&&onDay(e+1).length===c)e++;
+        const pend=[...new Set(onDay(d).filter(a=>a.st==='pend'&&a.p!==C.viewer).map(a=>P[a.p].n))];
+        const txt=C.role==='employee'?`El área ya tiene ${c} ausencias y el máximo es ${C.max}. Si pedís estos días, tu solicitud queda para revisión.`:`${c} ausentes, máximo ${C.max}.`+(pend.length?` Si aprobás la solicitud de ${pend.join(' y ')}, el área queda por encima del máximo.`:'');
+        items.push({k:d,o:1.5,html:`<li class="ag-note warn"><span class="when"><b>${span(d,e)}</b></span><span class="ico">${ic('i-alert','i16')}</span><span>${esc(txt)}</span></li>`});
+        d=e;
+      }
+      items.sort((x,y)=>x.k-y.k||x.o-y.o||(x.n||'').localeCompare(y.n||''));
+      const people=items.filter(i=>i.o===0).length; if(people)anyRow=true;
+      const rng=s<1?`${fmt(s)} al ${s+6} ${C.abbr}`:s+6>C.days?`${s} ${C.abbr} al ${fmt(s+6)}`:`${s} al ${s+6} ${C.abbr}`;
+      if(w<tw&&!people&&!C.q){h+=`<p class="ag-past">${weekLabel(w)} · ${rng}: nadie faltó.</p>`;continue}
+      h+=`<section class="wk" data-w="${w}" aria-labelledby="wk-${root.id}-${w}"><h4 id="wk-${root.id}-${w}">${weekLabel(w)} <span>${rng}</span><span class="cnt">${people?`${people} ${people===1?'ausente':'ausentes'}`:''}</span></h4>`;
+      h+=items.length?`<ul>${items.map(i=>i.html).join('')}</ul>`:'';
+      if(!people)h+=`<p class="ag-empty">${C.q?`Nadie que coincida con “${esc(C.q)}” falta esta semana.`:w<tw?'Nadie faltó.':'No falta nadie.'}</p>`;
+      h+='</section>';
+    }
+    ag.innerHTML=h;
+    if(sum){
+      const todayN=C.today?onDay(C.today).length:0;
+      const wkSet=new Set();if(C.today){const s=tw*7-C.firstDow+1;for(let d=Math.max(1,s);d<=Math.min(C.days,s+6);d++)onDay(d).forEach(a=>wkSet.add(a.p))}
+      const ppl=new Set(C.abs.map(a=>a.p)).size;
+      sum.innerHTML=(C.today?`<b>Hoy faltan ${todayN}</b> · <b>Esta semana faltan ${wkSet.size}</b> · `:'')+`${ppl} de ${C.people.length} personas con ausencias en ${C.month}`;
+    }
+  }
+
+  function render(){renderMini();renderDay();renderAgenda()}
+  function select(d,focus,scroll){
+    C.sel=Math.min(C.days,Math.max(1,d));render();
+    if(focus)mini.querySelector(`[data-d="${C.sel}"]`).focus();
+    if(scroll){const sec=ag.querySelector(`.wk[data-w="${wi(C.sel)}"]`);if(sec)ag.scrollTo({top:sec.offsetTop-ag.offsetTop,behavior:reduced?'auto':'smooth'})}
+  }
+  mini.addEventListener('click',e=>{const b=e.target.closest('.mday');if(b)select(+b.dataset.d,true,true)});
+  mini.addEventListener('keydown',e=>{
+    const b=e.target.closest('.mday');if(!b)return;const d=+b.dataset.d;let n=null;
+    if(e.key==='ArrowRight')n=d+1;else if(e.key==='ArrowLeft')n=d-1;else if(e.key==='ArrowDown')n=d+7;else if(e.key==='ArrowUp')n=d-7;
+    else if(e.key==='Home')n=d-dow(d);else if(e.key==='End')n=d+6-dow(d);
+    if(n===null)return;e.preventDefault();select(n,true,true);
+  });
+  ag.addEventListener('click',e=>{const r=e.target.closest('button.ag-row');if(r)toast(`Se abre el detalle de la solicitud de ${P[r.dataset.p].n}`)});
+  render();
+  return {select,setQ(q){C.q=q;render()},get today(){return C.today}};
+}
+</script>
+<script>
+const cal=makeCal(document.getElementById('cal'),Object.assign({},DIC,{sel:9,viewer:'diego',role:'leader'}));
+document.getElementById('hoy').addEventListener('click',()=>cal.select(9,true,true));
+document.getElementById('q').addEventListener('input',e=>cal.setQ(e.target.value.trim()));
+</script>
+</body>
+</html>

@@ -1,0 +1,35 @@
+{
+  "title": "Calendario de ausencias comprensible",
+  "brief": "Rediseño de Vacaciones y permisos → Calendario, que el usuario encuentra confuso: cuesta leer quién falta y cuándo, sale vacío o falta gente (el filtro «solo con solicitudes» venía encendido), quiere una vista de mes clásica y los controles de arriba están desordenados. Área Operaciones, diciembre 2026, 8 personas, máximo 2 ausentes a la vez, feriados 7, 8 y 25, fecha bloqueada el 31. Solicitada = punteada con reloj, Aprobada = sólida con tilde; quien no tiene equipo a cargo ve «Ausente» en las ausencias de otros.",
+  "feature": "odd/tasks/licencias-referencia.md",
+  "artboards": [
+    {
+      "file": "01-almanaque.html",
+      "title": "Almanaque: semanas en filas con nombres",
+      "tradeoff": "Almanaque clásico (vista de líder): cada día hábil muestra hasta 2 nombres con forma y color según el estado, más «+N más»; el panel de la derecha dice «Quién falta el jueves 24», quién trabaja ese día y permite pedir desde esa fecha. Es el formato más familiar y responde «quién falta hoy», pero una ausencia larga se lee como nombres repetidos día por día, no como un rango, y en el celular los nombres no entran en las celdas.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "02-linea-de-tiempo.html",
+      "title": "Línea de tiempo persona × día, corregida",
+      "tradeoff": "Mejora la grilla actual (vista de RR.HH. con selector de área): aparecen las 8 personas aunque no tengan ausencias, cada fila resume en palabras su ausencia, las barras son continuas, hay separadores de semana, los nombres de los feriados van en su columna y la fila «Ausentes por día» marca dónde se pasa del máximo. Es lo mejor para ver superposiciones y rangos, pero sigue siendo una grilla de 31 columnas: las barras cortas solo muestran el ícono y el tipo hay que leerlo en la columna del nombre.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "03-mes-y-agenda.html",
+      "title": "Mes y agenda",
+      "tradeoff": "Mes chico con marcas (punto lleno = aprobada, aro = solicitada, triángulo = más de 2) y, al lado, una agenda en palabras agrupada por semana («Esta semana», «Semana del 14») con persona, fechas, días hábiles y estado; feriados, fecha bloqueada y avisos de máximo van en la misma lista. Es la lectura más directa de «quién falta y cuándo» y pasa al celular sin perder nada, pero el mes no muestra nombres: para saber quién es una marca hay que elegir el día o mirar la agenda.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "04-estados.html",
+      "title": "Estados de «Mes y agenda»: vacío, carga, privacidad y móvil",
+      "tradeoff": "Elegida 03 porque es la única que responde las cuatro quejas sin un modo aparte y es la que mejor pasa a 390 px. Enero sin ausencias explica qué se revisó y ofrece «Ir a febrero»; el esqueleto mantiene el lugar de cada bloque; la vista sin equipo a cargo muestra «Ausente» y no abre las ausencias ajenas; en el celular todo queda en una columna. El tablero no muestra el shell en los estados de escritorio y el móvil es un recuadro simulado, no un punto de corte real.",
+      "width": 1440,
+      "height": 2260
+    }
+  ]
+}

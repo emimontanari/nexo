@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calendario de ausencias — Línea de tiempo (Nexo)</title>
+<style>
+/* Tokens de Nexo (design/system.md), valores resueltos. */
+:root{
+  --font-sans:"Inter",ui-sans-serif,system-ui,sans-serif,"Apple Color Emoji","Segoe UI Emoji","Segoe UI Symbol","Noto Color Emoji";
+  --color-canvas:oklch(98.4% 0.003 247.858);
+  --color-surface:#fff;
+  --color-surface-muted:oklch(96.8% 0.007 247.896);
+  --color-line:oklch(92.9% 0.013 255.508);
+  --color-line-strong:oklch(86.9% 0.022 252.894);
+  --color-ink:oklch(20.8% 0.042 265.755);
+  --color-ink-muted:oklch(44.6% 0.043 257.281);
+  --color-brand-50:oklch(97% 0.014 254.604);
+  --color-brand-100:oklch(93.2% 0.032 255.585);
+  --color-brand-600:oklch(54.6% 0.245 262.881);
+  --color-brand-700:oklch(48.8% 0.243 264.376);
+  --color-on-brand:#fff;
+  --color-success:oklch(59.6% 0.145 163.225);
+  --color-success-subtle:oklch(97.9% 0.021 166.113);
+  --color-success-fg:oklch(50.8% 0.118 165.612);
+  --color-warning:oklch(66.6% 0.179 58.318);
+  --color-warning-subtle:oklch(98.7% 0.022 95.277);
+  --color-warning-fg:oklch(55.5% 0.163 48.998);
+  --color-info:oklch(58.8% 0.158 241.966);
+  --color-info-subtle:oklch(97.7% 0.013 236.62);
+  --color-info-fg:oklch(50% 0.134 242.749);
+  --color-sidebar-collab-active:oklch(97% 0.014 254.604);
+  --radius-card:1rem;--radius-control:.5rem;--radius-pill:9999px;
+  --shadow-card:0 1px 2px 0 rgb(15 23 42 / .04);
+  --shadow-overlay:0 12px 32px -4px rgb(15 23 42 / .16),0 2px 6px -2px rgb(15 23 42 / .08);
+  --spacing-topbar:4.5rem;--spacing-sidebar:17.5rem;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font-family:var(--font-sans);font-size:16px;line-height:1.5;color:var(--color-ink);background:var(--color-canvas);-webkit-font-smoothing:antialiased}
+button,input,select{font:inherit;color:inherit}
+button{background:none;border:0;padding:0;cursor:pointer}
+a{color:inherit;text-decoration:none}
+h1,h2,h3,h4,p,ul{margin:0}
+ul{padding:0;list-style:none}
+.i{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.i12{width:12px;height:12px}.i16{width:16px;height:16px}.i24{width:24px;height:24px}
+.sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+:focus-visible{outline:2px solid var(--color-brand-600);outline-offset:2px}
+.skip{position:absolute;left:8px;top:-60px;z-index:50;padding:8px 12px;border-radius:var(--radius-control);background:var(--color-surface);box-shadow:var(--shadow-overlay);font-weight:600}
+.skip:focus{top:8px}
+@media (prefers-reduced-motion:no-preference){.tr{transition:background-color .15s ease,color .15s ease,border-color .15s ease}}
+
+/* Shell liviano */
+.topbar{height:var(--spacing-topbar);display:flex;align-items:center;gap:12px;padding:0 16px;background:var(--color-surface);border-bottom:1px solid var(--color-line)}
+.icon-btn{width:40px;height:40px;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-pill);color:var(--color-ink)}
+.icon-btn.sq{border-radius:var(--radius-control)}
+.icon-btn:hover{background:var(--color-surface-muted)}
+.brand{display:flex;align-items:center;gap:10px}
+.brand-mark{width:36px;height:36px;border-radius:var(--radius-control);background:var(--color-brand-600);color:var(--color-on-brand);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:18px}
+.brand-name{font-size:18px;line-height:28px;font-weight:600}
+.top-right{margin-left:auto;display:flex;align-items:center;gap:8px}
+.me{display:flex;align-items:center;gap:8px;padding:4px 8px 4px 4px;border-radius:var(--radius-pill);text-align:left}
+.me:hover{background:var(--color-surface-muted)}
+.me b{display:block;font-size:14px;line-height:20px;font-weight:500}
+.me small{display:block;font-size:12px;line-height:16px;color:var(--color-ink-muted)}
+.avatar{display:inline-flex;align-items:center;justify-content:center;flex:none;width:40px;height:40px;border-radius:var(--radius-pill);background:var(--color-brand-100);color:var(--color-brand-700);font-weight:600;font-size:14px;line-height:1}
+.avatar.sm{width:32px;height:32px;font-size:12px}
+.shell{display:flex;align-items:flex-start}
+.sidebar{width:var(--spacing-sidebar);flex:none;min-height:calc(100vh - var(--spacing-topbar));background:var(--color-surface);border-right:1px solid var(--color-line);padding:12px 16px 24px}
+.gtitle{height:32px;display:flex;align-items:center;padding:0 10px;font-size:12px;line-height:16px;font-weight:600;letter-spacing:.025em;text-transform:uppercase;color:var(--color-ink-muted)}
+.gtitle:not(:first-child){margin-top:16px}
+.nav-list{display:flex;flex-direction:column;gap:8px;margin-top:4px}
+.nav-item{height:48px;display:flex;align-items:center;gap:8px;padding:0 8px;border-radius:var(--radius-card);font-weight:600;color:var(--color-ink-muted)}
+.nav-item:hover{background:var(--color-surface-muted);color:var(--color-ink)}
+.nav-item[aria-current=page]{background:var(--color-sidebar-collab-active);color:var(--color-ink)}
+.nav-item[aria-current=page] .i{color:var(--color-brand-600)}
+.main{flex:1;min-width:0;padding:24px}
+
+/* Pestañas y cabecera */
+.ptabs{display:flex;gap:4px;border-bottom:1px solid var(--color-line)}
+.ptab{display:inline-flex;align-items:center;gap:6px;height:40px;padding:0 8px;margin-bottom:-1px;border-bottom:2px solid transparent;border-radius:var(--radius-control) var(--radius-control) 0 0;font-size:14px;line-height:20px;font-weight:600;color:var(--color-ink-muted)}
+.ptab:hover{background:var(--color-surface-muted);color:var(--color-ink)}
+.ptab[aria-current=page]{border-color:var(--color-brand-600);background:var(--color-brand-50);color:var(--color-brand-700)}
+.badge{display:inline-flex;justify-content:center;min-width:20px;padding:0 6px;border-radius:var(--radius-pill);background:var(--color-surface-muted);color:var(--color-ink-muted);font-size:12px;line-height:20px;font-weight:600;font-variant-numeric:tabular-nums}
+.sec{margin-top:20px}
+.sec h2{font-size:24px;line-height:32px;font-weight:600}
+.sec p{color:var(--color-ink-muted)}
+
+/* Botones y controles */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:40px;padding:0 16px;border-radius:var(--radius-control);border:1px solid transparent;font-size:14px;line-height:20px;font-weight:600;white-space:nowrap}
+.btn-outline{border-color:var(--color-brand-600);background:var(--color-surface);color:var(--color-brand-600)}
+.btn-outline:hover{background:var(--color-brand-50)}
+.btn-text{color:var(--color-brand-600);padding:0 8px;height:32px}
+.btn-text:hover{background:var(--color-brand-50)}
+.nav-btn{width:40px;height:40px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--color-line-strong);border-radius:var(--radius-control);background:var(--color-surface)}
+.nav-btn:hover{background:var(--color-surface-muted)}
+.search{position:relative;width:260px}
+.search .i{position:absolute;left:12px;top:10px;color:var(--color-ink-muted);pointer-events:none}
+.search input{width:100%;height:40px;border:1px solid var(--color-line-strong);border-radius:var(--radius-control);background:var(--color-surface);padding:0 12px 0 40px;font-size:14px}
+.search input::placeholder{color:var(--color-ink-muted)}
+.search input:focus-visible{outline-offset:0}
+/* Toolbar de una sola fila */
+.toolbar{display:flex;align-items:center;gap:8px;margin-top:16px}
+.month{min-width:156px;text-align:center;font-size:18px;line-height:28px;font-weight:600}
+.grow{flex:1}
+.divider{width:1px;height:32px;background:var(--color-line);margin:0 8px}
+.field-inline{display:inline-flex;align-items:center;gap:8px;font-size:14px;font-weight:500}
+.select{position:relative}
+.select select{height:40px;appearance:none;-webkit-appearance:none;border:1px solid var(--color-line-strong);border-radius:var(--radius-control);background:var(--color-surface);padding:0 40px 0 12px;font-size:14px;font-weight:500}
+.select select:focus-visible{outline-offset:0}
+.select .i{position:absolute;right:12px;top:10px;pointer-events:none;color:var(--color-ink-muted)}
+.fchip{display:inline-flex;align-items:center;gap:6px;height:40px;padding:0 14px;border:1px solid var(--color-line-strong);border-radius:var(--radius-pill);background:var(--color-surface);font-size:14px;font-weight:500;color:var(--color-ink-muted)}
+.fchip .i{display:none}
+.fchip[aria-pressed=true]{border-color:var(--color-brand-600);background:var(--color-brand-50);color:var(--color-brand-700)}
+.fchip[aria-pressed=true] .i{display:block}
+.fchip:hover{background:var(--color-surface-muted)}
+
+/* Franja de resumen: texto, no tarjetas KPI */
+.summary{display:flex;margin-top:12px;background:var(--color-surface);border:1px solid var(--color-line);border-radius:var(--radius-card)}
+.summary li{display:flex;align-items:baseline;gap:8px;padding:12px 16px;white-space:nowrap}
+.summary li+li{border-left:1px solid var(--color-line)}
+.summary b{font-size:16px;line-height:24px;font-weight:600;font-variant-numeric:tabular-nums}
+.summary span{font-size:14px;line-height:20px;color:var(--color-ink-muted)}
+.summary .warn{margin-left:auto;align-items:center;padding:6px 8px}
+.warn-btn{display:inline-flex;align-items:center;gap:8px;height:36px;padding:0 12px;border-radius:var(--radius-control);background:var(--color-warning-subtle);border:1px solid var(--color-warning);color:var(--color-warning-fg);font-size:14px;font-weight:600}
+.warn-btn:hover{text-decoration:underline}
+
+/* Línea de tiempo */
+.card{background:var(--color-surface);border:1px solid var(--color-line);border-radius:var(--radius-card);box-shadow:var(--shadow-card)}
+.tl-card{margin-top:12px;overflow:hidden}
+.tl-scroll{overflow-x:auto}
+.tl{display:grid;grid-template-columns:248px repeat(31,minmax(27px,1fr));min-width:1100px}
+.c1{position:sticky;left:0;z-index:4;background:var(--color-surface);border-right:1px solid var(--color-line)}
+/* cabecera */
+.wkrow{grid-row:1;height:26px;padding:4px 8px;border-left:1px solid var(--color-line-strong);font-size:12px;line-height:18px;font-weight:600;color:var(--color-ink-muted);white-space:nowrap;overflow:hidden}
+.hd1{grid-row:1/3;grid-column:1;display:flex;flex-direction:column;justify-content:center;padding:0 16px;border-bottom:1px solid var(--color-line)}
+.hd1 b{font-size:14px;line-height:20px;font-weight:600}
+.hd1 small{font-size:12px;line-height:16px;color:var(--color-ink-muted)}
+.dh{grid-row:2;height:42px;display:flex;flex-direction:column;align-items:center;justify-content:center;border-bottom:1px solid var(--color-line);font-variant-numeric:tabular-nums}
+.dh span{font-size:12px;line-height:16px;color:var(--color-ink-muted)}
+.dh b{min-width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-pill);font-size:13px;line-height:20px;font-weight:600}
+.dh.today b{background:var(--color-brand-600);color:var(--color-on-brand)}
+.dh.off,.bg.off,.ct.off{background:var(--color-surface-muted)}
+.dh.blk,.bg.blk,.ct.blk{background:repeating-linear-gradient(135deg,var(--color-surface) 0 6px,var(--color-line) 6px 8px)}
+.mon{border-left:1px solid var(--color-line-strong)}
+/* cuerpo */
+.tl-body{grid-template-rows:repeat(var(--rows),44px)}
+.bg{grid-row:1/-1;z-index:0;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.bg.today{background-image:linear-gradient(var(--color-brand-600),var(--color-brand-600));background-size:2px 100%;background-position:center;background-repeat:no-repeat}
+.vtext{writing-mode:vertical-rl;transform:rotate(180deg);display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:16px;font-weight:600;color:var(--color-ink-muted);white-space:nowrap}
+.vtext .i{transform:rotate(90deg)}
+.rline{grid-column:1/-1;z-index:1;border-bottom:1px solid var(--color-line);pointer-events:none}
+.nm{grid-column:1;display:flex;align-items:center;gap:10px;padding:0 16px;min-width:0}
+.nm b{display:block;font-size:14px;line-height:20px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nm small{display:block;font-size:12px;line-height:16px;color:var(--color-ink-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nm>span:last-child{min-width:0}
+.bar{z-index:2;align-self:center;height:28px;margin:0 2px;display:flex;align-items:center;gap:4px;padding:0 6px;border:1px solid;border-radius:var(--radius-control);font-size:12px;line-height:16px;font-weight:600;white-space:nowrap;overflow:hidden;text-align:left}
+.bar.ok{background:var(--color-success-subtle);border-color:var(--color-success);color:var(--color-success-fg)}
+.bar.pend{background:var(--color-info-subtle);border:1.5px dashed var(--color-info);color:var(--color-info-fg)}
+.bar.short{justify-content:center;padding:0}
+.bar:hover span{text-decoration:underline}
+.nores{grid-column:1/-1;grid-row:1;z-index:3;display:flex;align-items:center;gap:8px;padding:0 16px;background:var(--color-surface);font-size:14px;color:var(--color-ink-muted)}
+/* fila de conteo */
+.tl-foot{border-top:1px solid var(--color-line-strong)}
+.ft1{display:flex;flex-direction:column;justify-content:center;height:40px;padding:0 16px}
+.ft1 b{font-size:14px;line-height:20px;font-weight:600}
+.ft1 small{font-size:12px;line-height:16px;color:var(--color-ink-muted)}
+.ct{height:40px;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+.ct.lim{color:var(--color-ink)}
+.ct.zero{color:var(--color-ink-muted);font-weight:400}
+.ct.over{background:var(--color-warning-subtle);box-shadow:inset 0 3px 0 var(--color-warning);color:var(--color-warning-fg);gap:1px}
+.flash{outline:2px solid var(--color-warning-fg);outline-offset:-2px}
+/* leyenda integrada */
+.key{display:flex;flex-wrap:wrap;align-items:center;gap:6px 20px;padding:10px 16px;border-top:1px solid var(--color-line);font-size:12px;line-height:16px;color:var(--color-ink-muted)}
+.key li{display:inline-flex;align-items:center;gap:6px}
+.sw{display:inline-flex;align-items:center;justify-content:center;width:22px;height:16px;border-radius:4px;border:1px solid}
+.sw.ok{background:var(--color-success-subtle);border-color:var(--color-success);color:var(--color-success-fg)}
+.sw.pend{background:var(--color-info-subtle);border:1.5px dashed var(--color-info);color:var(--color-info-fg)}
+.sw.off{background:var(--color-surface-muted);border-color:var(--color-line-strong)}
+.sw.blk{background:repeating-linear-gradient(135deg,var(--color-surface) 0 3px,var(--color-line-strong) 3px 5px);border-color:var(--color-line-strong)}
+.sw.over{background:var(--color-warning-subtle);border-color:var(--color-warning);color:var(--color-warning-fg)}
+.sw.today{width:2px;border:0;border-radius:0;background:var(--color-brand-600)}
+.btn-text{display:inline-flex;align-items:center;height:32px;padding:0 8px;border-radius:var(--radius-control);color:var(--color-brand-600);font-size:14px;font-weight:600}
+.btn-text:hover{background:var(--color-brand-50)}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);padding:10px 16px;border-radius:var(--radius-control);background:var(--color-ink);color:var(--color-surface);font-size:14px;box-shadow:var(--shadow-overlay)}
+.toast:empty{display:none}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4"/></symbol>
+  <symbol id="i-chev-l" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+  <symbol id="i-chev-r" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-house" viewBox="0 0 24 24"><path d="M3 11 12 4l9 7v9H3z"/><path d="M9 20v-6h6v6"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></symbol>
+  <symbol id="i-cal-plus" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M12 13v5M9.5 15.5h5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 20c0-3.5 3-5.5 7-5.5s7 2 7 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.6c2.4.6 4 2.3 4 5.4"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4h11l-2 4 2 4H5"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 22 21H2z"/><path d="M12 10v5M12 18h.01"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+</svg>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-chev-d" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+</svg>
+
+<a class="skip" href="#contenido">Saltar al contenido</a>
+
+<header class="topbar">
+  <button class="icon-btn sq tr" type="button" aria-label="Menú lateral" aria-expanded="true" aria-controls="menu-lateral"><svg class="i i24" aria-hidden="true"><use href="#i-menu"/></svg></button>
+  <a class="brand" href="#" aria-label="Nexo, ir al inicio"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name" aria-hidden="true">Nexo</span></a>
+  <div class="top-right">
+    <button class="icon-btn tr" type="button" aria-label="Notificaciones"><svg class="i i24" aria-hidden="true"><use href="#i-bell"/></svg></button>
+    <button class="me tr" type="button" aria-haspopup="menu" aria-expanded="false"><span class="avatar" aria-hidden="true">PH</span><span><b>Paula Herrera</b><small>Administración de RR.HH.</small></span></button>
+  </div>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" id="menu-lateral">
+    <nav aria-label="Navegación principal">
+      <p class="gtitle">Comunicación</p>
+      <ul class="nav-list"><li><a class="nav-item tr" href="#"><svg class="i i24" aria-hidden="true"><use href="#i-house"/></svg><span>Muro</span></a></li></ul>
+      <p class="gtitle">Mi trabajo</p>
+      <ul class="nav-list">
+        <li><a class="nav-item tr" href="#" aria-current="page"><svg class="i i24" aria-hidden="true"><use href="#i-calendar"/></svg><span>Vacaciones y permisos</span></a></li>
+        <li><a class="nav-item tr" href="#"><svg class="i i24" aria-hidden="true"><use href="#i-clock"/></svg><span>Asistencia</span></a></li>
+      </ul>
+      <p class="gtitle">Personas</p>
+      <ul class="nav-list">
+        <li><a class="nav-item tr" href="#"><svg class="i i24" aria-hidden="true"><use href="#i-user"/></svg><span>Mi legajo</span></a></li>
+        <li><a class="nav-item tr" href="#"><svg class="i i24" aria-hidden="true"><use href="#i-users"/></svg><span>Organigrama</span></a></li>
+      </ul>
+    </nav>
+  </aside>
+
+  <main class="main" id="contenido">
+    <h1 class="sr">Vacaciones y permisos</h1>
+    <nav class="ptabs" aria-label="Secciones de Vacaciones y permisos">
+      <a class="ptab tr" href="#">Solicitudes <span class="badge" aria-label="2 pendientes">2</span></a>
+      <a class="ptab tr" href="#">Saldos</a>
+      <a class="ptab tr" href="#" aria-current="page">Calendario</a>
+    </nav>
+
+    <div class="sec">
+      <h2 id="t-cal">Ausencias de Operaciones</h2>
+      <p>Todas las personas del área, día por día. Ves el tipo de licencia por tu rol de RR.HH.</p>
+    </div>
+
+    <div class="toolbar" role="toolbar" aria-label="Navegación y filtros del calendario">
+      <button class="nav-btn tr" type="button" aria-label="Mes anterior: noviembre 2026"><svg class="i" aria-hidden="true"><use href="#i-chev-l"/></svg></button>
+      <p class="month" aria-live="polite">Diciembre 2026</p>
+      <button class="nav-btn tr" type="button" aria-label="Mes siguiente: enero 2027"><svg class="i" aria-hidden="true"><use href="#i-chev-r"/></svg></button>
+      <button class="btn btn-outline tr" type="button" id="hoy">Hoy</button>
+      <span class="divider" aria-hidden="true"></span>
+      <span class="field-inline"><label for="area">Área</label>
+        <span class="select"><select id="area"><option selected>Operaciones · 8 personas</option><option>Comercial · 12 personas</option><option>Tecnología · 15 personas</option><option>Toda la empresa · 64 personas</option></select><svg class="i" aria-hidden="true"><use href="#i-chev-d"/></svg></span>
+      </span>
+      <span class="grow"></span>
+      <div class="search" role="search">
+        <svg class="i" aria-hidden="true"><use href="#i-search"/></svg>
+        <label class="sr" for="q">Buscar persona</label>
+        <input id="q" type="search" placeholder="Buscar persona" autocomplete="off">
+      </div>
+      <button class="fchip tr" type="button" id="only" aria-pressed="false"><svg class="i i16" aria-hidden="true"><use href="#i-check"/></svg>Solo con ausencias</button>
+    </div>
+
+    <ul class="summary" aria-label="Resumen de diciembre">
+      <li><b>Hoy faltan 0</b><span>está todo el equipo</span></li>
+      <li><b>Esta semana faltan 1</b><span>Julia Vega, vie 11</span></li>
+      <li class="warn"><button class="warn-btn tr" type="button" id="warn" aria-pressed="false"><svg class="i i16" aria-hidden="true"><use href="#i-alert"/></svg>28 y 29 dic: 3 ausentes, máximo 2</button></li>
+    </ul>
+
+    <section class="card tl-card" aria-labelledby="t-cal">
+      <div class="tl-scroll" tabindex="0" role="region" aria-label="Línea de tiempo de diciembre, se desplaza en horizontal en pantallas angostas">
+        <div class="tl" id="head" aria-hidden="true"></div>
+        <div class="tl tl-body" id="body"></div>
+        <div class="tl tl-foot" id="foot"></div>
+      </div>
+      <ul class="key" aria-label="Referencias">
+        <li><span class="sw ok"><svg class="i i12" aria-hidden="true"><use href="#i-check"/></svg></span>Aprobada</li>
+        <li><span class="sw pend"><svg class="i i12" aria-hidden="true"><use href="#i-clock"/></svg></span>Solicitada, sin aprobar</li>
+        <li><span class="sw off"></span>Feriado o fin de semana</li>
+        <li><span class="sw blk"></span>Fecha bloqueada: no se pueden pedir días</li>
+        <li><span class="sw over"><svg class="i i12" aria-hidden="true"><use href="#i-alert"/></svg></span>Más de 2 ausentes</li>
+        <li><span class="sw today"></span>Hoy</li>
+      </ul>
+    </section>
+  </main>
+</div>
+<div class="toast" role="status" id="toast"></div>
+
+<script>
+/* Datos de ejemplo: diciembre 2026, el 1 es martes. Hoy = miércoles 9. */
+const TODAY=9, MAX=2;
+const WD=['lunes','martes','miércoles','jueves','viernes','sábado','domingo'];
+const WL=['L','M','M','J','V','S','D'];
+const HOL={7:'Puente turístico',8:'Inmaculada Concepción de María',25:'Navidad'};
+const BLK={31:true};
+const PEOPLE=[['ana','Ana Ríos','AR'],['bruno','Bruno Paz','BP'],['camila','Camila Soto','CS'],['diego','Diego Fuentes','DF'],['ivan','Iván Luna','IL'],['julia','Julia Vega','JV'],['kevin','Kevin Mora','KM'],['lucia','Lucía Sosa','LS']].map(([id,n,i])=>({id,n,i}));
+const P=Object.fromEntries(PEOPLE.map(p=>[p.id,p]));
+const ABS=[
+  {p:'ana',from:14,to:18,st:'ok',type:'Vacaciones'},
+  {p:'bruno',from:21,to:31,st:'ok',type:'Vacaciones'},
+  {p:'camila',from:22,to:24,st:'pend',type:'Días de estudio'},
+  {p:'ivan',from:28,to:30,st:'pend',type:'Vacaciones'},
+  {p:'julia',from:11,to:11,st:'ok',type:'Día de Cumpleaños'},
+  {p:'kevin',from:28,to:29,st:'ok',type:'Vacaciones'}];
+const ST={ok:'Aprobada',pend:'Solicitada'}, ICON={ok:'i-check',pend:'i-clock'};
+const dow=d=>d%7;
+const we=d=>dow(d)>=5, working=d=>!we(d)&&!HOL[d];
+const workdays=a=>{let n=0;for(let d=a.from;d<=a.to;d++)if(working(d))n++;return n};
+const hd=n=>`${n} ${n===1?'día hábil':'días hábiles'}`;
+const short=a=>a.from===a.to?`${['lun','mar','mié','jue','vie','sáb','dom'][dow(a.from)]} ${a.from} dic`:(a.to===a.from+1?`${a.from} y ${a.to} dic`:`${a.from} al ${a.to} dic`);
+const rangeLong=a=>a.from===a.to?`el ${WD[dow(a.from)]} ${a.from} de diciembre`:`del ${WD[dow(a.from)]} ${a.from} al ${WD[dow(a.to)]} ${a.to} de diciembre`;
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const ic=(id,cls='')=>`<svg class="i ${cls}" aria-hidden="true"><use href="#${id}"/></svg>`;
+const norm=s=>s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
+const col=d=>d+1;
+const dcls=d=>[working(d)?'':'off',BLK[d]?'blk':'',dow(d)===0?'mon':'',d===TODAY?'today':''].filter(Boolean).join(' ');
+const COLW=27.8;
+
+let q='', only=false;
+
+function renderHead(){
+  let h=`<div class="hd1 c1"><b>Personas</b><small id="pc"></small></div>`;
+  const weeks=[[1,6,'Semana del 30 nov'],[7,13,'Semana del 7'],[14,20,'Semana del 14'],[21,27,'Semana del 21'],[28,31,'Semana del 28']];
+  weeks.forEach(([a,b,t])=>h+=`<div class="wkrow" style="grid-column:${col(a)}/${col(b)+1}">${t}</div>`);
+  for(let d=1;d<=31;d++)h+=`<div class="dh ${dcls(d)}" style="grid-column:${col(d)}" title="${WD[dow(d)]} ${d}${HOL[d]?' · Feriado: '+HOL[d]:''}${BLK[d]?' · Fecha bloqueada':''}"><span>${WL[dow(d)]}</span><b>${d}</b></div>`;
+  document.getElementById('head').innerHTML=h;
+}
+
+function rows(){
+  return PEOPLE.filter(p=>(!q||norm(p.n).includes(norm(q)))&&(!only||ABS.some(a=>a.p===p.id)));
+}
+
+function renderBody(){
+  const list=rows(), body=document.getElementById('body');
+  body.style.setProperty('--rows',Math.max(list.length,1));
+  let h='';
+  list.forEach((p,r)=>{
+    const mine=ABS.filter(a=>a.p===p.id);
+    const sub=mine.length?mine.map(a=>`${a.type} · ${short(a)}`).join(' · '):'Sin ausencias en diciembre';
+    h+=`<div role="group" aria-labelledby="n-${p.id}" style="display:contents">`;
+    h+=`<div class="rline" style="grid-row:${r+1}" aria-hidden="true"></div>`;
+    h+=`<div class="nm c1" style="grid-row:${r+1}"><span class="avatar sm" aria-hidden="true">${p.i}</span><span><b id="n-${p.id}">${esc(p.n)}</b><small>${esc(sub)}</small></span></div>`;
+    mine.forEach(a=>{
+      const n=a.to-a.from+1, w=n*COLW-4, wd=workdays(a);
+      const full=`${a.type} · ${ST[a.st]} · ${hd(wd)}`;
+      const fits=t=>t.length*6.6+30<=w;
+      const label=fits(full)?full:fits(a.type)?a.type:'';
+      h+=`<button class="bar ${a.st}${label?'':' short'} tr" type="button" style="grid-row:${r+1};grid-column:${col(a.from)}/${col(a.to)+1}" data-p="${a.p}" aria-haspopup="dialog" aria-label="${esc(`${a.type}, ${ST[a.st].toLowerCase()}, ${rangeLong(a)}, ${hd(wd)}. Ver detalle`)}" title="${esc(`${p.n} · ${a.type} · ${ST[a.st]} · ${short(a)}`)}">${ic(ICON[a.st],'i12')}${label?`<span>${esc(label)}</span>`:''}</button>`;
+    });
+    h+='</div>';
+  });
+  if(!list.length)h+=`<p class="nores">${q?`Nadie de Operaciones coincide con “${esc(q)}”.`:'Nadie tiene ausencias en diciembre.'} <button class="btn-text" type="button" id="clear">${q?'Limpiar búsqueda':'Mostrar a todas las personas'}</button></p>`;
+  for(let d=1;d<=31;d++){
+    let t='';
+    if(HOL[d])t=`<span class="vtext">${ic('i-flag','i12')}${esc(HOL[d])}</span>`;
+    if(BLK[d])t=`<span class="vtext">${ic('i-lock','i12')}Fecha bloqueada</span>`;
+    h+=`<div class="bg ${dcls(d)}" data-col="${d}" style="grid-column:${col(d)}" aria-hidden="true">${t}</div>`;
+  }
+  body.innerHTML=h;
+  document.getElementById('pc').textContent=`${list.length} de 8 · Operaciones`;
+}
+
+function renderFoot(){
+  let h=`<div class="ft1 c1"><b>Ausentes por día</b><small>Máximo ${MAX} a la vez</small></div>`;
+  const notes=[];
+  for(let d=1;d<=31;d++){
+    const cnt=working(d)?ABS.filter(a=>d>=a.from&&d<=a.to).length:0;
+    let cls='ct '+dcls(d), txt='';
+    if(working(d)){
+      if(cnt>MAX){cls+=' over';txt=`${ic('i-alert','i12')}${cnt}`;notes.push(`${d}: ${cnt}, supera el máximo`);}
+      else if(cnt===MAX){cls+=' lim';txt=String(cnt);notes.push(`${d}: ${cnt}, al límite`);}
+      else if(cnt){txt=String(cnt);}
+      else{cls+=' zero';txt='·';}
+    }
+    h+=`<div class="${cls}" data-col="${d}" style="grid-column:${col(d)}" aria-hidden="true">${txt}</div>`;
+  }
+  h+=`<p class="sr">Días con más ausentes: ${notes.join('; ')}.</p>`;
+  document.getElementById('foot').innerHTML=h;
+}
+
+function toast(msg){const t=document.getElementById('toast');t.textContent=msg;clearTimeout(toast.h);toast.h=setTimeout(()=>t.textContent='',2600)}
+document.getElementById('body').addEventListener('click',e=>{
+  const b=e.target.closest('.bar'); if(b)toast(`Se abre el detalle de la solicitud de ${P[b.dataset.p].n}`);
+  if(e.target.id==='clear'){q='';only=false;document.getElementById('q').value='';document.getElementById('only').setAttribute('aria-pressed','false');renderBody();}
+});
+document.getElementById('q').addEventListener('input',e=>{q=e.target.value.trim();renderBody()});
+document.getElementById('only').addEventListener('click',e=>{only=!only;e.currentTarget.setAttribute('aria-pressed',String(only));renderBody()});
+document.getElementById('warn').addEventListener('click',()=>{
+  const b=document.getElementById('warn'), on=b.getAttribute('aria-pressed')!=='true'; b.setAttribute('aria-pressed',String(on));
+  document.querySelectorAll('[data-col="28"],[data-col="29"]').forEach(el=>el.classList.toggle('flash',on));
+});
+document.getElementById('hoy').addEventListener('click',()=>{
+  const sc=document.querySelector('.tl-scroll'), el=document.querySelector('.dh.today'); sc.scrollLeft=Math.max(0,el.offsetLeft-300); toast('Hoy: miércoles 9 de diciembre');
+});
+renderHead();renderBody();renderFoot();
+</script>
+</body>
+</html>
