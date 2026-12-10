@@ -45,7 +45,7 @@ Out of scope MVP (crecimiento por capas): chat, muro/red social, streaming, firm
 
 ## Log
 
-- L1 (2026-12-01, usuario, verbatim): "Si, quiro, acer, una applicación de recurso humanos. 100% rust al estilo de https://www.ithreexglobal.com/es https://docs.google.com/presentation/d/1rJbishCH19H3YLDcnP9mLUGPoCRQQFM_cqeqFumFQ88/edit?usp=sharing" + adjunto "[propuesta comercial].pdf" (propuesta comercial de Humand a Grupo Intertron: US$6/usuario/mes, 60 usuarios).
+- L1 (2026-12-01, usuario, verbatim): "Si, quiro, acer, una applicación de recurso humanos. 100% rust al estilo de https://www.ithreexglobal.com/es https://docs.google.com/presentation/d/1rJbishCH19H3YLDcnP9mLUGPoCRQQFM_cqeqFumFQ88/edit?usp=sharing" + adjunto "[propuesta comercial].pdf" (propuesta comercial de la referencia a la empresa interesada: US$6/usuario/mes, 60 usuarios).
 - L2 (2026-12-01, usuario): eligió "Leptos full-stack" para el frontend y "Núcleo operativo" como alcance del MVP (preguntas interactivas).
 - L3 (2026-12-01, evidencia): catálogo funcional del deck "Descripción de módulos" (58 slides, 8 categorías, +35 mini apps); estética de ithreexglobal.com/es (IAaaS: hero, cards azul-tech). Estrategia: backbone + módulos incrementales, nunca clon completo. Entorno: Rust 1.100.1 + wasm32, Docker corriendo, 2 CPUs/8GB. Nombre de trabajo "Nexo" (renombrable). Template start-axum clonado con placeholders sin procesar (corregidos en T1).
 - L4 (2026-12-01, asunción marcada): UI, README y textos de producto en español (el usuario referencia explícitamente el sitio /es y el deck [ES]); código, identificadores y comentarios en inglés. Reversible si el usuario pide otro idioma.
