@@ -1,0 +1,742 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Turnos — grilla semanal (Nexo)</title>
+<style>
+/* Tokens de Nexo (design/system.md, style/tailwind.css). Solo se usan los valores permitidos. */
+:root{
+  --font-sans:"Inter",ui-sans-serif,system-ui,sans-serif;
+  --canvas:oklch(98.4% 0.003 247.858);
+  --surface:#fff;
+  --surface-muted:oklch(96.8% 0.007 247.896);
+  --line:oklch(92.9% 0.013 255.508);
+  --line-strong:oklch(86.9% 0.022 252.894);
+  --ink:oklch(20.8% 0.042 265.755);
+  --ink-muted:oklch(44.6% 0.043 257.281);
+  --ink-subtle:oklch(70.4% 0.04 256.788);
+  --brand-50:oklch(97% 0.014 254.604);
+  --brand-100:oklch(93.2% 0.032 255.585);
+  --brand-600:oklch(54.6% 0.245 262.881);
+  --brand-700:oklch(48.8% 0.243 264.376);
+  --on-brand:#fff;
+  --success:oklch(59.6% 0.145 163.225);
+  --success-subtle:oklch(97.9% 0.021 166.113);
+  --success-fg:oklch(50.8% 0.118 165.612);
+  --warning:oklch(66.6% 0.179 58.318);
+  --warning-subtle:oklch(98.7% 0.022 95.277);
+  --warning-fg:oklch(55.5% 0.163 48.998);
+  --danger:oklch(57.7% 0.245 27.325);
+  --danger-subtle:oklch(97.1% 0.013 17.38);
+  --danger-fg:oklch(50.5% 0.213 27.518);
+  --done:oklch(60% 0.118 184.704);
+  --done-subtle:oklch(98.4% 0.014 180.72);
+  --done-fg:oklch(51.1% 0.096 186.391);
+  --neutral:oklch(55.4% 0.046 257.417);
+  --neutral-subtle:oklch(96.8% 0.007 247.896);
+  --neutral-fg:oklch(44.6% 0.043 257.281);
+  --radius-card:1rem;
+  --radius-control:.5rem;
+  --radius-pill:9999px;
+  --shadow-card:0 1px 2px 0 rgb(15 23 42 / .04);
+  --shadow-overlay:0 12px 32px -4px rgb(15 23 42 / .16),0 2px 6px -2px rgb(15 23 42 / .08);
+  --topbar:4.5rem;
+  --sidebar:17.5rem;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font-family:var(--font-sans);font-size:1rem;line-height:1.5;color:var(--ink);background:var(--canvas);-webkit-font-smoothing:antialiased;min-height:100vh;display:flex;flex-direction:column}
+h1,h2,h3,p{margin:0}
+ul{list-style:none;margin:0;padding:0}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+[hidden]{display:none !important}
+.i{width:1.25rem;height:1.25rem;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.i-12{width:.75rem;height:.75rem}
+.i-14{width:.875rem;height:.875rem}
+.i-16{width:1rem;height:1rem}
+.i-18{width:1.125rem;height:1.125rem}
+.sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.sprite{position:absolute;width:0;height:0;overflow:hidden}
+.skip{position:absolute;left:.5rem;top:-4rem;z-index:60;padding:.5rem .75rem;border-radius:var(--radius-control);background:var(--surface);box-shadow:var(--shadow-overlay);font-weight:600}
+.skip:focus{top:.5rem}
+:focus-visible{outline:2px solid var(--brand-600);outline-offset:2px}
+@media (prefers-reduced-motion:no-preference){
+  .tr{transition:background-color .15s ease,color .15s ease,border-color .15s ease}
+}
+
+/* ---------- Barra superior: 72 px ---------- */
+.topbar{position:sticky;top:0;z-index:30;height:var(--topbar);display:flex;align-items:center;gap:.625rem;padding:0 1rem;background:var(--surface);border-bottom:1px solid var(--line);flex:none}
+.icon-btn{width:2.5rem;height:2.5rem;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-control);color:var(--ink)}
+.icon-btn:hover{background:var(--surface-muted)}
+.icon-btn.sm{width:2rem;height:2rem}
+.brand{display:flex;align-items:center;gap:.75rem;min-width:0}
+.brand-mark{width:2.25rem;height:2.25rem;border-radius:var(--radius-control);background:var(--brand-600);color:var(--on-brand);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:1.125rem}
+.brand-name{font-size:1.125rem;line-height:1.75rem;font-weight:600;white-space:nowrap}
+.top-right{margin-left:auto;display:flex;align-items:center;gap:.5rem}
+.vdiv{width:1px;height:2.5rem;background:var(--line);margin:0 .5rem}
+.bell{position:relative}
+.bell .count{position:absolute;top:.125rem;right:.125rem;min-width:1.125rem;height:1.125rem;padding:0 .3125rem;border-radius:var(--radius-pill);background:var(--danger);color:#fff;font-weight:600;font-size:.75rem;line-height:1.125rem;text-align:center;box-shadow:0 0 0 2px var(--surface)}
+.user-btn{display:flex;align-items:center;gap:.625rem;height:2.75rem;padding:0 .5rem;border-radius:var(--radius-control);text-align:left}
+.user-btn:hover{background:var(--surface-muted)}
+.avatar{display:inline-flex;align-items:center;justify-content:center;flex:none;border-radius:var(--radius-pill);background:var(--brand-100);color:var(--brand-700);font-weight:600;width:2rem;height:2rem;font-size:.75rem;line-height:1}
+.user-txt{display:flex;flex-direction:column;line-height:1.1}
+.user-txt b{font-size:.875rem;font-weight:600}
+.user-txt small{font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+.user-btn .i{color:var(--ink-muted)}
+
+/* ---------- Shell ---------- */
+.shell{display:flex;align-items:flex-start;flex:1}
+.sidebar{position:sticky;top:var(--topbar);width:var(--sidebar);flex:none;height:calc(100vh - var(--topbar));overflow-y:auto;background:var(--surface);border-right:1px solid var(--line);padding:.75rem 1rem 1.5rem}
+.group+.group{margin-top:1rem}
+.group-toggle{width:100%;height:2rem;display:flex;align-items:center;justify-content:space-between;padding:0 .625rem;border-radius:var(--radius-control);font-weight:600;font-size:.75rem;line-height:1rem;letter-spacing:.025em;text-transform:uppercase;color:var(--ink-muted)}
+.group-toggle:hover{color:var(--ink)}
+.group-toggle .chev{transform:rotate(180deg)}
+.group-toggle[aria-expanded=false] .chev{transform:rotate(0deg)}
+.nav-list{display:flex;flex-direction:column;gap:.8125rem;margin-top:.25rem}
+.nav-item{height:3rem;display:flex;align-items:center;gap:.5rem;padding:0 .5rem;border-radius:var(--radius-card);font-weight:600;font-size:1rem;line-height:1.5rem;color:var(--ink-muted)}
+.nav-item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nav-item:hover{background:var(--surface-muted);color:var(--ink)}
+.nav-item[aria-current=page]{background:var(--brand-50);color:var(--ink)}
+.nav-item[aria-current=page] .i{color:var(--brand-600)}
+
+/* ---------- Contenido ---------- */
+.main{flex:1;min-width:0;padding:1.5rem 1.5rem 1.5rem}
+.page-top{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+.page-head h1{font-size:1.875rem;line-height:2.25rem;font-weight:700}
+.page-actions{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
+/* Pestañas (Tabs del kit) */
+.tabs{display:flex;gap:.25rem;margin-top:.5rem;border-bottom:1px solid var(--line);overflow-x:auto}
+.tab{display:inline-flex;align-items:center;gap:.5rem;height:2.5rem;padding:0 .5rem;margin-bottom:-1px;border-bottom:2px solid transparent;border-radius:var(--radius-control) var(--radius-control) 0 0;font-size:.875rem;line-height:1.25rem;font-weight:600;color:var(--ink-muted)}
+.tab:hover{background:var(--surface-muted);color:var(--ink)}
+.tab[aria-current=page]{border-bottom-color:var(--brand-600);background:var(--brand-50);color:var(--brand-700)}
+
+/* Botones */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:.5rem;white-space:nowrap;border-radius:var(--radius-control);font-weight:600;font-size:.875rem;line-height:1.25rem;border:1px solid transparent;cursor:pointer}
+.btn-md{height:2.5rem;padding:0 1rem}
+.btn-sm{height:2rem;padding:0 .75rem;font-size:.875rem}
+.btn-primary{background:var(--brand-600);color:var(--on-brand)}
+.btn-primary:hover{background:var(--brand-700)}
+.btn-outline{background:var(--surface);border-color:var(--brand-600);color:var(--brand-600)}
+.btn-outline:hover{background:var(--brand-50)}
+.btn-text{display:inline-flex;align-items:center;gap:.375rem;height:2.5rem;padding:0 .75rem;border-radius:var(--radius-control);color:var(--brand-600);font-size:.875rem;font-weight:600}
+.btn-text:hover{background:var(--brand-50)}
+
+/* Paso de semana */
+.week-nav{display:inline-flex;align-items:center;height:2.5rem;padding:0 .25rem;border:1px solid var(--line);border-radius:var(--radius-control);background:var(--surface)}
+.wk-btn{width:2rem;height:2rem;display:inline-flex;align-items:center;justify-content:center;border-radius:calc(var(--radius-control) - 2px);color:var(--ink-muted)}
+.wk-btn:hover{background:var(--surface-muted);color:var(--ink)}
+.week-label{min-width:9.5rem;text-align:center;font-size:.875rem;line-height:1.25rem;font-weight:600;font-variant-numeric:tabular-nums}
+
+/* ---------- Franja de borrador ---------- */
+.draft{display:flex;align-items:center;gap:.75rem;margin-top:.75rem;padding:.5rem .5rem .5rem .75rem;border:1px solid var(--warning);border-radius:var(--radius-control);background:var(--warning-subtle)}
+.draft-ic{width:2rem;height:2rem;flex:none;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-pill);background:var(--surface);color:var(--warning-fg)}
+.draft-txt{min-width:0;flex:1}
+.draft-title{font-size:.875rem;line-height:1.25rem;font-weight:600;color:var(--warning-fg)}
+.draft-help{font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+.draft-actions{display:flex;align-items:center;gap:.5rem;margin-left:auto}
+
+/* ---------- Filtros ---------- */
+.filters{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin-top:.75rem}
+.search{position:relative;flex:1 1 15rem;max-width:20rem}
+.search input{height:2.5rem;width:100%;padding:0 2.5rem 0 2.5rem;border:1px solid var(--line-strong);border-radius:var(--radius-control);background:var(--surface);font-size:.875rem;color:var(--ink)}
+.search input::placeholder{color:var(--ink-muted)}
+.search .i-search{position:absolute;left:.75rem;top:.6875rem;color:var(--ink-muted);pointer-events:none}
+.fchip{display:inline-flex;align-items:center;gap:.375rem;height:2.5rem;padding:0 .875rem;border:1px solid var(--line-strong);border-radius:var(--radius-pill);background:var(--surface);font-size:.875rem;font-weight:500;color:var(--ink-muted)}
+.fchip:hover{background:var(--surface-muted);color:var(--ink)}
+.fchip[aria-pressed=true]{border-color:var(--brand-600);background:var(--brand-50);color:var(--brand-700)}
+.fchip .check{display:none;color:var(--brand-600)}
+.fchip[aria-pressed=true] .check{display:inline-block}
+.filter-count{margin-left:auto;font-size:.875rem;line-height:1.25rem;color:var(--ink-muted);font-variant-numeric:tabular-nums}
+
+/* ---------- Grilla persona × día ---------- */
+.grid-card{margin-top:.75rem;border:1px solid var(--line);border-radius:var(--radius-card);background:var(--surface);box-shadow:var(--shadow-card);overflow:visible}
+table.grid{width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed}
+.grid thead th{height:2.5rem;background:var(--surface-muted);border-bottom:1px solid var(--line);font-size:.75rem;font-weight:600;color:var(--ink-muted);text-align:left;vertical-align:middle}
+.grid .pcol{width:13.75rem;padding:0 1rem;position:sticky;left:0;z-index:4;border-right:1px solid var(--line);border-top-left-radius:var(--radius-card)}
+.grid .daycol{padding:0 .375rem;text-align:center}
+.grid tbody th,.grid tbody td{border-top:1px solid var(--line);vertical-align:middle}
+.grid tbody tr:first-child th,.grid tbody tr:first-child td{border-top:0}
+.grid .person{position:sticky;left:0;z-index:3;width:13.75rem;padding:.5rem 1rem;background:var(--surface);border-right:1px solid var(--line);text-align:left;font-weight:400}
+.grid tbody tr:hover .person{background:var(--canvas)}
+.person-in{display:flex;align-items:center;gap:.625rem;min-width:0}
+.person-txt{min-width:0}
+.person-txt b{display:block;font-size:.875rem;line-height:1.25rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.person-txt small{display:block;font-size:.75rem;line-height:1rem;color:var(--ink-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cell{position:relative;padding:.375rem}
+.cell.open{z-index:12}
+.dh-dow{display:block;font-size:.75rem;line-height:1rem;font-weight:600;letter-spacing:.02em;text-transform:uppercase}
+.dh-num{display:inline-flex;align-items:center;justify-content:center;min-width:1.25rem;height:1.25rem;font-size:.875rem;line-height:1rem;font-weight:700;font-variant-numeric:tabular-nums;border-radius:var(--radius-pill)}
+.grid thead .today{background:var(--brand-50);color:var(--brand-700);border-bottom-color:var(--brand-100)}
+.grid thead .today .dh-num{background:var(--brand-600);color:var(--on-brand)}
+td.today{background:var(--brand-50)}
+
+/* Chip de turno: color propio del turno, con las horas. */
+.shift{position:relative;display:flex;flex-direction:column;justify-content:center;gap:0;width:100%;height:2.5rem;padding:0 .5rem;border:1px solid var(--tone);border-radius:var(--radius-control);background:var(--surface);color:var(--tone-fg);text-align:left;overflow:hidden}
+.shift-top{display:flex;align-items:center;gap:.375rem;font-size:.75rem;line-height:1rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sw{width:.4375rem;height:.4375rem;flex:none;border-radius:2px;background:var(--tone)}
+.shift-hours{font-size:.75rem;line-height:1rem;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* Un turno con fin anterior al inicio termina al día siguiente. */
+.next-day{font-size:.75rem;line-height:1rem;font-weight:600;white-space:nowrap;color:var(--neutral-fg)}
+.shift-top .next-day{margin-left:auto;color:var(--tone-fg)}
+.pop-item .next-day{color:var(--ink-muted);font-weight:500}
+.t-brand{--tone:var(--brand-600);--tone-fg:var(--brand-700)}
+.t-success{--tone:var(--success);--tone-fg:var(--success-fg)}
+.t-warning{--tone:var(--warning);--tone-fg:var(--warning-fg)}
+.t-danger{--tone:var(--danger);--tone-fg:var(--danger-fg)}
+.t-done{--tone:var(--done);--tone-fg:var(--done-fg)}
+.t-neutral{--tone:var(--neutral);--tone-fg:var(--neutral-fg)}
+.shift:hover,.shift.is-hover{background:var(--canvas)}
+td.today .shift:hover,td.today .shift.is-hover{background:var(--surface)}
+.shift.is-focus{outline:2px solid var(--brand-600);outline-offset:2px}
+.chg{position:absolute;top:.25rem;right:.25rem;width:.4375rem;height:.4375rem;border-radius:var(--radius-pill);background:var(--warning);box-shadow:0 0 0 2px var(--surface)}
+
+/* Celda libre: borde punteado, sin relleno. */
+.libre{display:flex;align-items:center;justify-content:center;width:100%;height:2.5rem;border:1px dashed var(--line-strong);border-radius:var(--radius-control);background:transparent;color:var(--ink-muted);font-size:.75rem;line-height:1rem;font-weight:500}
+.libre:hover,.libre.is-hover{border-style:solid;border-color:var(--brand-600);background:var(--surface);color:var(--brand-700)}
+
+/* Popover de edición de una celda (menú del kit). */
+.pop{position:absolute;top:calc(100% - .125rem);left:.25rem;z-index:20;width:15rem;padding:.25rem 0;border:1px solid var(--line);border-radius:var(--radius-control);background:var(--surface);box-shadow:var(--shadow-overlay)}
+.pop-head{padding:.5rem .75rem .5rem;border-bottom:1px solid var(--line);margin-bottom:.25rem}
+.pop-title{font-size:.875rem;line-height:1.25rem;font-weight:600}
+.pop-sub{font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+.pop-item{display:flex;align-items:center;gap:.5rem;width:100%;padding:.5rem .75rem;font-size:.875rem;line-height:1.25rem;font-weight:500;text-align:left;color:var(--ink)}
+.pop-item:hover{background:var(--surface-muted)}
+.pop-item .hours{margin-left:auto;font-size:.75rem;line-height:1rem;color:var(--ink-muted);font-variant-numeric:tabular-nums}
+.pop-item .sw{width:.5rem;height:.5rem}
+.pop-item .check{margin-left:.25rem;color:var(--brand-600);visibility:hidden}
+.pop-item[aria-checked=true]{background:var(--brand-50);color:var(--brand-700);font-weight:600}
+.pop-item[aria-checked=true] .check{visibility:visible}
+.pop-sep{height:1px;margin:.25rem 0;background:var(--line)}
+.pop-dash{width:.5rem;height:.5rem;flex:none;border:1px dashed var(--line-strong);border-radius:2px}
+.grid thead .pcol{border-top-left-radius:calc(var(--radius-card) - 1px)}
+.grid thead .daycol:last-child{border-top-right-radius:calc(var(--radius-card) - 1px)}
+.grid tbody tr:last-child .person{border-bottom-left-radius:calc(var(--radius-card) - 1px)}
+
+/* Pie de la grilla */
+.grid-foot{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-top:.75rem;font-size:.875rem;line-height:1.25rem;color:var(--ink-muted)}
+.grid-foot b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+.legend{display:inline-flex;align-items:center;gap:.375rem}
+.legend .dot{width:.4375rem;height:.4375rem;border-radius:var(--radius-pill);background:var(--warning);flex:none}
+
+/* ---------- La misma grilla en otros dos estados ---------- */
+.variants{margin-top:1.25rem}
+.v-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}
+.vcard{padding:1rem;border:1px solid var(--line);border-radius:var(--radius-card);background:var(--surface)}
+.v-label{font-size:.75rem;line-height:1rem;font-weight:600;letter-spacing:.02em;text-transform:uppercase;color:var(--ink-muted)}
+.pub{display:flex;align-items:center;gap:.75rem;margin-top:.5rem}
+.pub-ic{width:2rem;height:2rem;flex:none;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-pill);background:var(--success-subtle);color:var(--success-fg)}
+.pub-txt{min-width:0;flex:1}
+.pub-title{font-size:.875rem;line-height:1.25rem;font-weight:600}
+.pub-help{font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+.empty{display:flex;align-items:center;gap:.75rem;margin-top:.5rem}
+.empty-ic{width:2.5rem;height:2.5rem;flex:none;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-pill);background:var(--brand-50);color:var(--brand-600)}
+.empty-txt{min-width:0;flex:1}
+.empty-title{font-size:.875rem;line-height:1.25rem;font-weight:600}
+.empty-help{font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+</style>
+</head>
+<body>
+<a class="skip" href="#contenido">Saltar al contenido</a>
+
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/></symbol>
+  <symbol id="i-house" viewBox="0 0 24 24"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+  <symbol id="i-calendar-clock" viewBox="0 0 24 24"><path d="M16 2v3"/><path d="M17 15.5v1.7l1 .625"/><path d="M21 8.936V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.935"/><path d="M3 9h9.873"/><path d="M8 2v3"/><circle cx="17" cy="17" r="5"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></symbol>
+  <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
+</svg>
+
+<header class="topbar">
+  <button class="icon-btn tr" type="button" aria-label="Contraer el menú lateral" aria-controls="menu-lateral" aria-expanded="true"><svg class="i" aria-hidden="true"><use href="#i-menu"/></svg></button>
+  <a class="brand" href="#" aria-label="Nexo, ir al inicio">
+    <span class="brand-mark" aria-hidden="true">N</span>
+    <span class="brand-name" aria-hidden="true">Nexo</span>
+  </a>
+  <div class="top-right">
+    <button class="icon-btn bell tr" type="button" aria-label="Notificaciones, 3 sin leer" title="Notificaciones"><svg class="i" aria-hidden="true"><use href="#i-bell"/></svg><span class="count" aria-hidden="true">3</span></button>
+    <span class="vdiv" aria-hidden="true"></span>
+    <button class="user-btn tr" type="button" aria-label="Menú de Diego Fuentes, líder de Operaciones" aria-haspopup="menu" aria-expanded="false">
+      <span class="avatar" aria-hidden="true">DF</span>
+      <span class="user-txt" aria-hidden="true"><b>Diego Fuentes</b><small>Líder de Operaciones</small></span>
+      <svg class="i i-16" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+    </button>
+  </div>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" id="menu-lateral">
+    <nav aria-label="Navegación principal">
+      <div class="group">
+        <button class="group-toggle" type="button" id="g-com" aria-expanded="true" aria-controls="g-com-lista">Comunicación<svg class="i i-16 tr chev" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+        <ul class="nav-list" id="g-com-lista" aria-labelledby="g-com">
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-house"/></svg><span>Muro</span></a></li>
+        </ul>
+      </div>
+      <div class="group">
+        <button class="group-toggle" type="button" id="g-tra" aria-expanded="true" aria-controls="g-tra-lista">Mi trabajo<svg class="i i-16 tr chev" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+        <ul class="nav-list" id="g-tra-lista" aria-labelledby="g-tra">
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg><span>Asistencia</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-calendar"/></svg><span>Vacaciones</span></a></li>
+          <li><a class="nav-item tr" href="#" aria-current="page"><svg class="i" aria-hidden="true"><use href="#i-calendar-clock"/></svg><span>Turnos</span></a></li>
+        </ul>
+      </div>
+      <div class="group">
+        <button class="group-toggle" type="button" id="g-org" aria-expanded="true" aria-controls="g-org-lista">Organización<svg class="i i-16 tr chev" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+        <ul class="nav-list" id="g-org-lista" aria-labelledby="g-org">
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-users"/></svg><span>Personas</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-heart"/></svg><span>Cultura</span></a></li>
+        </ul>
+      </div>
+    </nav>
+  </aside>
+
+  <main class="main" id="contenido">
+    <div class="page-top">
+      <div class="page-head">
+        <h1>Turnos</h1>
+      </div>
+      <div class="page-actions">
+        <div class="week-nav" role="group" aria-label="Cambiar de semana">
+          <button class="wk-btn tr" type="button" aria-label="Semana anterior: 1 al 7 de diciembre de 2025"><svg class="i i-16" aria-hidden="true"><use href="#i-chevron-left"/></svg></button>
+          <span class="week-label" aria-live="polite">8 – 14 de diciembre</span>
+          <button class="wk-btn tr" type="button" aria-label="Semana siguiente: 15 al 21 de diciembre de 2025"><svg class="i i-16" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+        </div>
+        <button class="btn-text tr" type="button">Hoy</button>
+        <a class="btn btn-outline btn-md tr" href="02-plantillas-turno.html"><svg class="i i-16" aria-hidden="true"><use href="#i-plus"/></svg>Nuevo turno</a>
+      </div>
+    </div>
+
+    <nav class="tabs" aria-label="Secciones de Turnos">
+      <a class="tab tr" href="#" aria-current="page">Grilla</a>
+      <a class="tab tr" href="02-plantillas-turno.html">Plantillas</a>
+    </nav>
+
+    <!-- S11: borrador. La franja solo existe cuando hay cambios sin publicar. -->
+    <section class="draft" aria-labelledby="draft-title" aria-describedby="draft-help">
+      <span class="draft-ic" aria-hidden="true"><svg class="i i-16" aria-hidden="true"><use href="#i-alert"/></svg></span>
+      <div class="draft-txt">
+        <p class="draft-title" id="draft-title">3 cambios sin publicar</p>
+        <p class="draft-help" id="draft-help">Los turnos del equipo no cambian hasta que publiques.</p>
+      </div>
+      <div class="draft-actions">
+        <button class="btn btn-primary btn-md tr" type="button">Publicar</button>
+        <button class="btn btn-outline btn-md tr" type="button">Descartar</button>
+      </div>
+    </section>
+
+    <div class="filters">
+      <div class="search">
+        <label class="sr" for="q">Buscar por persona</label>
+        <svg class="i i-18 i-search" aria-hidden="true"><use href="#i-search"/></svg>
+        <input id="q" type="search" placeholder="Buscar por persona" autocomplete="off">
+      </div>
+      <button class="fchip tr" type="button" aria-haspopup="menu" aria-expanded="false">Áreas<svg class="i i-16" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+      <button class="fchip tr" type="button" aria-haspopup="menu" aria-expanded="false">Turno<svg class="i i-16" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+      <button class="fchip tr" id="solo-cambios" type="button" aria-pressed="false"><svg class="i i-16 check" aria-hidden="true"><use href="#i-check"/></svg>Solo con cambios</button>
+      <p class="filter-count" id="f-status" role="status" aria-live="polite">6 personas</p>
+    </div>
+
+    <!-- S9: grilla persona × día. La columna de personas queda fija y cada celda es un botón. -->
+    <div class="grid-card">
+      <table class="grid">
+        <caption class="sr">Turnos de la semana del 8 al 14 de diciembre de 2025, una fila por persona y una columna por día.</caption>
+        <thead>
+          <tr>
+            <th class="pcol" scope="col">Persona</th>
+            <th class="daycol" scope="col"><span class="dh-dow">Lun</span><span class="dh-num">8</span></th>
+            <th class="daycol" scope="col"><span class="dh-dow">Mar</span><span class="dh-num">9</span></th>
+            <th class="daycol today" scope="col" aria-current="date"><span class="dh-dow">Mié</span><span class="dh-num">10</span><span class="sr">, hoy</span></th>
+            <th class="daycol" scope="col"><span class="dh-dow">Jue</span><span class="dh-num">11</span></th>
+            <th class="daycol" scope="col"><span class="dh-dow">Vie</span><span class="dh-num">12</span></th>
+            <th class="daycol" scope="col"><span class="dh-dow">Sáb</span><span class="dh-num">13</span></th>
+            <th class="daycol" scope="col"><span class="dh-dow">Dom</span><span class="dh-num">14</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr data-name="Ana Ríos" data-changed="true">
+            <th class="person" scope="row">
+              <span class="person-in">
+                <span class="avatar" aria-hidden="true">AR</span>
+                <span class="person-txt"><b>Ana Ríos</b><small>Operaciones</small></span>
+              </span>
+            </th>
+            <td class="cell"><button class="shift t-brand" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-1-1" data-label="Ana Ríos, lunes 8 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Mañana</span><span class="shift-hours">09:00 – 18:00</span></button><div class="pop" id="pop-1-1" role="menu" aria-label="Turno de Ana Ríos el lunes 8 de diciembre" hidden></div></td>
+            <td class="cell"><button class="shift t-brand" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-1-2" data-label="Ana Ríos, martes 9 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Mañana</span><span class="shift-hours">09:00 – 18:00</span></button><div class="pop" id="pop-1-2" role="menu" aria-label="Turno de Ana Ríos el martes 9 de diciembre" hidden></div></td>
+            <td class="cell today"><button class="shift t-warning" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-1-3" data-label="Ana Ríos, miércoles 10 de diciembre" aria-label="Ana Ríos, miércoles 10 de diciembre: Tarde, 14:00 a 22:00. Cambio sin publicar. Editar turno"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Tarde</span><span class="shift-hours">14:00 – 22:00</span><span class="chg" aria-hidden="true"></span></button><div class="pop" id="pop-1-3" role="menu" aria-label="Turno de Ana Ríos el miércoles 10 de diciembre" hidden></div></td>
+            <td class="cell"><button class="shift t-brand" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-1-4" data-label="Ana Ríos, jueves 11 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Mañana</span><span class="shift-hours">09:00 – 18:00</span></button><div class="pop" id="pop-1-4" role="menu" aria-label="Turno de Ana Ríos el jueves 11 de diciembre" hidden></div></td>
+            <td class="cell"><button class="shift t-brand" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-1-5" data-label="Ana Ríos, viernes 12 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Mañana</span><span class="shift-hours">09:00 – 18:00</span></button><div class="pop" id="pop-1-5" role="menu" aria-label="Turno de Ana Ríos el viernes 12 de diciembre" hidden></div></td>
+            <td class="cell"><button class="libre" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-1-6" data-label="Ana Ríos, sábado 13 de diciembre" aria-label="Ana Ríos, sábado 13 de diciembre: libre. Asignar turno">Libre</button><div class="pop" id="pop-1-6" role="menu" aria-label="Turno de Ana Ríos el sábado 13 de diciembre" hidden></div></td>
+            <td class="cell"><button class="libre" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-1-7" data-label="Ana Ríos, domingo 14 de diciembre" aria-label="Ana Ríos, domingo 14 de diciembre: libre. Asignar turno">Libre</button><div class="pop" id="pop-1-7" role="menu" aria-label="Turno de Ana Ríos el domingo 14 de diciembre" hidden></div></td>
+          </tr>
+
+          <tr data-name="Diego Fuentes" data-changed="false">
+            <th class="person" scope="row">
+              <span class="person-in">
+                <span class="avatar" aria-hidden="true">DF</span>
+                <span class="person-txt"><b>Diego Fuentes</b><small>Operaciones · líder</small></span>
+              </span>
+            </th>
+            <td class="cell"><button class="shift t-brand" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-2-1" data-label="Diego Fuentes, lunes 8 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Mañana</span><span class="shift-hours">09:00 – 18:00</span></button><div class="pop" id="pop-2-1" role="menu" aria-label="Turno de Diego Fuentes el lunes 8 de diciembre" hidden></div></td>
+            <td class="cell"><button class="shift t-brand" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-2-2" data-label="Diego Fuentes, martes 9 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Mañana</span><span class="shift-hours">09:00 – 18:00</span></button><div class="pop" id="pop-2-2" role="menu" aria-label="Turno de Diego Fuentes el martes 9 de diciembre" hidden></div></td>
+            <td class="cell today open">
+              <button class="shift t-brand is-focus" type="button" aria-expanded="true" aria-haspopup="true" aria-controls="pop-2-3" data-label="Diego Fuentes, miércoles 10 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Mañana</span><span class="shift-hours">09:00 – 18:00</span></button>
+              <div class="pop" id="pop-2-3" role="menu" aria-label="Turno de Diego Fuentes el miércoles 10 de diciembre">
+                <div class="pop-head">
+                  <p class="pop-title">Elegí el turno</p>
+                  <p class="pop-sub">Diego Fuentes · mié 10</p>
+                </div>
+                <button class="pop-item" type="button" role="menuitemradio" aria-checked="true" data-turno="manana"><span class="sw t-brand" aria-hidden="true"></span>Mañana<span class="hours">09:00 – 18:00</span><svg class="i i-16 check" aria-hidden="true"><use href="#i-check"/></svg></button>
+                <button class="pop-item" type="button" role="menuitemradio" aria-checked="false" data-turno="tarde"><span class="sw t-warning" aria-hidden="true"></span>Tarde<span class="hours">14:00 – 22:00</span><svg class="i i-16 check" aria-hidden="true"><use href="#i-check"/></svg></button>
+                <button class="pop-item" type="button" role="menuitemradio" aria-checked="false" data-turno="noche"><span class="sw t-neutral" aria-hidden="true"></span>Noche<span class="hours">22:00 – 06:00</span><span class="next-day">+1 día</span><svg class="i i-16 check" aria-hidden="true"><use href="#i-check"/></svg></button>
+                <button class="pop-item" type="button" role="menuitemradio" aria-checked="false" data-turno="sabado"><span class="sw t-done" aria-hidden="true"></span>Sábado corto<span class="hours">09:00 – 13:00</span><svg class="i i-16 check" aria-hidden="true"><use href="#i-check"/></svg></button>
+                <div class="pop-sep" role="presentation"></div>
+                <button class="pop-item" type="button" role="menuitemradio" aria-checked="false" data-turno="libre"><span class="pop-dash" aria-hidden="true"></span>Libre<span class="hours">Sin turno</span><svg class="i i-16 check" aria-hidden="true"><use href="#i-check"/></svg></button>
+              </div>
+            </td>
+            <td class="cell"><button class="shift t-brand" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-2-4" data-label="Diego Fuentes, jueves 11 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Mañana</span><span class="shift-hours">09:00 – 18:00</span></button><div class="pop" id="pop-2-4" role="menu" aria-label="Turno de Diego Fuentes el jueves 11 de diciembre" hidden></div></td>
+            <td class="cell"><button class="shift t-brand" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-2-5" data-label="Diego Fuentes, viernes 12 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Mañana</span><span class="shift-hours">09:00 – 18:00</span></button><div class="pop" id="pop-2-5" role="menu" aria-label="Turno de Diego Fuentes el viernes 12 de diciembre" hidden></div></td>
+            <td class="cell"><button class="libre" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-2-6" data-label="Diego Fuentes, sábado 13 de diciembre" aria-label="Diego Fuentes, sábado 13 de diciembre: libre. Asignar turno">Libre</button><div class="pop" id="pop-2-6" role="menu" aria-label="Turno de Diego Fuentes el sábado 13 de diciembre" hidden></div></td>
+            <td class="cell"><button class="libre" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-2-7" data-label="Diego Fuentes, domingo 14 de diciembre" aria-label="Diego Fuentes, domingo 14 de diciembre: libre. Asignar turno">Libre</button><div class="pop" id="pop-2-7" role="menu" aria-label="Turno de Diego Fuentes el domingo 14 de diciembre" hidden></div></td>
+          </tr>
+
+          <tr data-name="Camila Ferreyra" data-changed="true">
+            <th class="person" scope="row">
+              <span class="person-in">
+                <span class="avatar" aria-hidden="true">CF</span>
+                <span class="person-txt"><b>Camila Ferreyra</b><small>Operaciones</small></span>
+              </span>
+            </th>
+            <td class="cell"><button class="shift t-warning" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-3-1" data-label="Camila Ferreyra, lunes 8 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Tarde</span><span class="shift-hours">14:00 – 22:00</span></button><div class="pop" id="pop-3-1" role="menu" aria-label="Turno de Camila Ferreyra el lunes 8 de diciembre" hidden></div></td>
+            <td class="cell"><button class="shift t-warning" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-3-2" data-label="Camila Ferreyra, martes 9 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Tarde</span><span class="shift-hours">14:00 – 22:00</span></button><div class="pop" id="pop-3-2" role="menu" aria-label="Turno de Camila Ferreyra el martes 9 de diciembre" hidden></div></td>
+            <td class="cell today"><button class="shift t-warning" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-3-3" data-label="Camila Ferreyra, miércoles 10 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Tarde</span><span class="shift-hours">14:00 – 22:00</span></button><div class="pop" id="pop-3-3" role="menu" aria-label="Turno de Camila Ferreyra el miércoles 10 de diciembre" hidden></div></td>
+            <td class="cell"><button class="libre" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-3-4" data-label="Camila Ferreyra, jueves 11 de diciembre" aria-label="Camila Ferreyra, jueves 11 de diciembre: libre. Asignar turno">Libre</button><div class="pop" id="pop-3-4" role="menu" aria-label="Turno de Camila Ferreyra el jueves 11 de diciembre" hidden></div></td>
+            <td class="cell"><button class="shift t-warning" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-3-5" data-label="Camila Ferreyra, viernes 12 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Tarde</span><span class="shift-hours">14:00 – 22:00</span></button><div class="pop" id="pop-3-5" role="menu" aria-label="Turno de Camila Ferreyra el viernes 12 de diciembre" hidden></div></td>
+            <td class="cell"><button class="shift t-done" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-3-6" data-label="Camila Ferreyra, sábado 13 de diciembre" aria-label="Camila Ferreyra, sábado 13 de diciembre: Sábado corto, 09:00 a 13:00. Cambio sin publicar. Editar turno"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Sábado corto</span><span class="shift-hours">09:00 – 13:00</span><span class="chg" aria-hidden="true"></span></button><div class="pop" id="pop-3-6" role="menu" aria-label="Turno de Camila Ferreyra el sábado 13 de diciembre" hidden></div></td>
+            <td class="cell"><button class="libre" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-3-7" data-label="Camila Ferreyra, domingo 14 de diciembre" aria-label="Camila Ferreyra, domingo 14 de diciembre: libre. Asignar turno">Libre</button><div class="pop" id="pop-3-7" role="menu" aria-label="Turno de Camila Ferreyra el domingo 14 de diciembre" hidden></div></td>
+          </tr>
+
+          <tr data-name="Bruno Salas" data-changed="true">
+            <th class="person" scope="row">
+              <span class="person-in">
+                <span class="avatar" aria-hidden="true">BS</span>
+                <span class="person-txt"><b>Bruno Salas</b><small>Logística</small></span>
+              </span>
+            </th>
+            <td class="cell"><button class="shift t-neutral" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-4-1" data-label="Bruno Salas, lunes 8 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Noche<span class="next-day">+1 día</span></span><span class="shift-hours">22:00 – 06:00</span></button><div class="pop" id="pop-4-1" role="menu" aria-label="Turno de Bruno Salas el lunes 8 de diciembre" hidden></div></td>
+            <td class="cell"><button class="shift t-neutral" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-4-2" data-label="Bruno Salas, martes 9 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Noche<span class="next-day">+1 día</span></span><span class="shift-hours">22:00 – 06:00</span></button><div class="pop" id="pop-4-2" role="menu" aria-label="Turno de Bruno Salas el martes 9 de diciembre" hidden></div></td>
+            <td class="cell today"><button class="shift t-neutral" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-4-3" data-label="Bruno Salas, miércoles 10 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Noche<span class="next-day">+1 día</span></span><span class="shift-hours">22:00 – 06:00</span></button><div class="pop" id="pop-4-3" role="menu" aria-label="Turno de Bruno Salas el miércoles 10 de diciembre" hidden></div></td>
+            <td class="cell"><button class="shift t-neutral" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-4-4" data-label="Bruno Salas, jueves 11 de diciembre" aria-label="Bruno Salas, jueves 11 de diciembre: Noche, 22:00 a 06:00, termina al día siguiente. Cambio sin publicar. Editar turno"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Noche<span class="next-day">+1 día</span></span><span class="shift-hours">22:00 – 06:00</span><span class="chg" aria-hidden="true"></span></button><div class="pop" id="pop-4-4" role="menu" aria-label="Turno de Bruno Salas el jueves 11 de diciembre" hidden></div></td>
+            <td class="cell"><button class="shift t-neutral" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-4-5" data-label="Bruno Salas, viernes 12 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Noche<span class="next-day">+1 día</span></span><span class="shift-hours">22:00 – 06:00</span></button><div class="pop" id="pop-4-5" role="menu" aria-label="Turno de Bruno Salas el viernes 12 de diciembre" hidden></div></td>
+            <td class="cell"><button class="libre" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-4-6" data-label="Bruno Salas, sábado 13 de diciembre" aria-label="Bruno Salas, sábado 13 de diciembre: libre. Asignar turno">Libre</button><div class="pop" id="pop-4-6" role="menu" aria-label="Turno de Bruno Salas el sábado 13 de diciembre" hidden></div></td>
+            <td class="cell"><button class="libre" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-4-7" data-label="Bruno Salas, domingo 14 de diciembre" aria-label="Bruno Salas, domingo 14 de diciembre: libre. Asignar turno">Libre</button><div class="pop" id="pop-4-7" role="menu" aria-label="Turno de Bruno Salas el domingo 14 de diciembre" hidden></div></td>
+          </tr>
+
+          <tr data-name="Tomás Iriarte" data-changed="false">
+            <th class="person" scope="row">
+              <span class="person-in">
+                <span class="avatar" aria-hidden="true">TI</span>
+                <span class="person-txt"><b>Tomás Iriarte</b><small>Logística</small></span>
+              </span>
+            </th>
+            <td class="cell"><button class="shift t-warning" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-5-1" data-label="Tomás Iriarte, lunes 8 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Tarde</span><span class="shift-hours">14:00 – 22:00</span></button><div class="pop" id="pop-5-1" role="menu" aria-label="Turno de Tomás Iriarte el lunes 8 de diciembre" hidden></div></td>
+            <td class="cell"><button class="libre" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-5-2" data-label="Tomás Iriarte, martes 9 de diciembre" aria-label="Tomás Iriarte, martes 9 de diciembre: libre. Asignar turno">Libre</button><div class="pop" id="pop-5-2" role="menu" aria-label="Turno de Tomás Iriarte el martes 9 de diciembre" hidden></div></td>
+            <td class="cell today"><button class="shift t-warning" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-5-3" data-label="Tomás Iriarte, miércoles 10 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Tarde</span><span class="shift-hours">14:00 – 22:00</span></button><div class="pop" id="pop-5-3" role="menu" aria-label="Turno de Tomás Iriarte el miércoles 10 de diciembre" hidden></div></td>
+            <td class="cell"><button class="shift t-warning" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-5-4" data-label="Tomás Iriarte, jueves 11 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Tarde</span><span class="shift-hours">14:00 – 22:00</span></button><div class="pop" id="pop-5-4" role="menu" aria-label="Turno de Tomás Iriarte el jueves 11 de diciembre" hidden></div></td>
+            <td class="cell"><button class="libre is-hover" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-5-5" data-label="Tomás Iriarte, viernes 12 de diciembre" aria-label="Tomás Iriarte, viernes 12 de diciembre: libre. Asignar turno">Libre</button><div class="pop" id="pop-5-5" role="menu" aria-label="Turno de Tomás Iriarte el viernes 12 de diciembre" hidden></div></td>
+            <td class="cell"><button class="libre" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-5-6" data-label="Tomás Iriarte, sábado 13 de diciembre" aria-label="Tomás Iriarte, sábado 13 de diciembre: libre. Asignar turno">Libre</button><div class="pop" id="pop-5-6" role="menu" aria-label="Turno de Tomás Iriarte el sábado 13 de diciembre" hidden></div></td>
+            <td class="cell"><button class="libre" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-5-7" data-label="Tomás Iriarte, domingo 14 de diciembre" aria-label="Tomás Iriarte, domingo 14 de diciembre: libre. Asignar turno">Libre</button><div class="pop" id="pop-5-7" role="menu" aria-label="Turno de Tomás Iriarte el domingo 14 de diciembre" hidden></div></td>
+          </tr>
+
+          <tr data-name="Lucía Benítez" data-changed="false">
+            <th class="person" scope="row">
+              <span class="person-in">
+                <span class="avatar" aria-hidden="true">LB</span>
+                <span class="person-txt"><b>Lucía Benítez</b><small>Atención al cliente</small></span>
+              </span>
+            </th>
+            <td class="cell"><button class="shift t-brand" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-6-1" data-label="Lucía Benítez, lunes 8 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Mañana</span><span class="shift-hours">09:00 – 18:00</span></button><div class="pop" id="pop-6-1" role="menu" aria-label="Turno de Lucía Benítez el lunes 8 de diciembre" hidden></div></td>
+            <td class="cell"><button class="shift t-brand" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-6-2" data-label="Lucía Benítez, martes 9 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Mañana</span><span class="shift-hours">09:00 – 18:00</span></button><div class="pop" id="pop-6-2" role="menu" aria-label="Turno de Lucía Benítez el martes 9 de diciembre" hidden></div></td>
+            <td class="cell today"><button class="shift t-brand" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-6-3" data-label="Lucía Benítez, miércoles 10 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Mañana</span><span class="shift-hours">09:00 – 18:00</span></button><div class="pop" id="pop-6-3" role="menu" aria-label="Turno de Lucía Benítez el miércoles 10 de diciembre" hidden></div></td>
+            <td class="cell"><button class="shift t-brand" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-6-4" data-label="Lucía Benítez, jueves 11 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Mañana</span><span class="shift-hours">09:00 – 18:00</span></button><div class="pop" id="pop-6-4" role="menu" aria-label="Turno de Lucía Benítez el jueves 11 de diciembre" hidden></div></td>
+            <td class="cell"><button class="shift t-brand" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-6-5" data-label="Lucía Benítez, viernes 12 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Mañana</span><span class="shift-hours">09:00 – 18:00</span></button><div class="pop" id="pop-6-5" role="menu" aria-label="Turno de Lucía Benítez el viernes 12 de diciembre" hidden></div></td>
+            <td class="cell"><button class="shift t-done" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-6-6" data-label="Lucía Benítez, sábado 13 de diciembre"><span class="shift-top"><span class="sw" aria-hidden="true"></span>Sábado corto</span><span class="shift-hours">09:00 – 13:00</span></button><div class="pop" id="pop-6-6" role="menu" aria-label="Turno de Lucía Benítez el sábado 13 de diciembre" hidden></div></td>
+            <td class="cell"><button class="libre" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="pop-6-7" data-label="Lucía Benítez, domingo 14 de diciembre" aria-label="Lucía Benítez, domingo 14 de diciembre: libre. Asignar turno">Libre</button><div class="pop" id="pop-6-7" role="menu" aria-label="Turno de Lucía Benítez el domingo 14 de diciembre" hidden></div></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="grid-foot">
+      <p><b>29</b> turnos asignados · <b>6</b> personas · <span class="legend"><span class="dot" aria-hidden="true"></span>el punto ámbar es un cambio sin publicar</span></p>
+      <a class="btn-text tr" href="02-plantillas-turno.html">Plantillas de turno<svg class="i i-16" aria-hidden="true"><use href="#i-arrow-right"/></svg></a>
+    </div>
+
+    <!-- S11: los otros dos estados de la misma semana, para revisarlos juntos. -->
+    <section class="variants" aria-labelledby="v-title">
+      <h2 class="sr" id="v-title">La semana en otros dos estados</h2>
+      <div class="v-grid">
+        <div class="vcard">
+          <p class="v-label">Publicada</p>
+          <div class="pub">
+            <span class="pub-ic" aria-hidden="true"><svg class="i i-16" aria-hidden="true"><use href="#i-check"/></svg></span>
+            <div class="pub-txt">
+              <p class="pub-title">Los 3 cambios ya están publicados</p>
+              <p class="pub-help">Se publicó el miércoles 10 de diciembre a las 09:12. El equipo ya ve estos turnos.</p>
+            </div>
+            <button class="btn-text tr" type="button">Historial</button>
+          </div>
+        </div>
+        <div class="vcard">
+          <p class="v-label">Área sin personas asignadas</p>
+          <div class="empty">
+            <span class="empty-ic" aria-hidden="true"><svg class="i" aria-hidden="true"><use href="#i-calendar-clock"/></svg></span>
+            <div class="empty-txt">
+              <p class="empty-title">RR.HH. no tiene turnos esta semana</p>
+              <p class="empty-help">Paula Herrera y Marcos Duarte todavía no tienen turnos asignados.</p>
+            </div>
+            <button class="btn btn-outline btn-sm tr" type="button">Asignar turno</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+(function(){
+  'use strict';
+
+  // Grupos del menú lateral.
+  Array.prototype.forEach.call(document.querySelectorAll('.group-toggle'), function(b){
+    b.addEventListener('click', function(){
+      var abierto = b.getAttribute('aria-expanded') === 'true';
+      b.setAttribute('aria-expanded', String(!abierto));
+      var lista = document.getElementById(b.getAttribute('aria-controls'));
+      if (lista) lista.hidden = abierto;
+    });
+  });
+
+  // S9: cada celda abre el menú de turnos disponibles. Un solo menú abierto a la vez.
+  var TURNOS = {
+    manana:{nombre:'Mañana', horas:'09:00 – 18:00', tono:'t-brand'},
+    tarde:{nombre:'Tarde', horas:'14:00 – 22:00', tono:'t-warning'},
+    noche:{nombre:'Noche', horas:'22:00 – 06:00', tono:'t-neutral', nextDay:true},
+    sabado:{nombre:'Sábado corto', horas:'09:00 – 13:00', tono:'t-done'},
+    libre:null
+  };
+
+  function menuDe(td){ return td ? td.querySelector('.pop') : null; }
+
+  function cerrar(excepto){
+    Array.prototype.forEach.call(document.querySelectorAll('.cell.open'), function(td){
+      if (td === excepto) return;
+      td.classList.remove('open');
+      var b = td.querySelector('.shift, .libre');
+      var p = menuDe(td);
+      if (b) b.setAttribute('aria-expanded','false');
+      if (p) p.hidden = true;
+    });
+  }
+
+  function pintar(btn, clave){
+    var t = TURNOS[clave];
+    if (!t){
+      btn.className = 'libre';
+      btn.textContent = 'Libre';
+      btn.setAttribute('aria-label', btn.dataset.label + ': libre. Asignar turno');
+      return;
+    }
+    btn.className = 'shift ' + t.tono;
+    btn.textContent = '';
+    var top = document.createElement('span');
+    top.className = 'shift-top';
+    var sw = document.createElement('span');
+    sw.className = 'sw';
+    sw.setAttribute('aria-hidden','true');
+    top.appendChild(sw);
+    top.appendChild(document.createTextNode(t.nombre));
+    if (t.nextDay){
+      var nd = document.createElement('span');
+      nd.className = 'next-day';
+      nd.textContent = '+1 día';
+      top.appendChild(nd);
+    }
+    var horas = document.createElement('span');
+    horas.className = 'shift-hours';
+    horas.textContent = t.horas;
+    btn.appendChild(top);
+    btn.appendChild(horas);
+    btn.setAttribute('aria-label', btn.dataset.label + ': ' + t.nombre + ', ' + t.horas + (t.nextDay ? ', termina al día siguiente' : '') + '. Editar turno');
+  }
+
+  function item(clave){
+    var t = TURNOS[clave];
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'pop-item';
+    b.setAttribute('role','menuitemradio');
+    b.setAttribute('aria-checked','false');
+    b.dataset.turno = clave;
+    b.insertAdjacentHTML('beforeend', t
+      ? '<span class="sw ' + t.tono + '" aria-hidden="true"></span>'
+      : '<span class="pop-dash" aria-hidden="true"></span>');
+    b.appendChild(document.createTextNode(t ? t.nombre : 'Libre'));
+    var horas = document.createElement('span');
+    horas.className = 'hours';
+    horas.textContent = t ? t.horas : 'Sin turno';
+    b.appendChild(horas);
+    if (t && t.nextDay){
+      var nd = document.createElement('span');
+      nd.className = 'next-day';
+      nd.textContent = '+1 día';
+      b.appendChild(nd);
+    }
+    b.insertAdjacentHTML('beforeend','<svg class="i i-16 check" aria-hidden="true"><use href="#i-check"/></svg>');
+    return b;
+  }
+
+  Array.prototype.forEach.call(document.querySelectorAll('.cell'), function(td){
+    var btn = td.querySelector('.shift, .libre');
+    var pop = menuDe(td);
+    if (!btn || !pop) return;
+
+    // Las celdas que ya traen el menú escrito en el HTML no se vuelven a poblar.
+    if (!pop.firstElementChild){
+      var head = document.createElement('div');
+      head.className = 'pop-head';
+      var titulo = document.createElement('p');
+      titulo.className = 'pop-title';
+      titulo.textContent = 'Elegí el turno';
+      var sub = document.createElement('p');
+      sub.className = 'pop-sub';
+      sub.textContent = btn.dataset.label;
+      head.appendChild(titulo);
+      head.appendChild(sub);
+      pop.appendChild(head);
+      ['manana','tarde','noche','sabado','libre'].forEach(function(clave){
+        if (clave === 'libre'){
+          var sep = document.createElement('div');
+          sep.className = 'pop-sep';
+          sep.setAttribute('role','presentation');
+          pop.appendChild(sep);
+        }
+        pop.appendChild(item(clave));
+      });
+    }
+
+    // Nombre accesible completo aunque el HTML no lo traiga escrito.
+    if (!btn.getAttribute('aria-label')){
+      var clases = btn.className;
+      var nombre = clases.indexOf('t-warning') !== -1 ? 'Tarde' : clases.indexOf('t-neutral') !== -1 ? 'Noche' : clases.indexOf('t-done') !== -1 ? 'Sábado corto' : 'Mañana';
+      var horas = clases.indexOf('t-warning') !== -1 ? '14:00 a 22:00' : clases.indexOf('t-neutral') !== -1 ? '22:00 a 06:00, termina al día siguiente' : clases.indexOf('t-done') !== -1 ? '09:00 a 13:00' : '09:00 a 18:00';
+      btn.setAttribute('aria-label', btn.dataset.label + ': ' + nombre + ', ' + horas + (btn.querySelector('.chg') ? '. Cambio sin publicar' : '') + '. Editar turno');
+    }
+
+    // Todos los ítems del menú, escritos en el HTML o generados, cambian el turno de la celda.
+    Array.prototype.forEach.call(pop.querySelectorAll('.pop-item'), function(o){
+      o.addEventListener('click', function(){
+        pintar(btn, o.dataset.turno);
+        Array.prototype.forEach.call(pop.querySelectorAll('.pop-item'), function(otro){
+          otro.setAttribute('aria-checked', String(otro === o));
+        });
+        cerrar(null);
+        btn.focus();
+      });
+    });
+
+    // El turno actual queda marcado en el menú.
+    var actual = btn.classList.contains('t-warning') ? 'tarde' : btn.classList.contains('t-neutral') ? 'noche' : btn.classList.contains('t-done') ? 'sabado' : btn.classList.contains('t-brand') ? 'manana' : 'libre';
+    Array.prototype.forEach.call(pop.querySelectorAll('.pop-item'), function(o){
+      o.setAttribute('aria-checked', String(o.dataset.turno === actual));
+    });
+
+    // Flechas dentro del menú, como corresponde a role=menu.
+    pop.addEventListener('keydown', function(e){
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
+      var items = Array.prototype.slice.call(pop.querySelectorAll('.pop-item'));
+      if (!items.length) return;
+      e.preventDefault();
+      var i = items.indexOf(document.activeElement);
+      var destino = e.key === 'ArrowDown' ? (i + 1) % items.length
+        : e.key === 'ArrowUp' ? (i - 1 + items.length) % items.length
+        : e.key === 'Home' ? 0 : items.length - 1;
+      items[destino].focus();
+    });
+
+    btn.addEventListener('click', function(e){
+      e.stopPropagation();
+      var estabaAbierto = btn.getAttribute('aria-expanded') === 'true';
+      cerrar(td);
+      btn.setAttribute('aria-expanded', String(!estabaAbierto));
+      td.classList.toggle('open', !estabaAbierto);
+      pop.hidden = estabaAbierto;
+    });
+
+    btn.addEventListener('keydown', function(e){
+      if (e.key === 'Escape' && td.classList.contains('open')){
+        e.preventDefault();
+        cerrar(null);
+        btn.focus();
+      }
+    });
+  });
+
+  document.addEventListener('click', function(e){
+    if (!e.target.closest('.cell')) cerrar(null);
+  });
+  document.addEventListener('keydown', function(e){
+    if (e.key !== 'Escape') return;
+    var td = document.querySelector('.cell.open');
+    if (!td) return;
+    var btn = td.querySelector('.shift, .libre');
+    cerrar(null);
+    if (btn) btn.focus();
+  });
+
+  // Filtros: búsqueda por persona y "solo con cambios" se combinan.
+  var q = document.getElementById('q');
+  var solo = document.getElementById('solo-cambios');
+  var estado = document.getElementById('f-status');
+  var filas = Array.prototype.slice.call(document.querySelectorAll('tbody tr'));
+
+  function filtrar(){
+    var termino = q.value.trim().toLowerCase();
+    var soloCambios = solo.getAttribute('aria-pressed') === 'true';
+    var n = 0;
+    filas.forEach(function(fila){
+      var coincide = fila.dataset.name.toLowerCase().indexOf(termino) !== -1;
+      var visible = coincide && (!soloCambios || fila.dataset.changed === 'true');
+      fila.hidden = !visible;
+      if (visible) n += 1;
+    });
+    if (n === 0) estado.textContent = 'Nadie coincide';
+    else estado.textContent = n + (n === 1 ? ' persona' : ' personas') + (soloCambios ? ' con cambios' : '');
+  }
+
+  if (q && solo && estado){
+    q.addEventListener('input', function(){ cerrar(null); filtrar(); });
+    solo.addEventListener('click', function(){
+      var apretado = solo.getAttribute('aria-pressed') === 'true';
+      cerrar(null);
+      solo.setAttribute('aria-pressed', String(!apretado));
+      filtrar();
+    });
+    filtrar();
+  }
+})();
+</script>
+</body>
+</html>
