@@ -28,6 +28,7 @@ fn kind(code: &str, name: &str, visible: bool, archived: bool) -> AdminLeaveType
         visible,
         cap_level: "off".into(),
         cap_amount: None,
+        no_effect: false,
     }
 }
 

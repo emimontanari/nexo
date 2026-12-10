@@ -94,6 +94,13 @@ These type sizes appear in `src/ui/*.rs`. They are Tailwind v4 defaults; the pro
 | `--color-done-subtle` | `var(--color-teal-50)` | `oklch(98.4% 0.014 180.72)` | Finished pill background | `style/tailwind.css` |
 | `--color-done-fg` | `var(--color-teal-700)` | `oklch(51.1% 0.096 186.391)` | Text on done-subtle | `style/tailwind.css` |
 
+## Colors — calendar
+
+| Token | Value | Resolved | Usage | Source |
+| --- | --- | --- | --- | --- |
+| `--color-holiday-subtle` | `var(--color-rose-100)` | `oklch(94.1% 0.03 12.58)` | Holiday tint of a day in the absence timeline (`bg-holiday-subtle`, also under the blocked-day hatch), distinct from the weekend shading (`bg-surface-muted`); never alone: the day header carries the mark and the holiday's name (`title`) | `style/tailwind.css` |
+| `--color-holiday-fg` | `var(--color-rose-700)` | `oklch(51.4% 0.222 16.935)` | Holiday mark (`size-1.5 rounded-pill bg-holiday-fg` in the day header and the legend) and the header's day number and letter (`text-holiday-fg`); 4.5:1 or more on holiday-subtle | `style/tailwind.css` |
+
 ## Colors — collaborator sidebar (light)
 
 | Token | Value | Resolved | Usage | Source |
@@ -196,11 +203,15 @@ These are not kit components; each page defines them in its own module.
 | Muro date tabs | `-mb-px h-10 min-w-19 rounded-t-control border-b-2 px-2 text-sm font-semibold` | `src/muro/aside.rs` |
 | Muro reaction | `inline-flex h-8 gap-1.5 rounded-pill border px-2.5 text-sm font-semibold tabular-nums` | `src/muro/feed.rs` |
 | Muro comment input | `h-10 rounded-pill border border-line-strong bg-surface px-4 text-sm text-ink` | `src/muro/feed.rs` |
-| Vacaciones balance card | `flex h-[147px] min-w-60 flex-col rounded-card border border-line bg-surface p-4 shadow-card`; 2 per row, 4 from `lg` (`lg:basis-[calc((100%-24px)/4)]`); title `text-base font-semibold text-ink` | `src/vacaciones/balances.rs` |
-| Vacaciones carousel arrow | `size-10 rounded-control border border-line-strong bg-surface text-ink shadow-overlay hover:bg-surface-muted` | `src/vacaciones/balances.rs` |
+| Vacaciones balance card | `relative flex min-h-[147px] min-w-60 shrink-0 basis-full snap-start flex-col rounded-card border border-line bg-surface p-4 shadow-card`; as many whole cards as the carousel's width fits, by container query on the carousel (`@container`): 1, then 2 from `@lg`, 3 from `@3xl`, 4 from `@5xl`, 5 from `@7xl` (`@lg:basis-[calc((100%-8px)/2)]` … `@7xl:basis-[calc((100%-32px)/5)]`); title `text-base font-semibold text-ink` | `src/vacaciones/balances.rs` |
+| Vacaciones carousel track | `flex snap-x snap-mandatory scroll-px-1 gap-2 overflow-x-auto p-1`, scrollbar hidden, `motion-safe:scroll-smooth`; cards snap to the start, one card per press | `src/vacaciones/balances.rs` |
+| Vacaciones carousel buttons | Above the track, right-aligned (`mb-2 flex justify-end gap-2`): "Anteriores" (16 px chevron left) and "Siguientes" (16 px chevron right), with their words; `inline-flex h-8 gap-1 rounded-control border border-line-strong bg-surface px-2.5 text-sm font-semibold text-ink hover:bg-surface-muted`, `disabled:text-ink-subtle`; the one at an end is disabled, and both are hidden while every card fits | `src/vacaciones/balances.rs` |
 | Vacaciones containers | The balances empty-state card and the calendar panel use `rounded-card border border-line bg-surface shadow-card`; the requests `DataTable` gets `class="mt-4 shadow-card"` | `src/vacaciones/balances.rs`, `src/vacaciones/page.rs`, `src/vacaciones/requests.rs` |
 
 ## Cambios desde la última sincronización
+
+- Calendar: new tokens `--color-holiday-subtle` and `--color-holiday-fg` (holidays in the absence timeline, distinct from weekends). Sources: `style/tailwind.css`, `src/vacaciones/timeline_view.rs`.
+- Vacaciones carousel: as many whole cards as fit (container queries, 1 to 5), not 2 per row and 4 from `lg`; the icon arrows (`size-10`, `shadow-overlay`) are now labelled "Anteriores"/"Siguientes" buttons, disabled at the ends and hidden when everything fits. Source: `src/vacaciones/balances.rs`.
 
 - Top bar: full width (`w-full`), `px-4` at every breakpoint (was `px-4 lg:px-6`); the org name hides below `sm`; outline actions `h-10` added. Sources: `src/shell/topbar.rs`, `src/layout.rs`.
 - Sidebar: rows `h-12 rounded-card px-2 gap-2 text-base font-semibold` with 24 px icons (were `h-11 rounded-xl px-3 gap-3 text-sm`); group titles `text-ink-muted` (were `text-ink-subtle`, which failed AA); nav `px-4`; sticky under the top bar, no logo block. Source: `src/shell/sidebar.rs`.

@@ -196,6 +196,7 @@ fn kind(code: &str, name: &str, visible: bool, archived: bool) -> AdminLeaveType
         visible,
         cap_level: "off".into(),
         cap_amount: None,
+        no_effect: false,
     }
 }
 
@@ -210,7 +211,7 @@ fn the_admin_list_turns_types_on_and_off_moves_and_edits_them() {
             kind("estudio", "Días de estudio", true, false),
             kind("permiso", "Permiso especial", true, true),
         ];
-        view! { <ManageList types state edit bank_off=false/> }
+        view! { <ManageList types state edit/> }
             .into_view()
             .to_html()
     });
@@ -247,16 +248,15 @@ fn the_admin_list_turns_types_on_and_off_moves_and_edits_them() {
 }
 
 /// The admin list of Vacaciones and the hours bank, with the company's
-/// hours bank off or on.
+/// hours bank off or on (as the admin list says, `no_effect`).
 fn manage_with_bank(bank_off: bool) -> String {
     Owner::new().with(move || {
         let state = CatalogState::new();
         let edit = Callback::new(|_: AdminLeaveType| {});
-        let types = vec![
-            kind("vacaciones", "Vacaciones", true, false),
-            kind("bolsa_horas", "Bolsa de horas", true, false),
-        ];
-        view! { <ManageList types state edit bank_off/> }
+        let mut bank = kind("bolsa_horas", "Bolsa de horas", true, false);
+        bank.no_effect = bank_off;
+        let types = vec![kind("vacaciones", "Vacaciones", true, false), bank];
+        view! { <ManageList types state edit/> }
             .into_view()
             .to_html()
     })

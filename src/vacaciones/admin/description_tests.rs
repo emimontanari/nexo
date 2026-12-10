@@ -123,6 +123,7 @@ fn editing(description: Option<&str>) -> AdminLeaveType {
         visible: true,
         cap_level: "off".into(),
         cap_amount: None,
+        no_effect: false,
     }
 }
 

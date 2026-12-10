@@ -164,7 +164,10 @@ fn header_name(cell: &str) -> String {
 fn names(kind: SheetKind) -> (&'static [&'static str], usize) {
     match kind {
         SheetKind::Balances => (&["email", "dias"], 2),
-        SheetKind::Absences => (&["email", "tipo", "desde", "hasta", "comentario"], 4),
+        SheetKind::Absences => (
+            &["email", "tipo", "desde", "hasta", "horas", "comentario"],
+            4,
+        ),
     }
 }
 
