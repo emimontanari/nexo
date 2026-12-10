@@ -474,8 +474,9 @@ async fn bulk_approve_decides_each_row_and_never_overdraws(pool: sqlx::PgPool) {
         .unwrap();
     assert_eq!((summary.used_days, summary.remaining_days), (14, 0));
 
-    // Rejecting in bulk: the same rules, no balance involved.
-    let result = ssr::bulk_decide(&pool, &leader, &ids[1..2], false)
+    // Rejecting in bulk: the same rules, no balance involved (and a
+    // reason, S4 of `vacaciones-cierre`).
+    let result = ssr::bulk_decide_with(&pool, &leader, &ids[1..2], false, Some("Sin saldo"))
         .await
         .unwrap();
     assert_eq!(result.summary(), "1 rechazada");
@@ -496,6 +497,7 @@ async fn bulk_decide_over_http_reports_each_row(pool: sqlx::PgPool) {
         ("ids[1]", &olga.to_string()),
         ("ids[2]", &foreign.to_string()),
         ("approve", "false"),
+        ("reason", "Cierre de mes"),
     ]);
     let (status, _, text) = post(&app, BulkDecideLeaves::PATH, &body, Some(&session)).await;
     assert_eq!(status, StatusCode::OK, "{text}");
@@ -749,6 +751,7 @@ pub(super) fn row(name: &str, status: &str, can_decide: bool) -> team::TeamReque
             requested_on: day(1, 20),
             requester_id: Uuid::new_v4(),
             requester_name: name.into(),
+            rejection_reason: None,
         },
         email: "x@nexo.test".into(),
         area: "Ventas".into(),
@@ -756,6 +759,7 @@ pub(super) fn row(name: &str, status: &str, can_decide: bool) -> team::TeamReque
         can_cancel: false,
         exception: None,
         inactive: false,
+        can_annul: false,
     }
 }
 

@@ -42,6 +42,7 @@ pub(super) fn status(status: &str) -> (StatusTone, &'static str) {
         "approved" => (StatusTone::Success, "Aprobada"),
         "rejected" => (StatusTone::Danger, "Rechazada"),
         "cancelled" => (StatusTone::Neutral, "Cancelada"),
+        "annulled" => (StatusTone::Neutral, "Anulada"),
         _ => (StatusTone::Warning, "Pendiente"),
     }
 }
@@ -59,7 +60,20 @@ fn columns() -> Vec<Column<LeaveRequestView>> {
         }),
         Column::new("Estado", |r: &LeaveRequestView| {
             let (tone, label) = status(&r.status);
-            view! { <StatusPill tone>{label}</StatusPill> }
+            // S4 of `vacaciones-cierre`: why it was rejected.
+            let reason = r.rejection_reason.clone().map(|text| {
+                let full = text.clone();
+                view! {
+                    <span
+                        data-vacaciones="motivo-rechazo"
+                        class="mt-1 block max-w-60 truncate text-sm text-ink-muted"
+                        title=full
+                    >
+                        {text}
+                    </span>
+                }
+            });
+            view! { <StatusPill tone>{label}</StatusPill> {reason} }
         }),
         Column::new("Solicitada el", |r: &LeaveRequestView| {
             view! { <span class="whitespace-nowrap tabular-nums">{short_date(r.requested_on)}</span> }

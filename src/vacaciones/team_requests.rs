@@ -6,7 +6,11 @@
 //!
 //! Decisions, single or bulk, go through [`BulkDecideLeaves`]: the server
 //! applies the rules of one decision to every row and the outcome line
-//! reports each kind of result.
+//! reports each kind of result. Rejecting asks for the reason first (S4 of
+//! `odd/tasks/vacaciones-cierre.md`): the bulk bar's "Rechazar" opens an
+//! inline form under it (one reason for every selected request), the row
+//! menu's opens the drawer on its form. An approved request the viewer may
+//! annul (S5) offers "Anular" in its menu, which opens the drawer's form.
 //!
 //! Only rows the viewer can decide (`can_decide`) are selectable and ever
 //! sent; a selection that outlives a re-fetch is pruned to them. The
@@ -21,6 +25,7 @@ use super::detail_view::{DetailState, VIEW};
 use super::exception_view::exception_badge;
 use super::format::{days, short_date};
 use super::period::DateRange;
+use super::reason_form::{bulk_question, ReasonForm, BULK_REJECT};
 use super::request::error_text;
 use super::requests::CANCEL;
 use super::team::{
@@ -54,6 +59,11 @@ pub(super) struct ListState {
     pub outcome_for: StoredValue<(String, String)>,
     /// The "Detalle de la solicitud" drawer (rendered by the page).
     pub detail: DetailState,
+    /// The bulk bar asks for the rejection's reason (S4 of
+    /// `odd/tasks/vacaciones-cierre.md`).
+    pub rejecting: RwSignal<bool>,
+    /// The reason typed for a bulk rejection.
+    pub rejection: RwSignal<String>,
 }
 
 impl ListState {
@@ -66,6 +76,8 @@ impl ListState {
             outcome: RwSignal::new(None),
             outcome_for: StoredValue::new((String::new(), String::new())),
             detail: DetailState::new(),
+            rejecting: RwSignal::new(false),
+            rejection: RwSignal::new(String::new()),
         }
     }
 
@@ -97,6 +109,7 @@ impl ListState {
     pub fn query_changed(self) {
         self.selection.clear();
         self.outcome.set(None);
+        self.rejecting.set(false);
     }
 
     /// What the table shows (the CSV exports the same).
@@ -205,11 +218,14 @@ pub(super) fn sendable(ids: Vec<String>, decidable: &BTreeSet<String>) -> Vec<St
 }
 
 /// Applies a decision's answer: the outcome line, and on an answer the
-/// `sent` ids leave the selection (the rest stays). A failed call (e.g.
-/// over the maximum) keeps the selection.
+/// `sent` ids leave the selection (the rest stays) and the bulk reason
+/// form closes empty. A failed call (e.g. over the maximum, or a refused
+/// reason) keeps the selection and the form.
 pub(super) fn settle(state: ListState, sent: &[String], done: Result<BulkOutcome, ServerFnError>) {
     match done {
         Ok(outcome) => {
+            state.rejecting.set(false);
+            state.rejection.set(String::new());
             state.report(outcome_line(&outcome));
             state
                 .selection
@@ -224,9 +240,16 @@ pub(super) fn settle(state: ListState, sent: &[String], done: Result<BulkOutcome
 pub(super) enum RowAction {
     View,
     Cancel,
-    /// Approve (`true`) or reject.
+    /// Approve (`true`); a rejection asks for its reason ([`Self::Reject`]).
     Decide(bool),
+    /// Open the drawer asking for the rejection's reason (S4).
+    Reject,
+    /// Open the drawer asking for the annulment's reason (S5).
+    Annul,
 }
+
+/// Key of "Anular" in the row menu.
+pub(super) const ANNUL: &str = "anular";
 
 /// The action of the row menu item `key` (an unknown key only opens the
 /// detail, never decides).
@@ -234,7 +257,8 @@ pub(super) fn row_action(key: &str) -> RowAction {
     match key {
         CANCEL => RowAction::Cancel,
         "aprobar" => RowAction::Decide(true),
-        "rechazar" => RowAction::Decide(false),
+        "rechazar" => RowAction::Reject,
+        ANNUL => RowAction::Annul,
         _ => RowAction::View,
     }
 }
@@ -253,6 +277,7 @@ pub(super) fn status_pill(status: &str) -> (StatusTone, &'static str) {
         "approved" => (StatusTone::Success, "Aprobada"),
         "rejected" => (StatusTone::Danger, "Rechazada"),
         "cancelled" => (StatusTone::Neutral, "Cancelada"),
+        "annulled" => (StatusTone::Neutral, "Anulada"),
         _ => (StatusTone::Warning, "Pendiente"),
     }
 }
@@ -307,8 +332,9 @@ fn columns() -> Vec<Column<TeamRequest>> {
 }
 
 /// The row menu of a team request: the detail always, the decisions
-/// only while the viewer may take them (pending, not their own), and
-/// the cancel of the viewer's own pending request.
+/// only while the viewer may take them (pending, not their own), the
+/// cancel of the viewer's own pending request and the annulment of an
+/// approved one the viewer may annul (S5 of `vacaciones-cierre`).
 pub(super) fn row_items(r: &TeamRequest) -> Vec<MenuItem> {
     let mut items = vec![MenuItem::new(VIEW, "Ver detalle").with_icon(IconName::Eye)];
     if r.can_cancel {
@@ -322,6 +348,13 @@ pub(super) fn row_items(r: &TeamRequest) -> Vec<MenuItem> {
         items.push(MenuItem::new("aprobar", "Aprobar").with_icon(IconName::Check));
         items.push(
             MenuItem::new("rechazar", "Rechazar")
+                .with_icon(IconName::X)
+                .danger(),
+        );
+    }
+    if r.can_annul {
+        items.push(
+            MenuItem::new(ANNUL, "Anular")
                 .with_icon(IconName::X)
                 .danger(),
         );
@@ -345,6 +378,7 @@ pub(super) fn status_options() -> Vec<SelectOption> {
         SelectOption::new("approved", "Aprobadas"),
         SelectOption::new("rejected", "Rechazadas"),
         SelectOption::new("cancelled", "Canceladas"),
+        SelectOption::new("annulled", "Anuladas"),
     ]
 }
 
@@ -388,7 +422,8 @@ pub(super) fn TeamRequestsList(
             refresh.set(refresh.get_untracked() + 1);
         }
     });
-    let send = move |ids: Vec<String>, approve: bool| {
+    // `reason`: a rejection's (S4 of `vacaciones-cierre`), asked first.
+    let send = move |ids: Vec<String>, approve: bool, reason: Option<String>| {
         let ids = decidable.with_value(|decidable| sendable(ids, decidable));
         if ids.is_empty() || busy.get_untracked() {
             return;
@@ -397,7 +432,28 @@ pub(super) fn TeamRequestsList(
         decide.dispatch(BulkDecideLeaves {
             ids,
             approve: approve.to_string(),
+            reason,
         });
+    };
+    let bulk_reject = move || {
+        (state.rejecting.get() && chosen_count.get() > 0).then(|| {
+            let back = Callback::new(move |()| state.rejecting.set(false));
+            let confirm =
+                Callback::new(move |reason| send(chosen.get_untracked(), false, Some(reason)));
+            let title = Signal::derive(move || bulk_question(chosen_count.get()));
+            view! {
+                <div data-gestion="rechazar" class="mt-3">
+                    <ReasonForm
+                        copy=BULK_REJECT
+                        value=state.rejection
+                        busy=busy.into()
+                        on_confirm=confirm
+                        on_back=back
+                        title
+                    />
+                </div>
+            }
+        })
     };
 
     let detail = state.detail;
@@ -419,7 +475,9 @@ pub(super) fn TeamRequestsList(
         move |row: String, action: String| match row_action(&action) {
             RowAction::View => detail.open(row),
             RowAction::Cancel => detail.open_cancelling(row),
-            RowAction::Decide(approve) => send(vec![row], approve),
+            RowAction::Decide(approve) => send(vec![row], approve, None),
+            RowAction::Reject => detail.open_rejecting(row),
+            RowAction::Annul => detail.open_annulling(row),
         },
     )
     .label(|r: &TeamRequest| format!("Acciones de la solicitud de {}", r.request.requester_name));
@@ -480,7 +538,7 @@ pub(super) fn TeamRequestsList(
                         size=ButtonSize::Sm
                         icon=IconName::Check
                         disabled=busy
-                        on:click=move |_| send(chosen.get_untracked(), true)
+                        on:click=move |_| send(chosen.get_untracked(), true, None)
                     >
                         "Aprobar"
                     </Button>
@@ -489,11 +547,12 @@ pub(super) fn TeamRequestsList(
                         variant=ButtonVariant::Outline
                         icon=IconName::X
                         disabled=busy
-                        on:click=move |_| send(chosen.get_untracked(), false)
+                        on:click=move |_| state.rejecting.set(true)
                     >
                         "Rechazar"
                     </Button>
                 </BulkActionBar>
+                {bulk_reject}
             </div>
             <div role="status" aria-live="polite" class="mt-3 empty:hidden">{move || line(false)}</div>
             <div class="mt-3 empty:hidden">{move || line(true)}</div>

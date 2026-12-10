@@ -461,6 +461,7 @@ fn own_pending() -> super::detail::RequestDetail {
         cancellation: None,
         exception: None,
         loaded_by: None,
+        resolution: Default::default(),
     }
 }
 
@@ -501,6 +502,7 @@ fn row_view(status: &str) -> LeaveRequestView {
         requested_on: day(2, 3),
         requester_id: Uuid::new_v4(),
         requester_name: "Rita Prueba".into(),
+        rejection_reason: None,
     }
 }
 

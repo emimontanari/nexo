@@ -38,7 +38,7 @@ pub struct Requester {
 pub struct RequestDetail {
     pub id: Uuid,
     pub leave_type_name: String,
-    /// `pending`, `approved`, `rejected` or `cancelled`.
+    /// `pending`, `approved`, `rejected`, `cancelled` or `annulled`.
     pub status: String,
     pub start_date: NaiveDate,
     pub end_date: NaiveDate,
@@ -81,6 +81,11 @@ pub struct RequestDetail {
     /// viewer sees it.
     #[serde(default)]
     pub loaded_by: Option<String>,
+    /// The rejection's reason, the annulment and the annul action (S4, S5
+    /// of `odd/tasks/vacaciones-cierre.md`); every viewer sees the first
+    /// two.
+    #[serde(default)]
+    pub resolution: super::resolution::Resolution,
 }
 
 /// The detail of request `id` for the session's user.
@@ -126,6 +131,10 @@ pub mod ssr {
         exception_on: Option<NaiveDate>,
         created_by: Option<Uuid>,
         active: bool,
+        rejection_reason: Option<String>,
+        annulled_by: Option<Uuid>,
+        annulled_on: Option<NaiveDate>,
+        annulment_reason: Option<String>,
     }
 
     fn not_found() -> ServerFnError {
@@ -152,7 +161,9 @@ pub mod ssr {
                     lr.cancelled_by, (lr.cancelled_at AT TIME ZONE $3)::date AS cancelled_on, \
                     lr.exception_reason, lr.exception_by, \
                     (lr.exception_at AT TIME ZONE $3)::date AS exception_on, \
-                    lr.created_by, e.status = 'active' AS active \
+                    lr.created_by, e.status = 'active' AS active, lr.rejection_reason, \
+                    lr.annulled_by, (lr.annulled_at AT TIME ZONE $3)::date AS annulled_on, \
+                    lr.annulment_reason \
              FROM leave_requests lr \
              JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
              JOIN employees e ON e.id = lr.employee_id AND e.tenant_id = lr.tenant_id \
@@ -268,6 +279,30 @@ pub mod ssr {
             ),
             None => None,
         };
+        // S4, S5 of `vacaciones-cierre`: why it was rejected, who annulled
+        // it (the three columns are set together, migration 0022).
+        let annulment = match (
+            row.annulled_by,
+            row.annulled_on,
+            row.annulment_reason.clone(),
+        ) {
+            (Some(by), Some(on), Some(reason)) => Some(
+                super::super::resolution::ssr::annulment(pool, user.tenant_id, by, on, reason)
+                    .await?,
+            ),
+            _ => None,
+        };
+        let resolution = super::super::resolution::Resolution {
+            rejection_reason: row.rejection_reason.clone(),
+            annulment,
+            can_annul: crate::leaves::annul::ssr::can_annul(
+                user,
+                row.employee_id,
+                row.manager_id,
+                row.active,
+                &row.status,
+            ),
+        };
         let loaded_by = super::super::author::ssr::loaded_by(
             pool,
             user.tenant_id,
@@ -298,6 +333,7 @@ pub mod ssr {
             cancellation,
             exception,
             loaded_by,
+            resolution,
         })
     }
 

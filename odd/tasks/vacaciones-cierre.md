@@ -24,6 +24,8 @@ S9 — Planillas (#52, #53): RR.HH. sube un archivo para (a) cargar saldos inici
 
 S10 — Técnico: registro de errores del servidor en las operaciones del módulo; pruebas que no dependan del año en curso; limpieza de operaciones del servidor sin uso; CSV que Excel abra bien (BOM).
 
+S11 — Sin acceso con el legajo inactivo (decisión del usuario, L8): una persona cuyo legajo está inactivo no puede iniciar sesión, y si ya tenía una sesión abierta deja de valer en el siguiente pedido. El mensaje al intentar entrar no revela el motivo más allá de lo necesario ("Tu cuenta está desactivada. Hablá con Recursos Humanos."). Una cuenta sin legajo (por ejemplo un admin de RR.HH. sin legajo) no se ve afectada. Reactivar el legajo devuelve el acceso.
+
 Fuera de alcance (otros módulos o más adelante): correo, políticas por grupo y licencias por horas (#55), vencimiento del arrastre, liquidación final, paginación de las listas.
 
 ## Tasks
@@ -34,6 +36,8 @@ Fuera de alcance (otros módulos o más adelante): correo, políticas por grupo 
 - T4 | S8 | delegado | pendiente — Aprobadores configurables y sustituto. Risk: item 2 (quién puede decidir).
 - T5 | S9 | delegado | pendiente — Planillas de saldos y de solicitudes otorgadas. Risk: item 1, item 2.
 
+- T6 | S11 | delegado | pendiente — Bloquear el inicio de sesión y las sesiones abiertas de legajos inactivos. Risk: item 2 (autenticación).
+
 ## Log
 
 L1 — Pedido del usuario (verbatim): "antes de la asistencia estaría bueno hacer un último análisis sobre el bloque de vacaciones, si falta algo, si queda algo. Así vamos por módulo [...] Una vez que lo finalicemos todo el módulo completo, que ya pueda irse a producción, aunque no lo vayamos a poner en producción todavía, pasamos a otro módulo que sería el de asistencia".
@@ -43,3 +47,4 @@ L4 — T1 en 51abfed (código, migración 0020 y pruebas) y 3161c2a (orden estab
 L5 — Revisión nativa. El primer reparto en tres commits dejó un primer commit que no compilaba solo; se unificó en 51abfed (que compila). Ese commit supera el presupuesto del proveedor, así que la revisión se hizo sobre el reparto original, con idéntico contenido salvo la corrección: parte 1 (servidor y migración) revisada con tres lentes, con un hallazgo CRÍTICO corregido (la migración agregaba el CHECK de 250 caracteres sin recortar comentarios previos y podía abortar entera; ahora recorta con left(reason, 250) y tiene prueba) — la corrección no volvió a pasar por el proveedor como commit aislado; parte 2 (pantalla, autor, inactivos) aprobada (lineage review-7fb39ffeee82e7c1); parte 3 (pruebas) bajo el umbral; 3161c2a aprobado (lineage review-49abd1f25d07295d).
 L6 — Causa de las pruebas "inestables": sqlx nombra cada base de prueba por la ruta del test, así que dos `cargo test` simultáneos contra el mismo Postgres se pisan las bases. No es del producto. Regla de trabajo: nunca dos suites a la vez contra el mismo Postgres; los verificadores usan un segundo Postgres (contenedor nexo-ci-pg2, puerto 5436).
 L7 — Hallazgo para decisión del usuario: una persona con el legajo inactivo todavía puede iniciar sesión (auth no mira employees.status); todas las escrituras de licencias ya la rechazan. Follow-ups de las revisiones: el sondeo t1 de superposición siembra un rango fijo 29/12–3/1 que puede chocar con "hoy + 50 días" algunos días del año; un solicitante sin fila en la consulta de personas se trata como inactivo y su pendiente no aparece; las solicitudes canceladas por la migración 0020 quedan sin "Cancelada por"; el registro de errores distingue rechazos por la mayúscula inicial del mensaje (convención, no tipo).
+L8 — Respuesta del usuario a "¿una persona con el legajo inactivo puede seguir iniciando sesión?": "no puede mas".

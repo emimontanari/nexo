@@ -201,6 +201,7 @@ fn detail_with(warnings: Vec<LeaveWarning>, approver: bool) -> String {
         cancellation: None,
         exception: None,
         loaded_by: None,
+        resolution: Default::default(),
     };
     Owner::new().with(move || {
         let state = DetailState::new();

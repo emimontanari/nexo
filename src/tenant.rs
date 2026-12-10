@@ -210,7 +210,9 @@ mod tests {
         // the área cap `max_absent` to departments, empty for every row.
         // 0019 adds the exception trail `exception_*` to leave_requests,
         // empty for every row (below). 0020 adds its author `created_by`,
-        // unknown (empty) for every row that is no exception (below).
+        // unknown (empty) for every row that is no exception (below). 0022
+        // adds `rejection_reason` and the annulment trail `annulled_*`,
+        // `annulment_reason`, empty for every row (below).
         let fingerprint = |table: &'static str| {
             let pool = pool.clone();
             let row = match table {
@@ -218,7 +220,8 @@ mod tests {
                 "employees" => "(to_jsonb(t) - 'opening_leave_days')",
                 "leave_requests" => {
                     "(to_jsonb(t) - 'cancelled_by' - 'cancelled_at' - 'exception_reason' \
-                      - 'exception_by' - 'exception_at' - 'created_by')"
+                      - 'exception_by' - 'exception_at' - 'created_by' - 'rejection_reason' \
+                      - 'annulled_by' - 'annulled_at' - 'annulment_reason')"
                 }
                 "departments" => "(to_jsonb(t) - 'max_absent')",
                 _ => "t",
@@ -274,7 +277,9 @@ mod tests {
                     (SELECT COUNT(*) FROM leave_requests \
                      WHERE cancelled_by IS NOT NULL OR cancelled_at IS NOT NULL \
                         OR exception_reason IS NOT NULL OR exception_by IS NOT NULL \
-                        OR exception_at IS NOT NULL OR created_by IS NOT NULL)",
+                        OR exception_at IS NOT NULL OR created_by IS NOT NULL \
+                        OR rejection_reason IS NOT NULL OR annulled_by IS NOT NULL \
+                        OR annulled_at IS NOT NULL OR annulment_reason IS NOT NULL)",
         )
         .fetch_one(&pool)
         .await
@@ -283,7 +288,7 @@ mod tests {
             (openings, cancellations),
             (0, 0),
             "0014 makes up no opening balance and no cancellation, 0019 no exception, \
-             0020 no author"
+             0020 no author, 0022 no rejection reason nor annulment"
         );
     }
 

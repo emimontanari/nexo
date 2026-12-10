@@ -932,11 +932,12 @@ async fn t4_probes_migration_0014_on_a_database_at_0013(pool: sqlx::PgPool) {
         ("pending".into(), None, None, None, None)
     );
     // Non-cancelled rows byte-identical in their old columns.
-    // 0019 (S9 of `politicas-empresa`) and 0020 (S3 of `vacaciones-cierre`)
-    // run in the full run too: their exception and author columns are
-    // left out.
-    let nc_after = q("SELECT md5(string_agg((to_jsonb(lr) - 'cancelled_by' - 'cancelled_at' - 'exception_reason' - 'exception_by' - 'exception_at' - 'created_by')::text, '|' ORDER BY id)) FROM leave_requests lr WHERE status <> 'cancelled'").await;
-    let c_after = q("SELECT md5(string_agg((to_jsonb(lr) - 'approver_id' - 'decided_at' - 'cancelled_by' - 'cancelled_at' - 'exception_reason' - 'exception_by' - 'exception_at' - 'created_by')::text, '|' ORDER BY id)) FROM leave_requests lr WHERE status = 'cancelled'").await;
+    // 0019 (S9 of `politicas-empresa`), 0020 (S3 of `vacaciones-cierre`)
+    // and 0022 (S4, S5 of `vacaciones-cierre`) run in the full run too:
+    // their exception, author, rejection and annulment columns are left
+    // out.
+    let nc_after = q("SELECT md5(string_agg((to_jsonb(lr) - 'cancelled_by' - 'cancelled_at' - 'exception_reason' - 'exception_by' - 'exception_at' - 'created_by' - 'rejection_reason' - 'annulled_by' - 'annulled_at' - 'annulment_reason')::text, '|' ORDER BY id)) FROM leave_requests lr WHERE status <> 'cancelled'").await;
+    let c_after = q("SELECT md5(string_agg((to_jsonb(lr) - 'approver_id' - 'decided_at' - 'cancelled_by' - 'cancelled_at' - 'exception_reason' - 'exception_by' - 'exception_at' - 'created_by' - 'rejection_reason' - 'annulled_by' - 'annulled_at' - 'annulment_reason')::text, '|' ORDER BY id)) FROM leave_requests lr WHERE status = 'cancelled'").await;
     println!("non-cancelled md5 before {nc_before} after {nc_after}; cancelled other cols before {c_before} after {c_after}");
     assert_eq!(nc_before, nc_after);
     assert_eq!(c_before, c_after);
