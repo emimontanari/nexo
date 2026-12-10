@@ -500,15 +500,15 @@ async fn balances_show_available_for_capped_and_used_for_uncapped(pool: sqlx::Pg
     assert_eq!(
         summary(&data),
         vec![
-            ("Enfermedad", false, None, 4, 0),
             ("Vacaciones", true, Some(11), 3, 2),
+            ("Enfermedad", false, None, 4, 0),
             ("Permiso especial", false, None, 0, 1),
         ],
         "in the order RR.HH. chose (S5 of `licencias-referencia`); \
          available = 14 − 3 approved, pending not subtracted"
     );
     let codes: Vec<&str> = data.balances.iter().map(|b| b.code.as_str()).collect();
-    assert_eq!(codes, ["enfermedad", "vacaciones", "permiso"]);
+    assert_eq!(codes, ["vacaciones", "enfermedad", "permiso"]);
     assert!(data.balances.iter().all(|b| b.total_days == 14));
 
     // An entitlement override moves the available days, nothing else.
@@ -525,8 +525,8 @@ async fn balances_show_available_for_capped_and_used_for_uncapped(pool: sqlx::Pg
     let data = ssr::balances(&pool, DEMO_ORG_ID, me, period())
         .await
         .unwrap();
-    assert_eq!(summary(&data)[1], ("Vacaciones", true, Some(17), 3, 2));
-    assert_eq!(data.balances[1].total_days, 20);
+    assert_eq!(summary(&data)[0], ("Vacaciones", true, Some(17), 3, 2));
+    assert_eq!(data.balances[0].total_days, 20);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -572,8 +572,8 @@ async fn balances_count_only_the_tenant_catalog_and_rows(pool: sqlx::PgPool) {
     assert_eq!(
         summary(&data),
         vec![
-            ("Enfermedad", false, None, 0, 0),
             ("Vacaciones", true, Some(14), 0, 0),
+            ("Enfermedad", false, None, 0, 0),
             ("Permiso especial", false, None, 0, 0),
         ],
         "B's catalog and rows never reach A's balances"
@@ -676,7 +676,8 @@ async fn page_has_tabs_a_card_per_type_and_a_closed_drawer(pool: sqlx::PgPool) {
     assert_eq!(attr(panel, "aria-labelledby"), Some("tab-tab-solicitudes"));
 
     // One card per type of the tenant (147 px at least), in the order
-    // RR.HH. chose (S5 of `licencias-referencia`; the reference order).
+    // RR.HH. chose (S5 of `licencias-referencia`; by default Vacaciones
+    // first, S8).
     let track = region(&body, r#"data-vacaciones="saldos""#);
     assert_eq!(
         attr(open_tags(track, "<ul")[0], "aria-label"),
@@ -687,7 +688,7 @@ async fn page_has_tabs_a_card_per_type_and_a_closed_drawer(pool: sqlx::PgPool) {
         .iter()
         .map(|card| attr(card, "data-balance").unwrap())
         .collect();
-    assert_eq!(codes, ["enfermedad", "vacaciones", "permiso"]);
+    assert_eq!(codes, ["vacaciones", "enfermedad", "permiso"]);
     for card in &cards {
         assert!(card.starts_with("<li"), "{card}");
         for class in ["min-h-[147px]", "snap-start", "rounded-card", "shadow-card"] {
@@ -714,11 +715,10 @@ async fn page_has_tabs_a_card_per_type_and_a_closed_drawer(pool: sqlx::PgPool) {
     let enf = region(track, r#"data-balance="enfermedad""#);
     assert!(enf.contains(">3</b>"), "{enf}");
     assert!(enf.contains(">Utilizado en el período</p>"), "{enf}");
-    // Three types fit: both arrows stay hidden.
+    // Three types fit: the arrows' row stays hidden.
     let carousel = region(&body, r#"data-vacaciones="carrusel""#);
-    for arrow in open_tags(carousel, "data-carousel=") {
-        assert!(has_flag(arrow, "hidden"), "{arrow}");
-    }
+    let arrows = open_tags(carousel, r#"data-carousel="controles""#)[0];
+    assert!(has_flag(arrows, "hidden"), "{arrows}");
 
     // Solicitar opens the drawer; closed, the dialog is not in the page.
     let solicitar = open_tags(&body, r#"data-vacaciones="solicitar""#);
@@ -735,7 +735,7 @@ async fn page_has_tabs_a_card_per_type_and_a_closed_drawer(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn carousel_arrows_show_only_with_more_than_four_types(pool: sqlx::PgPool) {
+async fn carousel_arrows_show_with_their_words_beyond_four_types(pool: sqlx::PgPool) {
     user_with_legajo(&pool, "paula@nexo.test", "Paula", Role::Employee).await;
     add_type(&pool, DEMO_ORG_ID, "examen", "Días de examen", true).await;
     add_type(&pool, DEMO_ORG_ID, "mudanza", "Mudanza", false).await;
@@ -745,16 +745,39 @@ async fn carousel_arrows_show_only_with_more_than_four_types(pool: sqlx::PgPool)
     let (_, body) = page(&app, "/panel/vacaciones", &session).await;
 
     let track = region(&body, r#"data-vacaciones="saldos""#);
-    assert_eq!(open_tags(track, "data-balance=").len(), 5);
+    let cards = open_tags(track, "data-balance=");
+    assert_eq!(cards.len(), 5);
+    // As many whole cards as fit the area (S8): one, then two, three,
+    // four and five as it widens.
     let carousel = region(&body, r#"data-vacaciones="carrusel""#);
+    assert!(has_class(open_tags(carousel, "<div")[0], "@container"));
+    for class in [
+        "basis-full",
+        "@lg:basis-[calc((100%-8px)/2)]",
+        "@3xl:basis-[calc((100%-16px)/3)]",
+        "@5xl:basis-[calc((100%-24px)/4)]",
+        "@7xl:basis-[calc((100%-32px)/5)]",
+    ] {
+        assert!(has_class(cards[0], class), "{class}: {}", cards[0]);
+    }
+    // More cards than fit: the arrows show, with their words (S8), the
+    // first one disabled at the start.
+    let arrows = open_tags(carousel, r#"data-carousel="controles""#)[0];
+    assert!(!has_flag(arrows, "hidden"), "{arrows}");
     let prev = open_tags(carousel, r#"data-carousel="prev""#)[0];
     let next = open_tags(carousel, r#"data-carousel="next""#)[0];
-    assert!(has_flag(prev, "hidden"), "at the start: {prev}");
-    assert!(!has_flag(next, "hidden"), "more cards to the right: {next}");
-    assert_eq!(attr(next, "aria-label"), Some("Ver más saldos"));
-    assert_eq!(attr(next, "aria-controls"), Some("vacaciones-saldos"));
-    assert_eq!(attr(prev, "aria-label"), Some("Ver saldos anteriores"));
-    assert_eq!(attr(next, "type"), Some("button"));
+    assert!(has_flag(prev, "disabled"), "at the start: {prev}");
+    assert!(
+        !has_flag(next, "disabled"),
+        "more cards to the right: {next}"
+    );
+    assert!(!has_flag(prev, "hidden") && !has_flag(next, "hidden"));
+    assert!(region(carousel, r#"data-carousel="next""#).contains(">Siguientes</span>"));
+    assert!(region(carousel, r#"data-carousel="prev""#).contains(">Anteriores</span>"));
+    for arrow in [prev, next] {
+        assert_eq!(attr(arrow, "aria-controls"), Some("vacaciones-saldos"));
+        assert_eq!(attr(arrow, "type"), Some("button"));
+    }
     assert_eq!(nesting_violations(&body), Vec::<String>::new());
 }
 

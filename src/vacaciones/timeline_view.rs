@@ -17,7 +17,9 @@ use leptos::prelude::*;
 
 use super::absences::{AbsentPerson, DailyQuota};
 use super::detail_view::DetailState;
-use super::timeline::{bar, label_runs, row_summary, weeks, Bar, DayColumn, DAY_MIN_REM};
+use super::timeline::{
+    bar, body_min_rem, label_runs, row_summary, weeks, Bar, DayColumn, DAY_MIN_REM,
+};
 use crate::ui::calendar::WEEKDAYS_LETTER;
 use crate::ui::{Avatar, AvatarSize, Icon, IconName};
 
@@ -26,19 +28,29 @@ use crate::ui::{Avatar, AvatarSize, Icon, IconName};
 pub const HATCH: &str =
     "bg-[repeating-linear-gradient(135deg,var(--color-surface)_0_6px,var(--color-line)_6px_8px)]";
 const HATCH_OFF: &str = "bg-[repeating-linear-gradient(135deg,var(--color-surface-muted)_0_6px,var(--color-line)_6px_8px)]";
+const HATCH_HOLIDAY: &str = "bg-[repeating-linear-gradient(135deg,var(--color-holiday-subtle)_0_6px,var(--color-line)_6px_8px)]";
+/// A weekend day: neutral shading.
+pub const WEEKEND: &str = "bg-surface-muted";
+/// A holiday: its own tint, apart from weekends at a glance (S8 of
+/// `odd/tasks/licencias-referencia.md`); never alone (see [`HOLIDAY_MARK`]).
+pub const HOLIDAY: &str = "bg-holiday-subtle";
+/// The small mark of a holiday's header, and of its legend entry.
+pub const HOLIDAY_MARK: &str = "absolute top-0.5 right-0.5 size-1.5 rounded-pill bg-holiday-fg";
 /// A highlighted column (the summary's warning pressed).
 const FLASH: &str = " outline-2 -outline-offset-2 outline-warning-fg";
 /// The sticky first column.
 const STICKY: &str = "sticky left-0 z-[4] border-r border-line bg-surface";
 
-/// Background of a day: hatched when blocked, shaded on weekends and
-/// holidays.
+/// Background of a day: hatched when blocked, tinted on holidays (even
+/// on a weekend), shaded on weekends.
 fn shade(column: &DayColumn) -> &'static str {
-    match (!column.blocked.is_empty(), column.off()) {
-        (true, true) => HATCH_OFF,
-        (true, false) => HATCH,
-        (false, true) => "bg-surface-muted",
-        (false, false) => "",
+    match (!column.blocked.is_empty(), column.holiday(), column.weekend) {
+        (true, true, _) => HATCH_HOLIDAY,
+        (true, false, true) => HATCH_OFF,
+        (true, false, false) => HATCH,
+        (false, true, _) => HOLIDAY,
+        (false, false, true) => WEEKEND,
+        (false, false, false) => "",
     }
 }
 
@@ -166,11 +178,16 @@ fn header(columns: &[DayColumn], style: &str, count: Signal<String>) -> impl Int
         .iter()
         .enumerate()
         .map(|(at, column)| {
-            let number = if column.today {
-                "bg-brand-600 text-on-brand"
-            } else {
-                "text-ink"
+            let holiday = column.holiday();
+            let number = match (column.today, holiday) {
+                (true, _) => "bg-brand-600 text-on-brand",
+                (false, true) => "text-holiday-fg",
+                (false, false) => "text-ink",
             };
+            let letter = if holiday { "text-holiday-fg" } else { "text-ink-muted" };
+            let mark = holiday.then(|| view! {
+                <span aria-hidden="true" data-calendario="feriado" class=HOLIDAY_MARK></span>
+            });
             view! {
                 <div
                     role="columnheader"
@@ -183,13 +200,14 @@ fn header(columns: &[DayColumn], style: &str, count: Signal<String>) -> impl Int
                     data-tinted=(!column.holidays.is_empty()).then_some("")
                     title=column.title()
                     class=format!(
-                        "flex h-10.5 flex-col items-center justify-center border-b border-line tabular-nums {} {}",
+                        "relative flex h-10.5 flex-col items-center justify-center border-b border-line tabular-nums {} {}",
                         shade(column),
                         edge(column, at),
                     )
                     style=format!("grid-row: 2; grid-column: {}", col(at))
                 >
-                    <span aria-hidden="true" class="text-xs text-ink-muted">
+                    {mark}
+                    <span aria-hidden="true" class=format!("text-xs {letter}")>
                         {WEEKDAYS_LETTER[column.day.weekday().num_days_from_monday() as usize]}
                     </span>
                     <b
@@ -234,7 +252,8 @@ fn body(
     detail: Option<DetailState>,
 ) -> impl IntoView {
     let count = rows.len();
-    let span = format!("grid-row: 1 / span {count}");
+    // Every row and the room under them (S8).
+    let span = "grid-row: 1 / -1";
     let backdrop = columns
         .iter()
         .enumerate()
@@ -287,10 +306,13 @@ fn body(
         .iter()
         .map(|(row, person)| person_row(*row, person, (first, last), detail))
         .collect_view();
-    // Rows of 2.75rem, stretched to 6rem in all when there are few, so a
-    // holiday's name fits.
+    // Rows of 2.75rem; with few people the area is still tall enough for
+    // the longest name in a column, and the room goes under the rows
+    // (S8 of `odd/tasks/licencias-referencia.md`), where the name column
+    // goes on so the days never show through it.
     let style = format!(
-        "{style}; grid-template-rows: repeat({count}, minmax(2.75rem, 1fr)); min-height: 6rem"
+        "{style}; grid-template-rows: repeat({count}, 2.75rem) 1fr; min-height: {}rem",
+        body_min_rem(columns)
     );
     view! {
         <div role="rowgroup" class="grid" style=style>
@@ -298,6 +320,12 @@ fn body(
             {labels}
             {today}
             {rows}
+            <div
+                aria-hidden="true"
+                data-calendario="relleno"
+                class=STICKY
+                style=format!("grid-row: {}; grid-column: 1", count + 1)
+            ></div>
         </div>
     }
 }

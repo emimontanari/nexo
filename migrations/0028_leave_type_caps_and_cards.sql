@@ -70,10 +70,11 @@ BEGIN
 END
 $$;
 
--- The reference order of the cards: Bolsa de horas, Día de Cumpleaños,
--- Días de estudio, Licencia por Enfermedad, Licencia por maternidad,
--- Vacaciones, Licencia por Excedencia, Licencia por Paternidad; any other
--- type after them, by name. Only for a company whose types have no order
+-- The default order of the cards: Vacaciones first (the one people look
+-- for, visible without scrolling: S8), then the reference order: Bolsa de
+-- horas, Día de Cumpleaños, Días de estudio, Licencia por Enfermedad,
+-- Licencia por maternidad, Licencia por Excedencia, Licencia por
+-- Paternidad; any other type after them, by name. Only for a company whose types have no order
 -- yet: an order RR.HH. chose is never overwritten.
 CREATE FUNCTION nexo_seed_leave_type_order(company UUID)
 RETURNS void
@@ -88,12 +89,12 @@ BEGIN
       FROM (
         SELECT id, row_number() OVER (
                    ORDER BY CASE code
-                                WHEN 'bolsa_horas' THEN 1
-                                WHEN 'cumpleanos' THEN 2
-                                WHEN 'estudio' THEN 3
-                                WHEN 'enfermedad' THEN 4
-                                WHEN 'maternidad' THEN 5
-                                WHEN 'vacaciones' THEN 6
+                                WHEN 'vacaciones' THEN 1
+                                WHEN 'bolsa_horas' THEN 2
+                                WHEN 'cumpleanos' THEN 3
+                                WHEN 'estudio' THEN 4
+                                WHEN 'enfermedad' THEN 5
+                                WHEN 'maternidad' THEN 6
                                 WHEN 'excedencia' THEN 7
                                 WHEN 'paternidad' THEN 8
                                 ELSE 9

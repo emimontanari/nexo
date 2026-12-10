@@ -183,7 +183,7 @@ pub fn period_days(period: CalendarPeriod, anchor: NaiveDate) -> Vec<NaiveDate> 
 }
 
 /// Short weekday names, Monday first.
-const WEEKDAYS_SHORT: [&str; 7] = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"];
+pub const WEEKDAYS_SHORT: [&str; 7] = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"];
 /// Weekday names, Monday first.
 const WEEKDAYS: [&str; 7] = [
     "lunes",

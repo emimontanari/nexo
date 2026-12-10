@@ -7,12 +7,15 @@
 
 use leptos::prelude::*;
 
+use super::admin::editor::LeaveTypeEditor;
+use super::admin::page::CatalogState;
 use super::balances::{BalancesSection, BalancesTitle, TITLE_ID};
 use super::calendar::{AbsencesCalendar, Scope};
 use super::data::my_leave_balances;
 use super::detail_view::{DetailState, RequestDetailDrawer};
 use super::request::error_text;
 use super::requests::MyRequestsTable;
+use super::types_panel::TypesDrawer;
 use crate::leaves::my_leave_requests;
 use crate::ui::{use_active_tab, Skeleton, SkeletonKind, Tab, Tabs};
 
@@ -56,13 +59,22 @@ pub fn VacacionesPage() -> impl IntoView {
 }
 
 /// Solicitudes: "Mis saldos" and "Mis solicitudes". A sent request bumps
-/// `refresh`, and both re-fetch.
+/// `refresh`, and both re-fetch; so does a change of the types made from
+/// "Ver más" (S8 of `odd/tasks/licencias-referencia.md`), whose panel and
+/// type editor live here, above the Suspense that redraws the cards.
 #[component]
 fn RequestsPanel() -> impl IntoView {
     let refresh = RwSignal::new(0i64);
     // The open balance card's side panel (S7 of
     // `odd/tasks/licencias-referencia.md`), kept above the Suspense too.
     let panel = RwSignal::new(None::<String>);
+    // "Ver más": the "Tipos de solicitudes" panel, and the catalog state
+    // of its admin section (its `refresh` is the page's).
+    let types_open = RwSignal::new(false);
+    let catalog = CatalogState {
+        refresh,
+        ..CatalogState::new()
+    };
     // The drawer's estimate in another period, kept above the Suspense
     // that rebuilds the drawer on every refresh.
     provide_context(super::period_estimate::PeriodBalances::new());
@@ -78,11 +90,13 @@ fn RequestsPanel() -> impl IntoView {
             }>
                 {move || Suspend::new(async move {
                     match balances.await {
-                        Ok(data) => view! { <BalancesSection data refresh panel/> }.into_any(),
+                        Ok(data) => view! { <BalancesSection data refresh panel types_open/> }.into_any(),
                         Err(err) => view! { <BalancesTitle/> {load_error(err)} }.into_any(),
                     }
                 })}
             </Transition>
+            <TypesDrawer open=types_open balances panel state=catalog/>
+            <LeaveTypeEditor state=catalog.editor refresh/>
         </section>
         <section aria-labelledby="vac-mis-title">
             <div class="mt-7 flex min-h-8 items-center">

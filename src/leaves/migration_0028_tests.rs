@@ -52,13 +52,14 @@ fn expected_caps() -> Vec<(String, String, Option<i32>, bool)> {
     .collect()
 }
 
+/// Vacaciones first (S8), then the reference order.
 const REFERENCE_ORDER: [&str; 9] = [
+    "vacaciones",
     "bolsa_horas",
     "cumpleanos",
     "estudio",
     "enfermedad",
     "maternidad",
-    "vacaciones",
     "excedencia",
     "paternidad",
     "permiso",

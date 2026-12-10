@@ -10,7 +10,8 @@
 //!   toggle that highlights their columns);
 //! - the privacy line: whose leave types the viewer sees;
 //! - the card: the month timeline ([`super::timeline_view::Timeline`]),
-//!   the message when no row shows, and the legend in its footer.
+//!   the message when no row shows, and the legend in its footer with the
+//!   month's holidays in words (S8).
 //!
 //! What a viewer may see is decided by the server
 //! ([`super::absences`]); this view only draws what arrived. Its
@@ -30,8 +31,10 @@ use super::absences::{
 use super::detail_view::DetailState;
 use super::format::month_long;
 use super::page::load_error;
-use super::timeline::{columns, empty_text, fold, names_text, over_days, over_text, Way};
-use super::timeline_view::{Timeline, HATCH};
+use super::timeline::{
+    columns, empty_text, fold, holiday_list, names_text, over_days, over_text, Way,
+};
+use super::timeline_view::{Timeline, HATCH, HOLIDAY, HOLIDAY_MARK, WEEKEND};
 use crate::ui::calendar::{month_title, period_label};
 use crate::ui::{
     Button, ButtonSize, ButtonVariant, CalendarPeriod, Chip, Icon, IconButton, IconName,
@@ -209,6 +212,10 @@ fn MonthView(
             Some(empty_view(text, way, controls))
         }
     };
+    let days = columns(first, last, today, &holidays, &blocked);
+    let holidays_text = holiday_list(&days).map(|text| {
+        view! { <p data-calendario="feriados" class="px-4 pb-2.5 text-xs text-ink-muted">{text}</p> }
+    });
     let toolbar = toolbar(first, today, id, controls, &areas, scope, area.as_deref());
     let summary = summary(&away, quota.as_ref(), first, flash);
     view! {
@@ -225,7 +232,7 @@ fn MonthView(
         >
             <Timeline
                 id
-                columns=columns(first, last, today, &holidays, &blocked)
+                columns=days
                 people
                 shown
                 count
@@ -237,6 +244,7 @@ fn MonthView(
             />
             {empty}
             {legend(quota.as_ref())}
+            {holidays_text}
         </section>
     }
 }
@@ -471,8 +479,14 @@ fn legend(quota: Option<&DailyQuota>) -> impl IntoView {
                 "Solicitada, sin aprobar"
             </li>
             <li class="inline-flex items-center gap-1.5">
-                <span aria-hidden="true" class=format!("{swatch} border border-line-strong bg-surface-muted")></span>
-                "Feriado o fin de semana"
+                <span aria-hidden="true" class=format!("{swatch} border border-line-strong {WEEKEND}")></span>
+                "Fin de semana"
+            </li>
+            <li class="inline-flex items-center gap-1.5">
+                <span aria-hidden="true" class=format!("{swatch} relative border border-line-strong {HOLIDAY}")>
+                    <span class=HOLIDAY_MARK></span>
+                </span>
+                "Feriado"
             </li>
             <li class="inline-flex items-center gap-1.5">
                 <span aria-hidden="true" class=format!("{swatch} border border-line-strong {HATCH}")></span>

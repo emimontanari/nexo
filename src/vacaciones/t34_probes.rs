@@ -779,7 +779,8 @@ async fn t34_s8_calendars(pool: sqlx::PgPool) {
         assert!(html.contains(">Fiesta Patronal</span>"), "{path}");
         assert!(html.contains("Puente Local · "), "{path}");
         let legend = region(&html, r#"data-calendario="leyenda""#);
-        assert!(legend.contains("Feriado o fin de semana</li>"), "{path}");
+        assert!(legend.contains(">Fin de semana</li>"), "{path}");
+        assert!(legend.contains(">Feriado</li>"), "{path}");
     }
 }
 

@@ -475,7 +475,10 @@ fn weeks_labels_and_messages() {
         columns[9].spoken(),
         "domingo 10 de marzo, Fecha bloqueada: Inventario (del 9/3 al 10/3), avisa"
     );
-    assert!(columns[23].off() && columns[1].off() && !columns[3].off());
+    // The 24th, a Sunday, is a holiday first; the 2nd a plain Saturday.
+    assert!(columns[23].holiday() && columns[23].weekend);
+    assert!(columns[1].weekend && !columns[1].holiday());
+    assert!(!columns[3].weekend && !columns[3].holiday());
 
     let none: [String; 0] = [];
     let ana = ["Ana Ríos".to_owned()];
@@ -621,7 +624,8 @@ async fn the_area_timeline_lists_everyone_with_one_bar_per_range(pool: sqlx::PgP
     for item in [
         "Aprobada",
         "Solicitada, sin aprobar",
-        "Feriado o fin de semana",
+        "Fin de semana",
+        "Feriado",
         "Fecha bloqueada",
         "Hoy",
     ] {
@@ -762,16 +766,25 @@ fn the_summary_says_nobody_is_away_without_repeating_itself() {
     );
 }
 
-/// The timeline of January 2030 (Año Nuevo on the 1st) with `rows` people.
-fn january(rows: usize) -> String {
-    use leptos::prelude::*;
-    let (first, last) = (date(2030, 1, 1), date(2030, 1, 31));
-    let holiday = crate::leaves::holidays::Holiday {
-        day: first,
-        name: "Año Nuevo".into(),
+/// A holiday of 2030 named `name` on `day`.
+fn holiday_on(day: NaiveDate, name: &str) -> crate::leaves::holidays::Holiday {
+    crate::leaves::holidays::Holiday {
+        day,
+        name: name.into(),
         kind: crate::leaves::holidays::HolidayKind::Holiday,
-    };
-    let columns = super::timeline::columns(first, last, date(2030, 1, 9), &[holiday], &[]);
+    }
+}
+
+/// The timeline of the month of `first` with `rows` people and
+/// `holidays`.
+fn timeline_html(
+    first: NaiveDate,
+    rows: usize,
+    holidays: Vec<crate::leaves::holidays::Holiday>,
+) -> String {
+    use leptos::prelude::*;
+    let last = super::absences::month_last(first);
+    let columns = super::timeline::columns(first, last, first, &holidays, &[]);
     let people: Vec<super::absences::AbsentPerson> = (0..rows)
         .map(|at| super::absences::AbsentPerson {
             id: Uuid::nil(),
@@ -803,27 +816,38 @@ fn january(rows: usize) -> String {
     })
 }
 
+/// The timeline of January 2030 (Año Nuevo on the 1st) with `rows` people.
+fn january(rows: usize) -> String {
+    let first = date(2030, 1, 1);
+    timeline_html(first, rows, vec![holiday_on(first, "Año Nuevo")])
+}
+
+/// The style of the people's rows.
+fn rows_style(html: &str) -> &str {
+    attr(open_tags(html, r#"role="rowgroup""#)[1], "style").unwrap()
+}
+
 #[test]
 fn column_names_fit_or_end_in_an_ellipsis_with_one_row() {
     let html = january(1);
-    // The people's rows: stretched to fit a short name even with one row.
-    let body = open_tags(&html, r#"role="rowgroup""#)[1];
-    let style = attr(body, "style").unwrap();
-    assert!(style.contains("min-height: 6rem"), "{style}");
+    // The people's rows keep their height; the area under them is tall
+    // enough for a column's name even with one row (S8).
+    let style = rows_style(&html);
+    assert!(style.contains("min-height: 12rem"), "{style}");
     assert!(
-        style.contains("grid-template-rows: repeat(1, minmax(2.75rem, 1fr))"),
+        style.contains("grid-template-rows: repeat(1, 2.75rem) 1fr"),
         "{style}"
     );
-    // The name runs the rows' full height and ends in an ellipsis.
+    // The name runs the whole height and ends in an ellipsis.
     let mark = region(&html, r#"data-calendario="marca""#);
     let cell = open_tags(mark, r#"data-calendario="marca""#)[0];
     assert!(
         attr(cell, "style")
             .unwrap()
-            .starts_with("grid-row: 1 / span 1;"),
+            .starts_with("grid-row: 1 / -1;"),
         "{cell}"
     );
-    // Positioned in its column (never taller than the rows), clipped with
+    // Positioned in its column (never taller than the area), clipped with
     // an ellipsis.
     assert!(crate::test_support::has_class(cell, "relative"), "{cell}");
     let name = open_tags(mark, "<span")[0];
@@ -843,6 +867,120 @@ fn column_names_fit_or_end_in_an_ellipsis_with_one_row() {
     // Its full name stays in the column header.
     let header = open_tags(&html, r#"data-day="2030-01-01""#)[0];
     assert_eq!(attr(header, "title"), Some("Año Nuevo"));
+}
+
+#[test]
+fn few_people_get_a_standard_height_that_fits_the_longest_name() {
+    let first = date(2030, 12, 1);
+    let long = "Inmaculada Concepción de María";
+    let holidays = || {
+        vec![
+            holiday_on(date(2030, 12, 7), "Puente turístico"),
+            holiday_on(date(2030, 12, 8), long),
+            holiday_on(date(2030, 12, 25), "Navidad"),
+        ]
+    };
+    // 30 characters: 30 × 6.6 px + 24 px = 222 px, 13.875rem, rounded up
+    // to a quarter: taller than the 12rem floor.
+    let columns = super::timeline::columns(first, date(2030, 12, 31), first, &holidays(), &[]);
+    assert_eq!(super::timeline::body_min_rem(&columns), 14.0);
+    for rows in [1, 2, 3] {
+        let html = timeline_html(first, rows, holidays());
+        let style = rows_style(&html);
+        assert!(style.contains("min-height: 14rem"), "{rows}: {style}");
+        assert!(
+            style.contains(&format!("grid-template-rows: repeat({rows}, 2.75rem) 1fr")),
+            "{rows}: {style}"
+        );
+        // The name column goes on below the rows, so the days never show
+        // through it.
+        let filler = open_tags(&html, r#"data-calendario="relleno""#);
+        assert_eq!(filler.len(), 1, "{html}");
+        let place = attr(filler[0], "style").unwrap();
+        assert!(
+            place.starts_with(&format!("grid-row: {}; grid-column: 1", rows + 1)),
+            "{place}"
+        );
+        assert!(html.contains(&format!(">{long}</span>")), "{html}");
+    }
+    // Without names, the floor; a very long one, the ceiling (24rem).
+    let plain = super::timeline::columns(first, date(2030, 12, 31), first, &[], &[]);
+    assert_eq!(super::timeline::body_min_rem(&plain), 12.0);
+    let huge = super::timeline::columns(
+        first,
+        date(2030, 12, 31),
+        first,
+        &[holiday_on(date(2030, 12, 3), &"x".repeat(100))],
+        &[],
+    );
+    assert_eq!(super::timeline::body_min_rem(&huge), 24.0);
+}
+
+#[test]
+fn the_months_holidays_are_listed_in_words() {
+    let first = date(2030, 12, 1);
+    let columns = super::timeline::columns(
+        first,
+        date(2030, 12, 31),
+        first,
+        &[
+            holiday_on(date(2030, 12, 7), "Puente turístico"),
+            holiday_on(date(2030, 12, 8), "Inmaculada Concepción de María"),
+            holiday_on(date(2030, 12, 25), "Navidad"),
+        ],
+        &[],
+    );
+    assert_eq!(
+        super::timeline::holiday_list(&columns).as_deref(),
+        Some(
+            "Feriados de diciembre: sáb 7 Puente turístico · dom 8 Inmaculada Concepción de \
+             María · mié 25 Navidad"
+        )
+    );
+    let plain = super::timeline::columns(first, date(2030, 12, 31), first, &[], &[]);
+    assert_eq!(super::timeline::holiday_list(&plain), None);
+}
+
+#[test]
+fn holidays_look_different_from_weekends() {
+    use crate::test_support::has_class;
+    // December 2030: the 7th and the 8th are a weekend, both holidays;
+    // the 14th a plain Saturday, the 25th a Wednesday holiday.
+    let first = date(2030, 12, 1);
+    let html = timeline_html(
+        first,
+        1,
+        vec![
+            holiday_on(date(2030, 12, 8), "Inmaculada Concepción de María"),
+            holiday_on(date(2030, 12, 25), "Navidad"),
+        ],
+    );
+    let header = |day: &str| open_tags(&html, &format!(r#"data-day="2030-12-{day}""#))[0];
+    let saturday = header("14");
+    assert!(has_class(saturday, "bg-surface-muted"), "{saturday}");
+    assert!(!has_class(saturday, "bg-holiday-subtle"), "{saturday}");
+    for day in ["08", "25"] {
+        let holiday = header(day);
+        assert!(has_class(holiday, "bg-holiday-subtle"), "{holiday}");
+        assert!(!has_class(holiday, "bg-surface-muted"), "{holiday}");
+        // Never colour alone: its name in the title and a mark.
+        assert!(attr(holiday, "title").is_some(), "{holiday}");
+    }
+    // A holiday on a Sunday is a holiday (and still a weekend day).
+    let sunday = header("08");
+    assert_eq!(attr(sunday, "data-weekend"), Some(""));
+    assert_eq!(attr(sunday, "data-tinted"), Some(""));
+    // One mark per holiday header, none on the others.
+    assert_eq!(
+        open_tags(&html, r#"data-calendario="feriado""#).len(),
+        2,
+        "{html}"
+    );
+    // The column under it too.
+    let column = open_tags(&html, r#"data-day="2030-12-25""#)[1];
+    assert!(has_class(column, "bg-holiday-subtle"), "{column}");
+    let column = open_tags(&html, r#"data-day="2030-12-14""#)[1];
+    assert!(has_class(column, "bg-surface-muted"), "{column}");
 }
 
 #[sqlx::test(migrations = "./migrations")]

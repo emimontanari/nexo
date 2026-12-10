@@ -2,8 +2,8 @@
 //! `design/calendario-ausencias/02-linea-de-tiempo.html` (S6 of
 //! `odd/tasks/licencias-referencia.md`): a people × days grid with ARIA
 //! table semantics, one continuous bar per absence and row, week
-//! separators, weekends and holidays shaded, blocked dates hatched (their
-//! names in their columns), a line on today and, with an área cap, the
+//! separators, weekends shaded and holidays tinted apart (S8), blocked
+//! dates hatched (their names in their columns), a line on today and, with an área cap, the
 //! "Ausentes por día" row.
 //!
 //! This module holds the pure pieces (what each column, bar and row says)
@@ -18,7 +18,7 @@ use super::calendar::AUSENTE;
 use super::format::{day_short_month, days, long_span, month_long, short_span};
 use crate::leaves::blocked::BlockedRange;
 use crate::leaves::holidays::Holiday;
-use crate::ui::calendar::long_date;
+use crate::ui::calendar::{long_date, WEEKDAYS_SHORT};
 
 /// Narrowest day column, in rem: the grid template of
 /// [`super::timeline_view`] and the bar labels both use it.
@@ -54,9 +54,9 @@ pub struct DayColumn {
 }
 
 impl DayColumn {
-    /// Shaded: weekend or holiday.
-    pub fn off(&self) -> bool {
-        self.weekend || !self.holidays.is_empty()
+    /// A holiday (it wins over a weekend: S8).
+    pub fn holiday(&self) -> bool {
+        !self.holidays.is_empty()
     }
 
     /// The header's tooltip: its blocked ranges, then its holidays
@@ -166,6 +166,55 @@ pub fn label_runs(columns: &[DayColumn]) -> Vec<ColumnRun> {
         }
     }
     runs
+}
+
+/// Floor of the height under the header, in rem: with one or two people
+/// a holiday's name still reads (S8 of `odd/tasks/licencias-referencia.md`).
+const BODY_MIN_REM: f32 = 12.0;
+/// Ceiling of that height: a longer name ends in an ellipsis (it is in
+/// the header's title and in the month's list of holidays).
+const BODY_MAX_REM: f32 = 24.0;
+/// Room at both ends of a column's vertical name, in pixels.
+const LABEL_ROOM_PX: f32 = 24.0;
+
+/// The minimum height of the people's area, in rem: enough for the
+/// longest name written in a column (`CHAR_PX` per character, as the bar
+/// labels are estimated), rounded up to a quarter, between
+/// [`BODY_MIN_REM`] and [`BODY_MAX_REM`].
+pub fn body_min_rem(columns: &[DayColumn]) -> f32 {
+    let longest = label_runs(columns)
+        .iter()
+        .map(|run| run.label.chars().count())
+        .max()
+        .unwrap_or_default();
+    let wanted = (longest as f32 * CHAR_PX + LABEL_ROOM_PX) / REM_PX;
+    ((wanted * 4.0).ceil() / 4.0).clamp(BODY_MIN_REM, BODY_MAX_REM)
+}
+
+/// The month's holidays in words, for the card's footer: "Feriados de
+/// diciembre: lun 7 Puente turístico · vie 25 Navidad". Nothing without
+/// holidays.
+pub fn holiday_list(columns: &[DayColumn]) -> Option<String> {
+    let first = columns.first()?;
+    let items: Vec<String> = columns
+        .iter()
+        .filter(|column| column.holiday())
+        .map(|column| {
+            let weekday = WEEKDAYS_SHORT[column.day.weekday().num_days_from_monday() as usize];
+            format!(
+                "{weekday} {} {}",
+                column.day.day(),
+                column.holidays.join(", ")
+            )
+        })
+        .collect();
+    (!items.is_empty()).then(|| {
+        format!(
+            "Feriados de {}: {}",
+            month_long(first.day),
+            items.join(" · ")
+        )
+    })
 }
 
 /// Week segments of the month, the first one named by its Monday even in

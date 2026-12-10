@@ -1,7 +1,7 @@
 //! The admin controls of S4 and S5 of `odd/tasks/licencias-referencia.md`,
-//! rendered on the server: each type card has a real show/hide switch and
+//! rendered on the server: each type card has a real "Activa" switch and
 //! move up / move down buttons (disabled at the ends of its group), a
-//! hidden type is marked "Oculta", and the editor has the cap's level and
+//! turned-off type is marked "Desactivada" (S8), and the editor has the cap's level and
 //! amount (not for Vacaciones nor the hours bank).
 
 use leptos::prelude::*;
@@ -58,13 +58,14 @@ fn every_card_has_a_switch_and_its_move_buttons() {
 
     let switches = open_tags(&html, r#"role="switch""#);
     assert_eq!(switches.len(), 4, "{html}");
-    let shown = control(&html, "Mostrar Días de estudio a las personas");
+    let shown = control(&html, "Días de estudio activa");
     assert_eq!(attr(shown, "aria-checked"), Some("true"), "{shown}");
-    let hidden = control(&html, "Mostrar Licencia por maternidad a las personas");
+    let hidden = control(&html, "Licencia por maternidad activa");
     assert_eq!(attr(hidden, "aria-checked"), Some("false"), "{hidden}");
 
-    // "Oculta" only on the hidden one; "Archivado" stays its own mark.
-    assert_eq!(html.matches(">Oculta<").count(), 1, "{html}");
+    // "Desactivada" only on the one turned off; "Archivado" stays its own
+    // mark.
+    assert_eq!(html.matches(">Desactivada<").count(), 1, "{html}");
     assert_eq!(html.matches(">Archivado<").count(), 1, "{html}");
 
     // Moving: the first active cannot go up, the last active cannot go

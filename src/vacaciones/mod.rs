@@ -82,6 +82,7 @@ mod team_balances;
 mod team_requests;
 mod timeline;
 mod timeline_view;
+mod types_panel;
 mod warnings_view;
 
 pub use data::*;
@@ -168,6 +169,8 @@ mod t34_probes;
 mod t4_probes;
 #[cfg(all(test, feature = "ssr"))]
 mod tests;
+#[cfg(all(test, feature = "ssr"))]
+mod types_panel_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod verifier_probes;
 #[cfg(all(test, feature = "ssr"))]

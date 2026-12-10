@@ -64,7 +64,7 @@ fn row(term: &'static str, value: String) -> impl IntoView {
 const LIST: &str = "divide-y divide-line";
 
 /// Moves the focus to the element `id` once the new view is drawn.
-fn focus_later(id: String) {
+pub(super) fn focus_later(id: String) {
     request_animation_frame(move || {
         if let Some(element) = document().get_element_by_id(&id) {
             if let Ok(element) =
@@ -77,7 +77,7 @@ fn focus_later(id: String) {
 }
 
 /// The time used in the cycle, in the type's unit.
-fn used(balance: &LeaveBalance) -> String {
+pub(super) fn used(balance: &LeaveBalance) -> String {
     if balance.unit == UNIT_HOURS {
         hours_text(balance.used_minutes)
     } else {
@@ -87,7 +87,7 @@ fn used(balance: &LeaveBalance) -> String {
 
 /// The time left, only for a type with a balance (the vacation one, the
 /// bank or its own cap).
-fn available(balance: &LeaveBalance) -> Option<String> {
+pub(super) fn available(balance: &LeaveBalance) -> Option<String> {
     if balance.unit == UNIT_HOURS {
         balance
             .bank_minutes

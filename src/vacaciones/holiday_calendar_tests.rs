@@ -13,6 +13,7 @@ use leptos::server_fn::ServerFn;
 use uuid::Uuid;
 
 use super::detail::LeaveRequestDetail;
+use super::format::month_long;
 use super::tests::{
     app, form_body, insert_request, login, org_b, page, post, region, type_id, user_with_legajo,
 };
@@ -139,7 +140,20 @@ async fn both_calendars_tint_the_holidays_and_list_them(pool: sqlx::PgPool) {
             .collect();
         assert_eq!(names, ["Aniversario", "Puente · Cierre"], "{path}");
         let legend = region(&body, r#"data-calendario="leyenda""#);
-        assert!(legend.contains("Feriado o fin de semana</li>"), "{path}");
+        assert!(legend.contains(">Fin de semana</li>"), "{path}");
+        assert!(legend.contains(">Feriado</li>"), "{path}");
+        // And the month's holidays in words, under the legend (S8).
+        let short = |day: chrono::NaiveDate| {
+            crate::ui::calendar::WEEKDAYS_SHORT[day.weekday().num_days_from_monday() as usize]
+        };
+        let list = format!(
+            ">Feriados de {}: {} 10 Aniversario · {} 12 Puente</p>",
+            month_long(this(1)),
+            short(this(10)),
+            short(this(12)),
+        );
+        let footer = region(&body, r#"data-calendario="feriados""#);
+        assert!(footer.contains(&list), "{path}: {footer}");
         assert!(legend.contains("Fecha bloqueada</li>"), "{path}");
     }
 }
