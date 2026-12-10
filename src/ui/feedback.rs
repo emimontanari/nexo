@@ -1,4 +1,5 @@
-//! Empty states and loading skeletons (F0-11, issue #28).
+//! Empty states, loading skeletons and transient messages (F0-11,
+//! issue #28).
 //!
 //! - [`EmptyState`]: icon in a soft circle, a short title, one help line
 //!   and an optional outlined call to action (README §2.6).
@@ -6,8 +7,19 @@
 //!   loading. The wrapper is a polite `role="status"` region with
 //!   `aria-busy="true"` and a visually hidden "Cargando…"; the blocks are
 //!   `aria-hidden`. The pulse only runs when the user allows motion.
+//! - [`ToastRegion`] and [`Toasts`]: the transient message an action leaves
+//!   behind ("Arrancaste el reloj"), shown bottom-right in a region that is
+//!   always mounted so a new message is announced: polite
+//!   (`aria-live="polite"`, not an alert), dismissible with a labelled
+//!   button, and hidden on its own after a few seconds. It never moves:
+//!   nothing animates in or out, so there is no motion to reduce, and the
+//!   only transition (the close button's hover) stays as in the rest of the
+//!   kit. The list itself belongs to the page, above whatever re-renders,
+//!   so a message outlives the refresh it reports.
 //!
 //! Styling only uses the design tokens in `style/tailwind.css`.
+
+use std::time::Duration;
 
 use leptos::either::Either;
 use leptos::prelude::*;
@@ -201,6 +213,146 @@ fn cells(columns: usize, bg: &'static str) -> impl IntoView {
         .collect_view()
 }
 
+/// One transient message: what an action did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Toast {
+    /// Unique id, used as the list's key and to dismiss it.
+    pub id: u64,
+    /// What happened ("Arrancaste el reloj").
+    pub title: String,
+    /// One help line under the title ("Tu marcaje se registró.").
+    pub help: Option<String>,
+}
+
+/// How long a message stays on screen before it hides itself.
+pub const TOAST_SECONDS: u64 = 6;
+
+/// The transient messages of a page.
+///
+/// It lives in the page, above whatever a refresh rebuilds, so a message
+/// outlives the re-render it reports and the next action can replace it.
+#[derive(Clone, Copy, Debug)]
+pub struct Toasts {
+    list: RwSignal<Vec<Toast>>,
+    next_id: RwSignal<u64>,
+}
+
+impl Default for Toasts {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Toasts {
+    /// No messages yet.
+    pub fn new() -> Self {
+        Self {
+            list: RwSignal::new(Vec::new()),
+            next_id: RwSignal::new(1),
+        }
+    }
+
+    /// Shows a new message: `title` with an optional `help` line. Only the
+    /// last one is kept on screen, since it is the one that just happened.
+    pub fn push(self, title: impl Into<String>, help: Option<String>) {
+        let id = self.next_id.get_untracked();
+        self.next_id.set(id + 1);
+        self.list.set(vec![Toast {
+            id,
+            title: title.into(),
+            help,
+        }]);
+    }
+
+    /// Hides the message `id` (its time is up or it was closed).
+    pub fn dismiss(self, id: u64) {
+        self.list.update(|list| list.retain(|toast| toast.id != id));
+    }
+
+    /// The messages on screen.
+    pub fn get(self) -> Vec<Toast> {
+        self.list.get()
+    }
+
+    /// The messages on screen, read without tracking.
+    pub fn get_untracked(self) -> Vec<Toast> {
+        self.list.get_untracked()
+    }
+}
+
+/// Bottom-right stack of the page's transient messages. It is mounted even
+/// with nothing to show: a live region added together with its message is
+/// not announced.
+#[component]
+pub fn ToastRegion(
+    /// The page's messages.
+    toasts: Toasts,
+) -> impl IntoView {
+    view! {
+        <div
+            role="region"
+            aria-label="Avisos"
+            data-toasts="region"
+            class="pointer-events-none fixed inset-x-4 bottom-4 z-40 flex flex-col items-end gap-3 sm:inset-x-auto sm:right-6 sm:bottom-6"
+        >
+            <ul
+                aria-live="polite"
+                aria-relevant="additions text"
+                class="flex w-full flex-col gap-3 sm:w-84"
+            >
+                <For each=move || toasts.get() key=|toast| toast.id let:toast>
+                    <ToastItem toasts toast/>
+                </For>
+            </ul>
+        </div>
+    }
+}
+
+/// One message: a dark card with its title, its help line and a close
+/// button. It hides itself after [`TOAST_SECONDS`]; the timer only starts
+/// in the browser (it lives in an effect), so the server render simply
+/// carries the message.
+#[component]
+fn ToastItem(toasts: Toasts, toast: Toast) -> impl IntoView {
+    let id = toast.id;
+    let help = toast.help.clone().filter(|help| !help.trim().is_empty());
+    let title = toast.title.clone();
+    Effect::new(move |_| {
+        let Ok(handle) = set_timeout_with_handle(
+            move || toasts.dismiss(id),
+            Duration::from_secs(TOAST_SECONDS),
+        ) else {
+            return;
+        };
+        on_cleanup(move || handle.clear());
+    });
+    view! {
+        <li
+            data-toast=id
+            class="pointer-events-auto flex w-full items-start gap-3 rounded-card bg-ink p-4 text-surface shadow-overlay"
+        >
+            <span
+                aria-hidden="true"
+                class="mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-pill bg-success text-surface"
+            >
+                <Icon name=IconName::Check size=16/>
+            </span>
+            <div class="min-w-0 flex-1">
+                <p class="text-sm font-semibold text-surface">{title}</p>
+                {help.map(|help| view! { <p class="text-sm text-line-strong">{help}</p> })}
+            </div>
+            <button
+                type="button"
+                aria-label="Cerrar el aviso"
+                class="inline-flex size-6 shrink-0 items-center justify-center rounded-control text-line-strong transition-colors hover:bg-ink-muted hover:text-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-surface"
+                on:click=move |_| toasts.dismiss(id)
+            >
+                <Icon name=IconName::X size=16/>
+            </button>
+        </li>
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,6 +449,83 @@ mod tests {
         assert!(html.contains(">Limpiar filtros</button>"), "{html}");
         // Only the title: no description line.
         assert_eq!(html.matches("<p ").count(), 1, "{html}");
+    }
+
+    #[test]
+    fn the_toast_region_is_mounted_and_polite_even_when_empty() {
+        let html = render(|| view! { <ToastRegion toasts=Toasts::new()/> });
+
+        let region = tags_with(&html, r#"data-toasts="region""#)[0];
+        assert_eq!(attr(region, "role"), Some("region"));
+        assert_eq!(attr(region, "aria-label"), Some("Avisos"));
+        let live = tags_with(&html, "aria-live")[0];
+        assert_eq!(attr(live, "aria-live"), Some("polite"));
+        assert_eq!(attr(live, "aria-relevant"), Some("additions text"));
+        assert!(!html.contains("data-toast="), "nothing to show: {html}");
+    }
+
+    #[test]
+    fn a_message_shows_its_title_its_help_and_a_close_button() {
+        let html = render(|| {
+            let toasts = Toasts::new();
+            toasts.push(
+                "Arrancaste el reloj",
+                Some("Tu marcaje se registró.".to_owned()),
+            );
+            view! { <ToastRegion toasts/> }
+        });
+
+        assert!(html.contains(">Arrancaste el reloj<"), "{html}");
+        assert!(html.contains(">Tu marcaje se registró.<"), "{html}");
+        assert!(html.contains(r#"data-toast="1""#), "{html}");
+        let close = tags_with(&html, r#"aria-label="Cerrar el aviso""#)[0];
+        assert_eq!(attr(close, "type"), Some("button"));
+        assert!(html.contains(r#"data-icon="check""#), "{html}");
+    }
+
+    #[test]
+    fn a_message_without_help_has_one_line() {
+        let html = render(|| {
+            let toasts = Toasts::new();
+            toasts.push("Detuviste el reloj", None);
+            view! { <ToastRegion toasts/> }
+        });
+
+        assert_eq!(html.matches("<p ").count(), 1, "{html}");
+        assert!(html.contains(">Detuviste el reloj<"), "{html}");
+    }
+
+    #[test]
+    fn dismissing_a_message_leaves_the_region_empty() {
+        let html = render(|| {
+            let toasts = Toasts::new();
+            toasts.push("Detuviste el reloj", None);
+            toasts.dismiss(1);
+            view! { <ToastRegion toasts/> }
+        });
+
+        assert!(!html.contains("Detuviste el reloj"), "{html}");
+        assert!(html.contains(r#"data-toasts="region""#), "{html}");
+    }
+
+    #[test]
+    fn a_new_message_replaces_the_one_on_screen() {
+        let html = render(|| {
+            let toasts = Toasts::new();
+            toasts.push("Arrancaste el reloj", None);
+            toasts.push(
+                "Detuviste el reloj",
+                Some("El total del día quedó guardado.".to_owned()),
+            );
+            view! { <ToastRegion toasts/> }
+        });
+
+        assert!(!html.contains("Arrancaste el reloj"), "{html}");
+        assert!(html.contains(">Detuviste el reloj<"), "{html}");
+        assert!(
+            html.contains(">El total del día quedó guardado.<"),
+            "{html}"
+        );
     }
 
     #[test]
