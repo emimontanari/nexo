@@ -33,29 +33,40 @@ ALTER TABLE leave_types
 
 -- The reference caps, at "Impide pedir": Día de Cumpleaños 1 day, Días
 -- de estudio 9 days, Licencia por Paternidad 2 days (LCT art. 158). The
--- rest stay uncapped. Only a type that never had a cap gets one (the
--- admin keeps the amount when turning a cap off), so a value RR.HH. set
--- is never overwritten.
+-- rest stay uncapped. Only a type still exactly as 0026 seeds it (its
+-- reference code, name, rule, icon and unit, not archived), that never
+-- had a cap (the admin keeps the amount when turning a cap off) and that
+-- has no request gets one: a type the company wrote or edited, a value
+-- RR.HH. set and a type already in use are never touched.
 --
--- Día de Cumpleaños and Días de estudio deducted from the shared
--- vacation balance (0026). From here on they do not: their own cap
--- replaces it (`deducts_balance` becomes FALSE with the cap). Vacation
--- balances only change for someone who already has pending or approved
--- requests of those two types (possible only since 0026): those days now
--- count against the type's own cap. Requests of "Vacaciones" and of any
--- other deducting type count exactly as before.
+-- Día de Cumpleaños and Días de estudio deduct from the shared vacation
+-- balance as 0026 seeds them. A capped one no longer does: its own cap
+-- replaces it (`deducts_balance` becomes FALSE with the cap). As only a
+-- type without requests is capped, no balance changes: every existing
+-- request counts exactly as before.
 CREATE FUNCTION nexo_seed_leave_type_caps(company UUID)
 RETURNS void
 LANGUAGE plpgsql AS $$
 BEGIN
     UPDATE leave_types lt
        SET cap_level = 'block', cap_amount = v.amount, deducts_balance = FALSE
-      FROM (VALUES ('cumpleanos', 1), ('estudio', 9), ('paternidad', 2)) AS v(code, amount)
+      FROM (VALUES
+        ('cumpleanos', 'Día de Cumpleaños', TRUE, 'cake', 1),
+        ('estudio', 'Días de estudio', TRUE, 'graduation-cap', 9),
+        ('paternidad', 'Licencia por Paternidad', FALSE, 'baby', 2)
+      ) AS v(code, name, deducts_balance, icon, amount)
      WHERE lt.tenant_id = company
        AND lt.code = v.code
+       AND lt.name = v.name
+       AND lt.deducts_balance = v.deducts_balance
+       AND lt.icon = v.icon
        AND lt.unit = 'days'
+       AND lt.archived_at IS NULL
        AND lt.cap_level = 'off'
-       AND lt.cap_amount IS NULL;
+       AND lt.cap_amount IS NULL
+       AND NOT EXISTS (
+           SELECT 1 FROM leave_requests lr
+           WHERE lr.tenant_id = lt.tenant_id AND lr.leave_type_id = lt.id);
 END
 $$;
 

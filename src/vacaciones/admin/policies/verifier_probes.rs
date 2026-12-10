@@ -1369,7 +1369,9 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 // 0029 (the sheets' import trail, S9 of `vacaciones-cierre`)
                 // too; its UNIQUE on leave_requests adds no column.
                 || x.starts_with("leave_sheet_imports|")
-                || x.starts_with("leave_sheet_import_rows|")),
+                || x.starts_with("leave_sheet_import_rows|")
+                // 0030 (what an approval took from the bank) too.
+                || x.as_str() == "leave_requests|bank_minutes_consumed|integer"),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

@@ -99,18 +99,23 @@ pub fn minutes_from_hours(hours: i64) -> i64 {
 }
 
 /// The minutes of extra hours typed with at most one decimal ("1",
-/// "1,5", "0.5"), positive and up to [`EXTRA_MAX`] hours.
+/// "1,5", "0.5", surrounding spaces allowed), positive and up to
+/// [`EXTRA_MAX`] hours. Only ASCII digits: no sign, and with a separator
+/// (`,` or `.`) both parts are written and the decimal is one digit, so
+/// "-0,5", "1,x", "1,", ",5" and "1,25" are refused.
 pub fn parse_extra_minutes(raw: &str) -> Result<i64, &'static str> {
-    let text = raw.trim().replace(',', ".");
-    let (whole, fraction) = match text.split_once('.') {
-        Some((whole, fraction)) => (whole, fraction),
-        None => (text.as_str(), ""),
+    let text = raw.trim();
+    let (whole, fraction) = match text.split_once([',', '.']) {
+        Some((whole, fraction)) if fraction.len() == 1 => (whole, fraction),
+        Some(_) => return Err(EXTRA_INVALID),
+        None => (text, "0"),
     };
-    if fraction.chars().count() > 1 {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    if !digits(whole) || !digits(fraction) {
         return Err(EXTRA_INVALID);
     }
     let whole: i64 = whole.parse().map_err(|_| EXTRA_INVALID)?;
-    let fraction: i64 = fraction.parse().unwrap_or(0);
+    let fraction: i64 = fraction.parse().map_err(|_| EXTRA_INVALID)?;
     let tenths = whole
         .checked_mul(10)
         .and_then(|tenths| tenths.checked_add(fraction))
@@ -306,14 +311,17 @@ pub mod ssr {
             .collect())
     }
 
-    /// Takes `minutes` from the person's bank, under the lock the caller
-    /// already holds ([`crate::leaves::ssr::lock_balance`] with `"hours"`):
-    /// the bank is off, or it does not have them, refuses with
-    /// [`NO_HOURS`].
+    /// Takes `minutes` from the person's bank for the approval of request
+    /// `request_id`, under the lock the caller already holds
+    /// ([`crate::leaves::ssr::lock_balance`] with `"hours"`), and records
+    /// them on the request (`bank_minutes_consumed`), which is what its
+    /// annulment returns. The bank is off, or it does not have them,
+    /// refuses with [`NO_HOURS`].
     pub async fn consume(
         conn: &mut PgConnection,
         tenant_id: Uuid,
         employee_id: Uuid,
+        request_id: Uuid,
         minutes: i64,
     ) -> Result<(), ServerFnError> {
         if !enabled(&mut *conn, tenant_id).await? {
@@ -333,20 +341,31 @@ pub mod ssr {
         if i64::from(current) < minutes {
             return Err(ServerFnError::new(NO_HOURS));
         }
+        let minutes = i32::try_from(minutes).unwrap_or(i32::MAX);
         sqlx::query(
             "UPDATE employee_hours_bank SET balance_minutes = balance_minutes - $3 \
              WHERE tenant_id = $1 AND employee_id = $2",
         )
         .bind(tenant_id)
         .bind(employee_id)
-        .bind(i32::try_from(minutes).unwrap_or(i32::MAX))
+        .bind(minutes)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
+            "UPDATE leave_requests SET bank_minutes_consumed = $3 \
+             WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(request_id)
+        .bind(tenant_id)
+        .bind(minutes)
         .execute(conn)
         .await?;
         Ok(())
     }
 
-    /// Returns `minutes` to the person's bank (an annulled hours request),
-    /// whatever the company's switch says now.
+    /// Returns `minutes` to the person's bank (extra hours, or what an
+    /// annulled request's approval took), whatever the company's switch
+    /// says now.
     pub async fn refund(
         conn: &mut PgConnection,
         tenant_id: Uuid,
@@ -479,6 +498,29 @@ mod tests {
         assert_eq!(parse_extra_minutes("2,25"), Err(EXTRA_INVALID));
         for bad in ["", "0", "0,0", "-1", "1000", "x"] {
             assert_eq!(parse_extra_minutes(bad), Err(EXTRA_INVALID), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn extra_hours_are_digits_with_one_optional_decimal_and_no_sign() {
+        for (raw, minutes) in [
+            ("1", 60),
+            ("1,5", 90),
+            ("1.5", 90),
+            ("0,5", 30),
+            ("  2,5 ", 150),
+            ("999", 999 * 60),
+            ("999,0", 999 * 60),
+        ] {
+            assert_eq!(parse_extra_minutes(raw), Ok(minutes), "{raw:?}");
+        }
+        // No sign, nothing but digits in either part, one decimal digit at
+        // most, and both parts written when there is a separator.
+        for raw in [
+            "-0,5", "+1", "-1", "1,x", "x,5", "1,-5", "1,+5", "1,25", "1,", ",5", ",", "1,5,5",
+            "1.5.5", "1 ,5", "1, 5", "1e2", "１", "999,1", "1000",
+        ] {
+            assert_eq!(parse_extra_minutes(raw), Err(EXTRA_INVALID), "{raw:?}");
         }
     }
 
