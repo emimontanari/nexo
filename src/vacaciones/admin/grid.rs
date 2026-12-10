@@ -1,6 +1,8 @@
 //! The cards of "Tipos de licencia" (S1, S3): icon, name, balance rule,
 //! usage and a menu whose items follow the type's state; deleting asks
-//! first, inside the card.
+//! first, inside the card. Each card also shows or hides its type from
+//! people and moves it up or down (S5 of
+//! `odd/tasks/licencias-referencia.md`), saved at once.
 
 use leptos::prelude::*;
 use uuid::Uuid;
@@ -9,8 +11,8 @@ use super::icons::leave_icon;
 use super::page::{CatalogAction, CatalogState, TITLE_ID};
 use super::types::{requests_label, AdminLeaveType};
 use crate::ui::{
-    Button, ButtonSize, ButtonVariant, EmptyState, Icon, IconName, KebabMenu, MenuItem, StatusPill,
-    StatusTone,
+    Button, ButtonSize, ButtonVariant, EmptyState, Icon, IconButton, IconName, KebabMenu, MenuItem,
+    StatusPill, StatusTone,
 };
 
 /// The menu keys and labels, and the action each one stands for: the only
@@ -75,9 +77,114 @@ pub fn on_menu(state: CatalogState, kind: &AdminLeaveType, key: &str) {
             state.notice.set(None);
             state.confirm_delete.set(Some(kind.id));
         }
-        CatalogAction::Archive | CatalogAction::Unarchive | CatalogAction::Delete => {
-            state.act(action, kind.id)
+        _ => state.act(action, kind.id),
+    }
+}
+
+/// Focuses the button `id` if it is there and enabled.
+fn focus_button(id: &str) -> bool {
+    let found = document().get_element_by_id(id).and_then(|element| {
+        leptos::wasm_bindgen::JsCast::dyn_into::<leptos::web_sys::HtmlButtonElement>(element).ok()
+    });
+    match found {
+        Some(button) if !button.disabled() => button.focus().is_ok(),
+        _ => false,
+    }
+}
+
+/// The switch and the arrows of a card (S5): "Mostrar <tipo> a las
+/// personas", "Subir <tipo>", "Bajar <tipo>". The arrows are disabled at
+/// the ends of the card's group (active or archived).
+fn card_controls(
+    state: CatalogState,
+    kind: &AdminLeaveType,
+    first: bool,
+    last: bool,
+) -> impl IntoView {
+    let (id, visible, name) = (kind.id, kind.visible, kind.name.clone());
+    let control = |action: CatalogAction| action.control_id(id).unwrap_or_default();
+    let (switch_id, up_id, down_id) = (
+        control(CatalogAction::Show),
+        control(CatalogAction::MoveUp),
+        control(CatalogAction::MoveDown),
+    );
+    // Once the grid is drawn again after one of them, the focus comes
+    // back to it (or to the other arrow, when it reached an end).
+    let mine = [switch_id.clone(), up_id.clone(), down_id.clone()];
+    Effect::new(move |_| {
+        let Some(target) = state.focus.get_untracked() else {
+            return;
+        };
+        if !mine.contains(&target) {
+            return;
         }
+        state.focus.set(None);
+        let others = mine.iter().filter(|other| **other != target);
+        let _ = std::iter::once(&target)
+            .chain(others)
+            .any(|id| focus_button(id));
+    });
+    let busy = move || state.busy.get();
+    let track = if visible {
+        "bg-brand-600"
+    } else {
+        "bg-line-strong"
+    };
+    let knob = if visible {
+        "translate-x-5.5"
+    } else {
+        "translate-x-0.5"
+    };
+    let toggle = if visible {
+        CatalogAction::Hide
+    } else {
+        CatalogAction::Show
+    };
+    view! {
+        <div class="mt-auto flex items-center justify-between gap-2 border-t border-line pt-3">
+            <div class="flex items-center gap-2">
+                <button
+                    type="button"
+                    role="switch"
+                    id=switch_id
+                    aria-checked=if visible { "true" } else { "false" }
+                    aria-label=format!("Mostrar {name} a las personas")
+                    disabled=busy
+                    on:click=move |_| state.act(toggle, id)
+                    class=format!(
+                        "relative inline-flex h-6 w-11 shrink-0 items-center rounded-pill transition-colors \
+                         focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600 \
+                         disabled:cursor-not-allowed disabled:opacity-50 {track}"
+                    )
+                >
+                    <span
+                        aria-hidden="true"
+                        class=format!("inline-block size-5 rounded-pill bg-surface shadow-card transition-transform {knob}")
+                    ></span>
+                </button>
+                <span aria-hidden="true" class="text-sm text-ink-muted">"Visible"</span>
+            </div>
+            <div class="flex gap-1">
+                <IconButton
+                    icon=IconName::ChevronUp
+                    label=format!("Subir {name}")
+                    size=ButtonSize::Sm
+                    disabled=Signal::derive(move || first || busy())
+                    attr:id=up_id
+                    attr:data-licencias="mover"
+                    on:click=move |_| state.act(CatalogAction::MoveUp, id)
+                />
+                <IconButton
+                    icon=IconName::ChevronDown
+                    label=format!("Bajar {name}")
+                    size=ButtonSize::Sm
+                    disabled=Signal::derive(move || last || busy())
+                    attr:id=down_id
+                    attr:data-licencias="mover"
+                    on:click=move |_| state.act(CatalogAction::MoveDown, id)
+                />
+            </div>
+        </div>
     }
 }
 
@@ -115,11 +222,19 @@ fn delete_confirmation(state: CatalogState, id: Uuid) -> impl IntoView {
     }
 }
 
-/// One type: icon, name, balance rule, usage and menu. Archived types are
-/// dimmed and labelled.
+/// One type: icon, name, balance rule, usage, menu, and its switch and
+/// arrows (S5). Archived types are dimmed and labelled; hidden ones are
+/// labelled "Oculta". `first` and `last`: at an end of its group.
 #[component]
-fn TypeCard(kind: AdminLeaveType, last_active: bool, state: CatalogState) -> impl IntoView {
+fn TypeCard(
+    kind: AdminLeaveType,
+    last_active: bool,
+    state: CatalogState,
+    first: bool,
+    last: bool,
+) -> impl IntoView {
     let id = kind.id;
+    let controls = card_controls(state, &kind, first, last);
     let items = menu_items(&kind, last_active);
     let chosen = kind.clone();
     let on_select = move |key: String| on_menu(state, &chosen, &key);
@@ -167,8 +282,10 @@ fn TypeCard(kind: AdminLeaveType, last_active: bool, state: CatalogState) -> imp
             <div class="flex flex-wrap items-center gap-2">
                 <h3 class="text-base font-semibold text-ink">{kind.name.clone()}</h3>
                 {kind.archived.then(|| view! { <StatusPill tone=StatusTone::Neutral>"Archivado"</StatusPill> })}
+                {(!kind.visible).then(|| view! { <StatusPill tone=StatusTone::Neutral>"Oculta"</StatusPill> })}
             </div>
             {details}
+            {controls}
         </li>
     }
 }
@@ -189,9 +306,23 @@ pub fn TypeGrid(types: Vec<AdminLeaveType>, state: CatalogState) -> impl IntoVie
         .into_any();
     }
     let last_active = types.iter().filter(|kind| !kind.archived).count() == 1;
+    // The ends of each group (active, then archived) for the arrows.
+    let group = |at: Option<&AdminLeaveType>, kind: &AdminLeaveType| {
+        at.is_some_and(|other| other.archived == kind.archived)
+    };
+    let ends: Vec<(bool, bool)> = (0..types.len())
+        .map(|at| {
+            let previous = at.checked_sub(1).and_then(|before| types.get(before));
+            (
+                !group(previous, &types[at]),
+                !group(types.get(at + 1), &types[at]),
+            )
+        })
+        .collect();
     let cards = types
         .into_iter()
-        .map(|kind| view! { <TypeCard kind last_active state/> })
+        .zip(ends)
+        .map(|(kind, (first, last))| view! { <TypeCard kind last_active state first last/> })
         .collect_view();
     view! {
         <ul

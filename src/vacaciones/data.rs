@@ -37,15 +37,16 @@ pub struct LeaveBalance {
     /// enabled the bank (S3).
     #[serde(default)]
     pub bank_minutes: Option<i64>,
-    /// The period's balance, shared by every capped type
+    /// The period's balance, shared by every deducting type
     /// ([`crate::leaves::LeaveSummary`]): days by seniority or by hand,
     /// days carried from the previous period, and their sum.
     pub base_days: i64,
     pub carried_days: i64,
     pub total_days: i64,
-    /// Capped types only ("Disponible" on the card): the total minus the
-    /// approved days of every capped type charged to the period. Pending
-    /// ones are not subtracted.
+    /// Types with a balance ("Disponible" on the card). A deducting type:
+    /// the total minus the approved days of every deducting type charged
+    /// to the period, pending ones not subtracted. A day type with its own
+    /// cap (S4): the cap minus its approved and pending days of the cycle.
     pub remaining_days: Option<i64>,
     /// Of the remaining days, those still carried from earlier periods,
     /// and whether some come from before the previous one.
@@ -55,6 +56,18 @@ pub struct LeaveBalance {
     pub used_days: i64,
     /// Pending days of this type whose start falls in the period.
     pub pending_days: i64,
+    /// RR.HH.'s summary of the type's rule or law (S7), when it has one.
+    #[serde(default)]
+    pub policy_description: Option<String>,
+    /// The type's own cap per cycle, in its unit (days, or hours for an
+    /// hours type), while it is on (S4 of `odd/tasks/licencias-referencia.md`).
+    /// A capped day type's `remaining_days` is what is left of it: the cap
+    /// minus the approved and the pending days of the cycle.
+    #[serde(default)]
+    pub cap: Option<i64>,
+    /// The cap is at "Impide pedir": asking beyond it is refused.
+    #[serde(default)]
+    pub cap_blocks: bool,
 }
 
 /// Every balance card of the page, for one vacation period.
@@ -64,8 +77,18 @@ pub struct MyBalances {
     /// date) and its last day.
     pub period: i32,
     pub period_end: NaiveDate,
-    /// One per leave type of the tenant (archived ones only when used in
-    /// the period): capped types first, then by name.
+    /// The period's first day (S7: the cycle of every type, as the
+    /// engine counts them); `None` when the payload is not one person's.
+    #[serde(default)]
+    pub period_start: Option<NaiveDate>,
+    /// The next period's vacation balance as the engine computes it with
+    /// the requests known today (S7: "Saldo proyectado"); only in one
+    /// person's payload.
+    #[serde(default)]
+    pub projected: Option<crate::leaves::LeaveSummary>,
+    /// One per visible leave type of the tenant (archived ones only when
+    /// used in the period), in the order RR.HH. chose (S5 of
+    /// `odd/tasks/licencias-referencia.md`).
     pub balances: Vec<LeaveBalance>,
     /// The request drawer's warnings (S5): the company's thresholds and
     /// today in the company's zone, as the server sees it.
@@ -146,6 +169,10 @@ pub mod ssr {
                 .label(),
         );
         let mut conn = pool.acquire().await?;
+        data.projected = Some(
+            crate::leaves::balance::period_summary(&mut conn, tenant_id, employee_id, period + 1)
+                .await?,
+        );
         if crate::leaves::hours::ssr::enabled(&mut conn, tenant_id).await? {
             let zone = crate::leaves::clock::time_zone_in(&mut conn, tenant_id).await?;
             data.hours_bank = Some(
@@ -194,11 +221,14 @@ pub mod ssr {
 
     /// The balances of each of `employee_ids` in `tenant_id` for vacation
     /// period `period`, in a fixed number of queries whatever their
-    /// count: one per type of the tenant's catalog (capped first, then by
-    /// name), except archived types the person has no request of (any
-    /// status) starting in the period. The remaining days of capped types
-    /// are the period summary's ([`crate::leaves::balance`]: base plus
-    /// carry-over minus approved, pending not subtracted); the per-type
+    /// count: one per visible type of the tenant's catalog, in RR.HH.'s
+    /// order (S5 of `licencias-referencia`; without a position after the
+    /// rest, by name), except archived types the person has no request of
+    /// (any status) starting in the period. The remaining days of
+    /// deducting types are the period summary's ([`crate::leaves::balance`]:
+    /// base plus carry-over minus approved, pending not subtracted); those
+    /// of a type with its own cap, the cap minus its approved and pending
+    /// days (S4); the per-type
     /// days count only rows of the tenant typed with its own catalog, by
     /// the period of their start date.
     pub async fn balances_of(
@@ -236,6 +266,9 @@ pub mod ssr {
             i64,
             i64,
             i64,
+            Option<String>,
+            Option<i64>,
+            bool,
         );
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT e.id, lt.code, lt.name, lt.icon, lt.archived_at IS NOT NULL, \
@@ -249,16 +282,19 @@ pub mod ssr {
                                        AND lr.hours IS NOT NULL), 0)::bigint, \
                     COALESCE(SUM(lr.hours * 60) \
                              FILTER (WHERE lr.status = 'pending' \
-                                       AND lr.hours IS NOT NULL), 0)::bigint \
+                                       AND lr.hours IS NOT NULL), 0)::bigint, \
+                    lt.policy_description, \
+                    (CASE WHEN lt.cap_level <> 'off' THEN lt.cap_amount END)::bigint, \
+                    lt.cap_level = 'block' \
              FROM unnest($2::uuid[]) AS e(id) \
              CROSS JOIN leave_types lt \
              LEFT JOIN leave_requests lr \
                ON lr.leave_type_id = lt.id AND lr.tenant_id = lt.tenant_id \
               AND lr.employee_id = e.id AND lr.start_date BETWEEN $3 AND $4 \
-             WHERE lt.tenant_id = $1 AND (lt.code <> $5 OR $6) \
+             WHERE lt.tenant_id = $1 AND (lt.code <> $5 OR $6) AND lt.visible \
              GROUP BY e.id, lt.id \
              HAVING lt.archived_at IS NULL OR COUNT(lr.id) > 0 \
-             ORDER BY e.id, lt.deducts_balance DESC, lt.name",
+             ORDER BY e.id, lt.position NULLS LAST, lt.name",
         )
         .bind(tenant_id)
         .bind(employee_ids)
@@ -291,6 +327,8 @@ pub mod ssr {
                 let empty = MyBalances {
                     period: summary.period,
                     period_end: summary.period_end,
+                    period_start: Some(start),
+                    projected: None,
                     balances: Vec::new(),
                     warning_rules: warning_rules.clone(),
                     approver: None,
@@ -311,6 +349,9 @@ pub mod ssr {
             pending_days,
             used_minutes,
             pending_minutes,
+            policy_description,
+            cap,
+            cap_blocks,
         ) in rows
         {
             let (Some(summary), Some(mine)) = (summaries.get(&id), all.get_mut(&id)) else {
@@ -318,6 +359,12 @@ pub mod ssr {
             };
             let bank_minutes = (bank_on && code == crate::leaves::hours::BANK_CODE)
                 .then(|| banks.get(&id).copied().unwrap_or(0));
+            // S4: a capped day type's own balance: the cap minus the
+            // approved and the pending days of the cycle.
+            let remaining_days = match cap.filter(|_| unit != crate::leaves::hours::UNIT_HOURS) {
+                Some(cap) => Some((cap - used_days - pending_days).max(0)),
+                None => deducts_balance.then_some(summary.remaining_days),
+            };
             mine.balances.push(LeaveBalance {
                 code,
                 name,
@@ -331,11 +378,14 @@ pub mod ssr {
                 base_days: summary.base_days,
                 carried_days: summary.carried_days,
                 total_days: summary.total_days,
-                remaining_days: deducts_balance.then_some(summary.remaining_days),
+                remaining_days,
                 carried_left_days: summary.carried_left_days,
                 carried_older: summary.carried_older,
                 used_days,
                 pending_days,
+                policy_description,
+                cap,
+                cap_blocks,
             });
         }
         Ok(all)

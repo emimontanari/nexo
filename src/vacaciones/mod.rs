@@ -50,6 +50,7 @@
 pub mod absences;
 pub mod admin;
 mod author;
+mod balance_panel;
 mod balances;
 mod calendar;
 mod calendar_blocked;
@@ -93,6 +94,8 @@ mod approver_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod author_tests;
 #[cfg(all(test, feature = "ssr"))]
+mod balance_panel_tests;
+#[cfg(all(test, feature = "ssr"))]
 mod balance_view_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod blocking_view_tests;
@@ -102,6 +105,8 @@ mod calendar_tests;
 mod cancel_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod cancel_trail_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod cap_view_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod create_checks_tests;
 #[cfg(all(test, feature = "ssr"))]
@@ -132,6 +137,8 @@ mod notice_decision_tests;
 mod notice_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod overlap_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod panel_data_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod period_estimate_tests;
 #[cfg(all(test, feature = "ssr"))]

@@ -276,10 +276,18 @@ async fn zz_s2_versioning(pool: sqlx::PgPool) {
             "unchanged {q}"
         );
     }
+    // Period p's own payload is unchanged; only its projection of p + 1
+    // (S7 of `licencias-referencia`, "Saldo proyectado") follows the rule
+    // that takes effect there.
+    let own_period = |body: String| {
+        let mut value: leptos::serde_json::Value = leptos::serde_json::from_str(&body).unwrap();
+        value.as_object_mut().unwrap().remove("projected");
+        value
+    };
     assert_eq!(
-        http_p(app.clone(), admin.clone()).await,
-        http_before,
-        "HTTP period p byte-identical"
+        own_period(http_p(app.clone(), admin.clone()).await),
+        own_period(http_before),
+        "HTTP period p identical"
     );
     assert_eq!(
         nums(&summary(&pool, DEMO_ORG_ID, x, p + 1).await),
@@ -1349,7 +1357,15 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 || x.as_str() == "leave_requests|hours|integer"
                 || x.starts_with("leave_hours_bank_policy|")
                 || x.starts_with("employee_hours_bank|")
-                || x.starts_with("hours_extra_entries|")),
+                || x.starts_with("hours_extra_entries|")
+                // 0027 (policy description, S7 of `licencias-referencia`) too.
+                || x.as_str() == "leave_types|policy_description|text"
+                // 0028 (caps and card order, S4 and S5 of
+                // `licencias-referencia`) too.
+                || x.as_str() == "leave_types|cap_level|text"
+                || x.as_str() == "leave_types|cap_amount|integer"
+                || x.as_str() == "leave_types|visible|boolean"
+                || x.as_str() == "leave_types|position|integer"),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

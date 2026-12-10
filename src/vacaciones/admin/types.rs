@@ -8,6 +8,10 @@ use uuid::Uuid;
 /// Longest name of a leave type, in characters.
 pub const NAME_MAX: usize = 60;
 
+/// Longest policy description of a leave type, in characters (S7 of
+/// `odd/tasks/licencias-referencia.md`).
+pub const DESCRIPTION_MAX: usize = 1000;
+
 /// Unknown id, malformed id or another tenant's id: one message for all.
 pub const NOT_FOUND: &str = "El tipo de licencia no existe.";
 /// Blank name.
@@ -20,6 +24,8 @@ pub const NAME_TAKEN: &str = "Ya hay un tipo de licencia con ese nombre.";
 pub const ICON_INVALID: &str = "Elegí uno de los íconos de la lista.";
 /// A unit outside `days` and `hours`.
 pub const UNIT_INVALID: &str = "Elegí si este tipo se pide en días o en horas.";
+/// A policy description over [`DESCRIPTION_MAX`] characters.
+pub const DESCRIPTION_TOO_LONG: &str = "La descripción puede tener hasta 1000 caracteres.";
 /// Archiving or deleting the only active type.
 pub const LAST_ACTIVE: &str =
     "Tiene que quedar al menos un tipo de licencia activo: creá o reactivá otro antes.";
@@ -27,6 +33,19 @@ pub const LAST_ACTIVE: &str =
 pub const IN_USE: &str = "Este tipo ya tiene solicitudes: archivalo en lugar de eliminarlo.";
 /// A new request for an archived type.
 pub const ARCHIVED_TYPE: &str = "Ese tipo de licencia ya no está disponible.";
+/// Hiding (or archiving, or deleting) the only visible active type (S5 of
+/// `odd/tasks/licencias-referencia.md`).
+pub const LAST_VISIBLE: &str =
+    "Tiene que quedar al menos un tipo de licencia visible: mostrá otro antes.";
+/// A cap level outside "No aplica", "Avisa" and "Impide pedir" (S4).
+pub const CAP_LEVEL_INVALID: &str = "Elegí cómo se controla el tope.";
+/// A capped type that also deducts from the vacation balance (S4): the
+/// cap replaces it.
+pub const CAP_DEDUCTS: &str = "Un tipo con tope propio no descuenta del saldo anual: \
+     apagá \"Descuenta del saldo anual\" o elegí \"No aplica\" en el tope.";
+/// A new request for a type RR.HH. hid (S5 of
+/// `odd/tasks/licencias-referencia.md`).
+pub const HIDDEN_TYPE: &str = "Ese tipo de licencia no está disponible.";
 
 /// One leave type as the admin page lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +63,21 @@ pub struct AdminLeaveType {
     pub requests: i64,
     /// Approved requests that use the type (the S5 warning).
     pub approved_requests: i64,
+    /// The text behind "Descripción de la política" (S7), when it has one.
+    #[serde(default)]
+    pub policy_description: Option<String>,
+    /// Catalog code (S4: "vacaciones" and "bolsa_horas" carry no cap).
+    #[serde(default)]
+    pub code: String,
+    /// People see it: its card and the request drawer (S5).
+    #[serde(default)]
+    pub visible: bool,
+    /// The cap's level code: `off`, `warn` or `block` (S4).
+    #[serde(default)]
+    pub cap_level: String,
+    /// The cap in the type's unit, kept while the level is `off`.
+    #[serde(default)]
+    pub cap_amount: Option<i64>,
 }
 
 /// The editor's values (create and update).
@@ -55,6 +89,15 @@ pub struct LeaveTypeInput {
     #[serde(default)]
     pub unit: String,
     pub deducts_balance: bool,
+    /// The policy description as typed (blank: none).
+    #[serde(default)]
+    pub policy_description: String,
+    /// The cap's level code (`off` when empty, S4).
+    #[serde(default)]
+    pub cap_level: String,
+    /// The cap as typed; ignored while the level is `off`.
+    #[serde(default)]
+    pub cap_amount: String,
 }
 
 /// The name as stored: trimmed, required and at most [`NAME_MAX`]
@@ -67,6 +110,19 @@ pub fn normalize_name(raw: &str) -> Result<String, &'static str> {
         Err(NAME_TOO_LONG)
     } else {
         Ok(name.to_owned())
+    }
+}
+
+/// The policy description as stored: trimmed, `None` when blank, at most
+/// [`DESCRIPTION_MAX`] characters (line breaks inside are kept).
+pub fn normalize_description(raw: &str) -> Result<Option<String>, &'static str> {
+    let text = raw.trim();
+    if text.is_empty() {
+        Ok(None)
+    } else if text.chars().count() > DESCRIPTION_MAX {
+        Err(DESCRIPTION_TOO_LONG)
+    } else {
+        Ok(Some(text.to_owned()))
     }
 }
 

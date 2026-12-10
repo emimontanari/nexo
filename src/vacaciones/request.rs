@@ -97,12 +97,13 @@ pub(super) fn error_text(err: &ServerFnError) -> String {
 }
 
 /// A text of the drawer about someone else: "Pedís … Volvés" becomes
-/// "Pide … Vuelve" and "tu saldo", "su saldo".
+/// "Pide … Vuelve", "tu saldo", "su saldo" and "te quedan", "le quedan".
 fn about_them(text: String, behalf: bool) -> String {
     if behalf {
         text.replace("Pedís", "Pide")
             .replace("Volvés", "Vuelve")
             .replace("tu saldo", "su saldo")
+            .replace("te quedan", "le quedan")
     } else {
         text
     }
@@ -368,7 +369,27 @@ pub(super) fn RequestDrawer(
         admin && blocked() && own_legajo.as_deref() != Some(form.person.get().as_str())
     });
     form.exception.follow(offered);
-    let allowed = move || !blocked() || (offered.get() && form.exception.ready());
+    // S4 of `licencias-referencia`: beyond a cap at "Impide pedir" the
+    // server refuses it, so it is not sent (at "Avisa" it is).
+    let over_cap = move || {
+        valid()
+            && estimate.with(|(_, shown)| {
+                let code = form.leave_type.get();
+                let (start, end) = (form.start.get(), form.end.get());
+                shown
+                    .as_ref()
+                    .and_then(|all| all.iter().find(|b| b.code == code && b.cap_blocks))
+                    .and_then(|b| {
+                        if b.unit == UNIT_HOURS {
+                            hours_summary(Some(b), &start, &end, &form.hours.get())
+                        } else {
+                            request_summary(Some(b), &start, &end)
+                        }
+                    })
+                    .is_some_and(|summary| summary.over)
+            })
+    };
+    let allowed = move || !over_cap() && (!blocked() || (offered.get() && form.exception.ready()));
     let submit = Callback::new(move |()| {
         if !valid() || !allowed() || pending.get_untracked() {
             return;
@@ -624,6 +645,9 @@ mod tests {
             used_minutes: 0,
             pending_minutes: 0,
             bank_minutes: None,
+            cap: None,
+            cap_blocks: false,
+            policy_description: None,
             code: code.into(),
             name: name.into(),
             icon: "calendar-days".into(),
@@ -642,6 +666,8 @@ mod tests {
             hours_bank: None,
             period: 2026,
             period_end: NaiveDate::from_ymd_opt(2027, 9, 30).unwrap(),
+            period_start: None,
+            projected: None,
             balances: vec![
                 balance("vacaciones", "Vacaciones", true),
                 balance("enfermedad", "Enfermedad", false),
@@ -733,6 +759,9 @@ mod tests {
                     used_minutes: 0,
                     pending_minutes: 0,
                     bank_minutes: Some(6 * 60),
+                    cap: None,
+                    cap_blocks: false,
+                    policy_description: None,
                     base_days: 0,
                     carried_days: 0,
                     total_days: 0,
@@ -962,6 +991,46 @@ mod tests {
         assert!(!open_tags(&html, r#"type="submit""#)[0].contains(" disabled"));
     }
 
+    /// S4 of `odd/tasks/licencias-referencia.md`: beyond a cap at "Impide
+    /// pedir" the drawer says it and does not send; at "Avisa" it says it
+    /// and sends.
+    #[test]
+    fn beyond_a_blocking_cap_the_drawer_does_not_send() {
+        let render_capped = |blocks: bool| {
+            Owner::new().with(move || {
+                let form = RequestForm::new();
+                form.leave_type.set("estudio".into());
+                form.start.set("2026-12-01".into());
+                form.end.set("2026-12-05".into());
+                let mut data = data();
+                data.balances.push(LeaveBalance {
+                    code: "estudio".into(),
+                    name: "Días de estudio".into(),
+                    deducts_balance: false,
+                    cap: Some(9),
+                    cap_blocks: blocks,
+                    remaining_days: Some(4),
+                    ..data.balances[1].clone()
+                });
+                let open = RwSignal::new(true);
+                let refresh = RwSignal::new(0);
+                view! { <RequestDrawer open data refresh form/> }
+                    .into_view()
+                    .to_html()
+            })
+        };
+        let html = render_capped(true);
+        let callout = open_tags(&html, r#"data-callout="resumen""#)[0];
+        assert_eq!(attr(callout, "data-tone"), Some("danger"), "{callout}");
+        assert!(
+            html.contains("Supera el tope de Días de estudio: te quedan 4 días"),
+            "{html}"
+        );
+        assert!(open_tags(&html, r#"type="submit""#)[0].contains(" disabled"));
+        let html = render_capped(false);
+        assert!(!open_tags(&html, r#"type="submit""#)[0].contains(" disabled"));
+    }
+
     #[test]
     fn server_errors_lose_the_transport_prefix() {
         assert_eq!(
@@ -981,6 +1050,9 @@ mod tests {
                 used_minutes: 0,
                 pending_minutes: 0,
                 bank_minutes: None,
+                cap: None,
+                cap_blocks: false,
+                policy_description: None,
                 code: "vacaciones".into(),
                 name: "Vacaciones".into(),
                 icon: "tree-palm".into(),
@@ -1029,6 +1101,8 @@ mod tests {
                 hours_bank: None,
                 period: 2026,
                 period_end: NaiveDate::from_ymd_opt(2027, 9, 30).unwrap(),
+                period_start: None,
+                projected: None,
                 balances: Vec::new(),
                 warning_rules: crate::leaves::warnings::WarningRules {
                     advice: crate::leaves::policy::LeavePolicy::default().advice,
@@ -1104,6 +1178,8 @@ mod tests {
                 hours_bank: None,
                 period: 2026,
                 period_end: NaiveDate::from_ymd_opt(2027, 9, 30).unwrap(),
+                period_start: None,
+                projected: None,
                 balances: Vec::new(),
                 warning_rules: crate::leaves::warnings::WarningRules {
                     advice: crate::leaves::policy::LeavePolicy::default().advice,

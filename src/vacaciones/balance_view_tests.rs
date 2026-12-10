@@ -25,6 +25,9 @@ fn vacation(base: i64, carried: i64, remaining: i64) -> LeaveBalance {
         used_minutes: 0,
         pending_minutes: 0,
         bank_minutes: None,
+        cap: None,
+        cap_blocks: false,
+        policy_description: None,
         code: "vacaciones".into(),
         name: "Vacaciones".into(),
         icon: "tree-palm".into(),
@@ -43,7 +46,8 @@ fn vacation(base: i64, carried: i64, remaining: i64) -> LeaveBalance {
 
 fn card(balance: LeaveBalance) -> String {
     Owner::new().with(move || {
-        view! { <ul><BalanceCard balance period=2026 period_end=end() bank=None/></ul> }
+        let panel = RwSignal::new(None::<String>);
+        view! { <ul><BalanceCard balance period=2026 period_end=end() bank=None panel/></ul> }
             .into_view()
             .to_html()
     })

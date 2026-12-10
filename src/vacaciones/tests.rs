@@ -500,14 +500,15 @@ async fn balances_show_available_for_capped_and_used_for_uncapped(pool: sqlx::Pg
     assert_eq!(
         summary(&data),
         vec![
-            ("Vacaciones", true, Some(11), 3, 2),
             ("Enfermedad", false, None, 4, 0),
+            ("Vacaciones", true, Some(11), 3, 2),
             ("Permiso especial", false, None, 0, 1),
         ],
-        "capped first; available = 14 − 3 approved, pending not subtracted"
+        "in the order RR.HH. chose (S5 of `licencias-referencia`); \
+         available = 14 − 3 approved, pending not subtracted"
     );
     let codes: Vec<&str> = data.balances.iter().map(|b| b.code.as_str()).collect();
-    assert_eq!(codes, ["vacaciones", "enfermedad", "permiso"]);
+    assert_eq!(codes, ["enfermedad", "vacaciones", "permiso"]);
     assert!(data.balances.iter().all(|b| b.total_days == 14));
 
     // An entitlement override moves the available days, nothing else.
@@ -524,8 +525,8 @@ async fn balances_show_available_for_capped_and_used_for_uncapped(pool: sqlx::Pg
     let data = ssr::balances(&pool, DEMO_ORG_ID, me, period())
         .await
         .unwrap();
-    assert_eq!(summary(&data)[0], ("Vacaciones", true, Some(17), 3, 2));
-    assert_eq!(data.balances[0].total_days, 20);
+    assert_eq!(summary(&data)[1], ("Vacaciones", true, Some(17), 3, 2));
+    assert_eq!(data.balances[1].total_days, 20);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -571,8 +572,8 @@ async fn balances_count_only_the_tenant_catalog_and_rows(pool: sqlx::PgPool) {
     assert_eq!(
         summary(&data),
         vec![
-            ("Vacaciones", true, Some(14), 0, 0),
             ("Enfermedad", false, None, 0, 0),
+            ("Vacaciones", true, Some(14), 0, 0),
             ("Permiso especial", false, None, 0, 0),
         ],
         "B's catalog and rows never reach A's balances"
@@ -674,7 +675,8 @@ async fn page_has_tabs_a_card_per_type_and_a_closed_drawer(pool: sqlx::PgPool) {
     let panel = open_tags(&body, r#"role="tabpanel""#)[0];
     assert_eq!(attr(panel, "aria-labelledby"), Some("tab-tab-solicitudes"));
 
-    // One card per type of the tenant (147 px at least), capped first.
+    // One card per type of the tenant (147 px at least), in the order
+    // RR.HH. chose (S5 of `licencias-referencia`; the reference order).
     let track = region(&body, r#"data-vacaciones="saldos""#);
     assert_eq!(
         attr(open_tags(track, "<ul")[0], "aria-label"),
@@ -685,7 +687,7 @@ async fn page_has_tabs_a_card_per_type_and_a_closed_drawer(pool: sqlx::PgPool) {
         .iter()
         .map(|card| attr(card, "data-balance").unwrap())
         .collect();
-    assert_eq!(codes, ["vacaciones", "enfermedad", "permiso"]);
+    assert_eq!(codes, ["enfermedad", "vacaciones", "permiso"]);
     for card in &cards {
         assert!(card.starts_with("<li"), "{card}");
         for class in ["min-h-[147px]", "snap-start", "rounded-card", "shadow-card"] {

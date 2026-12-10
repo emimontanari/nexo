@@ -130,6 +130,8 @@ fn OnBehalf(team: TeamBalances, refresh: RwSignal<i64>) -> impl IntoView {
     let data = MyBalances {
         period: team.period,
         period_end: team.period_end,
+        period_start: None,
+        projected: None,
         balances: Vec::new(),
         warning_rules: team.warning_rules.clone(),
         approver: None,

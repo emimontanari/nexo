@@ -109,10 +109,13 @@ async fn every_tenant_gets_the_reference_catalog_and_keeps_permiso(pool: sqlx::P
     let mut expected: Vec<(String, String, bool, String, String)> = REFERENCE
         .iter()
         .map(|(code, name, deducts, icon, unit)| {
+            // 0028 (S4) gives Día de Cumpleaños and Días de estudio their
+            // own cap, which replaces the vacation balance.
+            let capped = ["cumpleanos", "estudio"].contains(code);
             (
                 (*code).into(),
                 (*name).into(),
-                *deducts,
+                *deducts && !capped,
                 (*icon).into(),
                 (*unit).into(),
             )
