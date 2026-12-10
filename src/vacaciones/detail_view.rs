@@ -345,7 +345,14 @@ fn cards(detail: &RequestDetail) -> impl IntoView {
     }
     let (tone, label) = status(&detail.status);
     let pill = view! { <StatusPill tone>{label}</StatusPill> }.into_any();
-    let responder = view! { <PersonCell name=detail.responder.clone()/> }.into_any();
+    // S8: a substitute in force is said to last "hasta el d/m".
+    let responder = match detail.responder_until {
+        Some(until) => view! {
+            <PersonCell name=detail.responder.clone() subtitle=crate::leaves::approver::substitute_note(until)/>
+        }
+        .into_any(),
+        None => view! { <PersonCell name=detail.responder.clone()/> }.into_any(),
+    };
     // S8: a cancelled request that had been approved keeps its approver;
     // so does an annulled one (S5 of `vacaciones-cierre`).
     let approved =

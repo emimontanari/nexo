@@ -43,6 +43,11 @@ fn render(offset: &str, loaded: Option<String>) -> String {
             history: Vec::new(),
             quotas: Vec::new(),
             blocked: Vec::new(),
+            approver_rules: Vec::new(),
+            substitutes: Vec::new(),
+            people: Vec::new(),
+            areas: Vec::new(),
+            approvers: Vec::new(),
             holidays: HolidayYears {
                 current_year: 2026,
                 rows: vec![

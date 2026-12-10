@@ -91,7 +91,6 @@ pub mod ssr {
     struct Facts {
         employee: Uuid,
         name: String,
-        manager: Option<Uuid>,
         code: String,
         type_name: String,
         start_date: NaiveDate,
@@ -116,7 +115,7 @@ pub mod ssr {
     ) -> Result<Facts, ServerFnError> {
         let facts = sqlx::query_as(
             "SELECT e.id AS employee, (e.first_name || ' ' || e.last_name) AS name, \
-                    e.manager_id AS manager, lt.code, lt.name AS type_name, \
+                    lt.code, lt.name AS type_name, \
                     lr.start_date, lr.end_date, lr.status, \
                     lr.rejection_reason AS rejection, lr.annulment_reason AS annulment \
              FROM leave_requests lr \
@@ -150,42 +149,19 @@ pub mod ssr {
         Ok(ids)
     }
 
-    /// Who may decide a request of someone managed by `manager`: the
-    /// manager's account when it has the Leader role and the manager's
-    /// legajo is active; otherwise every admin of the company whose legajo
-    /// (if any) is active.
+    /// Who may decide a request of `employee` now (S8 of
+    /// `odd/tasks/vacaciones-cierre.md`): the same resolution the server
+    /// enforces ([`crate::leaves::approver::ssr::resolve`]), so a substitute
+    /// in force gets the notice and the approver they cover does not. An
+    /// account whose legajo is inactive never decides anything, so it never
+    /// hears about it either.
     pub async fn deciders(
         conn: &mut PgConnection,
         tenant: Uuid,
-        manager: Option<Uuid>,
+        employee: Uuid,
     ) -> Result<Vec<Uuid>, ServerFnError> {
-        if let Some(manager) = manager {
-            let leaders: Vec<Uuid> = sqlx::query_scalar(
-                "SELECT u.id FROM users u \
-                 JOIN employees e ON e.id = u.employee_id AND e.tenant_id = u.tenant_id \
-                 WHERE u.tenant_id = $1 AND e.id = $2 AND e.status = 'active' \
-                   AND u.role = 'leader' \
-                 ORDER BY u.created_at, u.id",
-            )
-            .bind(tenant)
-            .bind(manager)
-            .fetch_all(&mut *conn)
-            .await?;
-            if !leaders.is_empty() {
-                return Ok(leaders);
-            }
-        }
-        let admins = sqlx::query_scalar(
-            "SELECT u.id FROM users u \
-             LEFT JOIN employees e ON e.id = u.employee_id AND e.tenant_id = u.tenant_id \
-             WHERE u.tenant_id = $1 AND u.role = 'admin' \
-               AND (u.employee_id IS NULL OR e.status = 'active') \
-             ORDER BY u.created_at, u.id",
-        )
-        .bind(tenant)
-        .fetch_all(&mut *conn)
-        .await?;
-        Ok(admins)
+        let deciders = crate::leaves::approver::ssr::resolve(conn, tenant, employee).await?;
+        Ok(deciders.users)
     }
 
     /// `recipients` without `actor` and without anyone in `skip`.
@@ -244,7 +220,7 @@ pub mod ssr {
             notify_each(conn, tenant, &others(own.clone(), actor, &[]), &notice).await?;
             // Whoever may decide it sees it too, as they would a request the
             // person made: it is one they will have to decide.
-            let deciders = deciders(conn, tenant, facts.manager).await?;
+            let deciders = deciders(conn, tenant, facts.employee).await?;
             let notice = Notice {
                 kind: "leave.loaded",
                 title: loaded_title(&facts.name),
@@ -253,7 +229,7 @@ pub mod ssr {
             };
             return notify_each(conn, tenant, &others(deciders, actor, &own), &notice).await;
         }
-        let deciders = deciders(conn, tenant, facts.manager).await?;
+        let deciders = deciders(conn, tenant, facts.employee).await?;
         let notice = Notice {
             kind: "leave.requested",
             title: requested_title(&facts.name, &facts.code),
@@ -273,7 +249,7 @@ pub mod ssr {
     ) -> Result<(), ServerFnError> {
         let facts = facts(conn, tenant, id).await?;
         let own = accounts_of(conn, tenant, facts.employee).await?;
-        let deciders = deciders(conn, tenant, facts.manager).await?;
+        let deciders = deciders(conn, tenant, facts.employee).await?;
         let notice = Notice {
             kind: "leave.cancelled",
             title: cancelled_title(&facts.name),

@@ -368,6 +368,11 @@ fn cards(quotas: Vec<AreaQuotaRow>, blocked: Vec<BlockedDateRow>) -> String {
             quotas,
             blocked,
             holidays: Default::default(),
+            approver_rules: Vec::new(),
+            substitutes: Vec::new(),
+            people: Vec::new(),
+            areas: Vec::new(),
+            approvers: Vec::new(),
         };
         let state = PolicyState::new();
         view! { <PolicySections page state/> }.into_view().to_html()

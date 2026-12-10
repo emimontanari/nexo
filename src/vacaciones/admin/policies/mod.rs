@@ -12,6 +12,10 @@
 //!   [`limits`], `limits_db`), "Feriados" (S8; [`holiday_types`],
 //!   `holiday_db`), "Zona horaria" and "Historial de cambios".
 
+mod approver_card;
+#[cfg(feature = "ssr")]
+pub mod approver_db;
+pub mod approvers;
 mod balance_card;
 mod blocked_card;
 mod blocked_form;
@@ -37,6 +41,10 @@ mod zone_card;
 
 pub use page::PoliciesPanel;
 
+#[cfg(all(test, feature = "ssr"))]
+mod approver_store_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod approver_view_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod checks_tests;
 #[cfg(all(test, feature = "ssr"))]

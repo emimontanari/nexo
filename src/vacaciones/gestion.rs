@@ -132,6 +132,7 @@ fn OnBehalf(team: TeamBalances, refresh: RwSignal<i64>) -> impl IntoView {
         period_end: team.period_end,
         balances: Vec::new(),
         warning_rules: team.warning_rules.clone(),
+        approver: None,
     };
     view! {
         <Button

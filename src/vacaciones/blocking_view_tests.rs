@@ -59,6 +59,7 @@ fn drawer(rules: RequestRules, behalf: bool, values: [&'static str; 3]) -> Strin
             period_end: date(2027, 9, 30),
             balances,
             warning_rules: warning_rules.clone(),
+            approver: None,
         };
         if behalf {
             let member = MemberBalances {

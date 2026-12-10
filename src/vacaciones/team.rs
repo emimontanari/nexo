@@ -4,7 +4,10 @@
 //!
 //! Scope (every server fn): the session's tenant only; admins see and act
 //! on the whole tenant, anyone else on their direct reports
-//! (`employees.manager_id`). Employees are rejected by the role guard
+//! (`employees.manager_id`) and since S8 of
+//! `odd/tasks/vacaciones-cierre.md` on the requests they decide (a rule for
+//! a person or an área, or a substitution in force). Employees are rejected
+//! by the role guard
 //! ("No tenés permisos para esta acción."), as the old approval queue did.
 //! Decisions keep [`crate::leaves::ssr::decide`] (permission, self-decision
 //! block, "ya resuelta", per-employee balance lock) for every row.
@@ -400,9 +403,8 @@ pub mod ssr {
     ) -> Result<Vec<TeamRequest>, ServerFnError> {
         let rows = crate::leaves::ssr::team_requests(pool, user).await?;
         let requesters: Vec<Uuid> = rows.iter().map(|row| row.requester_id).collect();
-        let people: Vec<(Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(
-            "SELECT e.id, e.email, COALESCE(d.name, e.position), e.manager_id, \
-                    e.status = 'active' \
+        let people: Vec<(Uuid, String, String, bool)> = sqlx::query_as(
+            "SELECT e.id, e.email, COALESCE(d.name, e.position), e.status = 'active' \
              FROM employees e \
              LEFT JOIN departments d ON d.id = e.department_id AND d.tenant_id = e.tenant_id \
              WHERE e.tenant_id = $1 AND e.id = ANY($2)",
@@ -411,6 +413,16 @@ pub mod ssr {
         .bind(&requesters)
         .fetch_all(pool)
         .await?;
+        // S8: who decides each of them now (a person's rule, their área's,
+        // their manager, the admins; a substitute in force), resolved once
+        // for the whole list.
+        let deciders: std::collections::HashMap<Uuid, crate::leaves::approver::ssr::Deciders> =
+            crate::leaves::approver::ssr::resolve_all(
+                &mut *pool.acquire().await?,
+                user.tenant_id,
+                &requesters,
+            )
+            .await?;
         // S9: the reasons of the ones loaded as an exception.
         let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
         let mut exceptions: std::collections::HashMap<Uuid, String> = sqlx::query_as(
@@ -451,29 +463,31 @@ pub mod ssr {
         Ok(rows
             .into_iter()
             .filter_map(|request| {
-                let (email, area, manager, active) = people
+                let (email, area, active) = people
                     .iter()
                     .find(|person| person.0 == request.requester_id)
-                    .map(|(_, email, area, manager, active)| {
-                        (email.clone(), area.clone(), *manager, *active)
-                    })
+                    .map(|(_, email, area, active)| (email.clone(), area.clone(), *active))
                     .unwrap_or_default();
                 if !active && request.status == "pending" {
                     return None;
                 }
                 // The rule `decide` enforces, so the table never offers
                 // what the server refuses.
+                let who = deciders
+                    .get(&request.requester_id)
+                    .cloned()
+                    .unwrap_or_else(crate::leaves::approver::ssr::Deciders::none);
                 let can_decide = crate::leaves::ssr::can_decide(
                     user,
                     request.requester_id,
-                    manager,
+                    &who,
                     active,
                     &request.status,
                 );
                 let can_annul = crate::leaves::annul::ssr::can_annul(
                     user,
                     request.requester_id,
-                    manager,
+                    &who,
                     active,
                     &request.status,
                 );

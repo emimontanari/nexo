@@ -1,0 +1,32 @@
+# Licencias como la referencia: tipos, bolsa de horas y tarjetas configurables
+
+El módulo funciona pero los tipos de licencia no son los del producto de referencia y las tarjetas no se pueden ajustar a lo que cada empresa (o cada persona) realmente usa.
+
+## Specs
+
+S1 — Tipos de licencia iniciales iguales a la referencia (verificado en app.humand.co/vacations?tab=requests, 2026-12-09): **Vacaciones** (descuenta saldo, 14 días por defecto), **Día de Cumpleaños** (1 día al año, descuenta), **Días de estudio** (descuenta, tope propio), **Licencia por Enfermedad** (no descuenta), **Licencia por maternidad** (no descuenta), **Licencia por Paternidad** (no descuenta), **Licencia por Excedencia** (no descuenta), **Bolsa de horas** (unidad horas, no descuenta saldo de días). "Permiso especial" desaparece del catálogo inicial (las solicitudes existentes de un tipo que se archive conservan su nombre). Cada tipo tiene ícono propio, y los que la ley limita en el tiempo llevan su tope en la unidad que corresponde (ver S4).
+
+S2 — Unidad por tipo: días u horas. Un tipo en horas se pide indicando horas y fecha (o rango de fechas y horas por día); el saldo se muestra en horas. Esto habilita la Bolsa de horas.
+
+S3 — Bolsa de horas: se activa por empresa (interruptor en la política, apagado por defecto). Cuando está apagada, el tipo no aparece en el catálogo ni en las tarjetas. Cuando está encendida: el saldo de cada persona es en horas, arranca en 0 salvo que RR.HH. lo cargue, y **se alimenta de horas extra**: RR.HH. carga horas extra a favor de una persona (horas, fecha, motivo) y eso suma a su bolsa; consumir horas (una solicitud en horas aprobada) las descuenta. El detalle de la bolsa muestra el saldo y los últimos movimientos (fecha, horas, motivo).
+
+S4 — Topes por tipo: además del saldo anual de días, un tipo puede tener un tope propio por período (por ejemplo Enfermedad o Estudio) configurable por empresa con su unidad; sin tope no se controla. Se avisa siempre; bloquear es opcional por tipo, con la misma escala de S3 de políticas (no aplica / avisa / impide pedir).
+
+S5 — Tarjetas configurables: RR.HH. decide qué tipos muestra el carrusel de "Mis vacaciones" (y en qué orden), pudiendo ocultar los que su gente no usa (por ejemplo maternidad en una empresa sin esa situación, o paternidad para quien no la va a usar). Lo oculto sigue existiendo: no se ofrece al pedir ni se muestra en la tarjeta, pero RR.HH. lo puede volver a mostrar cuando quiera. Por defecto se muestran todos los activos.
+
+S6 — Calendario de ausencias comprensible (pedido del usuario: "no me convence, es confuso"): rediseño con gentle-design — una sola lectura clara de quién falta, qué días y con qué estado, con los feriados y las fechas bloqueadas integrados sin ruido, leyenda explícita y navegación de mes evidente.
+
+Fuera de alcance: liquidación de horas extra en el recibo, integración con fichaje (módulo Asistencia), aprobación de horas extra por el líder (por ahora las carga RR.HH.).
+
+## Tasks
+
+- T1 | S1, S2, S3 | delegado | pendiente — Catálogo de tipos de la referencia, unidad de horas y bolsa de horas con horas extra. Risk: item 1 (migración de tipos y datos), item 3 (saldos).
+- T2 | S4, S5 | delegado | pendiente — Topes por tipo y tarjetas configurables. Risk: item 3.
+- T3 | S6 | delegado | pendiente — Rediseño del calendario con gentle-design. Risk: ninguno (solo UI).
+
+## Log
+
+L1 — Pedido del usuario (verbatim, 2026-12-09): "la vacaciones que tiene colaborada me las podrias aliminar por que sale que pidio mas dioas de lo que tiene [...] También activé Browse. para que veririques bien el calendario y lo mejoremos por que no me gusta asi es confuzo, no se se bien, no me concevnse usa gentle desing, Igual que el tema de las cards [...] ¿Qué es un permiso especial? También fíjate que te active Browse en el original las cards que tiene y nosotros tendremos que tener por lo menos la misma [...] También hay que agregar la bolsa de horas [...] que la bolsa de horas esta, tenga que ser activado por la empresa, porque capaz que hay empresas que no quieran usar este sistema [...] Estaría bueno que el tablerito de las cards S se pueda customizar, porque, por ejemplo, yo si soy hombre no voy a usar nunca la licencia por maternidad, pero sí la de paternidad [...] copiar en un principio copiar las licencias que están."
+L2 — Relevamiento del padre en la referencia (2026-12-09, solo lectura): ocho tarjetas — Bolsa de horas (0 Horas, "Tiempo disponible"), Día de Cumpleaños (1 Día), Días de estudio (9 Días), Licencia por Enfermedad (0 Días, "Tiempo utilizado"), Licencia por maternidad (0 Días, "Tiempo utilizado"), Vacaciones (14 Días, "Tiempo disponible"), Licencia por Excedencia, Licencia por Paternidad (0 Días). Título "Tipos de solicitudes" con "Ver más" y botón "Solicitar"; carrusel con flecha; debajo "Solicitudes realizadas".
+L3 — Datos de demo limpiados por el padre: 25 solicitudes eliminadas de la base `nexo_demo` (la colaboradora aparecía con más días pedidos que su saldo).
+L4 — Decisión del padre pendiente de confirmación: al ocultar un tipo, se oculta también al pedir (no solo la tarjeta), para no ofrecer algo que la empresa decidió no usar; si el usuario prefiere que se pueda pedir igual, se ajusta.

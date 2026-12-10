@@ -474,6 +474,7 @@ fn sample(status: &str, owner: bool) -> super::detail::RequestDetail {
         requested_on: day(2, 3),
         reason: None,
         responder: "Lidia Prueba".into(),
+        responder_until: None,
         requester: None,
         balance: None,
         can_decide: !owner && status == "pending",

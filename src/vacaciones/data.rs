@@ -57,6 +57,12 @@ pub struct MyBalances {
     /// The request drawer's warnings (S5): the company's thresholds and
     /// today in the company's zone, as the server sees it.
     pub warning_rules: crate::leaves::warnings::WarningRules,
+    /// Who decides this person's requests now (S8 of
+    /// `odd/tasks/vacaciones-cierre.md`), as the drawer says it: "Lo aprueba
+    /// <nombre>", with "(hasta el d/m)" while a substitute is in force.
+    /// `None` when the payload is not about one person's own drawer.
+    #[serde(default)]
+    pub approver: Option<String>,
 }
 
 /// The signed-in employee's balance for each leave type of their tenant.
@@ -114,8 +120,15 @@ pub mod ssr {
         period: i32,
     ) -> Result<MyBalances, ServerFnError> {
         let mut all = balances_of(pool, tenant_id, &[employee_id], period).await?;
-        all.remove(&employee_id)
-            .ok_or_else(|| ServerFnError::new("Saldo no disponible."))
+        let mut data = all
+            .remove(&employee_id)
+            .ok_or_else(|| ServerFnError::new("Saldo no disponible."))?;
+        data.approver = Some(
+            crate::leaves::approver::ssr::resolve_at(pool, tenant_id, employee_id)
+                .await?
+                .label(),
+        );
+        Ok(data)
     }
 
     /// [`super::leave_balances_in_period`] for `user`.
@@ -216,6 +229,7 @@ pub mod ssr {
                     period_end: summary.period_end,
                     balances: Vec::new(),
                     warning_rules: warning_rules.clone(),
+                    approver: None,
                 };
                 (*id, empty)
             })

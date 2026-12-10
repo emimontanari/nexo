@@ -151,3 +151,64 @@ pub async fn save_time_zone(time_zone: String) -> Result<(), ServerFnError> {
     };
     crate::leaves::failures::logged("save_time_zone", admin.tenant_id, result.await)
 }
+
+/// Fixes the approver of a person or of an área (S8 of
+/// `odd/tasks/vacaciones-cierre.md`), in force at once.
+#[server]
+pub async fn save_approver_rule(
+    input: super::approvers::ApproverRuleInput,
+) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let result = async {
+        let pool = pool().await?;
+        super::approver_db::save_rule(&pool, &admin, &input).await
+    };
+    crate::leaves::failures::logged("save_approver_rule", admin.tenant_id, result.await)
+}
+
+/// Removes the approver rule `id` (S8).
+#[server]
+pub async fn delete_approver_rule(id: String) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let result = async {
+        let pool = pool().await?;
+        super::approver_db::delete_rule(&pool, &admin, &id).await
+    };
+    crate::leaves::failures::logged("delete_approver_rule", admin.tenant_id, result.await)
+}
+
+/// Designates an approver's substitute for a range of days (S8).
+#[server]
+pub async fn save_approver_substitute(
+    input: super::approvers::SubstituteInput,
+) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let result = async {
+        let pool = pool().await?;
+        super::approver_db::save_substitute(&pool, &admin, &input).await
+    };
+    crate::leaves::failures::logged("save_approver_substitute", admin.tenant_id, result.await)
+}
+
+/// Removes the substitution `id` (S8).
+#[server]
+pub async fn delete_approver_substitute(id: String) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let result = async {
+        let pool = pool().await?;
+        super::approver_db::delete_substitute(&pool, &admin, &id).await
+    };
+    crate::leaves::failures::logged("delete_approver_substitute", admin.tenant_id, result.await)
+}

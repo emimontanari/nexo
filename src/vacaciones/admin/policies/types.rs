@@ -160,6 +160,23 @@ pub struct PolicyPage {
     /// The company's holidays around the year in force (S8).
     #[serde(default)]
     pub holidays: super::holiday_types::HolidayYears,
+    /// The approver rules (S8 of `odd/tasks/vacaciones-cierre.md`), by
+    /// target.
+    #[serde(default)]
+    pub approver_rules: Vec<super::approvers::ApproverRuleRow>,
+    /// The substitutions, the latest range first.
+    #[serde(default)]
+    pub substitutes: Vec<super::approvers::SubstituteRow>,
+    /// The people a rule can target.
+    #[serde(default)]
+    pub people: Vec<super::approvers::TargetOption>,
+    /// The áreas a rule can target.
+    #[serde(default)]
+    pub areas: Vec<super::approvers::TargetOption>,
+    /// The users a rule or a substitution can name: leaders and admins
+    /// whose legajo is active (or who have none).
+    #[serde(default)]
+    pub approvers: Vec<super::approvers::ApproverOption>,
 }
 
 /// How many changes the history shows.
@@ -169,6 +186,12 @@ pub const HISTORY_MAX: i64 = 50;
 pub fn field_label(field: &str, from_period: Option<i32>) -> String {
     if let Some(area) = field.strip_prefix("area_quota:") {
         return format!("Cupo de {area}");
+    }
+    if let Some(target) = field.strip_prefix("approver_rule:") {
+        return format!("Aprobador de {target}");
+    }
+    if let Some(approver) = field.strip_prefix("approver_substitute:") {
+        return format!("Sustitución de {approver}");
     }
     if let Some(label) = super::holiday_types::holiday_field_label(field) {
         return label;
@@ -201,6 +224,12 @@ pub fn value_label(field: &str, value: &str) -> String {
     }
     let holiday = field.starts_with(super::holiday_types::HOLIDAY_FIELD);
     if (field == "blocked_date" || holiday) && value.is_empty() {
+        return "—".to_owned();
+    }
+    if field.starts_with("approver_rule:") && value.is_empty() {
+        return "—".to_owned();
+    }
+    if field.starts_with("approver_substitute:") && value.is_empty() {
         return "—".to_owned();
     }
     let named = match field {

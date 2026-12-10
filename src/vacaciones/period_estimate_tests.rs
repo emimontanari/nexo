@@ -49,6 +49,7 @@ fn data() -> MyBalances {
             today: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
             blocked: Vec::new(),
         },
+        approver: None,
     }
 }
 
