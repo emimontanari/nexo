@@ -20,8 +20,24 @@ use crate::leaves::blocked::BlockedRange;
 use crate::leaves::holidays::Holiday;
 use crate::ui::calendar::long_date;
 
-/// Narrowest day column in px: a bar's label is sized against it.
-const DAY_MIN_PX: f32 = 28.0;
+/// Narrowest day column, in rem: the grid template of
+/// [`super::timeline_view`] and the bar labels both use it.
+pub const DAY_MIN_REM: f32 = 1.75;
+
+// A bar's label is sized by estimate, without measuring text (the server
+// renders it): `CHAR_PX` per character of its text-xs semibold type plus
+// the icon and the padding must fit the bar, `span` narrowest columns
+// (`DAY_MIN_REM`, the grid's minimum) minus its margins.
+/// Pixels per rem (the root font size).
+const REM_PX: f32 = 16.0;
+/// The bar's cell margins (`mx-0.5` on each side).
+const MARGIN_PX: f32 = 4.0;
+/// The bar's padding (`px-1.5` on each side) and borders.
+const PADDING_PX: f32 = 14.0;
+/// The icon (12 px) and the gap after it.
+const ICON_PX: f32 = 16.0;
+/// Estimated width of one character of the label.
+const CHAR_PX: f32 = 6.6;
 
 /// One day column of the month.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,27 +132,47 @@ pub fn columns(
         .collect()
 }
 
-/// Runs of consecutive columns with the same label: `(first index, last
-/// index, label)`, so a range's name is written once across its days.
-pub fn label_runs(columns: &[DayColumn]) -> Vec<(usize, usize, String)> {
-    let mut runs: Vec<(usize, usize, String)> = Vec::new();
+/// Consecutive day columns that share a label: indexes into the month's
+/// columns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColumnRun {
+    pub first: usize,
+    /// Inclusive: the run's last column.
+    pub last: usize,
+    pub label: String,
+}
+
+impl ColumnRun {
+    fn new(at: usize, label: String) -> Self {
+        Self {
+            first: at,
+            last: at,
+            label,
+        }
+    }
+}
+
+/// Runs of consecutive columns with the same label, so a range's name is
+/// written once across its days.
+pub fn label_runs(columns: &[DayColumn]) -> Vec<ColumnRun> {
+    let mut runs: Vec<ColumnRun> = Vec::new();
     for (at, column) in columns.iter().enumerate() {
         let Some(label) = column.label() else {
             continue;
         };
         match runs.last_mut() {
-            Some((_, end, last)) if *end + 1 == at && *last == label => *end = at,
-            _ => runs.push((at, at, label)),
+            Some(run) if run.last + 1 == at && run.label == label => run.last = at,
+            _ => runs.push(ColumnRun::new(at, label)),
         }
     }
     runs
 }
 
-/// Week segments of the month: `(first index, last index, label)`, the
-/// first one named by its Monday even in the previous month ("Semana del
-/// 30 nov"), the others by their day ("Semana del 7").
-pub fn weeks(columns: &[DayColumn]) -> Vec<(usize, usize, String)> {
-    let mut weeks: Vec<(usize, usize, String)> = Vec::new();
+/// Week segments of the month, the first one named by its Monday even in
+/// the previous month ("Semana del 30 nov"), the others by their day
+/// ("Semana del 7").
+pub fn weeks(columns: &[DayColumn]) -> Vec<ColumnRun> {
+    let mut weeks: Vec<ColumnRun> = Vec::new();
     for (at, column) in columns.iter().enumerate() {
         let monday = column.day.weekday().num_days_from_monday() == 0;
         if at == 0 || monday {
@@ -147,9 +183,9 @@ pub fn weeks(columns: &[DayColumn]) -> Vec<(usize, usize, String)> {
             } else {
                 format!("Semana del {}", day_short_month(start))
             };
-            weeks.push((at, at, label));
+            weeks.push(ColumnRun::new(at, label));
         } else if let Some(week) = weeks.last_mut() {
-            week.1 = at;
+            week.last = at;
         }
     }
     weeks
@@ -159,8 +195,8 @@ pub fn weeks(columns: &[DayColumn]) -> Vec<(usize, usize, String)> {
 /// when it fits the narrowest columns, else the type, else nothing (the
 /// icon alone; the type stays in the row's summary).
 pub fn bar_label(span: i64, full: &str, short: &str) -> Option<String> {
-    let width = span as f32 * DAY_MIN_PX - 4.0;
-    let fits = |text: &str| text.chars().count() as f32 * 6.6 + 30.0 <= width;
+    let width = span as f32 * DAY_MIN_REM * REM_PX - MARGIN_PX;
+    let fits = |text: &str| text.chars().count() as f32 * CHAR_PX + (ICON_PX + PADDING_PX) <= width;
     [full, short]
         .into_iter()
         .find(|text| fits(text))

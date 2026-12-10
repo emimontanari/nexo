@@ -301,12 +301,12 @@ fn toolbar(
                 )
             })
             .collect();
+        // No fixed width: the selector sizes to its longest option and the
+        // toolbar wraps.
         view! {
-            <div class="flex items-center gap-2">
+            <div data-calendario="area" class="flex items-center gap-2">
                 <span aria-hidden="true" class="text-sm font-medium text-ink">"Área"</span>
-                <div class="w-56">
-                    <SelectField label="Área" hide_label=true value=controls.area options id=format!("{id}-area")/>
-                </div>
+                <SelectField label="Área" hide_label=true value=controls.area options id=format!("{id}-area")/>
             </div>
         }
         .into_any()
@@ -356,29 +356,31 @@ fn toolbar(
     }
 }
 
-/// "Hoy falta 1" / "Hoy faltan 3".
+/// "Hoy no falta nadie" / "Hoy falta 1" / "Hoy faltan 3".
 fn away_count(when: &str, names: &[String]) -> String {
-    let verb = if names.len() == 1 { "falta" } else { "faltan" };
-    format!("{when} {verb} {}", names.len())
+    match names.len() {
+        0 => format!("{when} no falta nadie"),
+        1 => format!("{when} falta 1"),
+        count => format!("{when} faltan {count}"),
+    }
 }
 
 /// The strip under the toolbar: today, this week and the cap.
-fn summary(
+pub(super) fn summary(
     away: &AwaySummary,
     quota: Option<&DailyQuota>,
     first: NaiveDate,
     flash: RwSignal<bool>,
 ) -> impl IntoView {
     let item = |label: String, names: &[String]| {
-        let who = if names.is_empty() {
-            "está todo el equipo".to_owned()
-        } else {
-            names_text(names)
-        };
+        // Nobody away: the label says it all.
+        let who = (!names.is_empty()).then(|| {
+            view! { <span class="text-sm text-ink-muted">{names_text(names)}</span> }
+        });
         view! {
             <li class="flex items-baseline gap-2 border-line px-4 py-3 not-first:border-t sm:not-first:border-t-0 sm:not-first:border-l">
                 <b class="text-base font-semibold text-ink tabular-nums">{label}</b>
-                <span class="text-sm text-ink-muted">{who}</span>
+                {who}
             </li>
         }
     };

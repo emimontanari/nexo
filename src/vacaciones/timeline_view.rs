@@ -17,7 +17,7 @@ use leptos::prelude::*;
 
 use super::absences::{AbsentPerson, DailyQuota};
 use super::detail_view::DetailState;
-use super::timeline::{bar, label_runs, row_summary, weeks, Bar, DayColumn};
+use super::timeline::{bar, label_runs, row_summary, weeks, Bar, DayColumn, DAY_MIN_REM};
 use crate::ui::calendar::WEEKDAYS_LETTER;
 use crate::ui::{Avatar, AvatarSize, Icon, IconName};
 
@@ -56,11 +56,12 @@ fn col(at: usize) -> usize {
     at + 2
 }
 
-/// The shared columns: names, then the days, never narrower than 28 px.
+/// The shared columns: names, then the days, never narrower than
+/// [`DAY_MIN_REM`] (the width the bar labels are sized against).
 fn template(days: usize) -> String {
     format!(
-        "grid-template-columns: var(--cal-name) repeat({days}, minmax(1.75rem, 1fr)); \
-         min-width: calc(var(--cal-name) + {days} * 1.75rem)"
+        "grid-template-columns: var(--cal-name) repeat({days}, minmax({DAY_MIN_REM}rem, 1fr)); \
+         min-width: calc(var(--cal-name) + {days} * {DAY_MIN_REM}rem)"
     )
 }
 
@@ -117,13 +118,16 @@ pub(super) fn Timeline(
         }
     };
     let foot = quota.map(|quota| footer(&columns, &style, &quota, &over, flash));
+    // `relative`: the scroller is the containing block of the absolutely
+    // positioned screen-reader text of its days, which would otherwise
+    // escape it and widen the page on narrow screens.
     view! {
         <div
             id=format!("{id}-scroll")
             role="region"
             aria-label=region
             tabindex="0"
-            class="overflow-x-auto [--cal-name:10.5rem] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600 sm:[--cal-name:15.5rem]"
+            class="relative overflow-x-auto [--cal-name:10.5rem] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600 sm:[--cal-name:15.5rem]"
         >
             <div
                 role="table"
@@ -144,7 +148,8 @@ pub(super) fn Timeline(
 fn header(columns: &[DayColumn], style: &str, count: Signal<String>) -> impl IntoView {
     let weeks = weeks(columns)
         .into_iter()
-        .map(|(from, to, label)| {
+        .map(|week| {
+            let (from, to, label) = (week.first, week.last, week.label);
             let edge = if from > 0 { "border-l border-line-strong" } else { "" };
             view! {
                 <div
@@ -248,18 +253,21 @@ fn body(
             }
         })
         .collect_view();
+    // A name longer than the rows ends in an ellipsis (its full text is in
+    // the column header's title and spoken text); positioned, so it never
+    // makes the rows taller.
     let labels = label_runs(columns)
         .into_iter()
-        .map(|(from, to, label)| {
+        .map(|run| {
             view! {
                 <div
                     aria-hidden="true"
                     data-calendario="marca"
-                    class="pointer-events-none z-[1] flex items-center justify-center overflow-hidden"
-                    style=format!("{span}; grid-column: {} / {}", col(from), col(to) + 1)
+                    class="pointer-events-none relative z-[1] flex items-center justify-center overflow-hidden"
+                    style=format!("{span}; grid-column: {} / {}", col(run.first), col(run.last) + 1)
                 >
-                    <span class="rotate-180 text-xs font-semibold whitespace-nowrap text-ink-muted [writing-mode:vertical-rl]">
-                        {label}
+                    <span class="absolute max-h-full rotate-180 overflow-hidden text-xs font-semibold text-ellipsis whitespace-nowrap text-ink-muted [writing-mode:vertical-rl]">
+                        {run.label}
                     </span>
                 </div>
             }
@@ -279,7 +287,11 @@ fn body(
         .iter()
         .map(|(row, person)| person_row(*row, person, (first, last), detail))
         .collect_view();
-    let style = format!("{style}; grid-template-rows: repeat({count}, 2.75rem)");
+    // Rows of 2.75rem, stretched to 6rem in all when there are few, so a
+    // holiday's name fits.
+    let style = format!(
+        "{style}; grid-template-rows: repeat({count}, minmax(2.75rem, 1fr)); min-height: 6rem"
+    );
     view! {
         <div role="rowgroup" class="grid" style=style>
             {backdrop}

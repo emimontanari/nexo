@@ -444,7 +444,7 @@ fn weeks_labels_and_messages() {
     };
     let columns = super::timeline::columns(first, last, date(2030, 3, 4), &[holiday], &[blocked]);
     assert_eq!(columns.len(), 31);
-    let labels: Vec<String> = weeks(&columns).into_iter().map(|w| w.2).collect();
+    let labels: Vec<String> = weeks(&columns).into_iter().map(|w| w.label).collect();
     assert_eq!(
         labels,
         [
@@ -455,8 +455,12 @@ fn weeks_labels_and_messages() {
             "Semana del 25"
         ]
     );
+    let runs: Vec<(usize, usize, String)> = label_runs(&columns)
+        .into_iter()
+        .map(|run| (run.first, run.last, run.label))
+        .collect();
     assert_eq!(
-        label_runs(&columns),
+        runs,
         [
             (8, 9, "Inventario".to_owned()),
             (23, 23, "Memoria".to_owned())
@@ -715,4 +719,176 @@ async fn the_per_day_row_shows_only_with_a_cap(pool: sqlx::PgPool) {
     let lidia = login(&app, "lidia@nexo.test").await;
     let (_, body) = page(&app, "/panel/aprobaciones?tab=calendario", &lidia).await;
     assert!(!body.contains(r#"data-calendario="por-dia""#));
+}
+
+// ---------------------------------------------------------------------------
+// Narrow screens and wording (browser findings; the real 390 px layout is
+// confirmed only in a browser: these pin the class contract it relies on)
+// ---------------------------------------------------------------------------
+
+/// The summary strip of `today` and `week`, rendered alone.
+fn summary_html(today: &[&str], week: &[&str]) -> String {
+    use leptos::prelude::*;
+    let away = super::absences::AwaySummary {
+        today: today.iter().map(|n| (*n).to_owned()).collect(),
+        week: week.iter().map(|n| (*n).to_owned()).collect(),
+    };
+    Owner::new().with(move || {
+        let flash = RwSignal::new(false);
+        super::calendar::summary(&away, None, date(2030, 3, 1), flash)
+            .into_view()
+            .to_html()
+    })
+}
+
+#[test]
+fn the_summary_says_nobody_is_away_without_repeating_itself() {
+    let html = summary_html(&[], &[]);
+    assert!(html.contains(">Hoy no falta nadie</b>"), "{html}");
+    assert!(html.contains(">Esta semana no falta nadie</b>"), "{html}");
+    assert!(!html.contains("está todo el equipo"), "{html}");
+    assert!(
+        !html.contains("falta 0") && !html.contains("faltan 0"),
+        "{html}"
+    );
+
+    let html = summary_html(&["Ana Ríos"], &["Ana Ríos", "Bruno Paz", "Ciro Gil"]);
+    assert!(html.contains(">Hoy falta 1</b>"), "{html}");
+    assert!(html.contains(">Ana Ríos</span>"), "{html}");
+    assert!(html.contains(">Esta semana faltan 3</b>"), "{html}");
+    assert!(
+        html.contains(">Ana Ríos, Bruno Paz y 1 más</span>"),
+        "{html}"
+    );
+}
+
+/// The timeline of January 2030 (Año Nuevo on the 1st) with `rows` people.
+fn january(rows: usize) -> String {
+    use leptos::prelude::*;
+    let (first, last) = (date(2030, 1, 1), date(2030, 1, 31));
+    let holiday = crate::leaves::holidays::Holiday {
+        day: first,
+        name: "Año Nuevo".into(),
+        kind: crate::leaves::holidays::HolidayKind::Holiday,
+    };
+    let columns = super::timeline::columns(first, last, date(2030, 1, 9), &[holiday], &[]);
+    let people: Vec<super::absences::AbsentPerson> = (0..rows)
+        .map(|at| super::absences::AbsentPerson {
+            id: Uuid::nil(),
+            name: format!("Persona {at}"),
+            area: "Ventas".into(),
+            absences: Vec::new(),
+        })
+        .collect();
+    Owner::new().with(move || {
+        let people = std::sync::Arc::new(people);
+        let shown = Signal::derive(move || (0..rows).collect::<Vec<_>>());
+        let count = Signal::derive(|| "1 de 1 · Ventas".to_owned());
+        view! {
+            <super::timeline_view::Timeline
+                id="vac-cal"
+                columns
+                people
+                shown
+                count
+                quota=None
+                flash=RwSignal::new(false)
+                detail=None
+                caption="Ausencias"
+                region="Línea de tiempo"
+            />
+        }
+        .into_view()
+        .to_html()
+    })
+}
+
+#[test]
+fn column_names_fit_or_end_in_an_ellipsis_with_one_row() {
+    let html = january(1);
+    // The people's rows: stretched to fit a short name even with one row.
+    let body = open_tags(&html, r#"role="rowgroup""#)[1];
+    let style = attr(body, "style").unwrap();
+    assert!(style.contains("min-height: 6rem"), "{style}");
+    assert!(
+        style.contains("grid-template-rows: repeat(1, minmax(2.75rem, 1fr))"),
+        "{style}"
+    );
+    // The name runs the rows' full height and ends in an ellipsis.
+    let mark = region(&html, r#"data-calendario="marca""#);
+    let cell = open_tags(mark, r#"data-calendario="marca""#)[0];
+    assert!(
+        attr(cell, "style")
+            .unwrap()
+            .starts_with("grid-row: 1 / span 1;"),
+        "{cell}"
+    );
+    // Positioned in its column (never taller than the rows), clipped with
+    // an ellipsis.
+    assert!(crate::test_support::has_class(cell, "relative"), "{cell}");
+    let name = open_tags(mark, "<span")[0];
+    for class in [
+        "absolute",
+        "max-h-full",
+        "overflow-hidden",
+        "text-ellipsis",
+        "whitespace-nowrap",
+    ] {
+        assert!(
+            crate::test_support::has_class(name, class),
+            "{class}: {name}"
+        );
+    }
+    assert!(mark.contains(">Año Nuevo</span>"), "{mark}");
+    // Its full name stays in the column header.
+    let header = open_tags(&html, r#"data-day="2030-01-01""#)[0];
+    assert_eq!(attr(header, "title"), Some("Año Nuevo"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn narrow_screens_scroll_only_the_timeline(pool: sqlx::PgPool) {
+    use crate::test_support::has_class;
+    this_month(&pool).await;
+    let app = app(pool.clone());
+    for (email, path, id) in [
+        (
+            "pablo@nexo.test",
+            "/panel/vacaciones?tab=calendario",
+            "vac-cal",
+        ),
+        (
+            "admin@nexo.test",
+            "/panel/aprobaciones?tab=calendario",
+            "gestion-cal",
+        ),
+    ] {
+        let session = login(&app, email).await;
+        let (_, body) = page(&app, path, &session).await;
+        // The toolbar wraps.
+        let toolbar = open_tags(&body, r#"data-calendario="toolbar""#)[0];
+        assert!(has_class(toolbar, "flex-wrap"), "{toolbar}");
+        // The scroller is the containing block of its screen-reader text
+        // (absolutely positioned), so the days never widen the page.
+        let scroll = open_tags(&body, &format!(r#"id="{id}-scroll""#))[0];
+        for class in ["relative", "overflow-x-auto"] {
+            assert!(has_class(scroll, class), "{class}: {scroll}");
+        }
+        let card = open_tags(&body, r#"data-calendario="grid""#)[0];
+        for class in ["max-w-full", "overflow-hidden"] {
+            assert!(has_class(card, class), "{class}: {card}");
+        }
+    }
+
+    // The admin's área selector sizes to its text: no fixed width.
+    let session = login(&app, "admin@nexo.test").await;
+    let (_, body) = page(&app, "/panel/aprobaciones?tab=calendario", &session).await;
+    let area = region(&body, r#"data-calendario="area""#);
+    assert_eq!(open_tags(area, "<select").len(), 1, "{area}");
+    for tag in open_tags(area, "<div") {
+        let fixed = attr(tag, "class")
+            .unwrap_or_default()
+            .split_whitespace()
+            .any(|c| c.starts_with("w-") && c != "w-full");
+        assert!(!fixed, "{tag}");
+    }
 }
