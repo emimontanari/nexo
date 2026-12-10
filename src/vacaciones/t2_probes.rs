@@ -20,8 +20,7 @@ use super::admin::policies::server::{
 use super::admin::policies::types::OPTION_INVALID;
 use super::quota::AreaQuota;
 use super::tests::{
-    app, form_body, insert_request, login, org_b, page, post, region, type_id, user_with_legajo,
-    PASSWORD,
+    app, form_body, insert_request, login, org_b, page, post, type_id, user_with_legajo, PASSWORD,
 };
 use crate::auth::Role;
 use crate::leaves::warnings::LeaveWarning;
@@ -1083,27 +1082,23 @@ async fn t2_calendars(pool: sqlx::PgPool) {
                 );
             }
         }
-        let legend = region(&body, r#"data-calendario="leyenda""#);
-        let blocked = region(legend, r#"data-calendario="bloqueadas""#);
-        assert!(blocked.contains("Fechas bloqueadas"));
+        // Each range read aloud with its level (S6 of
+        // `odd/tasks/licencias-referencia.md`: no list in the legend).
         for item in [
-            format!("{cierre}, impide pedir"),
-            format!("{inv}, avisa"),
-            format!("{aud}, avisa"),
+            format!("Fecha bloqueada: {cierre}, impide pedir"),
+            format!("Fecha bloqueada: {inv}, avisa"),
+            format!("Fecha bloqueada: {aud}, avisa"),
         ] {
-            assert!(
-                blocked.contains(&format!(">{item}</li>")),
-                "{path}: {blocked}"
-            );
+            assert!(html_only.contains(&item), "{path}: {item}");
         }
-        // Body cells of marked days: one per person row per marked day.
+        // Marked day columns: a header and a shaded column each.
         let marked_td = open_tags(&body, "data-marked")
             .iter()
-            .filter(|t| t.starts_with("<td"))
+            .filter(|t| attr(t, "aria-hidden") == Some("true"))
             .count();
         let marked_th = open_tags(&body, "data-marked")
             .iter()
-            .filter(|t| t.starts_with("<th"))
+            .filter(|t| t.contains(r#"role="columnheader""#))
             .count();
         eprintln!("{path}: th marked {marked_th}, td marked {marked_td}");
         assert_eq!(marked_th, 4, "{path}");

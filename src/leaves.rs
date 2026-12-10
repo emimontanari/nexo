@@ -595,7 +595,7 @@ pub mod ssr {
         // pending.
         if consumes_bank {
             if let Err(err) =
-                super::hours::ssr::consume(&mut tx, tenant_id, requester_id, bank_minutes).await
+                super::hours::ssr::consume(&mut tx, tenant_id, requester_id, id, bank_minutes).await
             {
                 tx.rollback().await?;
                 return Err(err);

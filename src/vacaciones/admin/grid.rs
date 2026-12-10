@@ -1,8 +1,9 @@
 //! The cards of "Tipos de licencia" (S1, S3): icon, name, balance rule,
 //! usage and a menu whose items follow the type's state; deleting asks
-//! first, inside the card. Each card also shows or hides its type from
-//! people and moves it up or down (S5 of
-//! `odd/tasks/licencias-referencia.md`), saved at once.
+//! first, inside the card. Each card also turns its type on or off for
+//! people ("Activa", S5 and S8 of `odd/tasks/licencias-referencia.md`)
+//! and moves it up or down, saved at once; "Mis saldos" reuses those
+//! controls in its "Tipos de solicitudes" panel.
 
 use leptos::prelude::*;
 use uuid::Uuid;
@@ -92,10 +93,27 @@ fn focus_button(id: &str) -> bool {
     }
 }
 
-/// The switch and the arrows of a card (S5): "Mostrar <tipo> a las
-/// personas", "Subir <tipo>", "Bajar <tipo>". The arrows are disabled at
-/// the ends of the card's group (active or archived).
-fn card_controls(
+/// The ends of each group of `types` (active, then archived): whether a
+/// type is the first or the last of its group, for its arrows.
+pub(crate) fn group_ends(types: &[AdminLeaveType]) -> Vec<(bool, bool)> {
+    let group = |at: Option<&AdminLeaveType>, kind: &AdminLeaveType| {
+        at.is_some_and(|other| other.archived == kind.archived)
+    };
+    types
+        .iter()
+        .enumerate()
+        .map(|(at, kind)| {
+            let previous = at.checked_sub(1).and_then(|before| types.get(before));
+            (!group(previous, kind), !group(types.get(at + 1), kind))
+        })
+        .collect()
+}
+
+/// The switch and the arrows of a card (S5): "<tipo> activa" (on: people
+/// see its card and may request it, S8), "Subir <tipo>", "Bajar <tipo>".
+/// The arrows are disabled at the ends of the card's group (active or
+/// archived).
+pub(crate) fn card_controls(
     state: CatalogState,
     kind: &AdminLeaveType,
     first: bool,
@@ -148,7 +166,7 @@ fn card_controls(
                     role="switch"
                     id=switch_id
                     aria-checked=if visible { "true" } else { "false" }
-                    aria-label=format!("Mostrar {name} a las personas")
+                    aria-label=format!("{name} activa")
                     disabled=busy
                     on:click=move |_| state.act(toggle, id)
                     class=format!(
@@ -162,7 +180,7 @@ fn card_controls(
                         class=format!("inline-block size-5 rounded-pill bg-surface shadow-card transition-transform {knob}")
                     ></span>
                 </button>
-                <span aria-hidden="true" class="text-sm text-ink-muted">"Visible"</span>
+                <span aria-hidden="true" class="text-sm text-ink-muted">"Activa"</span>
             </div>
             <div class="flex gap-1">
                 <IconButton
@@ -222,9 +240,33 @@ fn delete_confirmation(state: CatalogState, id: Uuid) -> impl IntoView {
     }
 }
 
+/// The balance rule of a card: whether it deducts, and its own cap per
+/// cycle when it has one in force (S4 of `odd/tasks/licencias-referencia.md`),
+/// in the type's unit: "Tope propio: 1 día por ciclo".
+fn balance_rule(kind: &AdminLeaveType) -> String {
+    use crate::leaves::hours::{hours_text, minutes_from_hours, UNIT_HOURS};
+    let cap = kind
+        .cap_amount
+        .filter(|_| kind.cap_level != "off")
+        .map(|amount| {
+            let amount = if kind.unit == UNIT_HOURS {
+                hours_text(minutes_from_hours(amount))
+            } else {
+                crate::vacaciones::format::days(amount)
+            };
+            format!("Tope propio: {amount} por ciclo")
+        });
+    match (kind.deducts_balance, cap) {
+        (true, Some(cap)) => format!("Descuenta saldo · {cap}"),
+        (false, Some(cap)) => cap,
+        (true, None) => "Descuenta saldo".to_owned(),
+        (false, None) => "No descuenta saldo".to_owned(),
+    }
+}
+
 /// One type: icon, name, balance rule, usage, menu, and its switch and
-/// arrows (S5). Archived types are dimmed and labelled; hidden ones are
-/// labelled "Oculta". `first` and `last`: at an end of its group.
+/// arrows (S5). Archived types are dimmed and labelled; turned-off ones
+/// are labelled "Desactivada" (S8). `first` and `last`: at an end of its group.
 #[component]
 fn TypeCard(
     kind: AdminLeaveType,
@@ -238,11 +280,7 @@ fn TypeCard(
     let items = menu_items(&kind, last_active);
     let chosen = kind.clone();
     let on_select = move |key: String| on_menu(state, &chosen, &key);
-    let rule = if kind.deducts_balance {
-        "Descuenta saldo"
-    } else {
-        "No descuenta saldo"
-    };
+    let rule = balance_rule(&kind);
     let tone = if kind.archived {
         "bg-surface-muted opacity-70"
     } else {
@@ -254,7 +292,7 @@ fn TypeCard(
         } else {
             view! {
                 <div class="flex flex-col gap-1">
-                    <p class="text-sm text-ink-muted">{rule}</p>
+                    <p class="text-sm text-ink-muted">{rule.clone()}</p>
                     <p class="text-sm text-ink-muted">{requests_label(kind.requests)}</p>
                 </div>
             }
@@ -282,7 +320,7 @@ fn TypeCard(
             <div class="flex flex-wrap items-center gap-2">
                 <h3 class="text-base font-semibold text-ink">{kind.name.clone()}</h3>
                 {kind.archived.then(|| view! { <StatusPill tone=StatusTone::Neutral>"Archivado"</StatusPill> })}
-                {(!kind.visible).then(|| view! { <StatusPill tone=StatusTone::Neutral>"Oculta"</StatusPill> })}
+                {(!kind.visible).then(|| view! { <StatusPill tone=StatusTone::Neutral>"Desactivada"</StatusPill> })}
             </div>
             {details}
             {controls}
@@ -307,18 +345,7 @@ pub fn TypeGrid(types: Vec<AdminLeaveType>, state: CatalogState) -> impl IntoVie
     }
     let last_active = types.iter().filter(|kind| !kind.archived).count() == 1;
     // The ends of each group (active, then archived) for the arrows.
-    let group = |at: Option<&AdminLeaveType>, kind: &AdminLeaveType| {
-        at.is_some_and(|other| other.archived == kind.archived)
-    };
-    let ends: Vec<(bool, bool)> = (0..types.len())
-        .map(|at| {
-            let previous = at.checked_sub(1).and_then(|before| types.get(before));
-            (
-                !group(previous, &types[at]),
-                !group(types.get(at + 1), &types[at]),
-            )
-        })
-        .collect();
+    let ends = group_ends(&types);
     let cards = types
         .into_iter()
         .zip(ends)

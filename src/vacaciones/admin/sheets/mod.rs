@@ -9,10 +9,13 @@
 //!   the tenant's policy lock and each person's balance lock. The preview
 //!   runs the very same code and rolls the transaction back, so it shows
 //!   what the confirm would do and writes nothing.
+//!   A confirm also writes the import's trail (who, when, and what each
+//!   row changed), listed by `imports` under "Últimas importaciones".
 //! - [`server`]: the server fns (admin only, tenant-scoped).
 //! - [`panel`]: the tab, with a card per sheet; `state` holds a card's
 //!   file, preview and confirm, `preview` draws the checked rows. The file
-//!   is read in the browser (`File.text()`) when it is chosen.
+//!   is read in the browser as bytes when it is chosen and decoded by
+//!   [`encoding`] (UTF-8, else Windows-1252).
 
 #[cfg(feature = "ssr")]
 mod absences_db;
@@ -20,6 +23,8 @@ mod absences_db;
 mod balances_db;
 #[cfg(feature = "ssr")]
 pub mod db;
+pub mod encoding;
+mod imports;
 pub mod panel;
 #[cfg(feature = "ssr")]
 pub mod parse;
@@ -36,6 +41,8 @@ mod absences_tests;
 mod balances_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod http_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod imports_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod parse_tests;
 #[cfg(all(test, feature = "ssr"))]

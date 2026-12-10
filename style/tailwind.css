@@ -88,6 +88,13 @@
   --color-done-subtle: var(--color-teal-50);
   --color-done-fg: var(--color-teal-700);
 
+  /* Feriados del calendario de ausencias (S8 de licencias-referencia): un
+     tinte cálido propio, distinto del gris del fin de semana y del ámbar de
+     los avisos. holiday-fg (rose-700) sobre holiday-subtle (rose-100) y
+     ink-muted sobre holiday-subtle superan 4.5:1. */
+  --color-holiday-subtle: var(--color-rose-100);
+  --color-holiday-fg: var(--color-rose-700);
+
   /* Sidebar de la app del colaborador (clara) */
   --color-sidebar-collab: var(--color-white);
   --color-sidebar-collab-active: var(--color-brand-50);

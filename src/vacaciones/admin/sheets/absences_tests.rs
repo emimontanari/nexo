@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::super::super::tests::{add_type, insert_request, pday, type_id, user_with_legajo};
 use super::absences_db::{balance_warning, HOURS_TYPE, OWN_ABSENCE};
-use super::balances_tests::{admin, auth, errors, log, refused};
+use super::balances_tests::{admin, auth, errors, imports, log, refused};
 use super::db::{run, Mode, PERSON_UNKNOWN};
 use super::types::{SheetKind, NOTHING_IMPORTED_ERRORS};
 use crate::auth::Role;
@@ -261,4 +261,99 @@ async fn non_admins_cannot_load_absences(pool: sqlx::PgPool) {
         assert_eq!(refused(result), "No tenés permisos para esta acción.");
     }
     assert!(requests(&pool, ana).await.is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_absence_import_keeps_person_type_dates_and_request_of_each_row(pool: sqlx::PgPool) {
+    let admin = admin(&pool).await;
+    let ana = user_with_legajo(&pool, "ana@nexo.test", "Ana", Role::Employee).await;
+    let (from, to, other) = (pday(10, 1), pday(10, 5), pday(10, 10));
+    let sheet = format!(
+        "{HEADER}ana@nexo.test;vacaciones;{from};{to};\n\
+         nadie@nexo.test;vacaciones;{from};{to};\n\
+         ana@nexo.test;Permiso especial;{other};{other};\n"
+    );
+    run(&pool, &admin, SheetKind::Absences, &sheet, Mode::Preview)
+        .await
+        .unwrap();
+    assert!(imports(&pool).await.is_empty(), "the preview writes none");
+    let mode = Mode::Import { valid_only: true };
+    run(&pool, &admin, SheetKind::Absences, &sheet, mode)
+        .await
+        .unwrap();
+    assert_eq!(
+        imports(&pool).await,
+        vec![(admin.tenant_id, "absences".into(), admin.id, 2)]
+    );
+    type Trail = (
+        i32,
+        Uuid,
+        Option<String>,
+        Option<NaiveDate>,
+        Option<NaiveDate>,
+        bool,
+    );
+    let trail: Vec<Trail> = sqlx::query_as(
+        "SELECT t.line, t.employee_id, t.leave_type_name, t.start_date, t.end_date, \
+                r.id IS NOT NULL AND r.employee_id = t.employee_id \
+                    AND r.start_date = t.start_date AND r.end_date = t.end_date \
+         FROM leave_sheet_import_rows t \
+         LEFT JOIN leave_requests r ON r.id = t.leave_request_id \
+         ORDER BY t.line",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        trail,
+        vec![
+            (
+                2,
+                ana,
+                Some("Vacaciones".into()),
+                Some(from),
+                Some(to),
+                true
+            ),
+            (
+                4,
+                ana,
+                Some("Permiso especial".into()),
+                Some(other),
+                Some(other),
+                true
+            ),
+        ]
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_person_on_rows_apart_gets_the_warning_on_each_of_them(pool: sqlx::PgPool) {
+    let admin = admin(&pool).await;
+    let ana = user_with_legajo(&pool, "ana@nexo.test", "Ana", Role::Employee).await;
+    let beto = user_with_legajo(&pool, "beto@nexo.test", "Beto", Role::Employee).await;
+    let sheet = format!(
+        "{HEADER}ana@nexo.test;vacaciones;{};{};\n\
+         beto@nexo.test;vacaciones;{};{};\n\
+         ana@nexo.test;vacaciones;{};{};\n",
+        pday(11, 1),
+        pday(11, 30),
+        pday(11, 1),
+        pday(11, 2),
+        pday(12, 1),
+        pday(12, 30),
+    );
+    let mode = Mode::Import { valid_only: false };
+    let done = run(&pool, &admin, SheetKind::Absences, &sheet, mode)
+        .await
+        .unwrap();
+    assert_eq!(done.imported, Some(3));
+    let summary = used(&pool, ana, pday(11, 1)).await;
+    assert!(summary.remaining_days < 0, "{summary:?}");
+    let expected = balance_warning(summary.period, summary.remaining_days);
+    assert_eq!(done.rows[0].warning.as_deref(), Some(expected.as_str()));
+    let beto = used(&pool, beto, pday(11, 1)).await;
+    assert!(beto.remaining_days >= 0, "{beto:?}");
+    assert_eq!(done.rows[1].warning, None, "Beto keeps a balance");
+    assert_eq!(done.rows[2].warning.as_deref(), Some(expected.as_str()));
 }

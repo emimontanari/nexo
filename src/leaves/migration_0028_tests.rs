@@ -2,8 +2,9 @@
 //! reference caps (Día de Cumpleaños 1 day, Días de estudio 9, Licencia
 //! por Paternidad 2, at "Impide pedir", no longer deducting from the
 //! vacation balance) and the reference order of the cards, in every
-//! existing company and every new one, never over what RR.HH. set; and
-//! the vacation balances of existing data.
+//! existing company and every new one, never over what RR.HH. set nor on
+//! a type that already has requests; and the vacation balances of
+//! existing data.
 
 use chrono::{Datelike, Days};
 use uuid::Uuid;
@@ -51,13 +52,14 @@ fn expected_caps() -> Vec<(String, String, Option<i32>, bool)> {
     .collect()
 }
 
+/// Vacaciones first (S8), then the reference order.
 const REFERENCE_ORDER: [&str; 9] = [
+    "vacaciones",
     "bolsa_horas",
     "cumpleanos",
     "estudio",
     "enfermedad",
     "maternidad",
-    "vacaciones",
     "excedencia",
     "paternidad",
     "permiso",
@@ -246,11 +248,18 @@ async fn migration_0028_over_data_at_0027_keeps_vacation_balances(pool: sqlx::Pg
         ana_before,
         "vacations and the company's own deducting type count as before"
     );
-    // The only change: Días de estudio now has its own cap, so its 2 days
-    // leave the vacation balance (and count against the cap).
-    let beto_after = summary(people[1]).await;
-    assert_eq!(beto_after.used_days, beto_before.used_days - 2);
-    assert_eq!(beto_after.remaining_days, beto_before.remaining_days + 2);
+    // Días de estudio already has requests: the seed leaves its rule and
+    // gives it no cap, so its 2 days keep counting as before.
+    assert_eq!(summary(people[1]).await, beto_before);
+    let estudio: (String, Option<i32>, bool) = sqlx::query_as(
+        "SELECT cap_level, cap_amount, deducts_balance FROM leave_types \
+         WHERE tenant_id = $1 AND code = 'estudio'",
+    )
+    .bind(DEMO_ORG_ID)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(estudio, ("off".into(), None, true));
     let requests_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM leave_requests")
         .fetch_one(&pool)
         .await

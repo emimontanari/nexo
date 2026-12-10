@@ -278,3 +278,163 @@ async fn migration_0026_over_a_database_at_0025_keeps_the_requests(pool: sqlx::P
         assert_eq!(*hours, None, "a legacy request has no hours");
     }
 }
+
+/// Every type of `tenant` as it stood before 0026: `(id, code, name,
+/// deducts, icon, archived)`.
+type OwnType = (Uuid, String, String, bool, String, bool);
+
+async fn own_types(pool: &sqlx::PgPool, tenant: Uuid) -> Vec<OwnType> {
+    sqlx::query_as(
+        "SELECT id, code, name, deducts_balance, icon, archived_at IS NOT NULL \
+         FROM leave_types WHERE tenant_id = $1 ORDER BY code",
+    )
+    .bind(tenant)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// Every request with what makes it count: `(id, type id, status,
+/// start, end, deducts)`.
+async fn counted(pool: &sqlx::PgPool) -> Vec<(Uuid, Uuid, String, String, String, bool)> {
+    sqlx::query_as(
+        "SELECT lr.id, lr.leave_type_id, lr.status, lr.start_date::text, lr.end_date::text, \
+                lt.deducts_balance \
+         FROM leave_requests lr JOIN leave_types lt ON lt.id = lr.leave_type_id \
+         ORDER BY lr.id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_reference_seed_never_touches_a_catalog_the_company_owns(pool: sqlx::PgPool) {
+    let migrator = sqlx::migrate!("./migrations");
+    for migration in migrator.iter().filter(|m| m.version <= 25) {
+        sqlx::raw_sql(&migration.sql)
+            .execute(&pool)
+            .await
+            .unwrap_or_else(|e| panic!("migration {} failed: {e}", migration.version));
+    }
+    request_of(&pool, "permiso", "2026-02-05").await;
+    // A second company with its own catalog: its `vacaciones` renamed,
+    // another type called "Vacaciones", a `permiso` in use, an
+    // `enfermedad` that deducts and its own "Días de estudio" in use.
+    let tenant: Uuid = sqlx::query_scalar(
+        "INSERT INTO organizations (name, slug) VALUES ('Org propia', 'org-propia') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO leave_types (tenant_id, code, name, deducts_balance, icon) VALUES \
+             ($1, 'vacaciones', 'Licencia anual', TRUE, 'tree-palm'), \
+             ($1, 'vacaciones-2', 'Vacaciones', FALSE, 'calendar-days'), \
+             ($1, 'permiso', 'Permiso especial', FALSE, 'briefcase'), \
+             ($1, 'enfermedad', 'Enfermedad', TRUE, 'stethoscope'), \
+             ($1, 'estudio', 'Días de estudio', TRUE, 'graduation-cap')",
+    )
+    .bind(tenant)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let employee: Uuid = sqlx::query_scalar(
+        "INSERT INTO employees (tenant_id, first_name, last_name, email, position, hire_date) \
+         VALUES ($1, 'Bea', 'Propia', 'bea@propia.test', 'Analista', '2019-03-01') RETURNING id",
+    )
+    .bind(tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for (code, day, status) in [
+        ("permiso", "2026-01-05", "approved"),
+        ("permiso", "2026-01-12", "pending"),
+        ("enfermedad", "2026-02-05", "approved"),
+        ("estudio", "2026-03-05", "approved"),
+        ("vacaciones", "2026-04-06", "approved"),
+    ] {
+        sqlx::query(
+            "INSERT INTO leave_requests \
+                 (tenant_id, employee_id, leave_type_id, start_date, end_date, status) \
+             SELECT $1, $2, id, $4::date, $4::date, $5 FROM leave_types \
+             WHERE tenant_id = $1 AND code = $3",
+        )
+        .bind(tenant)
+        .bind(employee)
+        .bind(code)
+        .bind(day)
+        .bind(status)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let types_before = own_types(&pool, tenant).await;
+    let requests_before = counted(&pool).await;
+
+    for migration in migrator.iter().filter(|m| m.version >= 26) {
+        sqlx::raw_sql(&migration.sql)
+            .execute(&pool)
+            .await
+            .unwrap_or_else(|e| panic!("migration {} failed: {e}", migration.version));
+    }
+
+    // Nothing of theirs changed: name, rule, icon, archive, and no unit,
+    // description or cap of the reference.
+    let after = own_types(&pool, tenant).await;
+    let kept: Vec<OwnType> = after
+        .iter()
+        .filter(|row| types_before.iter().any(|before| before.0 == row.0))
+        .cloned()
+        .collect();
+    assert_eq!(kept, types_before, "the company's own types are untouched");
+    let extras: Vec<(String, Option<String>, String, Option<i32>)> = sqlx::query_as(
+        "SELECT unit, policy_description, cap_level, cap_amount FROM leave_types \
+         WHERE id = ANY($1) ORDER BY code",
+    )
+    .bind(types_before.iter().map(|row| row.0).collect::<Vec<_>>())
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(
+        extras
+            .iter()
+            .all(|row| *row == ("days".into(), None, "off".into(), None)),
+        "{extras:?}"
+    );
+    // The missing reference types were added; none duplicates a code or a
+    // name the company already had.
+    let added: Vec<(String, String)> = after
+        .iter()
+        .filter(|row| types_before.iter().all(|before| before.0 != row.0))
+        .map(|row| (row.1.clone(), row.2.clone()))
+        .collect();
+    assert_eq!(
+        added,
+        [
+            ("bolsa_horas".to_owned(), "Bolsa de horas".to_owned()),
+            ("cumpleanos".into(), "Día de Cumpleaños".into()),
+            ("excedencia".into(), "Licencia por Excedencia".into()),
+            ("maternidad".into(), "Licencia por maternidad".into()),
+            ("paternidad".into(), "Licencia por Paternidad".into()),
+        ]
+    );
+    // Every request keeps its type, its status, its dates and its rule.
+    assert_eq!(counted(&pool).await, requests_before);
+    let capped: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM leave_requests lr JOIN leave_types lt ON lt.id = lr.leave_type_id \
+         WHERE lt.cap_level <> 'off'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(capped, 0, "no type with requests gets a cap");
+
+    // The demo company still ends with the reference catalog.
+    let demo = reference_rows(&pool, DEMO_ORG_ID).await;
+    assert_eq!(demo.len(), 8, "{demo:?}");
+    assert!(catalog(&pool, DEMO_ORG_ID)
+        .await
+        .iter()
+        .any(|row| row.0 == "permiso" && row.5));
+}

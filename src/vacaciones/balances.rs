@@ -1,10 +1,13 @@
-//! "Mis saldos": the section title with Solicitar, and one 147 px card per
-//! leave type of the tenant in a carousel of four (two below `lg`).
+//! "Mis saldos": the section title with "Ver más" and Solicitar, and one
+//! 147 px card per leave type of the tenant in a carousel that shows as
+//! many whole cards as its width fits (one to five, by container query).
 //!
-//! The arrows show only while there are cards beyond the visible ones on
-//! their side: on the server, while there are more than four; in the
-//! browser, measured on the track on mount, scroll and resize. Cards snap
-//! to the start; Tab into an off-screen card's info button scrolls it in.
+//! The arrows, with their words ("Anteriores", "Siguientes"), show while
+//! some card does not fit (S8 of `odd/tasks/licencias-referencia.md`), the
+//! one at an end disabled: on the server, while there are more than four;
+//! in the browser, measured on the track on mount, scroll and resize.
+//! Cards snap to the start; Tab into an off-screen card's info button
+//! scrolls it in. "Ver más" lists them all.
 //!
 //! Every card is a button that opens the type's side panel
 //! ([`super::balance_panel`], S7 of `odd/tasks/licencias-referencia.md`);
@@ -19,10 +22,11 @@ use super::balance_panel::BalancePanels;
 use super::data::{LeaveBalance, MyBalances};
 use super::format::{cap_left_minutes, carried_line, day_word, dmy, period_line, rules};
 use super::request::{RequestDrawer, RequestForm};
+use super::types_panel::VER_MAS_ID;
 use crate::leaves::hours::{hours_text, HoursBank, BANK_CODE, UNIT_HOURS};
 use crate::ui::{Button, ButtonSize, ButtonVariant, EmptyState, Icon, IconButton, IconName};
 
-/// Cards in view on wide screens.
+/// Cards taken to fit before the browser measures (the server render).
 const CARDS_PER_VIEW: usize = 4;
 /// Id of the track the arrows control.
 const TRACK_ID: &str = "vacaciones-saldos";
@@ -42,13 +46,15 @@ pub(super) fn BalancesTitle(#[prop(optional)] children: Option<Children>) -> imp
     }
 }
 
-/// Title with Solicitar, the carousel, each card's panel and the request
-/// drawer. `panel` holds the code of the open panel (the page's state).
+/// Title with "Ver más" and Solicitar, the carousel, each card's panel
+/// and the request drawer. `panel` holds the code of the open panel and
+/// `types_open` whether "Ver más" is (the page's state).
 #[component]
 pub(super) fn BalancesSection(
     data: MyBalances,
     refresh: RwSignal<i64>,
     panel: RwSignal<Option<String>>,
+    types_open: RwSignal<bool>,
 ) -> impl IntoView {
     let open = RwSignal::new(false);
     let form = RequestForm::new();
@@ -70,6 +76,16 @@ pub(super) fn BalancesSection(
     };
     view! {
         <BalancesTitle>
+            <Button
+                variant=ButtonVariant::Outline
+                attr:id=VER_MAS_ID
+                attr:data-vacaciones="ver-mas"
+                attr:aria-haspopup="dialog"
+                attr:aria-expanded=move || if types_open.get() { "true" } else { "false" }
+                on:click=move |_| types_open.set(true)
+            >
+                "Ver más"
+            </Button>
             <Button
                 icon=IconName::Plus
                 disabled=!can_request
@@ -100,11 +116,11 @@ pub(super) fn BalancesSection(
     }
 }
 
-/// Classes of a carousel arrow (the side is added by the caller).
-const ARROW: &str = "absolute top-1/2 z-10 -mt-5 inline-flex size-10 items-center justify-center \
-    rounded-control border border-line-strong bg-surface text-ink shadow-overlay transition-colors \
-    hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-offset-2 \
-    focus-visible:outline-brand-600";
+/// Classes of a carousel arrow.
+const ARROW: &str = "inline-flex h-8 items-center gap-1 rounded-control border border-line-strong \
+    bg-surface px-2.5 text-sm font-semibold text-ink transition-colors hover:bg-surface-muted \
+    focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600 \
+    disabled:cursor-not-allowed disabled:text-ink-subtle disabled:hover:bg-surface";
 
 /// The cards with their prev/next arrows.
 #[component]
@@ -118,7 +134,7 @@ fn BalanceCarousel(data: MyBalances, panel: RwSignal<Option<String>>) -> impl In
     let at_end = RwSignal::new(count <= CARDS_PER_VIEW);
 
     // Which arrows apply, from the track's scroll position. An arrow that
-    // hides while focused hands the focus to the other one.
+    // turns disabled while focused hands the focus to the other one.
     let measure = move || {
         let Some(el) = track.get_untracked() else {
             return;
@@ -182,19 +198,37 @@ fn BalanceCarousel(data: MyBalances, panel: RwSignal<Option<String>>) -> impl In
         })
         .collect_view();
     view! {
-        <div data-vacaciones="carrusel" class="relative mt-6">
-            <button
-                node_ref=prev
-                type="button"
-                data-carousel="prev"
-                aria-controls=TRACK_ID
-                aria-label="Ver saldos anteriores"
-                hidden=move || at_start.get()
-                class=format!("{ARROW} -left-3.5")
-                on:click=move |_| step(-1)
+        <div data-vacaciones="carrusel" class="@container mt-6">
+            <div
+                data-carousel="controles"
+                hidden=move || at_start.get() && at_end.get()
+                class="mb-2 flex justify-end gap-2"
             >
-                <Icon name=IconName::ChevronLeft/>
-            </button>
+                <button
+                    node_ref=prev
+                    type="button"
+                    data-carousel="prev"
+                    aria-controls=TRACK_ID
+                    disabled=move || at_start.get()
+                    class=ARROW
+                    on:click=move |_| step(-1)
+                >
+                    <Icon name=IconName::ChevronLeft size=16/>
+                    <span>"Anteriores"</span>
+                </button>
+                <button
+                    node_ref=next
+                    type="button"
+                    data-carousel="next"
+                    aria-controls=TRACK_ID
+                    disabled=move || at_end.get()
+                    class=ARROW
+                    on:click=move |_| step(1)
+                >
+                    <span>"Siguientes"</span>
+                    <Icon name=IconName::ChevronRight size=16/>
+                </button>
+            </div>
             <ul
                 node_ref=track
                 id=TRACK_ID
@@ -206,18 +240,6 @@ fn BalanceCarousel(data: MyBalances, panel: RwSignal<Option<String>>) -> impl In
             >
                 {cards}
             </ul>
-            <button
-                node_ref=next
-                type="button"
-                data-carousel="next"
-                aria-controls=TRACK_ID
-                aria-label="Ver más saldos"
-                hidden=move || at_end.get()
-                class=format!("{ARROW} -right-3.5")
-                on:click=move |_| step(1)
-            >
-                <Icon name=IconName::ChevronRight/>
-            </button>
         </div>
     }
 }
@@ -321,8 +343,10 @@ pub(super) fn BalanceCard(
     view! {
         <li
             data-balance=balance.code.clone()
-            class="relative flex min-h-[147px] min-w-60 shrink-0 basis-[calc((100%-8px)/2)] snap-start flex-col \
-                rounded-card border border-line bg-surface p-4 shadow-card lg:basis-[calc((100%-24px)/4)]"
+            class="relative flex min-h-[147px] min-w-60 shrink-0 basis-full snap-start flex-col \
+                rounded-card border border-line bg-surface p-4 shadow-card @lg:basis-[calc((100%-8px)/2)] \
+                @3xl:basis-[calc((100%-16px)/3)] @5xl:basis-[calc((100%-24px)/4)] \
+                @7xl:basis-[calc((100%-32px)/5)]"
         >
             // The whole card opens its panel; the info button and the rules
             // stay above it.

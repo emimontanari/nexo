@@ -58,13 +58,14 @@ async fn id(pool: &sqlx::PgPool, code: &str) -> String {
     type_id(pool, DEMO_ORG_ID, code).await.to_string()
 }
 
-/// The reference order; the bank's card shows only while it is on.
+/// The default order (Vacaciones first, then the reference order, S8);
+/// the bank's card shows only while it is on.
 const CARDS: [&str; 7] = [
+    "vacaciones",
     "cumpleanos",
     "estudio",
     "enfermedad",
     "maternidad",
-    "vacaciones",
     "excedencia",
     "paternidad",
 ];
@@ -76,12 +77,12 @@ async fn the_order_applies_to_cards_drawer_and_admin(pool: sqlx::PgPool) {
     assert_eq!(
         admin_names(&pool).await,
         [
+            "Vacaciones",
             "Bolsa de horas",
             "Día de Cumpleaños",
             "Días de estudio",
             "Licencia por Enfermedad",
             "Licencia por maternidad",
-            "Vacaciones",
             "Licencia por Excedencia",
             "Licencia por Paternidad",
             "Permiso especial",
@@ -89,10 +90,10 @@ async fn the_order_applies_to_cards_drawer_and_admin(pool: sqlx::PgPool) {
         "active by position, then archived"
     );
 
-    // Vacaciones up twice, Día de Cumpleaños down once.
-    let vacation = id(&pool, "vacaciones").await;
+    // Licencia por Enfermedad up twice, Día de Cumpleaños down once.
+    let illness = id(&pool, "enfermedad").await;
     for _ in 0..2 {
-        catalog::move_type(&pool, DEMO_ORG_ID, &vacation, true)
+        catalog::move_type(&pool, DEMO_ORG_ID, &illness, true)
             .await
             .unwrap();
     }
@@ -100,10 +101,10 @@ async fn the_order_applies_to_cards_drawer_and_admin(pool: sqlx::PgPool) {
         .await
         .unwrap();
     let wanted = [
-        "estudio",
-        "cumpleanos",
         "vacaciones",
         "enfermedad",
+        "estudio",
+        "cumpleanos",
         "maternidad",
         "excedencia",
         "paternidad",
@@ -112,10 +113,10 @@ async fn the_order_applies_to_cards_drawer_and_admin(pool: sqlx::PgPool) {
     assert_eq!(
         admin_names(&pool).await[..4],
         [
+            "Vacaciones",
             "Bolsa de horas",
-            "Días de estudio",
-            "Día de Cumpleaños",
-            "Vacaciones"
+            "Licencia por Enfermedad",
+            "Días de estudio"
         ]
     );
 
@@ -146,7 +147,7 @@ async fn the_order_applies_to_cards_drawer_and_admin(pool: sqlx::PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn moving_at_the_ends_does_nothing_and_says_nothing(pool: sqlx::PgPool) {
     let before = admin_names(&pool).await;
-    let first = id(&pool, "bolsa_horas").await;
+    let first = id(&pool, "vacaciones").await;
     let last_active = id(&pool, "paternidad").await;
     let last = id(&pool, "permiso").await;
     catalog::move_type(&pool, DEMO_ORG_ID, &first, true)

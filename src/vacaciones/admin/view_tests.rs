@@ -108,6 +108,43 @@ fn cards_show_icon_name_rule_usage_and_archived_state() {
 }
 
 #[test]
+fn cards_of_capped_types_say_their_cap() {
+    let capped = |name: &str, unit: &str, deducts: bool, level: &str, amount: i64| {
+        let mut kind = kind(name, "house", deducts, false, 0);
+        kind.unit = unit.into();
+        kind.cap_level = level.into();
+        kind.cap_amount = Some(amount);
+        kind
+    };
+    let html = grid(
+        vec![
+            capped("Estudio", "days", false, "warn", 1),
+            capped("Examen", "days", false, "block", 9),
+            capped("Horas", "hours", false, "warn", 8),
+            capped("Cumple", "days", true, "warn", 1),
+            capped("Apagado", "days", false, "off", 3),
+        ],
+        None,
+    );
+    let card = |name: &str| {
+        let start = html.find(&format!(r#"data-leave-type="{name}""#)).unwrap();
+        let end = html[start..].find("</li>").unwrap() + start;
+        html[start..end].to_owned()
+    };
+    for (name, rule) in [
+        ("Estudio", "Tope propio: 1 día por ciclo"),
+        ("Examen", "Tope propio: 9 días por ciclo"),
+        ("Horas", "Tope propio: 8 h por ciclo"),
+        ("Cumple", "Descuenta saldo · Tope propio: 1 día por ciclo"),
+        ("Apagado", "No descuenta saldo"),
+    ] {
+        let card = card(name);
+        assert!(card.contains(&format!(">{rule}</p>")), "{name}: {card}");
+    }
+    assert!(!card("Estudio").contains("No descuenta saldo"));
+}
+
+#[test]
 fn menus_follow_the_state_of_each_type() {
     let keys = |kind: &AdminLeaveType, last: bool| -> Vec<(String, String, bool, bool)> {
         menu_items(kind, last)

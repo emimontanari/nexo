@@ -17,6 +17,7 @@ use super::server::{
 };
 use crate::ui::{use_active_tab, Button, IconName, Skeleton, SkeletonKind, Tab, Tabs};
 
+pub(crate) use super::grid::{card_controls, group_ends};
 pub use super::grid::{menu_items, on_menu, TypeGrid};
 
 /// Id of the tab panel.
@@ -113,7 +114,7 @@ impl CatalogState {
     /// hide or move always re-fetches (the switch shows what was saved)
     /// and gives the focus back to its control. The other actions stay on
     /// the page and do nothing here.
-    pub(super) fn act(self, action: CatalogAction, id: Uuid) {
+    pub(crate) fn act(self, action: CatalogAction, id: Uuid) {
         let server = match action {
             CatalogAction::Edit | CatalogAction::AskDelete => return,
             other => other,

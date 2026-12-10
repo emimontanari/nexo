@@ -1,8 +1,8 @@
 //! Holidays on both absence calendars (S8 of
 //! `odd/tasks/politicas-empresa.md`) through the real router: the
-//! company's holidays of the month tint their day columns, with the name
-//! as tooltip and in the spoken text, and are listed in the legend under
-//! "Feriados"; a day both blocked and a holiday names both; another
+//! company's holidays of the month shade their day columns, with the name
+//! as tooltip, in the spoken text and written in the column (S6 of
+//! `odd/tasks/licencias-referencia.md`); a day both blocked and a holiday names both; another
 //! company's or another month's holidays are nowhere. And they change
 //! nothing else: a request over holidays reads the same detail (days,
 //! balance, warnings) and the same balances with or without them.
@@ -13,6 +13,7 @@ use leptos::server_fn::ServerFn;
 use uuid::Uuid;
 
 use super::detail::LeaveRequestDetail;
+use super::format::month_long;
 use super::tests::{
     app, form_body, insert_request, login, org_b, page, post, region, type_id, user_with_legajo,
 };
@@ -104,7 +105,10 @@ async fn both_calendars_tint_the_holidays_and_list_them(pool: sqlx::PgPool) {
         assert_eq!(attr(tenth, "data-tinted"), Some(""), "{path}");
         assert!(attr(tenth, "data-marked").is_none(), "{path}");
         assert_eq!(attr(tenth, "title"), Some("Aniversario"), "{path}");
-        assert!(body.contains(", Aniversario</span>"), "{path}: read aloud");
+        assert!(
+            body.contains(", Feriado: Aniversario</span>"),
+            "{path}: read aloud"
+        );
         let twelfth = header(&body, this(12));
         assert_eq!(attr(twelfth, "data-tinted"), Some(""), "{path}");
         assert_eq!(attr(twelfth, "data-marked"), Some(""), "{path}");
@@ -113,29 +117,44 @@ async fn both_calendars_tint_the_holidays_and_list_them(pool: sqlx::PgPool) {
             attr(header(&body, this(11)), "data-tinted").is_none(),
             "{path}"
         );
+        // Both lists have rows (Pablo himself, Lidia's Rita): the day
+        // columns under the header are shaded too, once per day.
         let body_cells = open_tags(&body, "data-tinted")
             .into_iter()
-            .filter(|tag| tag.starts_with("<td"))
+            .filter(|tag| attr(tag, "aria-hidden") == Some("true"))
             .count();
-        // Gestión lists Rita (Mis vacaciones hides people without
-        // requests): the body cells of both days are tinted too.
-        if path.contains("aprobaciones") {
-            assert_eq!(body_cells, 2, "{path}: the columns too");
-        }
+        assert_eq!(body_cells, 2, "{path}: the columns too");
         for absent in ["Ajeno", "Del mes que viene"] {
             assert!(!body.contains(absent), "{path}: {absent}");
         }
+        // Their names are written in their columns, the blocked date's
+        // after the holiday's; the legend names the shading.
+        let names: Vec<&str> = open_tags(&body, r#"data-calendario="marca""#)
+            .into_iter()
+            .map(|tag| {
+                let at = body.find(tag).unwrap() + tag.len();
+                let rest = &body[at..];
+                let text = &rest[rest.find('>').unwrap() + 1..];
+                &text[..text.find('<').unwrap()]
+            })
+            .collect();
+        assert_eq!(names, ["Aniversario", "Puente · Cierre"], "{path}");
         let legend = region(&body, r#"data-calendario="leyenda""#);
-        let holidays = region(legend, r#"data-calendario="feriados""#);
-        assert!(holidays.contains(">Feriados</span>"), "{holidays}");
-        for item in [format!("10/{m} Aniversario"), format!("12/{m} Puente")] {
-            assert!(
-                holidays.contains(&format!(">{item}</li>")),
-                "{path}: {holidays}"
-            );
-        }
-        // The blocked date keeps its own entry.
-        assert!(legend.contains(r#"data-calendario="bloqueadas""#), "{path}");
+        assert!(legend.contains(">Fin de semana</li>"), "{path}");
+        assert!(legend.contains(">Feriado</li>"), "{path}");
+        // And the month's holidays in words, under the legend (S8).
+        let short = |day: chrono::NaiveDate| {
+            crate::ui::calendar::WEEKDAYS_SHORT[day.weekday().num_days_from_monday() as usize]
+        };
+        let list = format!(
+            ">Feriados de {}: {} 10 Aniversario · {} 12 Puente</p>",
+            month_long(this(1)),
+            short(this(10)),
+            short(this(12)),
+        );
+        let footer = region(&body, r#"data-calendario="feriados""#);
+        assert!(footer.contains(&list), "{path}: {footer}");
+        assert!(legend.contains("Fecha bloqueada</li>"), "{path}");
     }
 }
 

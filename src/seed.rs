@@ -119,7 +119,7 @@ pub async fn seed(pool: &sqlx::PgPool, demo_password: &str) -> Result<(), Server
         let employees: &[SeedEmployee] = &[
             (
                 "Marta",
-                "Intertron",
+                "Ibarra",
                 "marta@nexo.dev",
                 "CEO",
                 "Dirección",
@@ -411,6 +411,18 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(linked, 3);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_demo_ceo_has_a_neutral_surname(pool: sqlx::PgPool) {
+        super::seed(&pool, DEFAULT_DEMO_PASSWORD).await.unwrap();
+        let name: (String, String) = sqlx::query_as(
+            "SELECT first_name, last_name FROM employees WHERE email = 'marta@nexo.dev'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(name, ("Marta".to_owned(), "Ibarra".to_owned()));
     }
 
     #[sqlx::test(migrations = "./migrations")]

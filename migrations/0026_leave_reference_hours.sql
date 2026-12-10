@@ -1,7 +1,8 @@
 -- The reference leave-type catalog, a unit per type and the hours bank
 -- (S1-S3 of `odd/tasks/licencias-referencia.md`). Additive on a populated
--- database and on an empty one: existing requests keep their type, their
--- name and their rule, and every company keeps its own catalog.
+-- database and on an empty one: existing requests keep their type and
+-- their rule, and every company keeps its own catalog (the rule of the
+-- seed is stated above `nexo_seed_leave_types` below).
 --
 -- A type is requested in days or in hours (`unit`); an hours request stores
 -- its total `hours` (1..=999) next to its dates, so a day type never has
@@ -50,10 +51,23 @@ CREATE INDEX hours_extra_entries_by_person
     ON hours_extra_entries (tenant_id, employee_id, created_at DESC);
 
 -- The reference catalog (S1): the eight types of the product this copies,
--- each with its own icon, and the two hours of `unit`. A company already
--- holding a type with one of these names keeps it: nothing is renamed or
--- duplicated. The two seeded types are updated in place, so their requests
--- keep pointing at them.
+-- each with its own icon, and the two of `unit`. The seed only ever adds:
+-- a reference type is inserted when the company has neither its code nor
+-- its name (ignoring case, the unique rule of names), so it never
+-- duplicates, renames or fails on a name collision. A type the company
+-- already has keeps its name, rule (`deducts_balance`), icon, unit and
+-- archive exactly as they are, whoever wrote it.
+--
+-- The one exception is the old base catalog of 0005, which only the demo
+-- company ever received (0010 moved it there; no other company got a
+-- seed before this migration): a row of the demo company still exactly as
+-- 0005 and 0013 wrote it (same code, name, rule and icon, not archived) is
+-- untouched seed, not the company's own, and follows the reference:
+-- "Enfermedad" becomes "Licencia por Enfermedad" (unless another type
+-- already has that name) and "Permiso especial" is archived, never
+-- deleted, so its requests keep their name. Neither changes its rule, and
+-- "Vacaciones" is already the reference one. Any edit to those rows makes
+-- them the company's own, and they are left alone.
 CREATE FUNCTION nexo_seed_leave_types(company UUID)
 RETURNS void
 LANGUAGE plpgsql AS $$
@@ -77,29 +91,26 @@ BEGIN
     )
     ON CONFLICT DO NOTHING;
 
-    UPDATE leave_types
-       SET name = 'Vacaciones', deducts_balance = TRUE, icon = 'tree-palm', unit = 'days'
-     WHERE tenant_id = company AND code = 'vacaciones';
+    IF company <> '6e65786f-0000-4000-8000-000000000001' THEN
+        RETURN;
+    END IF;
 
-    -- A tenant that already named another type "Licencia por Enfermedad"
-    -- keeps its name (names are unique per tenant, ignoring case); its
-    -- rule and icon are updated all the same.
     UPDATE leave_types lt
-       SET deducts_balance = FALSE, icon = 'stethoscope', unit = 'days',
-           name = CASE WHEN EXISTS (
-                   SELECT 1 FROM leave_types other
-                   WHERE other.tenant_id = lt.tenant_id
-                     AND other.id <> lt.id
-                     AND lower(other.name) = lower('Licencia por Enfermedad'))
-               THEN lt.name
-               ELSE 'Licencia por Enfermedad' END
-     WHERE lt.tenant_id = company AND lt.code = 'enfermedad';
+       SET name = 'Licencia por Enfermedad'
+     WHERE lt.tenant_id = company AND lt.code = 'enfermedad'
+       AND lt.name = 'Enfermedad' AND NOT lt.deducts_balance
+       AND lt.icon = 'stethoscope' AND lt.unit = 'days' AND lt.archived_at IS NULL
+       AND NOT EXISTS (
+           SELECT 1 FROM leave_types other
+           WHERE other.tenant_id = lt.tenant_id
+             AND other.id <> lt.id
+             AND lower(other.name) = lower('Licencia por Enfermedad'));
 
-    -- "Permiso especial" leaves the initial catalog: it is archived, never
-    -- deleted, so the requests that use it keep their name and rule.
     UPDATE leave_types
-       SET archived_at = COALESCE(archived_at, now())
-     WHERE tenant_id = company AND code = 'permiso';
+       SET archived_at = now()
+     WHERE tenant_id = company AND code = 'permiso'
+       AND name = 'Permiso especial' AND NOT deducts_balance
+       AND icon = 'briefcase' AND unit = 'days' AND archived_at IS NULL;
 END
 $$;
 

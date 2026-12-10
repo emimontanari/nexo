@@ -1,7 +1,7 @@
 //! The state of one sheet's card and its actions: reading the chosen
 //! file in the browser, the preview and the confirm. Every write after an
-//! `await` is a `try_` one (the tab may be gone) and only the latest file's
-//! answer is kept.
+//! `await` is a `try_` one (the tab may be gone). Only the latest file's
+//! preview is kept; a confirm's answer is always shown.
 
 use leptos::prelude::*;
 
@@ -19,6 +19,8 @@ pub struct SheetState {
     pub valid_only: RwSignal<bool>,
     /// A preview or a confirm is on its way.
     pub busy: RwSignal<bool>,
+    /// A confirm is on its way: the card's picker and controls are off.
+    pub confirming: RwSignal<bool>,
     /// Why the file could not be read or checked.
     pub error: RwSignal<Option<String>>,
     /// What the last confirm wrote.
@@ -40,6 +42,7 @@ impl SheetState {
             report: RwSignal::new(None),
             valid_only: RwSignal::new(false),
             busy: RwSignal::new(false),
+            confirming: RwSignal::new(false),
             error: RwSignal::new(None),
             done: RwSignal::new(None),
             generation: RwSignal::new(0),
@@ -115,8 +118,9 @@ impl SheetState {
     }
 
     /// "Confirmar e importar": the server checks the file again and writes
-    /// it; once written, the file is forgotten so it cannot go twice.
-    pub fn confirm(self, kind: SheetKind) {
+    /// it; once written, the file is forgotten so it cannot go twice and
+    /// `refresh` is bumped.
+    pub fn confirm(self, kind: SheetKind, refresh: Option<RwSignal<u64>>) {
         if !self.can_confirm_untracked() {
             return;
         }
@@ -126,26 +130,48 @@ impl SheetState {
         let valid_only = self.valid_only.get_untracked();
         let generation = self.generation.get_untracked();
         self.busy.set(true);
+        self.confirming.set(true);
         self.error.set(None);
         leptos::task::spawn_local(async move {
             let result = import_sheet(kind, content, valid_only).await;
-            if !self.current(generation) {
-                return;
-            }
-            self.busy.try_set(false);
-            match result {
-                Ok(report) => {
-                    if let Some(written) = report.imported.filter(|n| *n > 0) {
-                        let text = format!("Listo: se importaron {}.", rows_text(written));
-                        self.done.try_set(Some(text));
-                        self.file.try_set(None);
-                    }
-                    self.report.try_set(Some(report));
-                }
-                Err(err) => {
-                    self.error.try_set(Some(error_text(&err)));
+            if self.confirmed(generation, result) {
+                if let Some(refresh) = refresh {
+                    refresh.try_update(|n| *n += 1);
                 }
             }
         });
+    }
+
+    /// The answer of the confirm of `generation`; returns whether it wrote.
+    /// It is always shown, even if another file was chosen meanwhile
+    /// (then only its message: the newer file keeps its own preview).
+    pub fn confirmed(self, generation: u64, result: Result<SheetReport, ServerFnError>) -> bool {
+        let current = self.current(generation);
+        self.confirming.try_set(false);
+        if current {
+            self.busy.try_set(false);
+        }
+        match result {
+            Ok(report) => {
+                let written = report.imported.filter(|n| *n > 0);
+                if let Some(written) = written {
+                    let text = format!("Listo: se importaron {}.", rows_text(written));
+                    self.done.try_set(Some(text));
+                }
+                if current {
+                    if written.is_some() {
+                        self.file.try_set(None);
+                    }
+                    self.report.try_set(Some(report));
+                } else if written.is_none() {
+                    self.error.try_set(report.notice);
+                }
+                written.is_some()
+            }
+            Err(err) => {
+                self.error.try_set(Some(error_text(&err)));
+                false
+            }
+        }
     }
 }

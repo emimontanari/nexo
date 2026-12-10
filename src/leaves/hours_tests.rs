@@ -458,3 +458,151 @@ fn tables_and_the_csv_show_hours() {
     let text = csv(&[row]);
     assert!(text.contains(",6 h,Trámite,"), "{text}");
 }
+
+/// The minutes the approval of request `id` took from the bank, as stored.
+async fn consumed(pool: &sqlx::PgPool, id: Uuid) -> Option<i32> {
+    sqlx::query_scalar(
+        "SELECT bank_minutes_consumed FROM leave_requests WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(id)
+    .bind(DEMO_ORG_ID)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_annulment_returns_exactly_what_the_approval_took(pool: sqlx::PgPool) {
+    let worker = person(&pool, "ana@horas.test").await;
+    let boss = account(&pool, "jefe@horas.test", Role::Admin).await;
+    bank::set_enabled(&pool, &boss, true).await.unwrap();
+    bank::add_extra(&pool, &boss, &worker.to_string(), "10", "Carga")
+        .await
+        .unwrap();
+    let id = ssr::create(
+        &pool,
+        DEMO_ORG_ID,
+        worker,
+        &input("bolsa_horas", future(10), future(10), Some("6")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(consumed(&pool, id).await, None, "pending takes nothing");
+    ssr::decide(&pool, &boss, id, true).await.unwrap();
+    assert_eq!(minutes(&pool, worker).await, 4 * 60);
+    assert_eq!(consumed(&pool, id).await, Some(6 * 60));
+
+    // The type is edited after the approval (its unit, and its code by
+    // SQL): the annulment still returns the 6 h the approval took.
+    sqlx::query(
+        "UPDATE leave_types SET unit = 'days', code = 'bolsa_vieja' \
+         WHERE tenant_id = $1 AND code = 'bolsa_horas'",
+    )
+    .bind(DEMO_ORG_ID)
+    .execute(&pool)
+    .await
+    .unwrap();
+    crate::leaves::annul::ssr::annul(&pool, &boss, &id.to_string(), Some("Se cargó por error"))
+        .await
+        .unwrap();
+    assert_eq!(minutes(&pool, worker).await, 10 * 60, "exactly the debit");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_request_approved_without_a_debit_refunds_nothing(pool: sqlx::PgPool) {
+    let worker = person(&pool, "ana@horas.test").await;
+    let boss = account(&pool, "jefe@horas.test", Role::Admin).await;
+    bank::set_enabled(&pool, &boss, true).await.unwrap();
+    bank::add_extra(&pool, &boss, &worker.to_string(), "2", "Carga")
+        .await
+        .unwrap();
+    // Approved outside the approval (no debit), with 6 hours.
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO leave_requests \
+             (tenant_id, employee_id, leave_type_id, start_date, end_date, status, hours) \
+         SELECT $1, $2, id, $3, $3, 'approved', 6 FROM leave_types \
+         WHERE tenant_id = $1 AND code = 'bolsa_horas' RETURNING id",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(worker)
+    .bind(future(10))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    crate::leaves::annul::ssr::annul(&pool, &boss, &id.to_string(), Some("Se cargó por error"))
+        .await
+        .unwrap();
+    assert_eq!(minutes(&pool, worker).await, 2 * 60, "nothing was taken");
+}
+
+#[sqlx::test(migrations = false)]
+async fn migration_0030_records_what_the_approved_bank_requests_took(pool: sqlx::PgPool) {
+    let migrator = sqlx::migrate!("./migrations");
+    for migration in migrator.iter().filter(|m| m.version <= 29) {
+        sqlx::raw_sql(&migration.sql)
+            .execute(&pool)
+            .await
+            .unwrap_or_else(|e| panic!("migration {} failed: {e}", migration.version));
+    }
+    let worker: Uuid = sqlx::query_scalar(
+        "INSERT INTO employees (tenant_id, first_name, last_name, email, position, hire_date) \
+         VALUES ($1, 'Ana', 'Prueba', 'ana@m0030.test', 'Analista', '2019-03-01') RETURNING id",
+    )
+    .bind(DEMO_ORG_ID)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let admin: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (tenant_id, email, password_hash, role) \
+         VALUES ($1, 'jefe@m0030.test', 'x', 'admin') RETURNING id",
+    )
+    .bind(DEMO_ORG_ID)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut ids = Vec::new();
+    for (n, (code, status, hours)) in [
+        ("bolsa_horas", "approved", Some(6)),
+        ("bolsa_horas", "annulled", Some(3)),
+        ("bolsa_horas", "pending", Some(2)),
+        ("bolsa_horas", "rejected", Some(4)),
+        ("vacaciones", "approved", None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let day = future(10 + 2 * n as u64);
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO leave_requests \
+                 (tenant_id, employee_id, leave_type_id, start_date, end_date, status, hours, \
+                  annulled_by, annulled_at, annulment_reason) \
+             SELECT $1, $2, id, $4, $4, $5, $6, \
+                    CASE WHEN $5 = 'annulled' THEN $7::uuid END, \
+                    CASE WHEN $5 = 'annulled' THEN now() END, \
+                    CASE WHEN $5 = 'annulled' THEN 'Error' END \
+             FROM leave_types WHERE tenant_id = $1 AND code = $3 RETURNING id",
+        )
+        .bind(DEMO_ORG_ID)
+        .bind(worker)
+        .bind(code)
+        .bind(day)
+        .bind(status)
+        .bind(hours)
+        .bind(admin)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        ids.push(id);
+    }
+    for migration in migrator.iter().filter(|m| m.version >= 30) {
+        sqlx::raw_sql(&migration.sql)
+            .execute(&pool)
+            .await
+            .unwrap_or_else(|e| panic!("migration {} failed: {e}", migration.version));
+    }
+    let mut stored = Vec::new();
+    for id in &ids {
+        stored.push(consumed(&pool, *id).await);
+    }
+    assert_eq!(stored, [Some(6 * 60), None, None, None, None]);
+}

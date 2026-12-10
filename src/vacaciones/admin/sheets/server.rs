@@ -6,7 +6,7 @@
 use leptos::prelude::*;
 use leptos::server_fn::codec::Json;
 
-use super::types::{SheetKind, SheetReport};
+use super::types::{SheetImport, SheetKind, SheetReport};
 
 /// What a sheet would do, writing nothing.
 #[server(input = Json)]
@@ -39,4 +39,18 @@ pub async fn import_sheet(
         super::db::run(&pool, &admin, kind, &content, mode).await
     };
     crate::leaves::failures::logged("import_sheet", admin.tenant_id, result.await)
+}
+
+/// "Últimas importaciones": the latest confirmed sheets of the company.
+#[server]
+pub async fn sheet_imports() -> Result<Vec<SheetImport>, ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let result = async {
+        let pool = pool().await?;
+        super::db::recent_imports(&pool, &admin).await
+    };
+    crate::leaves::failures::logged("sheet_imports", admin.tenant_id, result.await)
 }

@@ -213,7 +213,8 @@ mod tests {
         // empty for every row (below). 0020 adds its author `created_by`,
         // unknown (empty) for every row that is no exception (below). 0022
         // adds `rejection_reason` and the annulment trail `annulled_*`,
-        // `annulment_reason`, empty for every row (below).
+        // `annulment_reason`, empty for every row (below). 0026 adds `hours`
+        // and 0030 `bank_minutes_consumed`, empty for a days request.
         let fingerprint = |table: &'static str| {
             let pool = pool.clone();
             let row = match table {
@@ -222,7 +223,8 @@ mod tests {
                 "leave_requests" => {
                     "(to_jsonb(t) - 'cancelled_by' - 'cancelled_at' - 'exception_reason' \
                       - 'exception_by' - 'exception_at' - 'created_by' - 'rejection_reason' \
-                      - 'annulled_by' - 'annulled_at' - 'annulment_reason' - 'hours')"
+                      - 'annulled_by' - 'annulled_at' - 'annulment_reason' - 'hours' \
+                      - 'bank_minutes_consumed')"
                 }
                 "departments" => "(to_jsonb(t) - 'max_absent')",
                 _ => "t",

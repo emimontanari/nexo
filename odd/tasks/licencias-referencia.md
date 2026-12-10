@@ -31,12 +31,29 @@ Relevado en la referencia (solo lectura, 9/12):
 
 Para Nexo: mismo comportamiento con textos propios (no copiar los de la referencia). La descripción es un campo opcional del tipo que RR.HH. edita; el botón aparece solo si hay texto. "Solicitar" abre el formulario con ese tipo ya elegido.
 
+### S8 — Ajustes de UI del 10/12
+
+Pedido verbatim: "El calendario cuando hay pocos usuarios no se puede ver bien los feriados porque el calendario está muy corto, digamos. Estaría bueno que tenga un tamaño estándar mínimo, porque por ejemplo si hay dos usuarios yo no puedo leer bien qué feriados hay. El feriado y el fin de semana tienen los mismos colores. Estaría bueno que el feriado tenga un colorcito un poquito distintivo al fin de semana, como para identificarlo un poco más rápido en el calendario."
+
+"las cards que salen en mis saldos. [...] Por lo menos para el perfil de recursos humanos, que es el que estoy viendo, estaría bueno que sean customizables, que el de recursos humanos pueda elegir qué cards aparecen. Porque, por ejemplo, ahí no me pusiste la de vacaciones y la de vacaciones a veces es la más importante [...] Entonces tienen que figurar."
+
+"al lado solicitar también dice ver más y ahí estaría bueno que el tema del flujo de la poder acomodar las cards con un drop down, agregar, sacar, no sé, el de recursos humanos también si quiere puede agregar la licencia"
+
+"el día de cumpleaños [...] depende mucho de la empresa. Hay empresas que las dan y hay empresas que no. Entonces estaría bueno que eso se pueda activar o desactivar [...] que eso quede en manos de la empresa de activarlo o desactivarlo."
+
+"agregar la funcionalidad de que se puedan agregar licencias, porque a veces, no sé, se puede dar licencias por el día para donar sangre, por ejemplo, no es para que pongas esto específico, sino que el de recursos humanos tenga ese poder"
+
+Relevado en la referencia (10/12): "Ver más" junto a "Solicitar" abre un panel "Tipos de solicitudes" con una tarjeta por tipo (ícono, nombre, Tiempo utilizado, Tiempo disponible); cada una abre el detalle de ese tipo.
+
+Ya existía en la Consola admin (visible/oculta, orden, Nuevo tipo) pero no se encontraba desde la pantalla: S8 lo acerca a "Mis saldos".
+
 ## Tasks
 
 - T1 | S1, S2, S3 | delegado | pendiente — Catálogo de tipos de la referencia, unidad de horas y bolsa de horas con horas extra. Risk: item 1 (migración de tipos y datos), item 3 (saldos).
 - T2 | S4, S5 | delegado | pendiente — Topes por tipo y tarjetas configurables. Risk: item 3.
 - T3 | S6 | delegado | pendiente — Rediseño del calendario con gentle-design. Risk: ninguno (solo UI).
 | T1b | S7 | worker | panel lateral por tarjeta: detalle del saldo, conformación, descripción de la política, Solicitar |
+| T4 | S8 | worker | alto mínimo y color de feriado en el calendario; "Ver más"; administrar tarjetas, activar/desactivar y agregar tipos desde Mis saldos (admin); Vacaciones primera |
 
 ## Log
 
@@ -47,3 +64,5 @@ L4 — Decisión del padre pendiente de confirmación: al ocultar un tipo, se oc
 - L5 (9/12): pedido del panel por tarjeta (S7, verbatim arriba). T4 del cierre en `9f48328`; T1 en `221e180` (942 pruebas; revisión nativa pendiente por partes: el commit excede el presupuesto del revisor).
 - L6 (9/12): panel por tarjeta en `a6aa97f` (959 pruebas, visto en navegador); topes y tarjetas configurables en `58ad990` (985 pruebas, revisión aprobada). Calendario: el usuario marcó las cuatro quejas (cuesta leer quién falta, sale vacío, quiere vista de mes clásica, controles desordenados). Diseño en `design/calendario-ausencias/`: 01-almanaque, 02-linea-de-tiempo, 03-mes-y-agenda, 04-estados (estados de la 03). Falta que el usuario elija.
 - L7 (9/12): el usuario eligió `design/calendario-ausencias/02-linea-de-tiempo.html` (las otras son alternativas). T3 reabierta como implementación de ese tablero; el máximo cuenta pendientes + aprobadas como en el diseño salvo indicación contraria.
+- L8 (10/12): calendario implementado en `8be0841` + retoques `559cd82` (1037 pruebas, revisión aprobada, visto en navegador salvo los retoques). Revisión por partes de `221e180` hecha en un árbol aparte (mismo contenido): parte servidor aprobada con observaciones, corregidas en `f1ddb3e` (siembra solo inserta y nunca pisa tipos propios, horas extra estrictas, `bank_minutes_consumed` en 0030; 1042 pruebas, revisión aprobada). Pendiente: chequeo en navegador de la imagen final (Browse desconectado); la lista de movimientos de la bolsa aún usa horas*60.
+- L9 (10/12): PRs #136–#141 abiertos y en verde (prueba de carrera t6 corregida en `fc5b4ab`). Pedido de ajustes de UI (S8, verbatim arriba).

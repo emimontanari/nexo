@@ -399,14 +399,14 @@ async fn both_calendars_mark_the_blocked_days_and_list_them(pool: sqlx::PgPool) 
         for n in [9, 13] {
             assert!(attr(header(&body, this(n)), "data-marked").is_none(), "{n}");
         }
-        // Read aloud with the day.
-        assert!(body.contains(&format!(", {label}</span>")), "{path}");
-        let legend = region(&body, r#"data-calendario="leyenda""#);
-        let blocked = region(legend, r#"data-calendario="bloqueadas""#);
-        assert!(blocked.contains(">Fechas bloqueadas</span>"), "{blocked}");
+        // Read aloud with the day and its level; named in its columns
+        // (S6 of `odd/tasks/licencias-referencia.md`).
         assert!(
-            blocked.contains(&format!(">{label}, impide pedir</li>")),
-            "{blocked}"
+            body.contains(&format!(", Fecha bloqueada: {label}, impide pedir</span>")),
+            "{path}"
         );
+        assert!(body.contains("Cierre</span>"), "{path}: in its columns");
+        let legend = region(&body, r#"data-calendario="leyenda""#);
+        assert!(legend.contains("Fecha bloqueada</li>"), "{legend}");
     }
 }

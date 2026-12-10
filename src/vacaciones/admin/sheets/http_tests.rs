@@ -139,3 +139,26 @@ async fn the_sheets_tab_is_deep_linkable_for_admins_only(pool: sqlx::PgPool) {
     assert!(body.contains(DENIED), "denied notice");
     assert!(!body.contains(r#"data-planilla="saldos""#));
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_tab_lists_the_latest_imports_of_the_company(pool: sqlx::PgPool) {
+    user_with_legajo(&pool, "admin@nexo.test", "Ada", Role::Admin).await;
+    user_with_legajo(&pool, "ana@nexo.test", "Ana", Role::Employee).await;
+    let app = app(pool.clone());
+    let admin = login(&app, "admin@nexo.test").await;
+    let (_, body) = page(&app, "/admin/vacaciones?tab=planillas", &admin).await;
+    assert!(body.contains(">Últimas importaciones</h3>"), "{body}");
+    assert!(body.contains("Todavía no hay importaciones."));
+
+    let import = leptos::serde_json::json!({
+        "kind": "Balances", "content": "email;dias\nana@nexo.test;8\n", "valid_only": false
+    });
+    let (status, text) = post_json(&app, ImportSheet::PATH, &import, Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let (status, body) = page(&app, "/admin/vacaciones?tab=planillas", &admin).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(nesting_violations(&body), Vec::<String>::new());
+    assert_eq!(open_tags(&body, "data-importacion=").len(), 1, "{body}");
+    assert!(body.contains("· Ada Prueba · Saldos iniciales · 1 fila</summary>"));
+    assert!(body.contains(">Saldo inicial: 0 → 8 días</td>"));
+}

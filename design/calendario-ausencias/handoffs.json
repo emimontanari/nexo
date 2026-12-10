@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "chosen": "02-linea-de-tiempo.html",
+  "handoffs": {
+    "02-linea-de-tiempo.html": {
+      "status": "implemented",
+      "queued": false,
+      "sentAt": "2026-12-10T00:12:32.667Z",
+      "startedAt": "2026-12-10T00:13:06.025Z",
+      "implementedAt": "2026-12-10T01:01:23.069Z",
+      "feature": "odd/tasks/licencias-referencia.md",
+      "note": "Implementado (commit 8be0841). Pendientes menores: desborde a 390 px, nombre de feriado recortado con pocas filas, texto del selector de área cortado.",
+      "previewUrl": "http://127.0.0.1:3050/panel/aprobaciones?tab=calendario"
+    }
+  }
+}

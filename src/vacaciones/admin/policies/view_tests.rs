@@ -415,3 +415,37 @@ fn the_history_lists_who_when_what_and_before_after() {
     }
     assert!(!history.contains("Todavía no hay cambios"));
 }
+
+#[test]
+fn the_history_names_the_sheets_and_a_dash_for_no_previous_value() {
+    let entry = |field: &str, new: &str| ChangeEntry {
+        who: "Ada Prueba".into(),
+        when: "08/12/2026 14:05".into(),
+        field: field.into(),
+        from_period: None,
+        old_value: String::new(),
+        new_value: new.into(),
+    };
+    let html = render(
+        page(
+            None,
+            vec![
+                entry("sheet_balances", "2 filas"),
+                entry("sheet_absences", "1 fila"),
+            ],
+        ),
+        false,
+    );
+    let history = section(&html, r#"data-politicas="historial-cambios""#);
+    assert_eq!(open_tags(history, "data-cambio=").len(), 2, "{history}");
+    for expected in [
+        r#"data-cambio="sheet_balances""#,
+        ">Planilla de saldos iniciales</td>",
+        ">— → 2 filas</td>",
+        r#"data-cambio="sheet_absences""#,
+        ">Planilla de vacaciones ya otorgadas</td>",
+        ">— → 1 fila</td>",
+    ] {
+        assert!(history.contains(expected), "{expected}: {history}");
+    }
+}

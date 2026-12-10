@@ -33,10 +33,9 @@ pub const LAST_ACTIVE: &str =
 pub const IN_USE: &str = "Este tipo ya tiene solicitudes: archivalo en lugar de eliminarlo.";
 /// A new request for an archived type.
 pub const ARCHIVED_TYPE: &str = "Ese tipo de licencia ya no está disponible.";
-/// Hiding (or archiving, or deleting) the only visible active type (S5 of
-/// `odd/tasks/licencias-referencia.md`).
-pub const LAST_VISIBLE: &str =
-    "Tiene que quedar al menos un tipo de licencia visible: mostrá otro antes.";
+/// Turning off (or archiving, or deleting) the only active type people
+/// see (S5, S8 of `odd/tasks/licencias-referencia.md`).
+pub const LAST_VISIBLE: &str = "Tiene que quedar al menos una licencia activa: activá otra antes.";
 /// A cap level outside "No aplica", "Avisa" and "Impide pedir" (S4).
 pub const CAP_LEVEL_INVALID: &str = "Elegí cómo se controla el tope.";
 /// A capped type that also deducts from the vacation balance (S4): the

@@ -241,3 +241,87 @@ async fn non_admins_and_broken_files_are_refused_before_anything(pool: sqlx::PgP
     assert_eq!(opening(&pool, "ana@nexo.test").await, 0);
     assert!(log(&pool).await.is_empty());
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_admin_cannot_set_their_own_opening_balance(pool: sqlx::PgPool) {
+    let admin = admin(&pool).await;
+    user_with_legajo(&pool, "ana@nexo.test", "Ana", Role::Employee).await;
+    let sheet = "email;dias\nADMIN@nexo.test;30\nana@nexo.test;8\n";
+    let own = "No podés cargar tu propio saldo inicial; pedile a otra persona de RR.HH.";
+    let preview = run(&pool, &admin, SheetKind::Balances, sheet, Mode::Preview)
+        .await
+        .unwrap();
+    assert_eq!(errors(&preview), vec![(2, Some(own)), (3, None)]);
+    let refused = run(&pool, &admin, SheetKind::Balances, sheet, IMPORT_ALL)
+        .await
+        .unwrap();
+    assert_eq!(refused.imported, Some(0));
+    let done = run(
+        &pool,
+        &admin,
+        SheetKind::Balances,
+        sheet,
+        Mode::Import { valid_only: true },
+    )
+    .await
+    .unwrap();
+    assert_eq!(done.imported, Some(1));
+    assert_eq!(opening(&pool, "admin@nexo.test").await, 0, "own untouched");
+    assert_eq!(opening(&pool, "ana@nexo.test").await, 8);
+}
+
+/// `(tenant, kind, author, rows)` of every import, oldest first.
+pub(super) async fn imports(pool: &sqlx::PgPool) -> Vec<(Uuid, String, Uuid, i32)> {
+    sqlx::query_as(
+        "SELECT tenant_id, kind, imported_by, row_count FROM leave_sheet_imports \
+         ORDER BY imported_at, id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// `(line, person, before, after)` of every imported balance row.
+async fn balance_trail(pool: &sqlx::PgPool) -> Vec<(i32, Uuid, Option<i32>, Option<i32>)> {
+    sqlx::query_as(
+        "SELECT line, employee_id, old_days, new_days FROM leave_sheet_import_rows ORDER BY line",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_balance_import_keeps_who_and_before_and_after_of_each_row(pool: sqlx::PgPool) {
+    let admin = admin(&pool).await;
+    let ana = user_with_legajo(&pool, "ana@nexo.test", "Ana", Role::Employee).await;
+    let beto = user_with_legajo(&pool, "beto@nexo.test", "Beto", Role::Employee).await;
+    sqlx::query("UPDATE employees SET opening_leave_days = 3 WHERE email = 'ana@nexo.test'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let sheet = "email;dias\nana@nexo.test;8\nnadie@nexo.test;5\nbeto@nexo.test;2\n";
+    run(&pool, &admin, SheetKind::Balances, sheet, Mode::Preview)
+        .await
+        .unwrap();
+    run(&pool, &admin, SheetKind::Balances, sheet, IMPORT_ALL)
+        .await
+        .unwrap();
+    assert!(imports(&pool).await.is_empty(), "preview and refusal: none");
+    assert!(balance_trail(&pool).await.is_empty());
+
+    let mode = Mode::Import { valid_only: true };
+    let done = run(&pool, &admin, SheetKind::Balances, sheet, mode)
+        .await
+        .unwrap();
+    assert_eq!(done.imported, Some(2));
+    assert_eq!(
+        imports(&pool).await,
+        vec![(admin.tenant_id, "balances".into(), admin.id, 2)]
+    );
+    assert_eq!(
+        balance_trail(&pool).await,
+        vec![(2, ana, Some(3), Some(8)), (4, beto, Some(0), Some(2))]
+    );
+    assert_eq!(log(&pool).await.len(), 1, "still one summary entry");
+}

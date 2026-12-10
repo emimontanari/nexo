@@ -13,10 +13,17 @@
 //!   viewer may see it: their own, their direct reports' (leaders) and
 //!   everyone's for admins.
 //! - [`team_absence_calendar`] ("Gestión" → Calendario): the people the
-//!   viewer manages (admins: the tenant), all with their type; employees
-//!   get the role guard's error.
+//!   viewer manages (admins: the tenant, or one área of it they pick),
+//!   all with their type; employees get the role guard's error. A leader's
+//!   área choice is ignored: they always get the people they lead.
 //!
-//! Rejected requests never show; comments and request ids are never sent.
+//! Rejected requests never show and comments are never sent. A request's
+//! id travels only where the viewer may open its detail
+//! ([`super::detail`]): their own, their reports' (leaders) and any
+//! (admins). With the área's cap (S6 of `odd/tasks/politicas-empresa.md`)
+//! the month carries how many of the listed people are away each day
+//! ([`DailyQuota`]); every month carries who of them is away today and
+//! this week ([`AwaySummary`]), by the company's clock.
 //! [`area_overlaps`] tells the request drawer who of the área already
 //! asked for days in a range (names and counts, no types).
 
@@ -46,6 +53,47 @@ pub struct Absence {
     pub pending: bool,
     /// `None`: the viewer may not see the type ("Ausente").
     pub kind: Option<LeaveKind>,
+    /// The request, only when the viewer may open its detail.
+    #[serde(default)]
+    pub request: Option<Uuid>,
+}
+
+/// An option of the admin's área selector (Gestión).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AreaChoice {
+    /// The department; `None`: the whole company.
+    pub id: Option<Uuid>,
+    pub name: String,
+    /// Its active people.
+    pub people: u32,
+}
+
+/// The área's cap and how many of the listed people are away (pending or
+/// approved) each day of the month, the first day first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DailyQuota {
+    pub max: u32,
+    pub daily: Vec<u32>,
+}
+
+/// Who of the listed people is away (pending or approved) today and in
+/// today's week (Monday to Sunday), by name; whatever month is shown.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AwaySummary {
+    pub today: Vec<String>,
+    pub week: Vec<String>,
+}
+
+/// Whose leave types the viewer sees in the calendar (its privacy line).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TypeVisibility {
+    /// Only their own.
+    #[default]
+    Own,
+    /// Their own and their reports'.
+    OwnAndReports,
+    /// Everyone listed.
+    Everyone,
 }
 
 /// One row of the calendar.
@@ -78,6 +126,20 @@ pub struct AbsenceCalendar {
     /// The company's holidays of the month (S8), by date.
     #[serde(default)]
     pub holidays: Vec<crate::leaves::holidays::Holiday>,
+    /// The admin's área options in Gestión (the whole company first);
+    /// empty for everyone else.
+    #[serde(default)]
+    pub areas: Vec<AreaChoice>,
+    /// The área chosen among [`Self::areas`] (`None`: the whole company).
+    #[serde(default)]
+    pub area_id: Option<Uuid>,
+    /// Only when the list is one área with a cap.
+    #[serde(default)]
+    pub quota: Option<DailyQuota>,
+    #[serde(default)]
+    pub away: AwaySummary,
+    #[serde(default)]
+    pub visibility: TypeVisibility,
 }
 
 /// Who of the área already asked for days in a range (request drawer).
@@ -189,9 +251,14 @@ pub async fn area_overlaps(
 }
 
 /// The team calendar of `month`: the people the viewer manages (admins:
-/// the tenant), with full detail. Employees get the role guard's error.
+/// the tenant, or the department `area` when they pick one; leaders: their
+/// reports, whatever `area` says), with full detail. Employees get the
+/// role guard's error.
 #[server]
-pub async fn team_absence_calendar(month: String) -> Result<AbsenceCalendar, ServerFnError> {
+pub async fn team_absence_calendar(
+    month: String,
+    #[server(default)] area: String,
+) -> Result<AbsenceCalendar, ServerFnError> {
     use crate::auth::ssr::{pool, require_any_role};
     use crate::auth::Role;
 
@@ -200,14 +267,17 @@ pub async fn team_absence_calendar(month: String) -> Result<AbsenceCalendar, Ser
         let pool = pool().await?;
         // Today in the company's zone (S2 of `odd/tasks/zona-horaria-empresa.md`).
         let today = crate::leaves::clock::today(&pool, user.tenant_id).await?;
-        ssr::calendar(&pool, &user, ssr::Scope::Team, &month, today).await
+        ssr::calendar_in(&pool, &user, ssr::Scope::Team, &month, today, &area).await
     };
     crate::leaves::failures::logged("team_absence_calendar", user.tenant_id, result.await)
 }
 
 #[cfg(feature = "ssr")]
 pub mod ssr {
-    use super::{month_last, Absence, AbsenceCalendar, AbsentPerson, LeaveKind, OverlapSummary};
+    use super::{
+        month_last, Absence, AbsenceCalendar, AbsentPerson, AreaChoice, AwaySummary, DailyQuota,
+        LeaveKind, OverlapSummary, TypeVisibility,
+    };
     use crate::auth::{AuthUser, Role};
     use chrono::{Datelike, NaiveDate};
     use leptos::prelude::*;
@@ -225,12 +295,13 @@ pub mod ssr {
 
     /// `(id, name, área, manager)` of a listed person.
     type Person = (Uuid, String, String, Option<Uuid>);
-    /// `(department id, department name)` of an área.
-    type Area = (Uuid, String);
-    /// `(employee, start, end, status, type code, type name)`.
-    type Row = (Uuid, NaiveDate, NaiveDate, String, String, String);
+    /// `(department id, department name, cap)` of an área.
+    type Area = (Uuid, String, Option<i32>);
+    /// `(request, employee, start, end, status, type code, type name)`.
+    type Row = (Uuid, Uuid, NaiveDate, NaiveDate, String, String, String);
 
-    /// The calendar of `month` for `user` in `scope`.
+    /// The calendar of `month` for `user` in `scope`, without an área
+    /// choice ([`calendar_in`]).
     pub async fn calendar(
         pool: &PgPool,
         user: &AuthUser,
@@ -238,17 +309,20 @@ pub mod ssr {
         month: &str,
         today: NaiveDate,
     ) -> Result<AbsenceCalendar, ServerFnError> {
-        let first = crate::leaves::month_first_day(month)
-            .unwrap_or_else(|| today.with_day(1).unwrap_or(today));
-        let last = month_last(first);
-        let area = match (scope, user.employee_id) {
-            (Scope::Area, Some(me)) => area_of(pool, user.tenant_id, me).await?,
-            _ => None,
-        };
-        let people = people(pool, user, scope, area.as_ref().map(|a| a.0)).await?;
-        let ids: Vec<Uuid> = people.iter().map(|p| p.0).collect();
-        let rows: Vec<Row> = sqlx::query_as(
-            "SELECT lr.employee_id, lr.start_date, lr.end_date, lr.status, lt.code, lt.name \
+        calendar_in(pool, user, scope, month, today, "").await
+    }
+
+    /// The pending and approved requests of `ids` touching `from`–`to`.
+    async fn requests(
+        pool: &PgPool,
+        tenant: Uuid,
+        ids: &[Uuid],
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Result<Vec<Row>, ServerFnError> {
+        Ok(sqlx::query_as(
+            "SELECT lr.id, lr.employee_id, lr.start_date, lr.end_date, lr.status, lt.code, \
+                    lt.name \
              FROM leave_requests lr \
              JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
              WHERE lr.tenant_id = $1 AND lr.employee_id = ANY($2) \
@@ -256,29 +330,107 @@ pub mod ssr {
                AND lr.start_date <= $4 AND lr.end_date >= $3 \
              ORDER BY lr.start_date, lr.end_date",
         )
-        .bind(user.tenant_id)
-        .bind(&ids)
-        .bind(first)
-        .bind(last)
+        .bind(tenant)
+        .bind(ids)
+        .bind(from)
+        .bind(to)
         .fetch_all(pool)
-        .await?;
+        .await?)
+    }
+
+    /// `(person, start, end)` of `rows`, the input of the quota count.
+    fn spans(rows: &[Row]) -> Vec<(Uuid, NaiveDate, NaiveDate)> {
+        rows.iter().map(|row| (row.1, row.2, row.3)).collect()
+    }
+
+    /// The names of `people` with a request of `spans` touching
+    /// `from`–`to`, in the order of `people`.
+    fn away_between(
+        people: &[Person],
+        spans: &[(Uuid, NaiveDate, NaiveDate)],
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Vec<String> {
+        people
+            .iter()
+            .filter(|p| {
+                spans
+                    .iter()
+                    .any(|(who, start, end)| *who == p.0 && *start <= to && *end >= from)
+            })
+            .map(|p| p.1.clone())
+            .collect()
+    }
+
+    /// The calendar of `month` for `user` in `scope`. `area` (a department
+    /// id) only counts for an admin in the team scope; a malformed or
+    /// unknown one is refused, and anyone else's is ignored.
+    pub async fn calendar_in(
+        pool: &PgPool,
+        user: &AuthUser,
+        scope: Scope,
+        month: &str,
+        today: NaiveDate,
+        area: &str,
+    ) -> Result<AbsenceCalendar, ServerFnError> {
+        let first = crate::leaves::month_first_day(month)
+            .unwrap_or_else(|| today.with_day(1).unwrap_or(today));
+        let last = month_last(first);
+        let admin_team = scope == Scope::Team && user.role == Role::Admin;
+        let area = match (scope, user.employee_id) {
+            (Scope::Area, Some(me)) => area_of(pool, user.tenant_id, me).await?,
+            (Scope::Team, _) if admin_team && !area.trim().is_empty() => {
+                Some(department(pool, user.tenant_id, area).await?)
+            }
+            _ => None,
+        };
+        let people = people(pool, user, scope, area.as_ref().map(|a| a.0)).await?;
+        let ids: Vec<Uuid> = people.iter().map(|p| p.0).collect();
+        let rows = requests(pool, user.tenant_id, &ids, first, last).await?;
+        // The área's cap counts the listed people (the área itself).
+        let quota = area.as_ref().and_then(|a| a.2).map(|max| DailyQuota {
+            max: u32::try_from(max).unwrap_or_default(),
+            daily: crate::leaves::quota::away_per_day(first, last, &spans(&rows)),
+        });
+        let monday = today - chrono::Days::new(u64::from(today.weekday().num_days_from_monday()));
+        let sunday = monday + chrono::Days::new(6);
+        let week = spans(&requests(pool, user.tenant_id, &ids, monday, sunday).await?);
+        let away = AwaySummary {
+            today: away_between(&people, &week, today, today),
+            week: away_between(&people, &week, monday, sunday),
+        };
+        // As [`sees_detail`] decides: everyone, or one's own plus the
+        // listed people one leads.
+        let leads = people
+            .iter()
+            .any(|p| p.3.is_some() && p.3 == user.employee_id);
+        let visibility = match (scope, user.role) {
+            (Scope::Team, _) | (_, Role::Admin) => TypeVisibility::Everyone,
+            _ if leads => TypeVisibility::OwnAndReports,
+            _ => TypeVisibility::Own,
+        };
         let people = people
             .into_iter()
             .map(|(id, name, area, manager)| {
                 let full = sees_detail(user, scope, id, manager);
+                // Who may open the detail ([`super::super::detail`]).
+                let opens = full && (user.role != Role::Employee || user.employee_id == Some(id));
                 let absences = rows
                     .iter()
-                    .filter(|row| row.0 == id)
-                    .map(|(_, start, end, status, code, type_name)| Absence {
-                        start: *start,
-                        end: *end,
-                        // S7: the status goes to everyone in the área.
-                        pending: status == "pending",
-                        kind: full.then(|| LeaveKind {
-                            code: code.clone(),
-                            name: type_name.clone(),
-                        }),
-                    })
+                    .filter(|row| row.1 == id)
+                    .map(
+                        |(request, _, start, end, status, code, type_name)| Absence {
+                            start: *start,
+                            end: *end,
+                            // S7: the status goes to everyone in the área.
+                            pending: status == "pending",
+                            kind: full.then(|| LeaveKind {
+                                code: code.clone(),
+                                name: type_name.clone(),
+                            }),
+                            request: opens.then_some(*request),
+                        },
+                    )
                     .collect();
                 AbsentPerson {
                     id,
@@ -288,6 +440,11 @@ pub mod ssr {
                 }
             })
             .collect();
+        let areas = if admin_team {
+            area_choices(pool, user.tenant_id).await?
+        } else {
+            Vec::new()
+        };
         let mut conn = pool.acquire().await?;
         let blocked = crate::leaves::blocked::ssr::blocked_ranges(
             &mut conn,
@@ -301,11 +458,63 @@ pub mod ssr {
         Ok(AbsenceCalendar {
             first,
             today,
+            area_id: area.as_ref().filter(|_| admin_team).map(|a| a.0),
             area: area.map(|a| a.1),
             people,
             blocked,
             holidays,
+            areas,
+            quota,
+            away,
+            visibility,
         })
+    }
+
+    /// The admin's options: the whole company, then every department of
+    /// `tenant` by name, each with its active people.
+    async fn area_choices(pool: &PgPool, tenant: Uuid) -> Result<Vec<AreaChoice>, ServerFnError> {
+        let company: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM employees WHERE tenant_id = $1 AND status = 'active'",
+        )
+        .bind(tenant)
+        .fetch_one(pool)
+        .await?;
+        let rows: Vec<(Uuid, String, i64)> = sqlx::query_as(
+            "SELECT d.id, d.name, COUNT(e.id) FILTER (WHERE e.status = 'active') \
+             FROM departments d \
+             LEFT JOIN employees e ON e.department_id = d.id AND e.tenant_id = d.tenant_id \
+             WHERE d.tenant_id = $1 GROUP BY d.id, d.name ORDER BY d.name, d.id",
+        )
+        .bind(tenant)
+        .fetch_all(pool)
+        .await?;
+        let count = |n: i64| u32::try_from(n).unwrap_or_default();
+        let mut choices = vec![AreaChoice {
+            id: None,
+            name: "Toda la empresa".to_owned(),
+            people: count(company),
+        }];
+        choices.extend(rows.into_iter().map(|(id, name, people)| AreaChoice {
+            id: Some(id),
+            name,
+            people: count(people),
+        }));
+        Ok(choices)
+    }
+
+    /// The department `raw` of `tenant`; a malformed or unknown id (or
+    /// another tenant's) gets the same error.
+    async fn department(pool: &PgPool, tenant: Uuid, raw: &str) -> Result<Area, ServerFnError> {
+        let missing = || ServerFnError::new("No encontramos esa área.");
+        let id = Uuid::parse_str(raw.trim()).map_err(|_| missing())?;
+        sqlx::query_as::<_, Area>(
+            "SELECT id, name, max_absent FROM departments WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(tenant)
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(missing)
     }
 
     /// Who of the área of `person` (empty: `user` themselves; otherwise
@@ -332,7 +541,7 @@ pub mod ssr {
         let Some(target) = target else {
             return Ok(summary);
         };
-        let Some((area, _)) = area_of(pool, user.tenant_id, target).await? else {
+        let Some((area, ..)) = area_of(pool, user.tenant_id, target).await? else {
             return Ok(summary);
         };
         let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
@@ -417,7 +626,7 @@ pub mod ssr {
         employee: Uuid,
     ) -> Result<Option<Area>, ServerFnError> {
         let row = sqlx::query_as::<_, Area>(
-            "SELECT d.id, d.name FROM employees e \
+            "SELECT d.id, d.name, d.max_absent FROM employees e \
              JOIN departments d ON d.id = e.department_id AND d.tenant_id = e.tenant_id \
              WHERE e.tenant_id = $1 AND e.id = $2",
         )
@@ -442,22 +651,25 @@ pub mod ssr {
     /// The people `scope` lists for `user`: the active people of `area` in
     /// the tenant, or only `user` without an área (área scope), or those
     /// `user` manages (team, the scope of the rest of Gestión:
-    /// [`super::super::team::ssr::managed_people`]).
+    /// [`super::super::team::ssr::managed_people`]), or the active people
+    /// of the área an admin picked (team with `area`, checked by the caller).
     async fn people(
         pool: &PgPool,
         user: &AuthUser,
         scope: Scope,
         area: Option<Uuid>,
     ) -> Result<Vec<Person>, ServerFnError> {
-        if scope == Scope::Team {
-            let managed = super::super::team::ssr::managed_people(pool, user).await?;
-            return Ok(managed
-                .into_iter()
-                .map(|(id, name, _email, area)| (id, name, area, None))
-                .collect());
-        }
-        let Some(me) = user.employee_id else {
-            return Ok(Vec::new());
+        let me = match (scope, area) {
+            (Scope::Team, None) => {
+                let managed = super::super::team::ssr::managed_people(pool, user).await?;
+                return Ok(managed
+                    .into_iter()
+                    .map(|(id, name, _email, area)| (id, name, area, None))
+                    .collect());
+            }
+            (Scope::Team, Some(_)) => None,
+            (Scope::Area, _) if user.employee_id.is_none() => return Ok(Vec::new()),
+            (Scope::Area, _) => user.employee_id,
         };
         let rows = sqlx::query_as::<_, Person>(
             "SELECT e.id, (e.first_name || ' ' || e.last_name), \
