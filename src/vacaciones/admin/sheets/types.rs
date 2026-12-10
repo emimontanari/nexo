@@ -64,6 +64,14 @@ impl SheetKind {
         }
     }
 
+    /// Its name in the import trail (`leave_sheet_imports.kind`).
+    pub fn stored(self) -> &'static str {
+        match self {
+            SheetKind::Balances => "balances",
+            SheetKind::Absences => "absences",
+        }
+    }
+
     /// The field of its entry in the policy's change log.
     pub fn log_field(self) -> &'static str {
         match self {
@@ -104,6 +112,28 @@ impl SheetReport {
     pub fn importable(&self, valid_only: bool) -> bool {
         self.valid > 0 && (valid_only || self.invalid == 0)
     }
+}
+
+/// How many imports "Últimas importaciones" lists.
+pub const IMPORTS_MAX: i64 = 10;
+
+/// A confirmed sheet as "Últimas importaciones" lists it: when (in the
+/// company's zone), who, which sheet, how many rows it wrote and each one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SheetImport {
+    pub when: String,
+    pub who: String,
+    pub kind: SheetKind,
+    pub count: usize,
+    pub rows: Vec<ImportedRow>,
+}
+
+/// A written row of an import: its line, the person and what changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportedRow {
+    pub line: usize,
+    pub person: String,
+    pub change: String,
 }
 
 /// "1 fila", "3 filas".

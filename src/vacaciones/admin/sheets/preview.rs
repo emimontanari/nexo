@@ -53,7 +53,11 @@ fn row_view(row: SheetRow) -> impl IntoView {
 }
 
 #[component]
-pub fn SheetPreview(kind: SheetKind, state: SheetState) -> impl IntoView {
+pub fn SheetPreview(
+    kind: SheetKind,
+    state: SheetState,
+    refresh: Option<RwSignal<u64>>,
+) -> impl IntoView {
     let key = kind.key();
     let check_id = format!("planilla-{key}-solo-validas");
     move || {
@@ -93,6 +97,7 @@ pub fn SheetPreview(kind: SheetKind, state: SheetState) -> impl IntoView {
                             id=check_id.clone()
                             type="checkbox"
                             prop:checked=move || state.valid_only.get()
+                            disabled=move || state.confirming.get()
                             on:change=move |ev| state.valid_only.set(event_target_checked(&ev))
                         />
                         <label for=check_id class="text-ink">
@@ -104,7 +109,7 @@ pub fn SheetPreview(kind: SheetKind, state: SheetState) -> impl IntoView {
                     <Button
                         disabled=Signal::derive(move || !state.can_confirm())
                         attr:data-planilla-confirmar=key
-                        on:click=move |_| state.confirm(kind)
+                        on:click=move |_| state.confirm(kind, refresh)
                     >
                         "Confirmar e importar"
                     </Button>

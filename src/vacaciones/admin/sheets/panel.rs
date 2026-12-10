@@ -1,10 +1,12 @@
 //! The "Planillas" tab: a card per sheet with what its columns are, the
 //! template to download (a plain link to a `data:` URL, so it works
 //! before hydration too), the file picker (read in the browser, then
-//! previewed by the server), the preview and the confirm.
+//! previewed by the server), the preview and the confirm; below them,
+//! "Últimas importaciones", fetched again after every import.
 
 use leptos::prelude::*;
 
+use super::imports::RecentImports;
 use super::preview::SheetPreview;
 use super::state::SheetState;
 use super::types::SheetKind;
@@ -12,6 +14,7 @@ use crate::ui::{Card, Icon, IconName};
 
 #[component]
 pub fn SheetsPanel() -> impl IntoView {
+    let refresh = RwSignal::new(0u64);
     view! {
         <div class="mt-6">
             <h2 class="text-2xl font-semibold text-ink">"Planillas"</h2>
@@ -21,13 +24,14 @@ pub fn SheetsPanel() -> impl IntoView {
             </p>
         </div>
         <div class="mt-6 space-y-6">
-            <SheetCard kind=SheetKind::Balances/>
-            <SheetCard kind=SheetKind::Absences/>
+            <SheetCard kind=SheetKind::Balances refresh/>
+            <SheetCard kind=SheetKind::Absences refresh/>
+            <RecentImports refresh/>
         </div>
     }
 }
 
-fn title(kind: SheetKind) -> &'static str {
+pub(super) fn title(kind: SheetKind) -> &'static str {
     match kind {
         SheetKind::Balances => "Saldos iniciales",
         SheetKind::Absences => "Vacaciones ya otorgadas",
@@ -48,9 +52,14 @@ fn description(kind: SheetKind) -> &'static str {
     }
 }
 
-/// The card of `kind`; `state` only for tests.
+/// The card of `kind`; `state` only for tests. A confirm that writes bumps
+/// `refresh`.
 #[component]
-pub fn SheetCard(kind: SheetKind, #[prop(optional)] state: Option<SheetState>) -> impl IntoView {
+pub fn SheetCard(
+    kind: SheetKind,
+    #[prop(optional)] state: Option<SheetState>,
+    #[prop(optional)] refresh: Option<RwSignal<u64>>,
+) -> impl IntoView {
     let state = state.unwrap_or_default();
     let key = kind.key();
     let input_id = format!("planilla-{key}-archivo");
@@ -86,6 +95,7 @@ pub fn SheetCard(kind: SheetKind, #[prop(optional)] state: Option<SheetState>) -
                         type="file"
                         accept=".csv,text/csv"
                         class="text-sm text-ink"
+                        disabled=move || state.confirming.get()
                         on:change=on_change
                     />
                 </div>
@@ -100,7 +110,7 @@ pub fn SheetCard(kind: SheetKind, #[prop(optional)] state: Option<SheetState>) -
                         <p role="status" data-planilla-listo="" class="rounded-card bg-success-subtle px-4 py-3 text-success-fg">{text}</p>
                     })}
                 </div>
-                <SheetPreview kind state/>
+                <SheetPreview kind state refresh=refresh/>
             </Card>
         </section>
     }
@@ -120,15 +130,16 @@ fn read_chosen(ev: leptos::ev::Event, kind: SheetKind, state: SheetState, genera
 #[cfg(not(feature = "hydrate"))]
 fn read_chosen(_ev: leptos::ev::Event, _kind: SheetKind, _state: SheetState, _generation: u64) {}
 
-/// The name and text (UTF-8) of the file chosen in `input`, `None` without
-/// one; a file over 1 MB is refused before reading it.
+/// The name and text of the file chosen in `input`, `None` without one: its
+/// bytes are decoded here ([`super::encoding::decode`]: UTF-8, else
+/// Windows-1252); a file over 1 MB is refused before reading it.
 #[cfg(feature = "hydrate")]
 async fn read_file(
     input: &leptos::web_sys::HtmlInputElement,
 ) -> Result<Option<(String, String)>, String> {
     use super::types::{FILE_TOO_BIG, MAX_BYTES, READ_FAILED};
     use leptos::wasm_bindgen::{JsCast, JsValue};
-    use leptos::web_sys::js_sys::{Function, Promise, Reflect};
+    use leptos::web_sys::js_sys::{Function, Promise, Reflect, Uint8Array};
 
     let failed = |_: JsValue| READ_FAILED.to_owned();
     let get = |target: &JsValue, key: &str| Reflect::get(target, &JsValue::from_str(key));
@@ -148,20 +159,18 @@ async fn read_file(
         .ok()
         .and_then(|v| v.as_string())
         .unwrap_or_default();
-    let text: Function = get(&file, "text")
+    let read: Function = get(&file, "arrayBuffer")
         .map_err(failed)?
         .dyn_into()
         .map_err(failed)?;
-    let promise: Promise = text
+    let promise: Promise = read
         .call0(&file)
         .map_err(failed)?
         .dyn_into()
         .map_err(failed)?;
-    let content = leptos::__reexports::wasm_bindgen_futures::JsFuture::from(promise)
+    let buffer = leptos::__reexports::wasm_bindgen_futures::JsFuture::from(promise)
         .await
         .map_err(failed)?;
-    content
-        .as_string()
-        .map(|content| Some((name, content)))
-        .ok_or_else(|| READ_FAILED.to_owned())
+    let bytes = Uint8Array::new(&buffer).to_vec();
+    Ok(Some((name, super::encoding::decode(&bytes))))
 }

@@ -3,6 +3,7 @@
 
 use chrono::NaiveDate;
 
+use super::encoding::decode;
 use super::parse::{columns, fields, parse, parse_date, Record, EXTRA_CELLS};
 use super::types::{SheetKind, EMPTY_SHEET, FILE_TOO_BIG, MAX_BYTES, MAX_ROWS, TOO_MANY_ROWS};
 
@@ -188,4 +189,36 @@ fn fields_follow_the_columns_and_refuse_data_outside_them() {
         cells: vec!["a@x.com".into()],
     };
     assert_eq!(fields(&short, &[Some(0), Some(1)]), Ok(vec!["a@x.com", ""]));
+}
+
+#[test]
+fn utf8_files_are_read_as_they_are() {
+    let text = "email;días\nnúñez@nexo.test;8 “ok” €\n";
+    assert_eq!(decode(text.as_bytes()), text);
+}
+
+#[test]
+fn a_utf8_bom_is_dropped() {
+    assert_eq!(decode(b"\xEF\xBB\xBFemail;d\xC3\xADas\n"), "email;días\n");
+    assert_eq!(decode(b"\xEF\xBB\xBF"), "");
+}
+
+#[test]
+fn windows_1252_files_keep_their_accents() {
+    // What Excel writes with "CSV (delimitado por comas)" on Windows.
+    let bytes =
+        b"email;d\xEDas\nn\xFA\xF1ez@nexo.test;8\n\xC1lvaro@nexo.test;\x80 \x93ok\x94 \x96\n";
+    let text = decode(bytes);
+    assert_eq!(
+        text,
+        "email;días\nnúñez@nexo.test;8\nÁlvaro@nexo.test;€ “ok” –\n"
+    );
+    let records = parse(&text).unwrap();
+    assert!(columns(SheetKind::Balances, &records[0].cells).is_ok());
+    assert_eq!(records[1].cells[0], "núñez@nexo.test");
+    // Every byte is a character: nothing is lost or replaced.
+    let all: Vec<u8> = (0..=255).collect();
+    let decoded = decode(&all);
+    assert_eq!(decoded.chars().count(), 256);
+    assert!(!decoded.contains('\u{FFFD}'));
 }

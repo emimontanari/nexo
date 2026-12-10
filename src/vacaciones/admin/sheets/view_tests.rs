@@ -5,9 +5,10 @@
 use leptos::prelude::*;
 
 use super::super::super::tests::has_flag;
-use super::panel::{SheetCard, SheetsPanel};
+use super::imports::ImportsList;
+use super::panel::SheetCard;
 use super::state::SheetState;
-use super::types::{SheetKind, SheetReport, SheetRow, NOTHING_VALID};
+use super::types::{ImportedRow, SheetImport, SheetKind, SheetReport, SheetRow, NOTHING_VALID};
 use crate::test_support::{attr, nesting_violations, open_tags};
 
 fn row(line: usize, error: Option<&str>, warning: Option<&str>) -> SheetRow {
@@ -54,7 +55,16 @@ fn confirm_disabled(html: &str) -> bool {
 
 #[test]
 fn the_panel_offers_both_templates_with_a_bom_and_a_file_picker() {
-    let html = Owner::new().with(|| view! { <SheetsPanel/> }.into_view().to_html());
+    // The cards on their own: the panel's "Últimas importaciones" fetches
+    // from the server (its rendering is in `http_tests`).
+    let html = Owner::new().with(|| {
+        view! {
+            <SheetCard kind=SheetKind::Balances/>
+            <SheetCard kind=SheetKind::Absences/>
+        }
+        .into_view()
+        .to_html()
+    });
     assert_eq!(nesting_violations(&html), Vec::<String>::new());
     for (key, file, header) in [
         ("saldos", "planilla-saldos-iniciales.csv", "email%3Bdias"),
@@ -141,4 +151,123 @@ fn the_confirm_is_disabled_when_nothing_would_be_written() {
         ..all_valid
     };
     assert!(confirm_disabled(&card(Some(imported), false, false)));
+}
+
+#[test]
+fn while_a_confirm_runs_the_picker_the_choice_and_the_confirm_are_disabled() {
+    let render = |confirming: bool| {
+        Owner::new().with(move || {
+            let state = SheetState::new();
+            state.report.set(Some(report(vec![
+                row(2, None, None),
+                row(3, Some("Falta el correo."), None),
+            ])));
+            state.valid_only.set(true);
+            state.file.set(Some(("a.csv".into(), "x".into())));
+            state.busy.set(confirming);
+            state.confirming.set(confirming);
+            view! { <SheetCard kind=SheetKind::Absences state/> }
+                .into_view()
+                .to_html()
+        })
+    };
+    let html = render(true);
+    let picker = open_tags(&html, r#"id="planilla-ausencias-archivo""#)[0];
+    let choice = open_tags(&html, r#"id="planilla-ausencias-solo-validas""#)[0];
+    assert!(has_flag(picker, "disabled"), "{picker}");
+    assert!(has_flag(choice, "disabled"), "{choice}");
+    assert!(confirm_disabled(&html));
+
+    let html = render(false);
+    let picker = open_tags(&html, r#"id="planilla-ausencias-archivo""#)[0];
+    let choice = open_tags(&html, r#"id="planilla-ausencias-solo-validas""#)[0];
+    assert!(!has_flag(picker, "disabled"), "{picker}");
+    assert!(!has_flag(choice, "disabled"), "{choice}");
+    assert!(!confirm_disabled(&html));
+}
+
+#[test]
+fn a_confirm_answer_is_always_shown_and_a_stale_preview_is_dropped() {
+    Owner::new().with(|| {
+        let imported = |n: usize| SheetReport {
+            imported: Some(n),
+            ..report(vec![row(2, None, None)])
+        };
+        // The answer of the file being confirmed.
+        let state = SheetState::new();
+        let generation = state.restart();
+        state.file.set(Some(("a.csv".into(), "x".into())));
+        state.confirming.set(true);
+        assert!(state.confirmed(generation, Ok(imported(1))));
+        assert_eq!(
+            state.done.get_untracked().as_deref(),
+            Some("Listo: se importaron 1 fila.")
+        );
+        assert!(!state.confirming.get_untracked());
+        assert!(state.file.get_untracked().is_none(), "it cannot go twice");
+        assert_eq!(state.report.get_untracked(), Some(imported(1)));
+
+        // State changed meanwhile: the answer is still shown.
+        let state = SheetState::new();
+        let old = state.restart();
+        state.confirming.set(true);
+        let new = state.restart();
+        assert!(state.confirmed(old, Ok(imported(2))));
+        assert_eq!(
+            state.done.get_untracked().as_deref(),
+            Some("Listo: se importaron 2 filas.")
+        );
+        assert_eq!(
+            state.report.get_untracked(),
+            None,
+            "the newer file keeps its own"
+        );
+        assert!(!state.confirmed(old, Err(ServerFnError::new("No se pudo importar."))));
+        assert_eq!(
+            state.error.get_untracked().as_deref(),
+            Some("No se pudo importar.")
+        );
+        // A preview answer of an older file is dropped.
+        state.loaded(
+            SheetKind::Balances,
+            old,
+            Ok(Some(("b.csv".into(), "y".into()))),
+        );
+        assert!(state.file.get_untracked().is_none());
+        assert_ne!(old, new);
+    });
+}
+
+#[test]
+fn the_latest_imports_open_their_rows_in_a_details_control() {
+    let entry = |kind, count| SheetImport {
+        when: "08/12/2026 14:05".into(),
+        who: "Ada Prueba".into(),
+        kind,
+        count,
+        rows: vec![ImportedRow {
+            line: 2,
+            person: "Ana Prueba".into(),
+            change: "Saldo inicial: 0 → 8 días".into(),
+        }],
+    };
+    let imports = vec![entry(SheetKind::Balances, 1), entry(SheetKind::Absences, 3)];
+    let html = Owner::new().with(|| view! { <ImportsList imports/> }.into_view().to_html());
+    assert_eq!(nesting_violations(&html), Vec::<String>::new());
+    assert!(html.contains(">Últimas importaciones</h3>"), "{html}");
+    let details = open_tags(&html, "data-importacion=");
+    assert_eq!(details.len(), 2, "{html}");
+    assert!(details[0].starts_with("<details"), "{}", details[0]);
+    assert!(html.contains("08/12/2026 14:05 · Ada Prueba · Saldos iniciales · 1 fila</summary>"));
+    assert!(html.contains("· Vacaciones ya otorgadas · 3 filas</summary>"));
+    assert!(html.contains(">Ana Prueba</td>"));
+    assert!(html.contains(">Saldo inicial: 0 → 8 días</td>"));
+
+    let html = Owner::new().with(|| {
+        view! { <ImportsList imports=Vec::new()/> }
+            .into_view()
+            .to_html()
+    });
+    assert!(html.contains("Todavía no hay importaciones."), "{html}");
+    assert!(open_tags(&html, "data-importacion=").is_empty());
 }

@@ -18,7 +18,7 @@ use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
 
 use super::balances_db::days_text;
-use super::db::{email_cell, Person, EMAIL_REQUIRED, PERSON_UNKNOWN};
+use super::db::{email_cell, Person, Written, EMAIL_REQUIRED, PERSON_UNKNOWN};
 use super::parse::{fields, parse_date, Record};
 use super::types::SheetRow;
 use crate::auth::AuthUser;
@@ -46,7 +46,7 @@ pub fn balance_warning(period: i32, remaining: i64) -> String {
     format!("Con esta planilla, el saldo del período {period} queda en {remaining} días.")
 }
 
-fn dmy(day: NaiveDate) -> String {
+pub(super) fn dmy(day: NaiveDate) -> String {
     format!("{}/{}/{}", day.day(), day.month(), day.year())
 }
 
@@ -162,20 +162,20 @@ async fn kinds(conn: &mut PgConnection, tenant_id: Uuid) -> Result<Vec<Kind>, Se
         .collect())
 }
 
-/// Writes `absence` approved by `user`, in a savepoint: a day shared with
-/// another request of the person (the exclusion constraint) rolls back
-/// only this row and is its error.
+/// Writes `absence` approved by `user`, in a savepoint, and returns the
+/// request's id: a day shared with another request of the person (the
+/// exclusion constraint) rolls back only this row and is its error.
 async fn insert(
     conn: &mut PgConnection,
     user: &AuthUser,
     absence: &Absence<'_>,
-) -> Result<Result<(), String>, ServerFnError> {
+) -> Result<Result<Uuid, String>, ServerFnError> {
     let mut row = conn.begin().await?;
-    let inserted = sqlx::query(
+    let inserted: Result<Uuid, sqlx::Error> = sqlx::query_scalar(
         "INSERT INTO leave_requests \
              (tenant_id, employee_id, leave_type_id, start_date, end_date, reason, status, \
               approver_id, decided_at, created_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, 'approved', $7, now(), $7)",
+         VALUES ($1, $2, $3, $4, $5, $6, 'approved', $7, now(), $7) RETURNING id",
     )
     .bind(user.tenant_id)
     .bind(absence.person.id)
@@ -184,12 +184,12 @@ async fn insert(
     .bind(absence.end)
     .bind(&absence.reason)
     .bind(user.id)
-    .execute(&mut *row)
+    .fetch_one(&mut *row)
     .await;
     match inserted {
-        Ok(_) => {
+        Ok(id) => {
             row.commit().await?;
-            Ok(Ok(()))
+            Ok(Ok(id))
         }
         Err(err) if crate::leaves::create::ssr::overlap_violation(&err) => {
             row.rollback().await?;
@@ -209,15 +209,15 @@ async fn insert(
 }
 
 /// Checks every row and writes each valid one (in the caller's
-/// transaction), then warns on the rows of a deducting type whose period
-/// balance ends below 0.
+/// transaction) with the request it created, then warns on the rows of a
+/// deducting type whose period balance ends below 0.
 pub async fn apply(
     conn: &mut PgConnection,
     user: &AuthUser,
     rows: &[Record],
     columns: &[Option<usize>],
     people: &HashMap<String, Person>,
-) -> Result<Vec<SheetRow>, ServerFnError> {
+) -> Result<Vec<(SheetRow, Option<Written>)>, ServerFnError> {
     let kinds = kinds(&mut *conn, user.tenant_id).await?;
     let policy = crate::leaves::policy_store::policy_for(&mut *conn, user.tenant_id).await?;
     let mut written: Vec<(Uuid, NaiveDate, NaiveDate, usize)> = Vec::new();
@@ -241,11 +241,14 @@ pub async fn apply(
                 }
             });
         let result = match checked {
-            Ok(absence) => insert(&mut *conn, user, &absence).await?.map(|()| absence),
+            Ok(absence) => insert(&mut *conn, user, &absence)
+                .await?
+                .map(|request| (absence, request)),
             Err(error) => Err(error),
         };
+        let mut change = None;
         match result {
-            Ok(absence) => {
+            Ok((absence, request)) => {
                 let (id, start, end) = (absence.person.id, absence.start, absence.end);
                 written.push((id, start, end, record.line));
                 if absence.kind.deducts {
@@ -259,13 +262,22 @@ pub async fn apply(
                     dmy(end),
                     days_text(crate::leaves::ssr::days_between(start, end))
                 );
+                change = Some(Written::Absence {
+                    employee: id,
+                    request,
+                    kind: absence.kind.name.clone(),
+                    start,
+                    end,
+                });
             }
             Err(error) => row.error = Some(error),
         }
-        out.push(row);
+        out.push((row, change));
     }
     for (period, members) in deducting {
         let mut ids: Vec<Uuid> = members.iter().map(|(id, _)| *id).collect();
+        // A person's rows need not be next to each other.
+        ids.sort_unstable();
         ids.dedup();
         let balances = crate::leaves::balance::summaries_under(
             &mut *conn,
@@ -278,7 +290,7 @@ pub async fn apply(
         for (id, at) in members {
             let remaining = balances.get(&id).map_or(0, |b| b.remaining_days);
             if remaining < 0 {
-                out[at].warning = Some(balance_warning(period, remaining));
+                out[at].0.warning = Some(balance_warning(period, remaining));
             }
         }
     }
