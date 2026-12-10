@@ -551,6 +551,9 @@ pub mod ssr {
                 }));
             }
         }
+        // S7: the person is told, in this transaction (a rollback above
+        // leaves nothing).
+        crate::vacaciones::notices::ssr::resolved(&mut tx, tenant_id, id, approver.id).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -590,6 +593,7 @@ pub mod ssr {
 
         // Conditional on still pending: a decision that landed since the
         // read above wins, and this one writes nothing.
+        let mut tx = pool.begin().await?;
         let cancelled = sqlx::query(
             "UPDATE leave_requests \
              SET status = 'cancelled', cancelled_by = $1, cancelled_at = now() \
@@ -599,11 +603,14 @@ pub mod ssr {
         .bind(id)
         .bind(user.tenant_id)
         .bind(requester_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
         if cancelled.rows_affected() == 0 {
             return Err(ServerFnError::new(CANNOT_CANCEL));
         }
+        // S7: whoever decides it is told, in the same transaction.
+        crate::vacaciones::notices::ssr::cancelled(&mut tx, user.tenant_id, id, user.id).await?;
+        tx.commit().await?;
         Ok(())
     }
 

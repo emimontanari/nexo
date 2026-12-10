@@ -1299,8 +1299,12 @@ mod tests {
             let (status, _, body) = page_get(app.clone(), path, Some(&session)).await;
             assert_eq!(status, StatusCode::OK, "{path}");
 
-            // The hamburger of the top bar opens the navigation drawer.
-            let triggers = open_tags(&body, r#"aria-haspopup="dialog""#);
+            // The hamburger of the top bar opens the navigation drawer
+            // (the other dialog trigger is the bell of the notifications).
+            let triggers: Vec<&str> = open_tags(&body, r#"aria-haspopup="dialog""#)
+                .into_iter()
+                .filter(|tag| !tag.contains(r#"data-notifications="bell""#))
+                .collect();
             assert_eq!(triggers.len(), 1, "{path}: one drawer trigger");
             let trigger = triggers[0];
             assert!(trigger.starts_with("<button"), "{trigger}");
@@ -1663,12 +1667,20 @@ mod tests {
             assert!(brand_html.contains(">N</span>"), "{path}: {brand_html}");
             assert!(brand_html.contains(">Nexo</span>"), "{path}: {brand_html}");
 
-            // Only working controls (S5): no search, bell or help.
+            // Only working controls (S5): no search or help. The bell
+            // (S7 of `vacaciones-cierre`) is there for every role, between
+            // the actions and the avatar menu.
+            let bell = open_tags(bar, r#"data-notifications="bell""#);
+            assert_eq!(bell.len(), 1, "{path} as {email}: the bell");
+            assert!(bell[0].starts_with("<button"), "{}", bell[0]);
+            assert!(
+                bar.find(bell[0]).unwrap() < bar.find("<details").unwrap(),
+                "{path}: the bell before the avatar menu"
+            );
             for absent in [
                 r#"role="search""#,
                 r#"type="search""#,
                 r#"data-icon="search""#,
-                r#"data-icon="bell""#,
                 r#"data-icon="circle-question-mark""#,
                 "Notificaciones",
                 "Ayuda",

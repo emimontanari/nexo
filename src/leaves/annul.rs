@@ -147,6 +147,8 @@ pub mod ssr {
                 NOT_APPROVED
             }));
         }
+        // S7: the person is told, with the reason, in this transaction.
+        crate::vacaciones::notices::ssr::resolved(&mut tx, tenant_id, id, user.id).await?;
         tx.commit().await?;
         Ok(())
     }

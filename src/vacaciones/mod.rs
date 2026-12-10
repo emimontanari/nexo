@@ -61,6 +61,7 @@ mod exception_view;
 mod export;
 mod format;
 mod gestion;
+pub mod notices;
 mod page;
 mod period;
 mod period_estimate;
@@ -115,6 +116,12 @@ mod holiday_calendar_tests;
 mod inactive_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod lct_probes;
+#[cfg(all(test, feature = "ssr"))]
+mod notice_api_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod notice_decision_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod notice_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod overlap_tests;
 #[cfg(all(test, feature = "ssr"))]

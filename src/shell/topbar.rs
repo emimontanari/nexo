@@ -6,14 +6,16 @@
 //! with an "Admin" badge in the admin console (F0-24); on the right the
 //! actions that work today, as outline buttons ("Invitar personas" for
 //! admins, the switcher to the other shell for admins, "Iniciar jornada"
-//! in the app, a link to Asistencia), and the avatar menu ("Mi perfil",
-//! "Salir"). Only working controls are rendered (muro-humand S5): no
-//! search, notifications or help until they have a target.
+//! in the app, a link to Asistencia), the bell of the user's notifications
+//! ([`NotificationBell`], S7 of `odd/tasks/vacaciones-cierre.md`) and the
+//! avatar menu ("Mi perfil", "Salir"). Only working controls are rendered
+//! (muro-humand S5): no search or help until they have a target.
 
 use super::mobile_nav::MobileNav;
 use super::nav::{ShellKind, ADMIN_HOME, ADMIN_USERS_ROUTE, PANEL_HOME};
 use super::sidebar::RailToggle;
 use crate::auth::{AuthUser, Logout};
+use crate::notifications::bell::NotificationBell;
 use crate::ui::{Avatar, AvatarSize, Icon, IconName};
 use leptos::html;
 use leptos::prelude::*;
@@ -159,6 +161,7 @@ pub fn TopBar(
                 {invite}
                 {switcher}
                 {jornada}
+                <NotificationBell/>
                 <AvatarMenu name=display_name role_label=user.role.label()/>
             </div>
         </header>

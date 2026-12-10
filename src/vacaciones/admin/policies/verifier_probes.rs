@@ -1332,7 +1332,9 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 // 0022 (rejection reason and annulment, S4 and S5 of
                 // `vacaciones-cierre`) too.
                 || x.as_str() == "leave_requests|rejection_reason|text"
-                || x.starts_with("leave_requests|annul")),
+                || x.starts_with("leave_requests|annul")
+                // 0023 (notifications, S7 of `vacaciones-cierre`) too.
+                || x.starts_with("notifications|")),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).
