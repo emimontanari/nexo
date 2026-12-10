@@ -47,6 +47,14 @@ Relevado en la referencia (10/12): "Ver más" junto a "Solicitar" abre un panel 
 
 Ya existía en la Consola admin (visible/oculta, orden, Nuevo tipo) pero no se encontraba desde la pantalla: S8 lo acerca a "Mis saldos".
 
+### S9 — Cierre fino (11/12)
+
+Pedido verbatim: "Cerrar las cuatro mejoras chicas primero (las hago todas juntas) asi ya queda el modulo este cerrado". Las cuatro, tal como se le listaron al usuario:
+1. Aviso de "bolsa apagada" en la Consola admin: en "Ver más" ya está; en la grilla de la consola el tipo sigue figurando "Activa" aunque la bolsa esté apagada en Políticas.
+2. Movimientos de la bolsa de horas: la lista calcula las horas de nuevo en vez de mostrar lo que se descontó de verdad.
+3. Tipos por horas en planillas: hoy no se pueden cargar por archivo.
+4. El documento del sistema de diseño no registra el color nuevo de feriado ni el cambio de las flechas de tarjetas.
+
 ## Tasks
 
 - T1 | S1, S2, S3 | delegado | pendiente — Catálogo de tipos de la referencia, unidad de horas y bolsa de horas con horas extra. Risk: item 1 (migración de tipos y datos), item 3 (saldos).
@@ -54,6 +62,7 @@ Ya existía en la Consola admin (visible/oculta, orden, Nuevo tipo) pero no se e
 - T3 | S6 | delegado | pendiente — Rediseño del calendario con gentle-design. Risk: ninguno (solo UI).
 | T1b | S7 | worker | panel lateral por tarjeta: detalle del saldo, conformación, descripción de la política, Solicitar |
 | T4 | S8 | worker | alto mínimo y color de feriado en el calendario; "Ver más"; administrar tarjetas, activar/desactivar y agregar tipos desde Mis saldos (admin); Vacaciones primera |
+| T5 | S9 | worker | las cuatro mejoras del cierre fino |
 
 ## Log
 
@@ -66,3 +75,4 @@ L4 — Decisión del padre pendiente de confirmación: al ocultar un tipo, se oc
 - L7 (9/12): el usuario eligió `design/calendario-ausencias/02-linea-de-tiempo.html` (las otras son alternativas). T3 reabierta como implementación de ese tablero; el máximo cuenta pendientes + aprobadas como en el diseño salvo indicación contraria.
 - L8 (10/12): calendario implementado en `8be0841` + retoques `559cd82` (1037 pruebas, revisión aprobada, visto en navegador salvo los retoques). Revisión por partes de `221e180` hecha en un árbol aparte (mismo contenido): parte servidor aprobada con observaciones, corregidas en `f1ddb3e` (siembra solo inserta y nunca pisa tipos propios, horas extra estrictas, `bank_minutes_consumed` en 0030; 1042 pruebas, revisión aprobada). Pendiente: chequeo en navegador de la imagen final (Browse desconectado); la lista de movimientos de la bolsa aún usa horas*60.
 - L9 (10/12): PRs #136–#141 abiertos y en verde (prueba de carrera t6 corregida en `fc5b4ab`). Pedido de ajustes de UI (S8, verbatim arriba).
+- L10 (11/12): PRs #132–#141 mergeados (main `de55eb8`, luego `f9dbf36` con la memoria). S8 en `ce4017f` + `e5021ed`. Las migraciones 0001–0030 quedan publicadas: toda corrección va en migración nueva. Pedido del cierre fino (S9).
