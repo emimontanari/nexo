@@ -18,8 +18,8 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use leptos::prelude::*;
 
 use super::clock::{
-    attendance_month, clock_state, pause_shift, refusal_text, resume_shift, start_shift,
-    stop_shift, DayRow, MonthHistory, TodayClock,
+    attendance_month, clock_state, iso_duration, live_secs, refusal_text, ClockAction,
+    ClockRevision, DayRow, MonthHistory, TodayClock,
 };
 use super::format;
 use super::marks::{ClockPhase, Mark};
@@ -32,8 +32,9 @@ use crate::ui::{
 /// reads another person's marks here).
 #[component]
 pub fn AsistenciaPage() -> impl IntoView {
-    // Bumped after every clock action: both resources re-fetch.
-    let refresh = RwSignal::new(0i64);
+    // The revision of the shell: bumped after every clock action, here or in
+    // the top bar's chip, so both read the clock again.
+    let revision = ClockRevision::get();
     // "" = the month in force, which the server resolves in the company's
     // zone.
     let month = RwSignal::new(String::new());
@@ -44,10 +45,11 @@ pub fn AsistenciaPage() -> impl IntoView {
     let toasts = Toasts::new();
     let error = RwSignal::new(None::<String>);
     // Resources, not bare server-fn futures: the server streams their
-    // values with the HTML, so the client hydrates the same content.
-    let clock = Resource::new(move || refresh.get(), |_| clock_state());
+    // values with the HTML, so the client hydrates the same content. Their
+    // data key carries the shared revision, as the chip of the bar does.
+    let clock = Resource::new(move || revision.revision(), |_| clock_state());
     let history = Resource::new(
-        move || (refresh.get(), month.get()),
+        move || (revision.revision(), month.get()),
         |(_, month_req)| attendance_month(month_req),
     );
 
@@ -70,7 +72,7 @@ pub fn AsistenciaPage() -> impl IntoView {
                                         title="Asistencia"
                                         subtitle=format::day_heading(today.today)
                                     />
-                                    <TimerCard today refresh error toasts/>
+                                    <TimerCard today revision error toasts/>
                                 </div>
                             }
                             .into_any(),
@@ -122,44 +124,12 @@ pub fn AsistenciaPage() -> impl IntoView {
 // The timer card
 // ---------------------------------------------------------------------------
 
-/// The four actions the clock offers; which one each phase shows is decided
-/// by [`TodayClock::phase`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ClockAction {
-    Start,
-    Pause,
-    Resume,
-    Stop,
-}
-
-impl ClockAction {
-    /// What the message says once it worked.
-    const fn toast(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Start => ("Arrancaste el reloj", "Tu marcaje se registró."),
-            Self::Pause => ("Pausaste el reloj", "La pausa quedó registrada."),
-            Self::Resume => ("Reanudaste el reloj", "Tu marcaje se registró."),
-            Self::Stop => ("Detuviste el reloj", "El total del día quedó guardado."),
-        }
-    }
-
-    /// The server function that records it.
-    async fn send(self) -> Result<(), ServerFnError> {
-        match self {
-            Self::Start => start_shift().await,
-            Self::Pause => pause_shift().await,
-            Self::Resume => resume_shift().await,
-            Self::Stop => stop_shift().await,
-        }
-    }
-}
-
 /// "Tiempo trabajado", the counter and the line under it, plus the one
 /// button that carries the state (and the pause control while running).
 #[component]
 fn TimerCard(
     today: TodayClock,
-    refresh: RwSignal<i64>,
+    revision: ClockRevision,
     error: RwSignal<Option<String>>,
     toasts: Toasts,
 ) -> impl IntoView {
@@ -181,7 +151,9 @@ fn TimerCard(
                 Ok(()) => {
                     let (title, help) = action.toast();
                     toasts.push(title, Some(help.to_owned()));
-                    refresh.update(|count| *count += 1);
+                    // The shell's revision: the chip of the top bar reads
+                    // its clock again on it.
+                    revision.bump();
                 }
                 Err(err) => {
                     let _ = error.try_set(Some(refusal_text(&err)));
@@ -277,11 +249,11 @@ fn TimerCard(
 
 /// The counter: "05h 12m" with the seconds in the muted part.
 ///
-/// It starts from `snapshot_secs` (the server's worked time) and, while the
-/// shift is open, adds the time elapsed since the browser received it,
-/// measured from an anchor taken on mount: the client's clock never sets
-/// the value, it only measures a difference. Before hydration — and with
-/// the script disabled — the server's snapshot is what is on screen.
+/// It ticks on [`live_secs`], the timer the top bar's chip shares: the value
+/// starts from the server's snapshot and, while the shift is open, the
+/// browser only adds the time elapsed since it received it. Before
+/// hydration — and with the script disabled — the snapshot is what is on
+/// screen.
 #[component]
 fn ClockValue(
     /// Worked seconds at the instant of the snapshot.
@@ -289,40 +261,14 @@ fn ClockValue(
     /// Whether the shift is open (only then does it tick).
     running: bool,
 ) -> impl IntoView {
-    let tick = RwSignal::new(0i64);
-    if running {
-        // Effects only run in the browser, so nothing is created during the
-        // server render and the snapshot renders as it was sent.
-        Effect::new(move |_| {
-            let anchor = leptos::web_sys::js_sys::Date::now();
-            let Ok(handle) = set_interval_with_handle(
-                move || {
-                    let elapsed = (leptos::web_sys::js_sys::Date::now() - anchor) / 1000.0;
-                    tick.set(elapsed.max(0.0) as i64);
-                },
-                std::time::Duration::from_secs(1),
-            ) else {
-                return;
-            };
-            on_cleanup(move || handle.clear());
-        });
-    }
-    let total = move || snapshot_secs + tick.get();
-    let stamp = move || {
-        let seconds = total().max(0);
-        format!(
-            "PT{}H{}M{}S",
-            seconds / 3600,
-            (seconds % 3600) / 60,
-            seconds % 60
-        )
-    };
+    let total = live_secs(snapshot_secs, running);
+    let stamp = move || iso_duration(total.get());
     view! {
         <p class="mt-2 flex items-baseline gap-2 text-4xl font-bold tracking-tight text-ink tabular-nums">
             <time role="timer" aria-live="off" datetime=stamp data-clock="value">
-                <span>{move || format::hm(total())}</span>
+                <span>{move || format::hm(total.get())}</span>
                 <span class="ml-2 text-base font-semibold text-ink-muted">
-                    {move || format::secs(total())}
+                    {move || format::secs(total.get())}
                 </span>
             </time>
         </p>
@@ -612,20 +558,6 @@ mod tests {
         let other = today.pred_opt().unwrap();
         let opened = closed.toggle(today, other);
         assert_eq!(opened.shown(today), Some(other));
-    }
-
-    #[test]
-    fn each_action_has_its_message() {
-        assert_eq!(
-            ClockAction::Start.toast(),
-            ("Arrancaste el reloj", "Tu marcaje se registró.")
-        );
-        assert_eq!(
-            ClockAction::Stop.toast(),
-            ("Detuviste el reloj", "El total del día quedó guardado.")
-        );
-        assert!(ClockAction::Pause.toast().0.contains("Pausaste"));
-        assert!(ClockAction::Resume.toast().0.contains("Reanudaste"));
     }
 
     #[test]

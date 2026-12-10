@@ -3,8 +3,11 @@
 //! `design/muro-humand/01-muro-desktop.html` (muro-humand S3): a full-width
 //! top bar on top, and below it the sidebar (sticky under the top bar) next
 //! to the content, on the `canvas` background. The navigation itself is
-//! data in [`crate::shell::nav`].
+//! data in [`crate::shell::nav`]. Both shells also provide the revision the
+//! clocks on screen share ([`ClockRevision`]), above the top bar and the
+//! page, so acting on either one refreshes both.
 
+use crate::attendance::clock::ClockRevision;
 use crate::auth::AuthUser;
 use crate::shell::{ShellKind, ShellPrefs, Sidebar, TopBar};
 use leptos::prelude::*;
@@ -22,6 +25,9 @@ const MAIN: &str = "flex-1 min-w-0 px-4 md:px-6 py-6";
 pub fn PanelShell(user: AuthUser, children: Children) -> impl IntoView {
     // Rail mode and collapsed groups, shared by the sidebar and the top bar.
     ShellPrefs::provide();
+    // The revision of the clocks on screen: the chip of the bar and the
+    // Reloj page read it, so an action in either place refreshes both.
+    ClockRevision::provide();
     let role = user.role;
 
     view! {
@@ -47,6 +53,9 @@ pub fn PanelShell(user: AuthUser, children: Children) -> impl IntoView {
 pub fn AdminShell(user: AuthUser, children: Children) -> impl IntoView {
     // Rail mode and collapsed groups (the same stored preference as the app).
     ShellPrefs::provide();
+    // The top bar is the same component in both shells: it finds the
+    // revision here even though the console does not punch.
+    ClockRevision::provide();
     let role = user.role;
 
     view! {

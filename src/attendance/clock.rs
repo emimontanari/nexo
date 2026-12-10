@@ -15,6 +15,12 @@
 //! read once by that module (never a second copy of the lookup) and the
 //! instants are converted with `AT TIME ZONE` in the same queries that
 //! filter them, so no day boundary is the server's.
+//!
+//! The counter every clock on screen ticks from ([`live_secs`]), the four
+//! actions with their messages ([`ClockAction`]) and the one revision they
+//! share ([`ClockRevision`]) live here too: the Reloj card and the chip of
+//! the top bar tick on the same timer, send the same requests and read their
+//! data again on the same counter.
 
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use leptos::prelude::*;
@@ -172,6 +178,209 @@ pub fn refusal_text(err: &ServerFnError) -> String {
     match err {
         ServerFnError::ServerError(message) => message.clone(),
         other => other.to_string(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The shared revision of the clocks on screen
+// ---------------------------------------------------------------------------
+
+/// The revision both clocks on screen read: the Reloj card of the page and
+/// the chip of the top bar key their clock data on it, so a successful action
+/// in either place refreshes both. The shell provides one above the bar and
+/// the page ([`ShellPrefs`](crate::shell::ShellPrefs) is provided the same
+/// way); it is the only counter, and no clock polls on its own.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ClockRevision {
+    revision: RwSignal<i64>,
+}
+
+impl ClockRevision {
+    /// A revision with no action yet.
+    pub(crate) fn new() -> Self {
+        Self {
+            revision: RwSignal::new(0),
+        }
+    }
+
+    /// Provides the revision of the shell, above the top bar and the page.
+    pub(crate) fn provide() -> Self {
+        let revision = Self::new();
+        provide_context(revision);
+        revision
+    }
+
+    /// The revision of the enclosing shell. Outside one every clock still
+    /// works, it just refreshes on its own.
+    pub(crate) fn get() -> Self {
+        use_context().unwrap_or_else(Self::new)
+    }
+
+    /// The counter (tracked): part of the data key of every clock on screen.
+    pub(crate) fn revision(self) -> i64 {
+        self.revision.get()
+    }
+
+    /// An action went through: every clock reads the server again. The
+    /// caller may already be gone when the answer arrives (a refresh
+    /// rebuilds the page), so nothing here assumes it is still mounted.
+    pub(crate) fn bump(self) {
+        let _ = self.revision.try_update(|count| *count += 1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The counter in the browser and the four actions
+// ---------------------------------------------------------------------------
+
+/// Seconds a counter shows: the `snapshot_secs` the server sent, plus the
+/// time elapsed since the browser received it while `running`.
+///
+/// One timer for every counter on screen — the Reloj card and the chip of
+/// the top bar tick on this and nothing else. The client's clock never sets
+/// the value, it only measures a difference from an anchor taken on mount,
+/// so a wrong device clock cannot change the total. Effects only run in the
+/// browser build, so during the server render (and with the script disabled)
+/// the snapshot is exactly what is on screen.
+pub(crate) fn live_secs(snapshot_secs: i64, running: bool) -> Signal<i64> {
+    let tick = RwSignal::new(0i64);
+    if running {
+        Effect::new(move |_| {
+            let anchor = leptos::web_sys::js_sys::Date::now();
+            let Ok(handle) = set_interval_with_handle(
+                move || {
+                    let elapsed = (leptos::web_sys::js_sys::Date::now() - anchor) / 1000.0;
+                    tick.set(elapsed.max(0.0) as i64);
+                },
+                std::time::Duration::from_secs(1),
+            ) else {
+                return;
+            };
+            on_cleanup(move || handle.clear());
+        });
+    }
+    Signal::derive(move || snapshot_secs + tick.get())
+}
+
+/// "PT5H12M47S": the machine-readable value of a counter, for the
+/// `datetime` of its `<time>`. Never negative.
+pub(crate) fn iso_duration(seconds: i64) -> String {
+    let seconds = seconds.max(0);
+    format!(
+        "PT{}H{}M{}S",
+        seconds / 3600,
+        (seconds % 3600) / 60,
+        seconds % 60
+    )
+}
+
+/// The four actions the clock offers; which one each phase shows is decided
+/// by [`ClockPhase`]. Shared by the Reloj card and by the top bar's chip, so
+/// both send the same request and leave the same message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClockAction {
+    Start,
+    Pause,
+    Resume,
+    Stop,
+}
+
+impl ClockAction {
+    /// What the message says once it worked.
+    pub(crate) const fn toast(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Start => ("Arrancaste el reloj", "Tu marcaje se registró."),
+            Self::Pause => ("Pausaste el reloj", "La pausa quedó registrada."),
+            Self::Resume => ("Reanudaste el reloj", "Tu marcaje se registró."),
+            Self::Stop => ("Detuviste el reloj", "El total del día quedó guardado."),
+        }
+    }
+
+    /// The server function that records it.
+    pub(crate) async fn send(self) -> Result<(), ServerFnError> {
+        match self {
+            Self::Start => start_shift().await,
+            Self::Pause => pause_shift().await,
+            Self::Resume => resume_shift().await,
+            Self::Stop => stop_shift().await,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use leptos::prelude::Owner;
+
+    #[test]
+    fn a_counter_starts_from_the_snapshot_the_server_sent() {
+        let shown = 5 * 3600 + 12 * 60 + 47;
+        Owner::new().with(|| {
+            // Before hydration, and with the script disabled, the counter is
+            // the snapshot: the tick only exists in the browser build.
+            assert_eq!(live_secs(shown, true).get_untracked(), shown);
+            assert_eq!(live_secs(shown, false).get_untracked(), shown);
+            assert_eq!(live_secs(0, true).get_untracked(), 0);
+        });
+    }
+
+    #[test]
+    fn a_counter_has_a_machine_readable_value() {
+        assert_eq!(iso_duration(5 * 3600 + 12 * 60 + 47), "PT5H12M47S");
+        assert_eq!(iso_duration(0), "PT0H0M0S");
+        assert_eq!(iso_duration(26 * 3600), "PT26H0M0S");
+        // Nothing renders negative time.
+        assert_eq!(iso_duration(-5), "PT0H0M0S");
+    }
+
+    #[test]
+    fn each_action_has_its_message() {
+        assert_eq!(
+            ClockAction::Start.toast(),
+            ("Arrancaste el reloj", "Tu marcaje se registró.")
+        );
+        assert_eq!(
+            ClockAction::Pause.toast(),
+            ("Pausaste el reloj", "La pausa quedó registrada.")
+        );
+        assert_eq!(
+            ClockAction::Resume.toast(),
+            ("Reanudaste el reloj", "Tu marcaje se registró.")
+        );
+        assert_eq!(
+            ClockAction::Stop.toast(),
+            ("Detuviste el reloj", "El total del día quedó guardado.")
+        );
+    }
+
+    #[test]
+    fn an_action_in_the_reloj_page_refreshes_the_chip_of_the_bar() {
+        Owner::new().with(|| {
+            // The shell provides one revision above the bar and the page.
+            ClockRevision::provide();
+            // The two clocks on screen read it: the Reloj card and the chip.
+            let reloj = ClockRevision::get();
+            let chip = ClockRevision::get();
+            // The page's data key is the revision; the chip's adds the page
+            // on screen, because moving on also re-reads the clock.
+            let chip_key = || ("/panel/asistencia".to_owned(), chip.revision());
+            assert_eq!(reloj.revision(), 0);
+            assert_eq!(chip_key(), ("/panel/asistencia".to_owned(), 0));
+
+            // Starting the day from the Reloj page.
+            reloj.bump();
+            assert_eq!(reloj.revision(), 1);
+            assert_eq!(
+                chip_key(),
+                ("/panel/asistencia".to_owned(), 1),
+                "the chip re-reads the clock"
+            );
+
+            // And stopping it from the bar moves the page's key too.
+            chip.bump();
+            assert_eq!(reloj.revision(), 2);
+            assert_eq!(chip_key().1, 2);
+        });
     }
 }
 
