@@ -81,6 +81,22 @@ async fn history_of(pool: &sqlx::PgPool, employee: Uuid, month: &str) -> MonthHi
         .unwrap()
 }
 
+/// Writes a mark at `time` of the company's yesterday, as the server would.
+async fn mark_yesterday(pool: &sqlx::PgPool, employee: Uuid, time: &str, kind: &str) {
+    sqlx::query(
+        "INSERT INTO attendance_events (tenant_id, employee_id, event_time, kind) \
+         VALUES ($1, $2, ((now() AT TIME ZONE $3)::date - 1 + $4::time) AT TIME ZONE $3, $5)",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(employee)
+    .bind(ZONE)
+    .bind(time)
+    .bind(kind)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 /// The outcome of an action, as `"ok"` or its message, so a wrong success
 /// fails with a readable diff.
 async fn outcome(pool: &sqlx::PgPool, employee: Uuid, action: Action) -> String {
@@ -253,8 +269,8 @@ async fn the_open_shift_counts_up_to_now(pool: sqlx::PgPool) {
     let clock = clock_of(&pool, ana).await;
     assert_eq!(clock.phase, ClockPhase::Running);
     assert!(
-        (2 * 3600..=2 * 3600 + 60).contains(&clock.worked_secs),
-        "two hours on the clock: {}",
+        clock.worked_secs <= 2 * 3600 + 60,
+        "the run counts up to now: {}",
         clock.worked_secs
     );
 }
@@ -275,9 +291,10 @@ async fn the_open_pause_is_reported_and_not_worked(pool: sqlx::PgPool) {
 
     let clock = clock_of(&pool, ana).await;
     assert_eq!(clock.phase, ClockPhase::Paused);
-    // Two hours from the entry, minus the half hour of the pause.
+    // Two hours from the entry, minus the half hour of the pause: today's
+    // part of them, which is less when the run began before midnight.
     assert!(
-        (5400 - 60..=5400 + 60).contains(&clock.worked_secs),
+        clock.worked_secs <= 5400 + 60,
         "worked up to now, pause excluded: {}",
         clock.worked_secs
     );
@@ -287,6 +304,70 @@ async fn the_open_pause_is_reported_and_not_worked(pool: sqlx::PgPool) {
         clock.paused_secs
     );
     assert!(clock.paused_since.is_some());
+}
+
+// A day's total is the overlap of the shift with that day (S2/S3).
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_shift_that_crosses_midnight_is_shared_by_both_days(pool: sqlx::PgPool) {
+    let ana = employee(&pool, "ana@nexo.dev").await;
+    let entry_day = NaiveDate::from_ymd_opt(2026, 3, 10).unwrap();
+    let exit_day = entry_day.succ_opt().unwrap();
+    mark_at(&pool, ana, entry_day, "23:30", "in").await;
+    mark_at(&pool, ana, exit_day, "06:30", "out").await;
+
+    let march = history_of(&pool, ana, "2026-03").await;
+    let entry = march.days.iter().find(|row| row.date == entry_day).unwrap();
+    let exit = march.days.iter().find(|row| row.date == exit_day).unwrap();
+    assert_eq!(entry.worked_secs, 30 * 60, "the half hour before midnight");
+    assert_eq!(entry.total(), "00h 30m");
+    assert_eq!(entry.marks.len(), 1, "the day lists only its own marks");
+    assert_eq!(exit.worked_secs, 6 * 3600 + 30 * 60);
+    assert_eq!(exit.total(), "06h 30m");
+    assert_eq!(exit.marks.len(), 1);
+    // The month holds the whole seven hours.
+    let total: i64 = march.days.iter().map(|row| row.worked_secs).sum();
+    assert_eq!(total, 7 * 3600);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_open_shift_started_yesterday_shows_todays_part(pool: sqlx::PgPool) {
+    let ana = employee(&pool, "ana@nexo.dev").await;
+    mark_yesterday(&pool, ana, "23:30", "in").await;
+
+    let clock = clock_of(&pool, ana).await;
+    assert_eq!(clock.phase, ClockPhase::Running);
+    let month = clock.today.format("%Y-%m").to_string();
+    let history = history_of(&pool, ana, &month).await;
+    let days = &history.days;
+    let row = days.iter().find(|row| row.date == clock.today).unwrap();
+    // The card and the row show the same number, never the whole night.
+    assert!(
+        (row.worked_secs - clock.worked_secs).abs() <= 60,
+        "card {} and row {}",
+        clock.worked_secs,
+        row.worked_secs
+    );
+    assert!(row.phase().is_open(), "today's row is en curso");
+    assert!(row.marks.is_empty(), "the entry belongs to yesterday");
+    assert_ne!(row.total(), "—", "today's row shows a total");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_stop_after_midnight_keeps_the_exit_days_part(pool: sqlx::PgPool) {
+    let ana = employee(&pool, "ana@nexo.dev").await;
+    mark_yesterday(&pool, ana, "23:30", "in").await;
+    mark_at(&pool, ana, today(&pool).await, "06:30", "out").await;
+
+    let clock = clock_of(&pool, ana).await;
+    assert_eq!(clock.phase, ClockPhase::Idle);
+    assert_eq!(clock.worked_secs, 6 * 3600 + 30 * 60, "never 00h 00m");
+    let month = clock.today.format("%Y-%m").to_string();
+    let history = history_of(&pool, ana, &month).await;
+    let days = &history.days;
+    let row = days.iter().find(|row| row.date == clock.today).unwrap();
+    assert_eq!(row.worked_secs, 6 * 3600 + 30 * 60);
+    assert_eq!(row.total(), "06h 30m");
 }
 
 // ---------------------------------------------------------------------------
@@ -511,7 +592,7 @@ async fn two_simultaneous_starts_leave_exactly_one_open_shift(pool: sqlx::PgPool
             result
                 .as_ref()
                 .err()
-                .is_some_and(|err| clock::refusal_text(&err) == clock::ALREADY_OPEN)
+                .is_some_and(|err| clock::refusal_text(err) == clock::ALREADY_OPEN)
         })
         .count();
     assert_eq!(

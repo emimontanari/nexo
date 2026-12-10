@@ -96,15 +96,21 @@ pub struct DayRow {
     pub worked_secs: i64,
     /// The day's marks, oldest first.
     pub marks: Vec<Mark>,
+    /// Whether the shift in course reaches this day: today's row shows
+    /// "En curso" even before its first mark of the day.
+    pub in_course: bool,
     /// Name of the company holiday, when the day is one.
     pub holiday: Option<String>,
 }
 
 impl DayRow {
     /// Phase of the day's last mark: today's row shows "En curso" while
-    /// the shift is open.
+    /// the shift is open, also when it started the day before.
     pub fn phase(&self) -> ClockPhase {
-        marks::phase(&self.marks)
+        match marks::phase(&self.marks) {
+            ClockPhase::Idle if self.in_course => ClockPhase::Running,
+            phase => phase,
+        }
     }
 
     /// Whether the day is a Saturday or a Sunday.
@@ -117,7 +123,11 @@ impl DayRow {
     /// holiday or a weekend without marks, and an em dash for a plain
     /// working day without them.
     pub fn total(&self) -> String {
-        if self.marks.is_empty() && !self.holiday.is_some() && !self.is_weekend() {
+        if self.worked_secs == 0
+            && self.marks.is_empty()
+            && self.holiday.is_none()
+            && !self.is_weekend()
+        {
             "—".to_owned()
         } else {
             format::hm(self.worked_secs)
@@ -421,14 +431,18 @@ pub mod ssr {
         let today = company_clock::today_at(pool, tenant_id, server_now).await?;
         let shift = shift_of(pool, tenant_id, employee_id, today).await?;
         let mut conn = pool.acquire().await?;
-        let today_marks =
-            local_marks(&mut conn, tenant_id, employee_id, today, today, &zone).await?;
+        // The day before comes too: a run that crossed midnight began there.
+        let yesterday = today.pred_opt().unwrap_or(today);
+        let run = local_marks(&mut conn, tenant_id, employee_id, yesterday, today, &zone).await?;
+        let of_today = run.iter().filter(|mark| mark.at.date() == today);
+        let today_marks: Vec<Mark> = of_today.cloned().collect();
         let open = open_marks(&mut conn, tenant_id, employee_id, &zone).await?;
         drop(conn);
         let phase = marks::phase(&open);
         let (worked_secs, paused_secs, entry, exit, paused_since) = if phase.is_open() {
             (
-                marks::worked_secs(&open, local_now),
+                // Today's part of the run: the card and today's row agree.
+                marks::worked_secs_on(&marks::spans(&open), today, local_now),
                 marks::paused_secs(&open, local_now),
                 open.first().map(|mark| mark.at),
                 None,
@@ -438,7 +452,8 @@ pub mod ssr {
             )
         } else {
             (
-                marks::worked_secs(&today_marks, local_now),
+                // The exit day keeps its part of a run that crossed midnight.
+                marks::worked_secs_on(&marks::spans(&run), today, local_now),
                 marks::paused_secs(&today_marks, local_now),
                 today_marks
                     .iter()
@@ -551,13 +566,20 @@ pub mod ssr {
         let first = month_first_day(requested).unwrap_or_else(|| first_day_of_month(today));
         let last = month_last_day(first).unwrap_or(first);
         let mut conn = pool.acquire().await?;
-        let marks = local_marks(&mut conn, tenant_id, employee_id, first, last, &zone).await?;
+        // The day before comes too: a cross-midnight shift began there.
+        let from = first.pred_opt().unwrap_or(first);
+        let marks = local_marks(&mut conn, tenant_id, employee_id, from, last, &zone).await?;
         let holidays = holidays(&mut conn, tenant_id, first, last).await?;
         drop(conn);
 
+        // The stretches of work, and whether the shift is still open.
+        let spans = marks::spans(&marks);
+        let in_course = spans.last().is_some_and(|span| span.end.is_none());
         let mut grouped: std::collections::BTreeMap<NaiveDate, Vec<Mark>> = Default::default();
         for mark in marks {
-            grouped.entry(mark.at.date()).or_default().push(mark);
+            if mark.at.date() >= first {
+                grouped.entry(mark.at.date()).or_default().push(mark);
+            }
         }
         let mut days = Vec::new();
         for offset in 0..last.day() {
@@ -565,16 +587,12 @@ pub mod ssr {
                 break;
             };
             let day_marks = grouped.remove(&date).unwrap_or_default();
-            // An open stretch of a past day stops at the end of that day.
-            let now = if date == today {
-                local_now
-            } else {
-                date.and_hms_opt(23, 59, 59).unwrap_or(local_now)
-            };
             days.push(DayRow {
                 date,
-                worked_secs: marks::worked_secs(&day_marks, now),
+                // The day's own share of the stretches, not just its marks.
+                worked_secs: marks::worked_secs_on(&spans, date, local_now),
                 marks: day_marks,
+                in_course: date == today && in_course,
                 holiday: holidays.get(&date).cloned(),
             });
         }

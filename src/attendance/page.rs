@@ -634,6 +634,7 @@ mod tests {
             date: day(),
             worked_secs: 0,
             marks: Vec::new(),
+            in_course: false,
             holiday: None,
         };
         let html = render(move || {
@@ -667,6 +668,7 @@ mod tests {
             date: holiday,
             worked_secs: 0,
             marks: Vec::new(),
+            in_course: false,
             holiday: Some("Feriado de prueba".to_owned()),
         };
         let html = render(move || {
@@ -700,6 +702,7 @@ mod tests {
                     workplace: None,
                 },
             ],
+            in_course: false,
             holiday: None,
         };
         let html = render(move || {

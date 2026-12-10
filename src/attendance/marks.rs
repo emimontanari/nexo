@@ -8,7 +8,7 @@
 //! pause is an open stretch that is subtracted from it, and a run that is
 //! still open counts up to "now".
 
-use chrono::NaiveDateTime;
+use chrono::{NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 
 use crate::ui::IconName;
@@ -174,20 +174,56 @@ pub fn phase(marks: &[Mark]) -> ClockPhase {
 /// its end, plus the open one up to `now`. Pauses are not counted, so the
 /// total already excludes them.
 pub fn worked_secs(marks: &[Mark], now: NaiveDateTime) -> i64 {
-    let mut total = 0;
+    spans(marks).iter().map(|span| span.secs(now)).sum()
+}
+
+/// A worked stretch: a start mark and its end, still open while it counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub start: NaiveDateTime,
+    pub end: Option<NaiveDateTime>,
+}
+
+impl Span {
+    /// Seconds of the stretch, an open one up to `now`.
+    pub fn secs(&self, now: NaiveDateTime) -> i64 {
+        span_secs(self.start, self.end.unwrap_or(now))
+    }
+
+    /// Seconds of the stretch inside the day `date`, an open one up to `now`.
+    pub fn secs_on(&self, date: NaiveDate, now: NaiveDateTime) -> i64 {
+        let first = date.and_hms_opt(0, 0, 0).unwrap_or(now);
+        let last = date.succ_opt().and_then(|day| day.and_hms_opt(0, 0, 0));
+        let end = self.end.unwrap_or(now).min(last.unwrap_or(now));
+        span_secs(self.start.max(first), end)
+    }
+}
+
+/// The worked stretches of a run of marks, oldest first; the last one is
+/// open while the shift is. The night between two days is one stretch.
+pub fn spans(marks: &[Mark]) -> Vec<Span> {
+    let mut spans = Vec::new();
     let mut open: Option<NaiveDateTime> = None;
     for mark in marks {
         if mark.kind.starts_work() {
             // A start without its end (a duplicated mark) never reopens.
             open = open.or(Some(mark.at));
         } else if let Some(start) = open.take() {
-            total += span_secs(start, mark.at);
+            spans.push(Span {
+                start,
+                end: Some(mark.at),
+            });
         }
     }
     if let Some(start) = open {
-        total += span_secs(start, now);
+        spans.push(Span { start, end: None });
     }
-    total
+    spans
+}
+
+/// Seconds the stretches add up to on the day `date`, an open one up to `now`.
+pub fn worked_secs_on(spans: &[Span], date: NaiveDate, now: NaiveDateTime) -> i64 {
+    spans.iter().map(|span| span.secs_on(date, now)).sum()
 }
 
 /// Seconds spent paused at `now`: the closed pauses of the marks plus the
