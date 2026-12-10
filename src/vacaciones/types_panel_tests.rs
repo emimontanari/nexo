@@ -210,7 +210,7 @@ fn the_admin_list_turns_types_on_and_off_moves_and_edits_them() {
             kind("estudio", "Días de estudio", true, false),
             kind("permiso", "Permiso especial", true, true),
         ];
-        view! { <ManageList types state edit/> }
+        view! { <ManageList types state edit bank_off=false/> }
             .into_view()
             .to_html()
     });
@@ -244,6 +244,61 @@ fn the_admin_list_turns_types_on_and_off_moves_and_edits_them() {
         let edit = button(&format!("Editar {name}"));
         assert_eq!(attr(edit, "type"), Some("button"), "{edit}");
     }
+}
+
+/// The admin list of Vacaciones and the hours bank, with the company's
+/// hours bank off or on.
+fn manage_with_bank(bank_off: bool) -> String {
+    Owner::new().with(move || {
+        let state = CatalogState::new();
+        let edit = Callback::new(|_: AdminLeaveType| {});
+        let types = vec![
+            kind("vacaciones", "Vacaciones", true, false),
+            kind("bolsa_horas", "Bolsa de horas", true, false),
+        ];
+        view! { <ManageList types state edit bank_off/> }
+            .into_view()
+            .to_html()
+    })
+}
+
+const BANK_OFF_NOTE: &str = "La bolsa de horas está apagada en Políticas";
+
+#[test]
+fn the_hours_bank_says_it_has_no_effect_while_the_bank_is_off() {
+    let html = manage_with_bank(true);
+    assert_eq!(nesting_violations(&html), Vec::<String>::new());
+    let bank = region(&html, r#"data-gestion="bolsa_horas""#);
+    assert!(bank.contains(">Sin efecto<"), "{bank}");
+    let note = region(bank, r#"data-tipos="bolsa-apagada""#);
+    let text: String = note
+        .split('<')
+        .filter_map(|part| part.split_once('>').map(|(_, text)| text))
+        .collect();
+    assert_eq!(text, BANK_OFF_NOTE, "{note}");
+    let links = open_tags(note, "<a");
+    assert_eq!(links.len(), 1, "{note}");
+    assert_eq!(
+        attr(links[0], "href"),
+        Some("/admin/vacaciones?tab=politicas")
+    );
+    // The switch keeps working.
+    let switch = open_tags(bank, r#"role="switch""#);
+    assert_eq!(switch.len(), 1, "{bank}");
+    assert_eq!(attr(switch[0], "aria-checked"), Some("true"));
+    assert!(!has_flag(switch[0], "disabled"), "{}", switch[0]);
+    // Other types are not touched.
+    let vacation = region(&html, r#"data-gestion="vacaciones""#);
+    assert!(!vacation.contains("Sin efecto"), "{vacation}");
+    assert!(!vacation.contains("bolsa-apagada"), "{vacation}");
+}
+
+#[test]
+fn the_hours_bank_reads_as_usual_while_the_bank_is_on() {
+    let html = manage_with_bank(false);
+    assert!(!html.contains("Sin efecto"), "{html}");
+    assert!(!html.contains("bolsa-apagada"), "{html}");
+    assert!(!html.contains("tab=politicas"), "{html}");
 }
 
 #[sqlx::test(migrations = "./migrations")]
