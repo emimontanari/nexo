@@ -31,10 +31,12 @@
 //!
 //! "Detalle de la solicitud" (S8), from the row menu of both tables:
 //! [`detail`] (its server fn; who may open a request and what each viewer
-//! gets is decided there), [`detail_view`] (the drawer) and [`period`]
-//! (the dates of a request with an arrow).
+//! gets is decided there), [`detail_view`] (the drawer), [`period`] (the
+//! dates of a request with an arrow) and [`author`] ("Cargada por", S3 of
+//! `odd/tasks/vacaciones-cierre.md`).
 //!
-//! Creating a request keeps using [`crate::leaves::create_leave_request`];
+//! Creating a request keeps using [`crate::leaves::create_leave_request`]
+//! (its checks: [`crate::leaves::create`]);
 //! its owner cancels a pending one with
 //! [`crate::leaves::cancel_leave_request`] (row menu and detail drawer).
 //! Controls the artboard shows without a Nexo feature behind them ("Ver
@@ -43,6 +45,7 @@
 
 pub mod absences;
 pub mod admin;
+mod author;
 mod balances;
 mod calendar;
 mod calendar_blocked;
@@ -72,6 +75,8 @@ pub use gestion::AprobacionesPage;
 pub use page::VacacionesPage;
 
 #[cfg(all(test, feature = "ssr"))]
+mod author_tests;
+#[cfg(all(test, feature = "ssr"))]
 mod balance_view_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod blocking_view_tests;
@@ -81,6 +86,8 @@ mod calendar_tests;
 mod cancel_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod cancel_trail_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod create_checks_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod detail_tests;
 #[cfg(all(test, feature = "ssr"))]
@@ -96,13 +103,19 @@ mod gestion_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod holiday_calendar_tests;
 #[cfg(all(test, feature = "ssr"))]
+mod inactive_tests;
+#[cfg(all(test, feature = "ssr"))]
 mod lct_probes;
+#[cfg(all(test, feature = "ssr"))]
+mod overlap_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod period_estimate_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod policy_limits_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod policy_limits_view_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod t1_verifier_probes;
 #[cfg(all(test, feature = "ssr"))]
 mod t2_probes;
 #[cfg(all(test, feature = "ssr"))]

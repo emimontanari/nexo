@@ -191,10 +191,10 @@ async fn t2_s6_counting(pool: sqlx::PgPool) {
     // m+4: Fede (other área) approved, Ghost (other tenant) approved -> 2.
     ins(fede, vac, p(m, 4), p(m, 4), "approved").await;
     insert_request(&pool, tb, ghost, vb, (p(m, 4), p(m, 4)), "approved", None).await;
-    // m+5: Bea twice (another pending), Ana's own approved and pending -> 2.
-    ins(bea, per, p(m, 5), p(m, 5), "pending").await;
+    // m+5: Bea, and Ana's own approved day -> 2. (A person's pending and
+    // approved requests no longer share a day, S1 of `vacaciones-cierre`:
+    // Bea's second request and Ana's second one on these days are gone.)
     ins(ana, vac, p(m, 5), p(m, 5), "approved").await;
-    ins(ana, per, p(m, 5), p(m, 6), "pending").await;
     // m+6: Bea (enfermedad) and Cata (permiso), non-deducting -> 3.
     ins(bea, enf, p(m, 6), p(m, 6), "approved").await;
     ins(cata, per, p(m, 6), p(m, 6), "pending").await;
@@ -526,13 +526,17 @@ async fn t2_s7_blocked_dates(pool: sqlx::PgPool) {
     }
     assert_eq!(snapshot(&pool).await, before, "nothing written");
     // Adjacent outside days, other tenant's block, non-deducting types.
-    for (code, a, b) in [
-        ("vacaciones", p(m, 7), p(m, 13)),
-        ("vacaciones", p(t, 1), p(t, 7)),
-        ("permiso", f, t),
-        ("enfermedad", p(f, 2), p(f, 3)),
+    // The latter are Lidia's and the admin's own: Ana takes the blocked
+    // days below, and a person's requests never share a day (S1 of
+    // `vacaciones-cierre`).
+    for (code, a, b, s) in [
+        ("vacaciones", p(m, 7), p(m, 13), &s_ana),
+        ("vacaciones", p(t, 1), p(t, 7), &s_ana),
+        ("permiso", f, t, &s_lidia),
+        ("enfermedad", p(f, 2), p(f, 3), &s_admin),
     ] {
-        let (st, _, body) = own(code, a, b).await;
+        let body = create_body(code, a, b);
+        let (st, _, body) = post(&app, CreateLeaveRequest::PATH, &body, Some(s)).await;
         assert_eq!(st, StatusCode::OK, "{code} {a} {b}: {body}");
         assert!(is_uuid(&body), "{body}");
     }
@@ -860,7 +864,7 @@ async fn t2_admin_fns(pool: sqlx::PgPool) {
         let pool = pool.clone();
         async move {
             let rows: Vec<(String, String, String, Uuid, Uuid)> = sqlx::query_as(
-                "SELECT field, old_value, new_value, changed_by, tenant_id FROM leave_policy_changes ORDER BY changed_at, id",
+                "SELECT field, old_value, new_value, changed_by, tenant_id FROM leave_policy_changes ORDER BY changed_at, seq",
             ).fetch_all(&pool).await.unwrap();
             rows
         }

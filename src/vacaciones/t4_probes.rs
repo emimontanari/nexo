@@ -17,9 +17,7 @@ use super::team::{TeamBalances, TeamLeaveBalances};
 use super::tests::{app, form_body, login, org_b, page, period, post, region, PASSWORD};
 use crate::auth::Role;
 use crate::employees::{DeactivateEmployee, SaveEmployee, OPENING_INVALID};
-use crate::leaves::{
-    CancelLeaveRequest, CreateLeaveRequest, DecideLeave, LeaveSummary, MyLeaveSummary, NO_BALANCE,
-};
+use crate::leaves::{CancelLeaveRequest, DecideLeave, LeaveSummary, NO_BALANCE};
 use crate::tenant::DEMO_ORG_ID;
 
 fn d(y: i32, m: u32, day: u32) -> NaiveDate {
@@ -96,13 +94,16 @@ fn snums(v: &LeaveSummary) -> Nums {
     )
 }
 
-async fn create(app: &axum::Router, s: &str, from: NaiveDate, to: NaiveDate) -> Uuid {
-    let body = form_body(&[
-        ("input[leave_type_code]", "vacaciones"),
-        ("input[start_date]", &from.to_string()),
-        ("input[end_date]", &to.to_string()),
-    ]);
-    ok_json(app, CreateLeaveRequest::PATH, &body, s).await
+/// A vacation request of session `s` (an own request, or a historical
+/// load for a start in the past: [`super::tests::request_as`]).
+async fn create(
+    pool: &sqlx::PgPool,
+    app: &axum::Router,
+    s: &str,
+    from: NaiveDate,
+    to: NaiveDate,
+) -> Uuid {
+    super::tests::request_as(pool, app, s, (from, to)).await
 }
 
 async fn decide(app: &axum::Router, s: &str, id: Uuid, approve: bool) -> (StatusCode, String) {
@@ -256,16 +257,16 @@ async fn t4_probes_s7_arithmetic_and_consumers(pool: sqlx::PgPool) {
     );
 
     // 5 approved in P, 3 pending in P, 5 pending in P+1.
-    let five = create(&app, &r, d(p, 11, 2), d(p, 11, 6)).await;
+    let five = create(&pool, &app, &r, d(p, 11, 2), d(p, 11, 6)).await;
     let (st, b) = decide(&app, &l, five, true).await;
     assert_eq!(st, StatusCode::OK, "{b}");
-    let in_p = create(&app, &r, d(p, 12, 1), d(p, 12, 3)).await;
-    let in_next = create(&app, &r, d(p + 1, 10, 5), d(p + 1, 10, 9)).await;
+    let in_p = create(&pool, &app, &r, d(p, 12, 1), d(p, 12, 3)).await;
+    let in_next = create(&pool, &app, &r, d(p + 1, 10, 5), d(p + 1, 10, 9)).await;
     let want_p: Nums = (21, 8, 29, 5, 3, 24, 3, true);
     let want_n: Nums = (21, 24, 45, 0, 5, 45, 24, true);
     let want_n2: Nums = (21, 45, 66, 0, 0, 66, 45, true);
 
-    let summary: LeaveSummary = ok_json(&app, MyLeaveSummary::PATH, "", &r).await;
+    let summary: LeaveSummary = super::tests::my_summary(&app, &r).await;
     let mine: MyBalances = ok_json(&app, MyLeaveBalances::PATH, "", &r).await;
     let own_p = bal(&app, &r, "", p).await;
     let own_n = bal(&app, &r, "", p + 1).await;
@@ -299,7 +300,7 @@ async fn t4_probes_s7_arithmetic_and_consumers(pool: sqlx::PgPool) {
     let d_a_p = det(ad.clone(), in_p).await;
     let d_l_n = det(l.clone(), in_next).await;
     let rows_p = vec![
-        ("my_leave_summary", snums(&summary)),
+        ("summary of Mis saldos", snums(&summary)),
         ("my_leave_balances", nums(&vac(&mine))),
         ("period endpoint own P", nums(&vac(&own_p))),
         ("period endpoint leader P", nums(&vac(&lead_p))),
@@ -405,17 +406,17 @@ async fn t4_probes_s7_approval_spends_opening(pool: sqlx::PgPool) {
     let ad = login(&app, "admin@nexo.test").await;
     set_opening_http(&app, &pool, &ad, t.rita, "8").await;
     // Rita (opening 8, total 29): 25 fits only thanks to the opening days.
-    let a = create(&app, &r, d(p, 11, 2), d(p, 11, 26)).await;
+    let a = create(&pool, &app, &r, d(p, 11, 2), d(p, 11, 26)).await;
     let (st, body) = decide(&app, &l, a, true).await;
     println!("opening 8, approve 25: {} {body}", st.as_u16());
     assert_eq!(st, StatusCode::OK, "{body}");
-    let b = create(&app, &r, d(p, 12, 1), d(p, 12, 5)).await;
+    let b = create(&pool, &app, &r, d(p, 12, 1), d(p, 12, 5)).await;
     let before = all_requests_md5(&pool).await;
     let (st, body) = decide(&app, &l, b, true).await;
     println!("opening 8, then 5 more (30>29): {} {body}", st.as_u16());
     assert!(body.contains(NO_BALANCE), "{body}");
     assert_eq!(all_requests_md5(&pool).await, before);
-    let c = create(&app, &r, d(p, 12, 10), d(p, 12, 13)).await;
+    let c = create(&pool, &app, &r, d(p, 12, 10), d(p, 12, 13)).await;
     let (st, body) = decide(&app, &l, c, true).await;
     println!("opening 8, then 4 more (=29): {} {body}", st.as_u16());
     assert_eq!(st, StatusCode::OK, "{body}");
@@ -423,7 +424,7 @@ async fn t4_probes_s7_approval_spends_opening(pool: sqlx::PgPool) {
     println!("rita P after: {now:?} expected (21,8,29,29,5,0,0,false)");
     assert_eq!(now, (21, 8, 29, 29, 5, 0, 0, false));
     // Raúl (opening 0): the same 25 is refused.
-    let x = create(&app, &ra, d(p, 11, 2), d(p, 11, 26)).await;
+    let x = create(&pool, &app, &ra, d(p, 11, 2), d(p, 11, 26)).await;
     let before = all_requests_md5(&pool).await;
     let (st, body) = decide(&app, &l, x, true).await;
     println!("opening 0, approve 25: {} {body}", st.as_u16());
@@ -597,6 +598,16 @@ type Trail = (
     Option<Uuid>,
     Option<chrono::DateTime<chrono::Utc>>,
 );
+
+/// The company's day of a stored instant, through the same function the
+/// server uses: the raw UTC date differs from what the app renders between
+/// 21:00 and 24:00 in Argentina.
+async fn company_day(pool: &sqlx::PgPool, at: chrono::DateTime<chrono::Utc>) -> NaiveDate {
+    crate::leaves::clock::today_at(pool, DEMO_ORG_ID, at)
+        .await
+        .unwrap()
+}
+
 async fn trail(pool: &sqlx::PgPool, id: Uuid) -> Trail {
     sqlx::query_as("SELECT status, approver_id, decided_at, cancelled_by, cancelled_at FROM leave_requests WHERE id = $1")
         .bind(id).fetch_one(pool).await.unwrap()
@@ -652,7 +663,7 @@ async fn t4_probes_s8_cancellation_trail(pool: sqlx::PgPool) {
     };
 
     // Own cancel.
-    let own = create(&app, &r, d(p + 2, 10, 5), d(p + 2, 10, 7)).await;
+    let own = create(&pool, &app, &r, d(p + 2, 10, 5), d(p + 2, 10, 7)).await;
     let (st, _, txt) = post(
         &app,
         CancelLeaveRequest::PATH,
@@ -668,7 +679,7 @@ async fn t4_probes_s8_cancellation_trail(pool: sqlx::PgPool) {
         ("cancelled", None, None, Some(rita_u))
     );
     assert!(tr.4.is_some());
-    let on = tr.4.unwrap().date_naive();
+    let on = company_day(&pool, tr.4.unwrap()).await;
     for (who, s) in [
         ("rita", r.clone()),
         ("lidia", l.clone()),
@@ -695,10 +706,10 @@ async fn t4_probes_s8_cancellation_trail(pool: sqlx::PgPool) {
     assert!(txt.contains("No encontramos esa solicitud."));
 
     // Offboarding: Raúl has one approved and one pending future request.
-    let appr = create(&app, &ra, d(p + 2, 10, 12), d(p + 2, 10, 14)).await;
+    let appr = create(&pool, &app, &ra, d(p + 2, 10, 12), d(p + 2, 10, 14)).await;
     let (st, b) = decide(&app, &l, appr, true).await;
     assert_eq!(st, StatusCode::OK, "{b}");
-    let waiting = create(&app, &ra, d(p + 2, 11, 2), d(p + 2, 11, 3)).await;
+    let waiting = create(&pool, &app, &ra, d(p + 2, 11, 2), d(p + 2, 11, 3)).await;
     let before = trail(&pool, appr).await;
     println!("approved before baja: {before:?} (lidia user {lidia_u})");
     assert_eq!(before.1, Some(lidia_u));
@@ -734,7 +745,7 @@ async fn t4_probes_s8_cancellation_trail(pool: sqlx::PgPool) {
         (w.0.as_str(), w.1, w.2, w.3),
         ("cancelled", None, None, Some(admin_u))
     );
-    let on = after.4.unwrap().date_naive();
+    let on = company_day(&pool, after.4.unwrap()).await;
     for (who, s) in [("lidia", l.clone()), ("admin", ad.clone())] {
         let x = det(s.clone(), appr).await;
         println!(
@@ -921,10 +932,11 @@ async fn t4_probes_migration_0014_on_a_database_at_0013(pool: sqlx::PgPool) {
         ("pending".into(), None, None, None, None)
     );
     // Non-cancelled rows byte-identical in their old columns.
-    // 0019 (S9 of `politicas-empresa`) runs in the full run too: its
-    // exception columns are left out.
-    let nc_after = q("SELECT md5(string_agg((to_jsonb(lr) - 'cancelled_by' - 'cancelled_at' - 'exception_reason' - 'exception_by' - 'exception_at')::text, '|' ORDER BY id)) FROM leave_requests lr WHERE status <> 'cancelled'").await;
-    let c_after = q("SELECT md5(string_agg((to_jsonb(lr) - 'approver_id' - 'decided_at' - 'cancelled_by' - 'cancelled_at' - 'exception_reason' - 'exception_by' - 'exception_at')::text, '|' ORDER BY id)) FROM leave_requests lr WHERE status = 'cancelled'").await;
+    // 0019 (S9 of `politicas-empresa`) and 0020 (S3 of `vacaciones-cierre`)
+    // run in the full run too: their exception and author columns are
+    // left out.
+    let nc_after = q("SELECT md5(string_agg((to_jsonb(lr) - 'cancelled_by' - 'cancelled_at' - 'exception_reason' - 'exception_by' - 'exception_at' - 'created_by')::text, '|' ORDER BY id)) FROM leave_requests lr WHERE status <> 'cancelled'").await;
+    let c_after = q("SELECT md5(string_agg((to_jsonb(lr) - 'approver_id' - 'decided_at' - 'cancelled_by' - 'cancelled_at' - 'exception_reason' - 'exception_by' - 'exception_at' - 'created_by')::text, '|' ORDER BY id)) FROM leave_requests lr WHERE status = 'cancelled'").await;
     println!("non-cancelled md5 before {nc_before} after {nc_after}; cancelled other cols before {c_before} after {c_after}");
     assert_eq!(nc_before, nc_after);
     assert_eq!(c_before, c_after);

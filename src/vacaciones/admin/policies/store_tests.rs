@@ -60,7 +60,7 @@ async fn log(
 ) -> Vec<(Option<Uuid>, String, Option<i32>, String, String)> {
     sqlx::query_as(
         "SELECT changed_by, field, effective_from_period, old_value, new_value \
-         FROM leave_policy_changes WHERE tenant_id = $1 ORDER BY changed_at, field",
+         FROM leave_policy_changes WHERE tenant_id = $1 ORDER BY changed_at, field, seq",
     )
     .bind(tenant)
     .fetch_all(pool)

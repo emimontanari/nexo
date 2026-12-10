@@ -124,8 +124,10 @@ async fn a_blocking_rule_refuses_an_own_request_and_writes_nothing(pool: sqlx::P
     let before = requests(&pool).await;
     assert_eq!(said(create("vacaciones", tue, week).await), not_monday());
     assert_eq!(requests(&pool).await, before, "nothing written");
-    // A type that does not deduct is never refused.
-    assert_eq!(said(create("permiso", tue, tue).await), "ok");
+    // A type that does not deduct is never refused (two weeks later: the
+    // first request already takes this Tuesday, S1 of `vacaciones-cierre`).
+    let later = tue + Days::new(14);
+    assert_eq!(said(create("permiso", later, later).await), "ok");
     // A Monday start: the other rules only warn.
     let monday = tue - Days::new(1);
     assert_eq!(said(create("vacaciones", monday, monday).await), "ok");
@@ -156,7 +158,7 @@ async fn a_blocking_rule_refuses_an_own_request_and_writes_nothing(pool: sqlx::P
     );
     assert_eq!(requests(&pool).await, before);
 
-    // Off: never refused, never warned.
+    // Off: never refused, never warned (three weeks later, on free days).
     set_rules(
         &pool,
         DEMO_ORG_ID,
@@ -166,7 +168,8 @@ async fn a_blocking_rule_refuses_an_own_request_and_writes_nothing(pool: sqlx::P
         },
     )
     .await;
-    assert_eq!(said(create("vacaciones", tue, week).await), "ok");
+    let (later, end) = (tue + Days::new(21), week + Days::new(21));
+    assert_eq!(said(create("vacaciones", later, end).await), "ok");
 }
 
 #[sqlx::test(migrations = "./migrations")]

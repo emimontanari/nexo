@@ -98,6 +98,22 @@ async fn expect_ok(app: &axum::Router, path: &str, body: &str, s: &str) -> Strin
     t
 }
 
+/// The balance of the period in force of session `s`, as JSON: what the
+/// removed `my_leave_summary` answered ([`super::super::tests::my_summary`]).
+async fn summary_json(app: &axum::Router, s: &str) -> String {
+    leptos::serde_json::to_string(&super::super::tests::my_summary(app, s).await).unwrap()
+}
+
+/// The types session `s` may pick for a new request, as JSON: the cards of
+/// "Mis saldos" that are not archived (the removed `leave_types` listed
+/// the same catalog).
+async fn offered_json(app: &axum::Router, s: &str) -> String {
+    let body = expect_ok(app, super::super::data::MyLeaveBalances::PATH, "", s).await;
+    let data: super::super::data::MyBalances = leptos::serde_json::from_str(&body).unwrap();
+    let offered: Vec<_> = data.balances.iter().filter(|b| !b.archived).collect();
+    leptos::serde_json::to_string(&offered).unwrap()
+}
+
 fn req(code: &str, from: &str, to: &str) -> String {
     form_body(&[
         ("input[leave_type_code]", code),
@@ -329,7 +345,7 @@ async fn probe_s3_archive_hides_refuses_and_keeps_history(pool: sqlx::PgPool) {
     )
     .await;
 
-    let summary_before = expect_ok(&app, crate::leaves::MyLeaveSummary::PATH, "", &r).await;
+    let summary_before = summary_json(&app, &r).await;
     expect_ok(
         &app,
         ArchiveLeaveType::PATH,
@@ -339,7 +355,7 @@ async fn probe_s3_archive_hides_refuses_and_keeps_history(pool: sqlx::PgPool) {
     .await;
 
     // Not offered: type list, own balances (card kept but archived), team balances.
-    let types = expect_ok(&app, crate::leaves::LeaveTypes::PATH, "", &r).await;
+    let types = offered_json(&app, &r).await;
     assert!(!types.contains("Permiso especial"), "{types}");
     let own = expect_ok(&app, super::super::data::MyLeaveBalances::PATH, "", &r).await;
     let at = own
@@ -387,10 +403,7 @@ async fn probe_s3_archive_hides_refuses_and_keeps_history(pool: sqlx::PgPool) {
         mine.contains(r#""leave_type_name":"Permiso especial""#),
         "{mine}"
     );
-    assert_eq!(
-        expect_ok(&app, crate::leaves::MyLeaveSummary::PATH, "", &r).await,
-        summary_before
-    );
+    assert_eq!(summary_json(&app, &r).await, summary_before);
     // Rendered page: the archived card is there with its icon.
     let (_, html) = page(&app, "/panel/vacaciones", &r).await;
     let track = region(&html, r#"data-vacaciones="saldos""#);
@@ -414,7 +427,7 @@ async fn probe_s3_archive_hides_refuses_and_keeps_history(pool: sqlx::PgPool) {
         &a,
     )
     .await;
-    let types = expect_ok(&app, crate::leaves::LeaveTypes::PATH, "", &r).await;
+    let types = offered_json(&app, &r).await;
     assert!(types.contains("Permiso especial"), "{types}");
     expect_ok(
         &app,
@@ -507,7 +520,7 @@ async fn probe_s4_new_type_offered_icon_rendered_archived_card_only_for_users(po
         &a,
     )
     .await;
-    let types = expect_ok(&app, crate::leaves::LeaveTypes::PATH, "", &r).await;
+    let types = offered_json(&app, &r).await;
     assert!(types.contains(r#""code":"dia-de-mudanza""#), "{types}");
     expect_ok(
         &app,
@@ -641,8 +654,8 @@ async fn probe_s5_flipping_the_rule_changes_balances_and_warns(pool: sqlx::PgPoo
     )
     .await;
     let (r0, u0) = (
-        remaining(&expect_ok(&app, crate::leaves::MyLeaveSummary::PATH, "", &r).await),
-        remaining(&expect_ok(&app, crate::leaves::MyLeaveSummary::PATH, "", &u).await),
+        remaining(&summary_json(&app, &r).await),
+        remaining(&summary_json(&app, &u).await),
     );
     let listed = list(&app, &a).await;
     let at = listed.find(r#""name":"Permiso especial""#).unwrap();
@@ -694,8 +707,8 @@ async fn probe_s5_flipping_the_rule_changes_balances_and_warns(pool: sqlx::PgPoo
     )
     .await;
     let (r1, u1) = (
-        remaining(&expect_ok(&app, crate::leaves::MyLeaveSummary::PATH, "", &r).await),
-        remaining(&expect_ok(&app, crate::leaves::MyLeaveSummary::PATH, "", &u).await),
+        remaining(&summary_json(&app, &r).await),
+        remaining(&summary_json(&app, &u).await),
     );
     assert_eq!((r0 - r1, u0 - u1), (3, 2), "approved days now deducted");
     expect_ok(
@@ -710,7 +723,7 @@ async fn probe_s5_flipping_the_rule_changes_balances_and_warns(pool: sqlx::PgPoo
         &a,
     )
     .await;
-    let r2 = remaining(&expect_ok(&app, crate::leaves::MyLeaveSummary::PATH, "", &r).await);
+    let r2 = remaining(&summary_json(&app, &r).await);
     assert_eq!(r2, r0, "back to not deducting");
 }
 

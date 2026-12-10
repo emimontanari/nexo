@@ -4,7 +4,7 @@
 //! balance cards follow the type, and the rule applies retroactively.
 
 use super::super::data::ssr as balances;
-use super::super::tests::{day, insert_request, pday, period, type_id, user_with_legajo};
+use super::super::tests::{insert_request, pday, period, type_id, user_with_legajo};
 use super::db_tests::{input, listed, said};
 use super::server::ssr as catalog;
 use super::types::ARCHIVED_TYPE;
@@ -40,21 +40,19 @@ async fn archived_types_are_not_offered_and_reject_new_requests(pool: sqlx::PgPo
         None,
     )
     .await;
-    insert_request(&pool, DEMO_ORG_ID, ana, leave, approved, "approved", None).await;
+    // The week after: a person's requests never share a day (S1 of
+    // `odd/tasks/vacaciones-cierre.md`).
+    let next = (pday(3, 9), pday(3, 11));
+    insert_request(&pool, DEMO_ORG_ID, ana, leave, next, "approved", None).await;
     for archived in [vacation, leave] {
         catalog::set_archived(&pool, DEMO_ORG_ID, &archived.to_string(), true)
             .await
             .unwrap();
     }
 
-    // Not offered: neither in the catalog nor as a type to pick.
-    let offered: Vec<String> = leaves::list_types(&pool, DEMO_ORG_ID)
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|t| t.code)
-        .collect();
-    assert_eq!(offered, ["enfermedad"]);
+    // Not offered as a type to pick: the cards of "Mis saldos" are the
+    // catalog the drawer offers (the unused `leave_types` list is gone,
+    // S10 of `odd/tasks/vacaciones-cierre.md`).
     let pickable = |data: &super::super::data::MyBalances| -> Vec<String> {
         data.balances
             .iter()
@@ -71,12 +69,14 @@ async fn archived_types_are_not_offered_and_reject_new_requests(pool: sqlx::PgPo
             .unwrap()
     };
     let before = count().await;
+    // A future day: no request starts in the past (S2 of `vacaciones-cierre`).
+    let on = crate::leaves::clock_tests::demo_today() + chrono::Days::new(30);
     for code in ["vacaciones", "permiso"] {
-        let sent = leaves::create(&pool, DEMO_ORG_ID, beto, &request(code, day(6, 1))).await;
+        let sent = leaves::create(&pool, DEMO_ORG_ID, beto, &request(code, on)).await;
         assert_eq!(said(sent), ARCHIVED_TYPE, "{code}");
     }
     assert_eq!(count().await, before, "nothing created");
-    leaves::create(&pool, DEMO_ORG_ID, beto, &request("enfermedad", day(6, 1)))
+    leaves::create(&pool, DEMO_ORG_ID, beto, &request("enfermedad", on))
         .await
         .unwrap();
 

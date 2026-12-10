@@ -325,14 +325,17 @@ fn cards(detail: &RequestDetail) -> impl IntoView {
             cancelled_by(cancellation),
         ));
     }
-    cards.extend([
-        card(
-            "solicitada",
-            "Solicitada el",
-            bold(dmy(detail.requested_on)),
-        ),
-        card("tiempo", "Tiempo solicitado", bold(days(detail.days))),
-    ]);
+    cards.push(card(
+        "solicitada",
+        "Solicitada el",
+        bold(dmy(detail.requested_on)),
+    ));
+    // S3 of `vacaciones-cierre`: loaded by someone else than the person.
+    if let Some(author) = detail.loaded_by.clone() {
+        let person = view! { <PersonCell name=author/> }.into_any();
+        cards.push(card("cargada-por", "Cargada por", person));
+    }
+    cards.push(card("tiempo", "Tiempo solicitado", bold(days(detail.days))));
     if let Some(balance) = detail.balance.clone() {
         cards.push(card("saldo", "Saldo disponible", saldo(balance)));
     }

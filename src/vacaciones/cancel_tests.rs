@@ -367,9 +367,13 @@ async fn gestion_keeps_cancelled_out_of_the_queue_and_lists_it_filtered(pool: sq
     let leader = auth(&pool, "lidia@nexo.test").await;
 
     // The approval queue never carries it…
-    let queue = leaves::pending_queue(&pool, &leader).await.unwrap();
+    let queue = leaves::team_requests(&pool, &leader).await.unwrap();
     assert_eq!(
-        queue.iter().map(|r| r.id).collect::<Vec<_>>(),
+        queue
+            .iter()
+            .filter(|r| r.status == "pending")
+            .map(|r| r.id)
+            .collect::<Vec<_>>(),
         vec![still_pending]
     );
     // …and the Solicitudes tab counts pending rows only.
@@ -477,6 +481,7 @@ fn sample(status: &str, owner: bool) -> super::detail::RequestDetail {
         warnings: Vec::new(),
         cancellation: None,
         exception: None,
+        loaded_by: None,
     }
 }
 

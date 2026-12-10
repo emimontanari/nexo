@@ -85,7 +85,7 @@ async fn history(
          LEFT JOIN users u ON u.id = c.changed_by AND u.tenant_id = c.tenant_id \
          LEFT JOIN employees e ON e.id = u.employee_id AND e.tenant_id = c.tenant_id \
          WHERE c.tenant_id = $1 \
-         ORDER BY c.changed_at DESC, c.field \
+         ORDER BY c.changed_at DESC, c.seq DESC \
          LIMIT $3",
     )
     .bind(tenant_id)

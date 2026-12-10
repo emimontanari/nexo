@@ -1,0 +1,140 @@
+//! The server's record of failed leave operations (S10 of
+//! `odd/tasks/vacaciones-cierre.md`): every server fn of the module
+//! passes its result through [`logged`], which writes an unexpected
+//! failure (database, connection, internal) to the server log with the
+//! operation and the company. A refusal the module gives on purpose
+//! (validation, permissions, "ya resuelta") is the user's answer, not a
+//! failure: it is not logged.
+//!
+//! What is logged is the operation, the company id and the error text with
+//! quoted values masked: never the request's body nor personal data.
+
+use leptos::prelude::ServerFnError;
+use uuid::Uuid;
+
+/// Whether `err` is a refusal given on purpose. The module's refusals are
+/// sentences for the user, which start with a capital letter ("No tenés
+/// permisos…", "Saldo insuficiente…"); the text of a database or internal
+/// error starts in lower case ("error returned from database…", "pool
+/// timed out…", "internal: …"), and the other kinds of error are
+/// transport failures.
+pub fn is_refusal(err: &ServerFnError) -> bool {
+    match err {
+        ServerFnError::ServerError(message) => {
+            message.chars().next().is_some_and(char::is_uppercase)
+        }
+        _ => false,
+    }
+}
+
+/// `text` with every quoted value masked, keeping the quoted names of
+/// database objects (letters, digits, `_`, `.`), e.g. a constraint.
+pub fn redact(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut parts = text.split('"');
+    if let Some(first) = parts.next() {
+        out.push_str(first);
+    }
+    let mut quoted = true;
+    for part in parts {
+        if quoted {
+            let name = !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+            out.push('"');
+            out.push_str(if name { part } else { "…" });
+            out.push('"');
+        } else {
+            out.push_str(part);
+        }
+        quoted = !quoted;
+    }
+    out
+}
+
+/// The log line of `err` in `operation` for company `tenant`.
+pub fn log_line(operation: &str, tenant: Uuid, err: &ServerFnError) -> String {
+    let detail = match err {
+        ServerFnError::ServerError(message) => message.clone(),
+        other => other.to_string(),
+    };
+    format!(
+        "leave operation {operation} failed for organization {tenant}: {}",
+        redact(&detail)
+    )
+}
+
+/// `result`, after logging it when it is an unexpected failure.
+pub fn logged<T>(
+    operation: &str,
+    tenant: Uuid,
+    result: Result<T, ServerFnError>,
+) -> Result<T, ServerFnError> {
+    if let Err(err) = &result {
+        if !is_refusal(err) {
+            leptos::logging::error!("{}", log_line(operation, tenant, err));
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server(text: &str) -> ServerFnError {
+        ServerFnError::new(text)
+    }
+
+    #[test]
+    fn refusals_are_not_failures() {
+        for text in [
+            "No tenés permisos para esta acción.",
+            "Saldo insuficiente: la solicitud supera los días disponibles del período.",
+            "Ya tenés una solicitud para esos días (del 5/1 al 9/1).",
+            "Esa persona tiene el legajo inactivo.",
+        ] {
+            assert!(is_refusal(&server(text)), "{text}");
+        }
+        for text in [
+            "error returned from database: relation \"x\" does not exist",
+            "pool timed out while waiting for an open connection",
+            "internal: no PgPool in context",
+            "",
+        ] {
+            assert!(!is_refusal(&server(text)), "{text}");
+        }
+        assert!(!is_refusal(&ServerFnError::Request("x".into())));
+    }
+
+    #[test]
+    fn quoted_values_are_masked_but_names_kept() {
+        assert_eq!(
+            redact(
+                "error returned from database: conflicting key value violates exclusion \
+                 constraint \"leave_requests_no_overlap\""
+            ),
+            "error returned from database: conflicting key value violates exclusion \
+             constraint \"leave_requests_no_overlap\""
+        );
+        assert_eq!(
+            redact("invalid input syntax for type uuid: \"ana@empresa.com\""),
+            "invalid input syntax for type uuid: \"…\""
+        );
+        assert_eq!(redact("a \"b c\" d \"e_f\" g"), "a \"…\" d \"e_f\" g");
+        assert_eq!(redact("sin comillas"), "sin comillas");
+    }
+
+    #[test]
+    fn the_line_names_the_operation_and_the_company() {
+        let tenant = Uuid::nil();
+        let err = server("error returned from database: value \"Ana Ríos\" too long");
+        assert_eq!(
+            log_line("create_leave_request", tenant, &err),
+            "leave operation create_leave_request failed for organization \
+             00000000-0000-0000-0000-000000000000: error returned from database: \
+             value \"…\" too long"
+        );
+    }
+}

@@ -260,7 +260,20 @@ pub(super) fn status_pill(status: &str) -> (StatusTone, &'static str) {
 fn columns() -> Vec<Column<TeamRequest>> {
     vec![
         Column::new("Nombre", |r: &TeamRequest| {
-            view! { <PersonCell name=r.request.requester_name.clone() subtitle=person_line(r)/> }
+            // S6 of `vacaciones-cierre`: the person's legajo is inactive.
+            let inactive = r.inactive.then(|| {
+                view! {
+                    <span data-gestion="inactivo" class="shrink-0">
+                        <StatusPill tone=StatusTone::Neutral>"Inactivo"</StatusPill>
+                    </span>
+                }
+            });
+            view! {
+                <div class="flex min-w-0 items-center gap-2">
+                    <PersonCell name=r.request.requester_name.clone() subtitle=person_line(r)/>
+                    {inactive}
+                </div>
+            }
         }),
         Column::new("Tipo de licencia", |r: &TeamRequest| {
             let reason = r.request.reason.clone().filter(|text| !text.trim().is_empty());

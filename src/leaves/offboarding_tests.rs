@@ -73,26 +73,28 @@ async fn deactivation_cancels_only_the_requests_not_started_yet(pool: sqlx::PgPo
         "pending",
     )
     .await;
-    // Started today, started before, finished: history, untouched.
+    // Started today, started before, finished: history, untouched. (A
+    // person's pending and approved requests never share a day, so only
+    // one of them can be the one of today.)
     let kept = [
         request(
             &pool,
             ana,
-            (date(2026, 6, 15), date(2026, 6, 19)),
+            (date(2026, 6, 15), date(2026, 6, 15)),
             "approved",
         )
         .await,
         request(
             &pool,
             ana,
-            (date(2026, 6, 15), date(2026, 6, 15)),
+            (date(2026, 6, 12), date(2026, 6, 14)),
             "pending",
         )
         .await,
         request(
             &pool,
             ana,
-            (date(2026, 6, 10), date(2026, 6, 20)),
+            (date(2026, 6, 1), date(2026, 6, 11)),
             "approved",
         )
         .await,
@@ -306,8 +308,8 @@ async fn the_confirmation_counts_what_deactivating_cancels(pool: sqlx::PgPool) {
         ((date(2026, 6, 16), date(2026, 6, 16)), "pending"),
         ((date(2026, 8, 3), date(2026, 8, 7)), "approved"),
         // Started today or before, or already resolved: not counted.
-        ((date(2026, 6, 15), date(2026, 6, 19)), "approved"),
-        ((date(2026, 6, 15), date(2026, 6, 15)), "pending"),
+        ((date(2026, 6, 15), date(2026, 6, 15)), "approved"),
+        ((date(2026, 6, 12), date(2026, 6, 14)), "pending"),
         ((date(2025, 11, 3), date(2025, 11, 7)), "approved"),
         ((date(2026, 9, 7), date(2026, 9, 9)), "rejected"),
         ((date(2026, 9, 14), date(2026, 9, 16)), "cancelled"),

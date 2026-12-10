@@ -39,11 +39,12 @@ async fn rows(pool: &sqlx::PgPool, tenant: Uuid) -> Vec<String> {
     .unwrap()
 }
 
-/// `(field, old, new)` of `tenant`'s log, oldest first.
+/// `(field, old, new)` of `tenant`'s log, oldest first: `seq` (the
+/// insertion order) breaks the ties of a shared `changed_at`.
 async fn log(pool: &sqlx::PgPool, tenant: Uuid) -> Vec<(String, String, String)> {
     sqlx::query_as(
         "SELECT field, old_value, new_value FROM leave_policy_changes WHERE tenant_id = $1 \
-         ORDER BY changed_at, field",
+         ORDER BY changed_at, seq",
     )
     .bind(tenant)
     .fetch_all(pool)
@@ -92,6 +93,32 @@ fn body(id: &str, year: i32, day: &str, name: &str, kind: &str) -> String {
         ("input[name]", name),
         ("input[kind]", kind),
     ])
+}
+
+/// The year in force in the demo company (the test clock), so the edits
+/// stay inside the years the card shows in any year (S10 of
+/// `odd/tasks/vacaciones-cierre.md`), and one of its days ("05-25").
+fn this_year() -> i32 {
+    crate::leaves::clock_tests::demo_today().year()
+}
+
+fn on(month_day: &str) -> String {
+    format!("{}-{month_day}", this_year())
+}
+
+/// The demo company's holiday on `day`, added when the catalog the
+/// migration loaded has none that day (any year but 2026 and 2027).
+async fn ensure(pool: &sqlx::PgPool, day: &str, name: &str) {
+    sqlx::query(
+        "INSERT INTO company_holidays (tenant_id, day, name, kind) \
+         VALUES ($1, $2::date, $3, 'holiday') ON CONFLICT (tenant_id, day) DO NOTHING",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(day)
+    .bind(name)
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 fn year_body(year: i32) -> String {
@@ -205,52 +232,50 @@ async fn holidays_are_checked_and_one_per_day(pool: sqlx::PgPool) {
     user_with_legajo(&pool, "admin@nexo.test", "Ada", Role::Admin).await;
     let app = app(pool.clone());
     let admin = login(&app, "admin@nexo.test").await;
-    let mayo = holiday_id(&pool, DEMO_ORG_ID, "2026-05-25").await;
+    let y = this_year();
+    ensure(&pool, &on("05-25"), "Día de la Revolución de Mayo").await;
+    ensure(&pool, &on("12-25"), "Navidad").await;
+    let mayo = holiday_id(&pool, DEMO_ORG_ID, &on("05-25")).await;
     let before = rows(&pool, DEMO_ORG_ID).await;
     let long = "x".repeat(81);
-    let outside = day_outside(2026);
+    let outside = day_outside(y);
+    let next_year = format!("{}-01-05", y + 1);
     for (body, expected) in [
         (
-            body("", 2026, "2026-05-04", "  ", "holiday"),
+            body("", y, &on("05-04"), "  ", "holiday"),
             HOLIDAY_NAME_REQUIRED,
         ),
         (
-            body("", 2026, "2026-05-04", &long, "holiday"),
+            body("", y, &on("05-04"), &long, "holiday"),
             HOLIDAY_NAME_TOO_LONG,
         ),
-        (body("", 2026, "", "Día", "holiday"), HOLIDAY_DAY_REQUIRED),
+        (body("", y, "", "Día", "holiday"), HOLIDAY_DAY_REQUIRED),
         (
-            body("", 2026, "2026-02-30", "Día", "holiday"),
+            body("", y, &on("02-30"), "Día", "holiday"),
             HOLIDAY_DAY_REQUIRED,
         ),
+        (body("", y, &next_year, "Día", "holiday"), outside.as_str()),
+        (body("", y, &on("05-04"), "Día", "fiesta"), OPTION_INVALID),
         (
-            body("", 2026, "2027-01-05", "Día", "holiday"),
-            outside.as_str(),
-        ),
-        (
-            body("", 2026, "2026-05-04", "Día", "fiesta"),
-            OPTION_INVALID,
-        ),
-        (
-            body("", 2026, "2026-05-25", "Otro", "holiday"),
+            body("", y, &on("05-25"), "Otro", "holiday"),
             HOLIDAY_DAY_TAKEN,
         ),
         (
-            body(&mayo, 2026, "2026-12-25", "Mayo", "holiday"),
+            body(&mayo, y, &on("12-25"), "Mayo", "holiday"),
             HOLIDAY_DAY_TAKEN,
         ),
         (
             body(
                 &Uuid::new_v4().to_string(),
-                2026,
-                "2026-05-04",
+                y,
+                &on("05-04"),
                 "Día",
                 "holiday",
             ),
             HOLIDAY_UNKNOWN,
         ),
         (
-            body("zzz", 2026, "2026-05-04", "Día", "holiday"),
+            body("zzz", y, &on("05-04"), "Día", "holiday"),
             HOLIDAY_UNKNOWN,
         ),
     ] {
@@ -272,6 +297,10 @@ async fn only_real_changes_reach_the_history(pool: sqlx::PgPool) {
     user_with_legajo(&pool, "admin@nexo.test", "Ada", Role::Admin).await;
     let app = app(pool.clone());
     let admin = login(&app, "admin@nexo.test").await;
+    let y = this_year();
+    // 1/5 and 25/5 of the year in force (the catalog's in 2026 and 2027).
+    ensure(&pool, &on("05-01"), "Día del Trabajo").await;
+    ensure(&pool, &on("05-25"), "Día de la Revolución de Mayo").await;
     let save = |body: String| {
         let (app, admin) = (app.clone(), admin.clone());
         async move {
@@ -279,40 +308,38 @@ async fn only_real_changes_reach_the_history(pool: sqlx::PgPool) {
             assert_eq!(status, StatusCode::OK, "{text}");
         }
     };
-    save(body(
+    save(body("", y, &on("05-04"), " Día de la empresa ", "holiday")).await;
+    let first = triple(
+        &format!("holiday:{y}-05-04"),
         "",
-        2026,
-        "2026-05-04",
-        " Día de la empresa ",
-        "holiday",
-    ))
-    .await;
-    let first = triple("holiday:2026-05-04", "", "Día de la empresa (Feriado)");
+        "Día de la empresa (Feriado)",
+    );
     assert_eq!(log(&pool, DEMO_ORG_ID).await, std::slice::from_ref(&first));
-    let id = holiday_id(&pool, DEMO_ORG_ID, "2026-05-04").await;
+    let id = holiday_id(&pool, DEMO_ORG_ID, &on("05-04")).await;
     // The same values again: nothing.
-    save(body(
-        &id,
-        2026,
-        "2026-05-04",
-        "Día de la empresa",
-        "holiday",
-    ))
-    .await;
+    save(body(&id, y, &on("05-04"), "Día de la empresa", "holiday")).await;
     assert_eq!(log(&pool, DEMO_ORG_ID).await.len(), 1);
     // Renamed: one row on its day.
-    save(body(&id, 2026, "2026-05-04", "Aniversario", "non_working")).await;
+    save(body(&id, y, &on("05-04"), "Aniversario", "non_working")).await;
     let renamed = triple(
-        "holiday:2026-05-04",
+        &format!("holiday:{y}-05-04"),
         "Día de la empresa (Feriado)",
         "Aniversario (Día no laborable)",
     );
     // Moved: it leaves one day and arrives on the other.
-    save(body(&id, 2026, "2026-05-05", "Aniversario", "non_working")).await;
-    let left = triple("holiday:2026-05-04", "Aniversario (Día no laborable)", "");
-    let arrived = triple("holiday:2026-05-05", "", "Aniversario (Día no laborable)");
+    save(body(&id, y, &on("05-05"), "Aniversario", "non_working")).await;
+    let left = triple(
+        &format!("holiday:{y}-05-04"),
+        "Aniversario (Día no laborable)",
+        "",
+    );
+    let arrived = triple(
+        &format!("holiday:{y}-05-05"),
+        "",
+        "Aniversario (Día no laborable)",
+    );
     assert_eq!(
-        holidays(&pool, DEMO_ORG_ID, 2026)
+        holidays(&pool, DEMO_ORG_ID, y)
             .await
             .iter()
             .filter(|h| h.0.month() == 5)
@@ -328,7 +355,11 @@ async fn only_real_changes_reach_the_history(pool: sqlx::PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    let deleted = triple("holiday:2026-05-05", "Aniversario (Día no laborable)", "");
+    let deleted = triple(
+        &format!("holiday:{y}-05-05"),
+        "Aniversario (Día no laborable)",
+        "",
+    );
     assert_eq!(
         log(&pool, DEMO_ORG_ID).await,
         [first, renamed, left, arrived, deleted]
@@ -507,4 +538,167 @@ async fn a_holiday_stays_in_the_years_the_card_shows(pool: sqlx::PgPool) {
         let moved = holiday_id(&pool, DEMO_ORG_ID, &day).await;
         assert_eq!(moved, id);
     }
+}
+
+/// Two changes of the same field written at the same instant (two fast
+/// transactions can share `changed_at`'s microsecond) keep the order they
+/// were written in: `changed_at` alone does not decide it.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_history_keeps_the_insertion_order_of_a_tied_instant(pool: sqlx::PgPool) {
+    user_with_legajo(&pool, "admin@nexo.test", "Ada", Role::Admin).await;
+    let app = app(pool.clone());
+    let admin = login(&app, "admin@nexo.test").await;
+    let field = format!("holiday:{}-05-04", this_year());
+    // The same field and the same instant, in this order.
+    for (old, new) in [("", "Primero"), ("Primero", "Segundo")] {
+        sqlx::query(
+            "INSERT INTO leave_policy_changes \
+                 (tenant_id, changed_at, field, old_value, new_value) \
+             VALUES ($1, '2026-12-08 12:00:00+00', $2, $3, $4)",
+        )
+        .bind(DEMO_ORG_ID)
+        .bind(&field)
+        .bind(old)
+        .bind(new)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let (status, _, text) = post(&app, AdminLeavePolicy::PATH, "", Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let shown: leptos::serde_json::Value = leptos::serde_json::from_str(&text).unwrap();
+    let history: Vec<(String, String)> = shown["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["old_value"].as_str().unwrap().to_owned(),
+                c["new_value"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        history,
+        [
+            ("Primero".to_owned(), "Segundo".to_owned()),
+            (String::new(), "Primero".to_owned()),
+        ],
+        "newest insert first, {text}"
+    );
+}
+
+/// `(field, new, seq)` of the demo log as the history reads it: newest
+/// first, `seq` breaking the ties of an instant.
+async fn shown_log(pool: &sqlx::PgPool) -> Vec<(String, String, i64)> {
+    sqlx::query_as(
+        "SELECT field, new_value, seq FROM leave_policy_changes WHERE tenant_id = $1 \
+         ORDER BY changed_at DESC, seq DESC",
+    )
+    .bind(DEMO_ORG_ID)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// Migration 0021 on a database at 0020 that already has a log: every row
+/// is kept with a distinct `seq`, the history shows the old rows in the
+/// order it showed them (`changed_at DESC, field`; the later write first
+/// within one instant and field), and a change written after it sorts
+/// after all of them.
+#[sqlx::test(migrations = false)]
+async fn the_history_tiebreaker_reaches_an_existing_log(pool: sqlx::PgPool) {
+    let full = sqlx::migrate!("./migrations");
+    let mut upto20 = sqlx::migrate!("./migrations");
+    upto20.migrations =
+        std::borrow::Cow::Owned(full.iter().filter(|m| m.version <= 20).cloned().collect());
+    upto20.run(&pool).await.unwrap();
+    // In write order: three fields at one instant (not in field order),
+    // one field twice at a later instant, one earlier row.
+    let seed = [
+        ("2026-01-01 10:00:00+00", "b", "B"),
+        ("2026-01-01 10:00:00+00", "a", "A"),
+        ("2026-01-01 10:00:00+00", "c", "C"),
+        ("2026-02-01 10:00:00+00", "x", "Primero"),
+        ("2026-02-01 10:00:00+00", "x", "Segundo"),
+        ("2025-12-01 10:00:00+00", "z", "Z"),
+    ];
+    for (at, field, new) in seed {
+        sqlx::query(
+            "INSERT INTO leave_policy_changes \
+                 (tenant_id, changed_at, field, old_value, new_value) \
+             VALUES ($1, $2::timestamptz, $3, '', $4)",
+        )
+        .bind(DEMO_ORG_ID)
+        .bind(at)
+        .bind(field)
+        .bind(new)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let before: Vec<(String, String)> = sqlx::query_as(
+        "SELECT field, new_value FROM leave_policy_changes WHERE tenant_id = $1 \
+         ORDER BY changed_at DESC, field",
+    )
+    .bind(DEMO_ORG_ID)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+
+    full.run(&pool).await.unwrap();
+    let shown = shown_log(&pool).await;
+    let order: Vec<(&str, &str)> = shown
+        .iter()
+        .map(|(f, n, _)| (f.as_str(), n.as_str()))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            ("x", "Segundo"),
+            ("x", "Primero"),
+            ("a", "A"),
+            ("b", "B"),
+            ("c", "C"),
+            ("z", "Z"),
+        ],
+        "{shown:?}"
+    );
+    // Where the old order decided (no tie of instant and field), it holds.
+    let old: Vec<(&str, &str)> = before
+        .iter()
+        .filter(|(f, _)| f != "x")
+        .map(|(f, n)| (f.as_str(), n.as_str()))
+        .collect();
+    let new: Vec<(&str, &str)> = order.iter().copied().filter(|(f, _)| *f != "x").collect();
+    assert_eq!(new, old);
+    let mut seqs: Vec<i64> = shown.iter().map(|(_, _, s)| *s).collect();
+    seqs.sort_unstable();
+    seqs.dedup();
+    assert_eq!(seqs, [1, 2, 3, 4, 5, 6], "one seq per row: {shown:?}");
+
+    // A change written after the migration, at an old instant, sorts first
+    // within it: its seq is above every backfilled one.
+    sqlx::query(
+        "INSERT INTO leave_policy_changes (tenant_id, changed_at, field, old_value, new_value) \
+         VALUES ($1, '2026-01-01 10:00:00+00', 'd', '', 'D')",
+    )
+    .bind(DEMO_ORG_ID)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let shown = shown_log(&pool).await;
+    assert_eq!(shown[2].0, "d", "{shown:?}");
+    assert_eq!(shown[2].2, 7, "{shown:?}");
+    // `seq` is the database's to give, and it is required and unique.
+    let column: (String, String, String) = sqlx::query_as(
+        "SELECT is_nullable, is_identity, identity_generation \
+           FROM information_schema.columns \
+          WHERE table_name = 'leave_policy_changes' AND column_name = 'seq'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(column, ("NO".into(), "YES".into(), "ALWAYS".into()));
 }

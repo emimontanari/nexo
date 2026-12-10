@@ -98,6 +98,14 @@ fn tuesday() -> chrono::NaiveDate {
     start
 }
 
+/// RR.HH.'s load for someone else, by the grant's author.
+fn rrhh(grant: &ExceptionGrant) -> super::ssr::Author {
+    super::ssr::Author::OnBehalf {
+        user: grant.by,
+        role: Role::Admin,
+    }
+}
+
 /// One day of vacations on `day`.
 fn one_day(day: chrono::NaiveDate) -> super::LeaveRequestInput {
     super::LeaveRequestInput {
@@ -144,7 +152,8 @@ async fn an_empty_granted_reason_is_refused(pool: sqlx::PgPool) {
         reason: String::new(),
     };
     let input = one_day(tuesday());
-    let result = super::ssr::create_with(&pool, DEMO_ORG_ID, rita, &input, Some(&grant)).await;
+    let result =
+        super::ssr::create_with(&pool, DEMO_ORG_ID, rita, &input, rrhh(&grant), Some(&grant)).await;
     let err = result.expect_err("refused");
     assert!(err.to_string().contains(NO_EXCEPTION_REASON), "{err}");
     assert_eq!(count(&pool).await, before);
@@ -163,9 +172,16 @@ async fn a_granted_exception_is_stored_with_who_when_and_why(pool: sqlx::PgPool)
         reason: "  Viaje acordado \n".into(),
     };
     let tue = tuesday();
-    let id = super::ssr::create_with(&pool, DEMO_ORG_ID, rita, &one_day(tue), Some(&grant))
-        .await
-        .expect("created");
+    let id = super::ssr::create_with(
+        &pool,
+        DEMO_ORG_ID,
+        rita,
+        &one_day(tue),
+        rrhh(&grant),
+        Some(&grant),
+    )
+    .await
+    .expect("created");
     assert_eq!(
         stored_trail(&pool, id).await,
         (Some("Viaje acordado".to_owned()), Some(admin), true, true)
@@ -173,9 +189,16 @@ async fn a_granted_exception_is_stored_with_who_when_and_why(pool: sqlx::PgPool)
 
     // A Monday start: nothing blocks, the grant leaves no trail.
     let monday = tue.pred_opt().unwrap();
-    let id = super::ssr::create_with(&pool, DEMO_ORG_ID, rita, &one_day(monday), Some(&grant))
-        .await
-        .expect("created");
+    let id = super::ssr::create_with(
+        &pool,
+        DEMO_ORG_ID,
+        rita,
+        &one_day(monday),
+        rrhh(&grant),
+        Some(&grant),
+    )
+    .await
+    .expect("created");
     assert_eq!(stored_trail(&pool, id).await, (None, None, false, false));
     let at: Option<chrono::DateTime<chrono::Utc>> =
         sqlx::query_scalar("SELECT exception_at FROM leave_requests WHERE id = $1")
@@ -215,7 +238,9 @@ async fn an_author_of_another_company_is_refused(pool: sqlx::PgPool) {
             reason: "Ajena".into(),
         };
         let input = one_day(tuesday());
-        let result = super::ssr::create_with(&pool, DEMO_ORG_ID, rita, &input, Some(&grant)).await;
+        let result =
+            super::ssr::create_with(&pool, DEMO_ORG_ID, rita, &input, rrhh(&grant), Some(&grant))
+                .await;
         let err = result.expect_err("refused");
         assert!(err.to_string().contains(EXCEPTION_DENIED), "{err}");
         assert_eq!(count(&pool).await, before, "nothing written");

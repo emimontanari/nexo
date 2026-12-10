@@ -15,8 +15,11 @@ pub async fn admin_leave_types() -> Result<Vec<AdminLeaveType>, ServerFnError> {
     use crate::auth::Role;
 
     let admin = require_any_role(&[Role::Admin]).await?;
-    let pool = pool().await?;
-    ssr::list(&pool, admin.tenant_id).await
+    let result = async {
+        let pool = pool().await?;
+        ssr::list(&pool, admin.tenant_id).await
+    };
+    crate::leaves::failures::logged("admin_leave_types", admin.tenant_id, result.await)
 }
 
 /// Creates a leave type; its code is generated from the name.
@@ -26,8 +29,11 @@ pub async fn create_leave_type(input: LeaveTypeInput) -> Result<Uuid, ServerFnEr
     use crate::auth::Role;
 
     let admin = require_any_role(&[Role::Admin]).await?;
-    let pool = pool().await?;
-    ssr::create(&pool, admin.tenant_id, &input).await
+    let result = async {
+        let pool = pool().await?;
+        ssr::create(&pool, admin.tenant_id, &input).await
+    };
+    crate::leaves::failures::logged("create_leave_type", admin.tenant_id, result.await)
 }
 
 /// Changes the name, icon and balance rule of a leave type.
@@ -37,8 +43,11 @@ pub async fn update_leave_type(id: String, input: LeaveTypeInput) -> Result<(), 
     use crate::auth::Role;
 
     let admin = require_any_role(&[Role::Admin]).await?;
-    let pool = pool().await?;
-    ssr::update(&pool, admin.tenant_id, &id, &input).await
+    let result = async {
+        let pool = pool().await?;
+        ssr::update(&pool, admin.tenant_id, &id, &input).await
+    };
+    crate::leaves::failures::logged("update_leave_type", admin.tenant_id, result.await)
 }
 
 /// Archives a leave type: no longer offered for new requests.
@@ -48,8 +57,11 @@ pub async fn archive_leave_type(id: String) -> Result<(), ServerFnError> {
     use crate::auth::Role;
 
     let admin = require_any_role(&[Role::Admin]).await?;
-    let pool = pool().await?;
-    ssr::set_archived(&pool, admin.tenant_id, &id, true).await
+    let result = async {
+        let pool = pool().await?;
+        ssr::set_archived(&pool, admin.tenant_id, &id, true).await
+    };
+    crate::leaves::failures::logged("archive_leave_type", admin.tenant_id, result.await)
 }
 
 /// Offers an archived leave type again.
@@ -59,8 +71,11 @@ pub async fn unarchive_leave_type(id: String) -> Result<(), ServerFnError> {
     use crate::auth::Role;
 
     let admin = require_any_role(&[Role::Admin]).await?;
-    let pool = pool().await?;
-    ssr::set_archived(&pool, admin.tenant_id, &id, false).await
+    let result = async {
+        let pool = pool().await?;
+        ssr::set_archived(&pool, admin.tenant_id, &id, false).await
+    };
+    crate::leaves::failures::logged("unarchive_leave_type", admin.tenant_id, result.await)
 }
 
 /// Deletes a leave type no request uses.
@@ -70,8 +85,11 @@ pub async fn delete_leave_type(id: String) -> Result<(), ServerFnError> {
     use crate::auth::Role;
 
     let admin = require_any_role(&[Role::Admin]).await?;
-    let pool = pool().await?;
-    ssr::delete(&pool, admin.tenant_id, &id).await
+    let result = async {
+        let pool = pool().await?;
+        ssr::delete(&pool, admin.tenant_id, &id).await
+    };
+    crate::leaves::failures::logged("delete_leave_type", admin.tenant_id, result.await)
 }
 
 /// The database side of these server fns (also used by the tests).

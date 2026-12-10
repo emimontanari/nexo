@@ -212,12 +212,14 @@ async fn warn_level_dates_only_warn_and_the_approver_sees_both_levels(pool: sqlx
         }),
         "{shown:?}"
     );
-    // A type that does not deduct: no blocked-date warning.
+    // A type that does not deduct: no blocked-date warning. (Beto's: Ana's
+    // vacation already takes these days, S1 of `vacaciones-cierre`.)
+    let beto = user_with_legajo(&pool, "beto@nexo.test", "Beto", Role::Employee).await;
     let permiso = type_id(&pool, DEMO_ORG_ID, "permiso").await;
     let other = insert_request(
         &pool,
         DEMO_ORG_ID,
-        ana,
+        beto,
         permiso,
         (from, to),
         "pending",

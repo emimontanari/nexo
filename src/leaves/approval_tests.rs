@@ -156,11 +156,12 @@ async fn an_approval_never_leaves_a_later_period_overdrawn(pool: sqlx::PgPool) {
         (14, 28, 42, 30, 0, 12)
     );
 
-    // 12 days still leave 2027 its 30: accepted.
+    // 12 days still leave 2027 its 30: accepted. They follow the 14 still
+    // pending, as two pending requests never share a day.
     let twelve = request(
         &pool,
         ana,
-        (date(2026, 11, 2), date(2026, 11, 13)),
+        (date(2026, 11, 16), date(2026, 11, 27)),
         "pending",
     )
     .await;
@@ -209,11 +210,12 @@ async fn the_later_period_check_holds_under_third_too(pool: sqlx::PgPool) {
     )
     .await;
     assert_eq!(approve(&pool, &approver, eleven).await, leaves_short(2027));
+    // After the 11 still pending: never a shared day.
     let ten = request_in(
         &pool,
         tenant,
         ana,
-        (date(2026, 11, 2), date(2026, 11, 11)),
+        (date(2026, 11, 13), date(2026, 11, 22)),
         "pending",
     )
     .await;

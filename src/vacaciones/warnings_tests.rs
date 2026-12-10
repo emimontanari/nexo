@@ -200,6 +200,7 @@ fn detail_with(warnings: Vec<LeaveWarning>, approver: bool) -> String {
         warnings,
         cancellation: None,
         exception: None,
+        loaded_by: None,
     };
     Owner::new().with(move || {
         let state = DetailState::new();
@@ -239,11 +240,15 @@ fn the_approver_detail_lists_the_warnings_and_still_decides() {
     assert_eq!(callout_lines(&detail_with(Vec::new(), false)), None);
 }
 
-/// Rita's vacation from Tuesday May 7 to Thursday May 9 2030 (or of
-/// `code`), asked `notice` days before at noon.
-async fn rita_asks(pool: &sqlx::PgPool, rita: Uuid, code: &str, notice: i64) -> Uuid {
+/// Rita's vacation (or of `code`) from Tuesday to Thursday of the `week`-th
+/// week after Tuesday May 7 2030 (May to September: outside the usual
+/// window), asked `notice` days before at noon. Each request of a test
+/// takes its own week: a person's never share a day (S1 of
+/// `odd/tasks/vacaciones-cierre.md`).
+async fn rita_asks(pool: &sqlx::PgPool, rita: Uuid, code: &str, notice: i64, week: i64) -> Uuid {
     let kind = type_id(pool, DEMO_ORG_ID, code).await;
-    let (start, end) = (date(2030, 5, 7), date(2030, 5, 9));
+    let start = date(2030, 5, 7) + Duration::weeks(week);
+    let end = start + Duration::days(2);
     let id = insert_request(pool, DEMO_ORG_ID, rita, kind, (start, end), "pending", None).await;
     let asked = (start - Duration::days(notice))
         .and_hms_opt(12, 0, 0)
@@ -266,7 +271,7 @@ async fn warnings_for(pool: &sqlx::PgPool, email: &str, id: Uuid) -> Vec<String>
 #[sqlx::test(migrations = "./migrations")]
 async fn the_detail_payload_warns_the_approvers_of_pending_vacations(pool: sqlx::PgPool) {
     let t = team(&pool).await;
-    let late = rita_asks(&pool, t.rita, "vacaciones", 29).await;
+    let late = rita_asks(&pool, t.rita, "vacaciones", 29, 0).await;
     let notice =
         |days: i64| format!("Se pide con {days} días de anticipación (lo habitual son 30).");
     let first_three: Vec<String> = [
@@ -283,7 +288,7 @@ async fn the_detail_payload_warns_the_approvers_of_pending_vacations(pool: sqlx:
     for email in ["lidia@nexo.test", "admin@nexo.test"] {
         assert_eq!(warnings_for(&pool, email, late).await, every, "{email}");
     }
-    let early = rita_asks(&pool, t.rita, "vacaciones", 30).await;
+    let early = rita_asks(&pool, t.rita, "vacaciones", 30, 1).await;
     assert_eq!(
         warnings_for(&pool, "lidia@nexo.test", early).await,
         first_three
@@ -294,7 +299,7 @@ async fn the_detail_payload_warns_the_approvers_of_pending_vacations(pool: sqlx:
         warnings_for(&pool, "rita@nexo.test", late).await,
         Vec::<String>::new()
     );
-    let sick = rita_asks(&pool, t.rita, "enfermedad", 1).await;
+    let sick = rita_asks(&pool, t.rita, "enfermedad", 1, 2).await;
     assert_eq!(
         warnings_for(&pool, "lidia@nexo.test", sick).await,
         Vec::<String>::new()
@@ -334,7 +339,9 @@ async fn a_request_with_every_warning_is_created_and_approved(pool: sqlx::PgPool
         end_date: (start + Duration::days(2)).to_string(),
         reason: None,
     };
-    let id = crate::leaves::ssr::create(&pool, DEMO_ORG_ID, t.rita, &input)
+    // Already started: only RR.HH. loads it (S2 of `vacaciones-cierre`).
+    let admin = auth(&pool, "admin@nexo.test").await;
+    let id = super::team::ssr::create_for(&pool, &admin, &t.rita.to_string(), &input)
         .await
         .unwrap();
     assert_eq!(warnings_for(&pool, "lidia@nexo.test", id).await.len(), 4);
@@ -391,19 +398,19 @@ async fn the_drawer_and_the_detail_share_the_types_deducts_balance(pool: sqlx::P
         assert_eq!(b.deducts_balance, stored, "{}", b.code);
     }
     let lines: Vec<String> = EVERY[..3].iter().map(|s| s.to_string()).collect();
-    for (code, deducts) in [
+    for (week, (code, deducts)) in (0..).zip([
         ("vacaciones", true),
         ("estudio", true),
         ("enfermedad", false),
         ("mudanza", false),
-    ] {
+    ]) {
         let offered = data.balances.iter().find(|b| b.code == code).unwrap();
         assert_eq!(offered.deducts_balance, deducts, "{code}");
         // Tue–Thu, outside the window, asked well ahead: three warnings
         // when the type deducts, none otherwise, in both places.
         let expected = deducts.then(|| lines.clone());
         assert_eq!(drawer_lines(data.clone(), code), expected, "drawer {code}");
-        let id = rita_asks(&pool, t.rita, code, 400).await;
+        let id = rita_asks(&pool, t.rita, code, 400, week).await;
         let detail = warnings_for(&pool, "lidia@nexo.test", id).await;
         assert_eq!(
             Some(detail).filter(|w| !w.is_empty()),

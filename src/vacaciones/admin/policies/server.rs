@@ -15,8 +15,11 @@ pub async fn admin_leave_policy() -> Result<PolicyPage, ServerFnError> {
     use crate::auth::Role;
 
     let admin = require_any_role(&[Role::Admin]).await?;
-    let pool = pool().await?;
-    super::db::load(&pool, admin.tenant_id).await
+    let result = async {
+        let pool = pool().await?;
+        super::db::load(&pool, admin.tenant_id).await
+    };
+    crate::leaves::failures::logged("admin_leave_policy", admin.tenant_id, result.await)
 }
 
 /// The carry-over and first-year rules, from the next period on.
@@ -29,8 +32,11 @@ pub async fn save_balance_policy(
     use crate::auth::Role;
 
     let admin = require_any_role(&[Role::Admin]).await?;
-    let pool = pool().await?;
-    super::save::save_balance(&pool, &admin, &carry_over, &first_year).await
+    let result = async {
+        let pool = pool().await?;
+        super::save::save_balance(&pool, &admin, &carry_over, &first_year).await
+    };
+    crate::leaves::failures::logged("save_balance_policy", admin.tenant_id, result.await)
 }
 
 /// The request rules, in force at once.
@@ -40,8 +46,11 @@ pub async fn save_request_rules(input: RequestRulesInput) -> Result<(), ServerFn
     use crate::auth::Role;
 
     let admin = require_any_role(&[Role::Admin]).await?;
-    let pool = pool().await?;
-    super::save::save_rules(&pool, &admin, &input).await
+    let result = async {
+        let pool = pool().await?;
+        super::save::save_rules(&pool, &admin, &input).await
+    };
+    crate::leaves::failures::logged("save_request_rules", admin.tenant_id, result.await)
 }
 
 /// The cap of each área (S6), in force at once.
@@ -51,8 +60,11 @@ pub async fn save_area_quotas(quotas: Vec<AreaQuotaInput>) -> Result<(), ServerF
     use crate::auth::Role;
 
     let admin = require_any_role(&[Role::Admin]).await?;
-    let pool = pool().await?;
-    super::limits_db::save_quotas(&pool, &admin, &quotas).await
+    let result = async {
+        let pool = pool().await?;
+        super::limits_db::save_quotas(&pool, &admin, &quotas).await
+    };
+    crate::leaves::failures::logged("save_area_quotas", admin.tenant_id, result.await)
 }
 
 /// Adds or changes a blocked period (S7), in force at once.
@@ -62,8 +74,11 @@ pub async fn save_blocked_date(input: BlockedDateInput) -> Result<(), ServerFnEr
     use crate::auth::Role;
 
     let admin = require_any_role(&[Role::Admin]).await?;
-    let pool = pool().await?;
-    super::limits_db::save_blocked(&pool, &admin, &input).await
+    let result = async {
+        let pool = pool().await?;
+        super::limits_db::save_blocked(&pool, &admin, &input).await
+    };
+    crate::leaves::failures::logged("save_blocked_date", admin.tenant_id, result.await)
 }
 
 /// Deletes a blocked period (S7).
@@ -73,8 +88,11 @@ pub async fn delete_blocked_date(id: String) -> Result<(), ServerFnError> {
     use crate::auth::Role;
 
     let admin = require_any_role(&[Role::Admin]).await?;
-    let pool = pool().await?;
-    super::limits_db::delete_blocked(&pool, &admin, &id).await
+    let result = async {
+        let pool = pool().await?;
+        super::limits_db::delete_blocked(&pool, &admin, &id).await
+    };
+    crate::leaves::failures::logged("delete_blocked_date", admin.tenant_id, result.await)
 }
 
 /// Adds or changes a holiday of the company (S8).
@@ -84,8 +102,11 @@ pub async fn save_holiday(input: HolidayInput) -> Result<(), ServerFnError> {
     use crate::auth::Role;
 
     let admin = require_any_role(&[Role::Admin]).await?;
-    let pool = pool().await?;
-    super::holiday_db::save(&pool, &admin, &input).await
+    let result = async {
+        let pool = pool().await?;
+        super::holiday_db::save(&pool, &admin, &input).await
+    };
+    crate::leaves::failures::logged("save_holiday", admin.tenant_id, result.await)
 }
 
 /// Deletes a holiday of the company (S8).
@@ -95,8 +116,11 @@ pub async fn delete_holiday(id: String) -> Result<(), ServerFnError> {
     use crate::auth::Role;
 
     let admin = require_any_role(&[Role::Admin]).await?;
-    let pool = pool().await?;
-    super::holiday_db::delete(&pool, &admin, &id).await
+    let result = async {
+        let pool = pool().await?;
+        super::holiday_db::delete(&pool, &admin, &id).await
+    };
+    crate::leaves::failures::logged("delete_holiday", admin.tenant_id, result.await)
 }
 
 /// Adds the national holidays of `year` whose day the company has none
@@ -107,8 +131,11 @@ pub async fn load_national_holidays(year: i32) -> Result<u32, ServerFnError> {
     use crate::auth::Role;
 
     let admin = require_any_role(&[Role::Admin]).await?;
-    let pool = pool().await?;
-    super::holiday_db::load_missing(&pool, &admin, year).await
+    let result = async {
+        let pool = pool().await?;
+        super::holiday_db::load_missing(&pool, &admin, year).await
+    };
+    crate::leaves::failures::logged("load_national_holidays", admin.tenant_id, result.await)
 }
 
 /// The company's time zone, in force at once.
@@ -118,6 +145,9 @@ pub async fn save_time_zone(time_zone: String) -> Result<(), ServerFnError> {
     use crate::auth::Role;
 
     let admin = require_any_role(&[Role::Admin]).await?;
-    let pool = pool().await?;
-    super::save::save_zone(&pool, &admin, &time_zone).await
+    let result = async {
+        let pool = pool().await?;
+        super::save::save_zone(&pool, &admin, &time_zone).await
+    };
+    crate::leaves::failures::logged("save_time_zone", admin.tenant_id, result.await)
 }
