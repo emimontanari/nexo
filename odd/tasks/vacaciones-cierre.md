@@ -31,12 +31,12 @@ Fuera de alcance (otros módulos o más adelante): correo, políticas por grupo 
 ## Tasks
 
 - T1 | S1, S2, S3, S6, S10 | delegado | hecho (falta chequeo en navegador) — Integridad al crear, autor de la carga, inactivos, técnico. Risk: item 1 (restricción de exclusión sobre datos existentes), item 3.
-- T2 | S4, S5 | delegado | pendiente — Motivo de rechazo y anulación de aprobadas. Risk: item 3 (saldos y estados), item 2.
+- T2 | S4, S5 | delegado | hecho (falta verificación independiente y navegador) — Motivo de rechazo y anulación de aprobadas. Risk: item 3 (saldos y estados), item 2.
 - T3 | S7 | delegado | pendiente — Avisos dentro de la app. Risk: item 2 (cada aviso solo para su destinatario).
 - T4 | S8 | delegado | pendiente — Aprobadores configurables y sustituto. Risk: item 2 (quién puede decidir).
 - T5 | S9 | delegado | pendiente — Planillas de saldos y de solicitudes otorgadas. Risk: item 1, item 2.
 
-- T6 | S11 | delegado | pendiente — Bloquear el inicio de sesión y las sesiones abiertas de legajos inactivos. Risk: item 2 (autenticación).
+- T6 | S11 | delegado | hecho (falta verificación independiente y navegador) — Bloquear el inicio de sesión y las sesiones abiertas de legajos inactivos. Risk: item 2 (autenticación).
 
 ## Log
 
@@ -48,3 +48,6 @@ L5 — Revisión nativa. El primer reparto en tres commits dejó un primer commi
 L6 — Causa de las pruebas "inestables": sqlx nombra cada base de prueba por la ruta del test, así que dos `cargo test` simultáneos contra el mismo Postgres se pisan las bases. No es del producto. Regla de trabajo: nunca dos suites a la vez contra el mismo Postgres; los verificadores usan un segundo Postgres (contenedor nexo-ci-pg2, puerto 5436).
 L7 — Hallazgo para decisión del usuario: una persona con el legajo inactivo todavía puede iniciar sesión (auth no mira employees.status); todas las escrituras de licencias ya la rechazan. Follow-ups de las revisiones: el sondeo t1 de superposición siembra un rango fijo 29/12–3/1 que puede chocar con "hoy + 50 días" algunos días del año; un solicitante sin fila en la consulta de personas se trata como inactivo y su pendiente no aparece; las solicitudes canceladas por la migración 0020 quedan sin "Cancelada por"; el registro de errores distingue rechazos por la mayúscula inicial del mensaje (convención, no tipo).
 L8 — Respuesta del usuario a "¿una persona con el legajo inactivo puede seguir iniciando sesión?": "no puede mas".
+L9 — T2 en 54a4a21 (código) y 359a445 (pruebas), PR #133: migración 0022 (rejection_reason, estado annulled y su rastro). Suite 826. La revisión del commit de código solo se detuvo porque registra módulos de prueba del commit siguiente; el tramo completo quedó aprobado (lineage review-74f79a7723aefa67). Decisión del worker a confirmar por el usuario: la solicitud aprobada de una persona inactiva no se puede anular. Follow-up de la revisión: la autoridad para anular se lee fuera de la transacción (misma forma que decidir); se cierra con T4.
+L10 — T6 en fc408f1 y 1badbe1, PR #134: el login rechaza legajos inactivos después de verificar la contraseña (no revela el estado de la cuenta; el intento cuenta como fallido para el limitador), la búsqueda de sesión es una sola consulta que excluye legajos inactivos, y la baja borra las sesiones en su transacción. Protección agregada por hallazgo de la revisión: un admin no puede desactivar su propio legajo ni dejar a la empresa sin una cuenta de administración que pueda entrar (lock por empresa). Suite 838. Revisiones nativas aprobadas (lineages review-352e0b0e17025bde y review-9064f9c4a63c4f46, esta sin hallazgos). Follow-up: un futuro editor de roles debe reutilizar ese lock y esa regla.
+L11 — Orden elegido por el padre a pedido del usuario ("que crees mejor el orden hacelo"): protección del admin, verificación independiente de T2 y T6 en un segundo Postgres (puerto 5436), y luego T3 (avisos), T4 (aprobadores) y T5 (planillas). Chequeo en navegador pendiente: la extensión quedó desconectada tras el reinicio de la máquina.

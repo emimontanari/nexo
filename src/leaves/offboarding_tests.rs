@@ -375,3 +375,90 @@ async fn only_an_admin_of_the_company_sees_the_count(pool: sqlx::PgPool) {
         assert!(refused.contains("El legajo no existe."), "{refused}");
     }
 }
+
+const LAST_ADMIN: &str =
+    "No se puede desactivar: es la única cuenta de administración activa de la empresa.";
+
+/// A user of `tenant` with `role`, linked to `employee` when given.
+async fn account(
+    pool: &sqlx::PgPool,
+    tenant: Uuid,
+    email: &str,
+    role: &str,
+    employee: Option<Uuid>,
+) {
+    sqlx::query(
+        "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
+         VALUES ($1, $2, 'x', $3, $4)",
+    )
+    .bind(tenant)
+    .bind(email)
+    .bind(role)
+    .bind(employee)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_admins_of_the_company_able_to_sign_in_count(pool: sqlx::PgPool) {
+    // A, the only admin of the company able to sign in.
+    let a_admin = admin_in(&pool, DEMO_ORG_ID).await;
+    let a = a_admin.employee_id.unwrap();
+    // B, an admin whose legajo is already inactive (a stale caller).
+    let b = person(&pool, "bea@nexo.dev", date(2020, 3, 2)).await;
+    let b_admin = super::balance_tests::user_in(&pool, DEMO_ORG_ID, b, "bea@nexo.dev".into()).await;
+    legajo::set_status(&pool, DEMO_ORG_ID, b, "inactive")
+        .await
+        .unwrap();
+    // Not counted either: a leader with an active legajo, and another
+    // company's admins (with and without legajo).
+    let lidia = person(&pool, "lidia@nexo.dev", date(2020, 3, 2)).await;
+    account(&pool, DEMO_ORG_ID, "lidia@nexo.dev", "leader", Some(lidia)).await;
+    let other = super::balance_tests::org_with(&pool, "otra", CarryOver::All).await;
+    admin_in(&pool, other).await;
+    account(&pool, other, "rrhh@otra.dev", "admin", None).await;
+    let leave = request(&pool, a, (date(2026, 7, 6), date(2026, 7, 10)), "approved").await;
+    let before = requests_snapshot(&pool, &[leave]).await;
+
+    let refused = to_cancel(&pool, &b_admin, a).await.unwrap_err();
+    assert!(refused.contains(LAST_ADMIN), "{refused}");
+    let refused = deactivate(&pool, &b_admin, a).await.unwrap_err();
+    assert!(refused.contains(LAST_ADMIN), "{refused}");
+    assert_eq!(employee_status(&pool, a).await, "active");
+    assert_eq!(
+        requests_snapshot(&pool, &[leave]).await,
+        before,
+        "no leave cancelled"
+    );
+
+    // An admin of the company without legajo can sign in: now it can go.
+    account(&pool, DEMO_ORG_ID, "rrhh@nexo.dev", "admin", None).await;
+    assert_eq!(
+        to_cancel(&pool, &b_admin, a).await,
+        Ok(super::offboarding::FutureLeave {
+            pending: 0,
+            approved: 1
+        })
+    );
+    assert_eq!(deactivate(&pool, &b_admin, a).await, Ok(1));
+    assert_eq!(employee_status(&pool, a).await, "inactive");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn deactivating_someone_without_an_admin_account_is_never_refused(pool: sqlx::PgPool) {
+    // Even a caller whose own legajo went inactive: the rule is about the
+    // admin accounts the deactivated legajo takes away, and this one has none.
+    let a_admin = admin_in(&pool, DEMO_ORG_ID).await;
+    legajo::set_status(&pool, DEMO_ORG_ID, a_admin.employee_id.unwrap(), "inactive")
+        .await
+        .unwrap();
+    let ana = person(&pool, "ana@nexo.dev", date(2020, 3, 2)).await;
+    account(&pool, DEMO_ORG_ID, "ana@nexo.dev", "employee", Some(ana)).await;
+    assert_eq!(
+        to_cancel(&pool, &a_admin, ana).await,
+        Ok(Default::default())
+    );
+    assert_eq!(deactivate(&pool, &a_admin, ana).await, Ok(0));
+    assert_eq!(employee_status(&pool, ana).await, "inactive");
+}

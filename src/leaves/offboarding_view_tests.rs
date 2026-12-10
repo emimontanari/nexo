@@ -121,3 +121,19 @@ fn the_confirmation_says_how_much_leave_is_cancelled() {
         assert_eq!(attr(hidden, "value"), Some(id.to_string().as_str()));
     }
 }
+
+#[test]
+fn a_refused_deactivation_says_why_and_cannot_be_confirmed() {
+    let id = Uuid::new_v4();
+    for reason in [
+        "No podés desactivar tu propio legajo. Pedile a otra persona de Recursos Humanos que lo haga.",
+        "No se puede desactivar: es la única cuenta de administración activa de la empresa.",
+    ] {
+        let html = render(id, true, Some((id, Err(reason.into()))));
+        assert_eq!(nesting_violations(&html), Vec::<String>::new());
+        assert!(html.contains(&format!(">{reason}</p>")), "{html}");
+        assert!(!html.contains("Se va a cancelar"), "{html}");
+        assert!(disabled(button(&html, "Sí, desactivar")), "{html}");
+        assert!(!disabled(button(&html, "Volver")));
+    }
+}

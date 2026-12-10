@@ -9,6 +9,11 @@
 //! per email with a progressive, capped delay and hard-limited only per peer
 //! IP (`ssr::LoginRateLimiter`). Every HTTP 429 is logged with its cause,
 //! throttled to one line per cause and IP bucket and interval.
+//!
+//! An account whose own legajo is inactive has no access: after the
+//! password is verified login refuses it (and keeps the attempt charged),
+//! and its open sessions resolve to signed out (deactivating also deletes
+//! them). An account without a legajo is unaffected.
 
 use crate::layout::PanelShell;
 use leptos::prelude::*;
@@ -148,6 +153,9 @@ pub mod ssr {
 
     /// Error shown when credentials are wrong or the email does not exist.
     pub const INVALID_CREDENTIALS: &str = "Credenciales inválidas.";
+    /// Error shown, only to whoever gave the right password, when the
+    /// account's legajo is inactive (S11): no session is opened.
+    pub const ACCOUNT_DEACTIVATED: &str = "Tu cuenta está desactivada. Hablá con Recursos Humanos.";
     /// Error shown (with HTTP 429) when a login attempt is refused because
     /// the peer IP (or its aggregate) is over its limit, the limiter cannot
     /// track a new IP even in an aggregate, or no password-verification slot
@@ -1185,45 +1193,54 @@ pub mod ssr {
         Ok(())
     }
 
+    /// Whether an account may sign in, given `e`, its own legajo joined
+    /// only within the account's tenant (`LEFT JOIN employees e ON e.id =
+    /// u.employee_id AND e.tenant_id = u.tenant_id`): no legajo, or one that
+    /// is not inactive (S11). The session lookup and the guard that keeps a
+    /// company with an admin who can sign in share it.
+    pub const LEGAJO_ALLOWS_SIGN_IN: &str = "e.status IS DISTINCT FROM 'inactive'";
+
     /// Resolves the user behind a session token, or `None` when the token is
-    /// unknown or expired (expired sessions behave exactly like signed out).
+    /// unknown or expired, or the user's legajo is inactive (S11 of
+    /// `odd/tasks/vacaciones-cierre.md`): all of them behave exactly like
+    /// signed out. Every guard goes through here, in one query.
     pub async fn session_user_by_token(
         pool: &PgPool,
         token: &str,
     ) -> Result<Option<AuthUser>, ServerFnError> {
-        let row = sqlx::query_as::<_, (Uuid, Uuid, String, String, Option<Uuid>)>(
-            "SELECT u.id, u.tenant_id, u.email, u.role, u.employee_id \
+        type Row = (
+            Uuid,
+            Uuid,
+            String,
+            String,
+            Option<Uuid>,
+            Option<String>,
+            Option<String>,
+        );
+        // Only the user's own tenant's legajo: a link to another tenant's
+        // employee (no composite FK prevents one) resolves to no employee
+        // at all, neither id nor name nor status.
+        let row = sqlx::query_as::<_, Row>(&format!(
+            "SELECT u.id, u.tenant_id, u.email, u.role, e.id, e.first_name, e.last_name \
              FROM sessions s \
              JOIN users u ON u.id = s.user_id \
-             WHERE s.token_hash = $1 AND s.expires_at > now()",
-        )
+             LEFT JOIN employees e ON e.id = u.employee_id AND e.tenant_id = u.tenant_id \
+             WHERE s.token_hash = $1 AND s.expires_at > now() \
+               AND {LEGAJO_ALLOWS_SIGN_IN}"
+        ))
         .bind(hash_token(token))
         .fetch_optional(pool)
         .await?;
 
-        let Some((id, tenant_id, email, role_str, employee_id)) = row else {
+        let Some((id, tenant_id, email, role_str, employee_id, first, last)) = row else {
             return Ok(None);
         };
         let Some(role) = Role::from_db(&role_str) else {
             return Ok(None);
         };
-
-        let (employee_id, employee_full_name) = match employee_id {
-            // Only the user's own tenant: a link to another tenant's
-            // employee (no composite FK prevents one) resolves to no
-            // employee at all, neither id nor name.
-            Some(employee_id) => sqlx::query_as::<_, (String, String)>(
-                "SELECT first_name, last_name FROM employees WHERE id = $1 AND tenant_id = $2",
-            )
-            .bind(employee_id)
-            .bind(tenant_id)
-            .fetch_optional(pool)
-            .await?
-            .map_or((None, None), |(first, last)| {
-                (Some(employee_id), Some(format!("{first} {last}")))
-            }),
-            None => (None, None),
-        };
+        let employee_full_name = first
+            .zip(last)
+            .map(|(first, last)| format!("{first} {last}"));
 
         Ok(Some(AuthUser {
             id,
@@ -1233,6 +1250,20 @@ pub mod ssr {
             employee_id,
             employee_full_name,
         }))
+    }
+
+    /// Whether `user_id`'s own legajo is inactive. An account without a
+    /// legajo (or linked to another tenant's) is never inactive.
+    pub async fn legajo_is_inactive(pool: &PgPool, user_id: Uuid) -> Result<bool, ServerFnError> {
+        let inactive: Option<bool> = sqlx::query_scalar(
+            "SELECT e.status = 'inactive' FROM users u \
+             JOIN employees e ON e.id = u.employee_id AND e.tenant_id = u.tenant_id \
+             WHERE u.id = $1",
+        )
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await?;
+        Ok(inactive == Some(true))
     }
 
     /// Deletes the session row for a token (logout).
@@ -1298,6 +1329,14 @@ pub mod ssr {
         let Some(user_id) = verify_credentials(&pool, email, password, slot).await? else {
             return Err(ServerFnError::new(INVALID_CREDENTIALS));
         };
+        // Only now, with the password verified: whoever does not know it
+        // gets the generic error above, same query and same Argon2 cost,
+        // so the legajo status never leaks. A deactivated account opens no
+        // session and keeps the attempt charged (no refund, no success
+        // mark): it counts as a failed login for the email and the IP.
+        if legajo_is_inactive(&pool, user_id).await? {
+            return Err(ServerFnError::new(ACCOUNT_DEACTIVATED));
+        }
         limiter.record_success(email, permit);
         let token = Uuid::new_v4().to_string();
         create_session_row(&pool, user_id, &token).await?;
@@ -1710,8 +1749,8 @@ pub fn LoginPage() -> impl IntoView {
 mod tests {
     use super::ssr::{
         create_session_row, default_verification_slots, delete_session_row, hash_password,
-        purge_expired_sessions, session_user_by_token, verify_credentials, IpBucket,
-        LoginRateLimiter, LoginRefusal, FREE_FAILED_LOGINS_PER_EMAIL, LOGIN_BACKOFF_BASE,
+        legajo_is_inactive, purge_expired_sessions, session_user_by_token, verify_credentials,
+        IpBucket, LoginRateLimiter, LoginRefusal, FREE_FAILED_LOGINS_PER_EMAIL, LOGIN_BACKOFF_BASE,
         LOGIN_BACKOFF_MAX, LOGIN_WINDOW, MAX_FAILED_LOGINS_PER_IP, MAX_REFUSAL_LOG_KEYS,
         MAX_TRACKED_IP_AGGREGATES, MAX_TRACKED_KEYS, MAX_VERIFICATION_SLOTS,
         MIN_VERIFICATION_SLOTS, REFUSAL_LOG_INTERVAL, VERIFICATION_WAIT,
@@ -2567,6 +2606,63 @@ mod tests {
                 "{first_name}: a foreign employee id must not reach AuthUser"
             );
         }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn only_an_inactive_own_legajo_signs_the_session_out(pool: sqlx::PgPool) {
+        let user_id = seed_user(&pool).await;
+        let token = Uuid::new_v4().to_string();
+        create_session_row(&pool, user_id, &token).await.unwrap();
+        let (org_b,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO organizations (name, slug) VALUES ('Org B', 'org-b') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // (legajo tenant, status, session resolves, legajo_is_inactive)
+        for (tenant, status, resolves, inactive) in [
+            (DEMO_ORG_ID, "active", true, false),
+            (DEMO_ORG_ID, "inactive", false, true),
+            // Another tenant's legajo is no legajo at all: unaffected.
+            (org_b, "inactive", true, false),
+        ] {
+            let (employee_id,): (Uuid,) = sqlx::query_as(
+                "INSERT INTO employees \
+                     (tenant_id, first_name, last_name, email, position, hire_date, status) \
+                 VALUES ($1, 'Ana', 'Bravo', gen_random_uuid() || '@x.test', 'Vendedor', \
+                         '2023-01-02', $2) \
+                 RETURNING id",
+            )
+            .bind(tenant)
+            .bind(status)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            sqlx::query("UPDATE users SET employee_id = $1 WHERE id = $2")
+                .bind(employee_id)
+                .bind(user_id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let user = session_user_by_token(&pool, &token).await.unwrap();
+            assert_eq!(user.is_some(), resolves, "{tenant} {status}");
+            assert_eq!(
+                legajo_is_inactive(&pool, user_id).await.unwrap(),
+                inactive,
+                "{tenant} {status}"
+            );
+        }
+        // No legajo: unaffected.
+        sqlx::query("UPDATE users SET employee_id = NULL WHERE id = $1")
+            .bind(user_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(session_user_by_token(&pool, &token)
+            .await
+            .unwrap()
+            .is_some());
+        assert!(!legajo_is_inactive(&pool, user_id).await.unwrap());
     }
 
     #[sqlx::test(migrations = "./migrations")]

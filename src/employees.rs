@@ -220,8 +220,8 @@ pub async fn save_employee(
 }
 
 /// Soft-deactivates an employee (admin only; records are never deleted)
-/// and cancels their leave requests that have not started yet; returns
-/// how many (`ssr::deactivate`).
+/// and cancels their leave requests that have not started yet and their
+/// open sessions; returns how many requests (`ssr::deactivate`).
 #[server]
 pub async fn deactivate_employee(id: String) -> Result<u64, ServerFnError> {
     use crate::auth::ssr::{pool, require_any_role};
@@ -237,7 +237,8 @@ pub async fn deactivate_employee(id: String) -> Result<u64, ServerFnError> {
 }
 
 /// How many leave requests of legajo `id` deactivating it would cancel
-/// (admin only, read-only): its confirmation says so first.
+/// (admin only, read-only): its confirmation says so first. Refused with
+/// the reason when the deactivation itself would be (`ssr::future_leave`).
 #[server]
 pub async fn future_leave_to_cancel(
     id: String,
@@ -277,7 +278,7 @@ pub mod ssr {
     use crate::auth::{AuthUser, Role};
     use chrono::NaiveDate;
     use leptos::prelude::*;
-    use sqlx::PgPool;
+    use sqlx::{PgConnection, PgPool};
     use std::collections::HashSet;
     use uuid::Uuid;
 
@@ -297,6 +298,15 @@ pub mod ssr {
     /// The single error for writing to an unknown employee id; another
     /// tenant's id gets exactly this one too.
     const EMPLOYEE_NOT_FOUND: &str = "El legajo no existe.";
+
+    /// An admin deactivating the legajo linked to their own account.
+    const OWN_LEGAJO: &str = "No podés desactivar tu propio legajo. \
+        Pedile a otra persona de Recursos Humanos que lo haga.";
+
+    /// A deactivation that would leave the company with no admin account
+    /// able to sign in.
+    const LAST_ADMIN: &str =
+        "No se puede desactivar: es la única cuenta de administración activa de la empresa.";
 
     /// The tenant's employees ordered by name (search is applied client-side).
     pub async fn list(pool: &PgPool, tenant_id: Uuid) -> Result<Vec<Employee>, ServerFnError> {
@@ -605,7 +615,8 @@ pub mod ssr {
     /// What [`deactivate`] would cancel for legajo `id` of `actor`'s
     /// tenant on `today` (admins only, read-only): its future leave while
     /// it is active, nothing once inactive. Another tenant's id is
-    /// rejected like a nonexistent one.
+    /// rejected like a nonexistent one; an active legajo that [`deactivate`]
+    /// would refuse is refused with the same reason ([`refusal`]).
     pub async fn future_leave(
         pool: &PgPool,
         actor: &AuthUser,
@@ -626,6 +637,9 @@ pub mod ssr {
             Some("inactive") => Ok(Default::default()),
             Some(_) => {
                 let mut conn = pool.acquire().await?;
+                if let Some(reason) = refusal(&mut conn, actor, id).await? {
+                    return Err(ServerFnError::new(reason));
+                }
                 crate::leaves::offboarding::count_future_requests(
                     &mut conn,
                     actor.tenant_id,
@@ -637,13 +651,70 @@ pub mod ssr {
         }
     }
 
+    /// Why deactivating the active legajo `id` of `actor`'s tenant must be
+    /// refused, if it must: it is linked to `actor`'s own account
+    /// ([`OWN_LEGAJO`]), or it is linked to an admin account and no other
+    /// admin account of the tenant could still sign in ([`LAST_ADMIN`]; one
+    /// can when it has no legajo or its legajo is not inactive, exactly as
+    /// the session lookup decides,
+    /// [`crate::auth::ssr::LEGAJO_ALLOWS_SIGN_IN`]). Read-only; only
+    /// [`deactivate`], under [`lock_deactivations`], makes it final.
+    async fn refusal(
+        conn: &mut PgConnection,
+        actor: &AuthUser,
+        id: Uuid,
+    ) -> Result<Option<&'static str>, ServerFnError> {
+        let (own, takes_admin, admin_left): (bool, bool, bool) = sqlx::query_as(&format!(
+            "SELECT \
+               EXISTS (SELECT 1 FROM users \
+                       WHERE id = $3 AND tenant_id = $1 AND employee_id = $2), \
+               EXISTS (SELECT 1 FROM users \
+                       WHERE tenant_id = $1 AND role = 'admin' AND employee_id = $2), \
+               EXISTS (SELECT 1 FROM users u \
+                       LEFT JOIN employees e \
+                         ON e.id = u.employee_id AND e.tenant_id = u.tenant_id \
+                       WHERE u.tenant_id = $1 AND u.role = 'admin' \
+                         AND u.employee_id IS DISTINCT FROM $2 AND {})",
+            crate::auth::ssr::LEGAJO_ALLOWS_SIGN_IN
+        ))
+        .bind(actor.tenant_id)
+        .bind(id)
+        .bind(actor.id)
+        .fetch_one(&mut *conn)
+        .await?;
+        Ok(if own {
+            Some(OWN_LEGAJO)
+        } else if takes_admin && !admin_left {
+            Some(LAST_ADMIN)
+        } else {
+            None
+        })
+    }
+
+    /// Serializes the deactivations of `tenant_id` until the transaction
+    /// ends (transaction-scoped advisory lock): two admins deactivating each
+    /// other check [`refusal`] one after the other, so the second one sees
+    /// the first one's legajo inactive and at least one admin remains.
+    async fn lock_deactivations(
+        conn: &mut PgConnection,
+        tenant_id: Uuid,
+    ) -> Result<(), ServerFnError> {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("deactivate:employees:{tenant_id}"))
+            .execute(conn)
+            .await?;
+        Ok(())
+    }
+
     /// Deactivates legajo `id` of `actor`'s tenant (admins only). When it
     /// goes from active to inactive, the same transaction cancels its
     /// leave requests that start after `today`
     /// ([`crate::leaves::offboarding::cancel_future_requests`], S6 of
-    /// `odd/tasks/vacaciones-periodo-lct.md`); deactivating an inactive
-    /// legajo again changes nothing. Returns how many were cancelled.
-    /// Another tenant's id is rejected like a nonexistent one.
+    /// `odd/tasks/vacaciones-periodo-lct.md`) and deletes the sessions of
+    /// the accounts linked to it (S11 of `odd/tasks/vacaciones-cierre.md`);
+    /// deactivating an inactive legajo again changes nothing. Returns how many were cancelled.
+    /// Another tenant's id is rejected like a nonexistent one. Refused,
+    /// writing nothing, when [`refusal`] says so.
     pub async fn deactivate(
         pool: &PgPool,
         actor: &AuthUser,
@@ -655,8 +726,10 @@ pub mod ssr {
         }
         let tenant_id = actor.tenant_id;
         let mut tx = pool.begin().await?;
-        // The balance lock first, as an approval takes it: never the other
+        // The tenant's deactivation lock first (only deactivations take it),
+        // then the balance lock, as an approval takes it: never the other
         // way round.
+        lock_deactivations(&mut tx, tenant_id).await?;
         crate::leaves::ssr::lock_balance(&mut tx, "leave", tenant_id, id).await?;
         let previous: Option<String> = sqlx::query_scalar(
             "SELECT status FROM employees WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
@@ -671,6 +744,9 @@ pub mod ssr {
         if previous == "inactive" {
             return Ok(0);
         }
+        if let Some(reason) = refusal(&mut tx, actor, id).await? {
+            return Err(ServerFnError::new(reason));
+        }
         sqlx::query("UPDATE employees SET status = 'inactive' WHERE id = $1 AND tenant_id = $2")
             .bind(id)
             .bind(tenant_id)
@@ -679,6 +755,17 @@ pub mod ssr {
         let cancelled = crate::leaves::offboarding::cancel_future_requests(
             &mut tx, tenant_id, id, actor.id, today,
         )
+        .await?;
+        // S11 of `odd/tasks/vacaciones-cierre.md`: the person loses access.
+        // The session lookup already refuses an inactive legajo; deleting
+        // the sessions of the accounts linked to it is defence in depth.
+        sqlx::query(
+            "DELETE FROM sessions WHERE user_id IN \
+             (SELECT id FROM users WHERE tenant_id = $1 AND employee_id = $2)",
+        )
+        .bind(tenant_id)
+        .bind(id)
+        .execute(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(cancelled)

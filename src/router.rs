@@ -102,7 +102,7 @@ mod tests {
     use crate::auth::{CurrentUser, Login, Logout};
     use crate::config::{HttpSettings, TrustedProxies};
     use crate::culture::PendingRedemptions;
-    use crate::employees::{DeactivateEmployee, SaveEmployee};
+    use crate::employees::{DeactivateEmployee, FutureLeaveToCancel, SaveEmployee};
     use crate::shell::CheckAdminAccess;
     use crate::tenant::DEMO_ORG_ID;
     use crate::test_support::{
@@ -2361,5 +2361,369 @@ mod tests {
             Vec::<String>::new(),
             "data the client cannot hydrate"
         );
+    }
+
+    // --- S11: no access with an inactive legajo ---------------------------
+
+    const ACCOUNT_DEACTIVATED: &str = "Tu cuenta está desactivada. Hablá con Recursos Humanos.";
+
+    /// Inserts a legajo of `tenant_id` and a user linked to it (shared test
+    /// password); returns the legajo id.
+    async fn seed_linked_user(
+        pool: &sqlx::PgPool,
+        tenant_id: Uuid,
+        email: &str,
+        role: &str,
+    ) -> Uuid {
+        let (employee_id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO employees \
+                 (tenant_id, first_name, last_name, email, position, hire_date) \
+             VALUES ($1, 'Test', 'Prueba', $2, 'Cargo', '2024-01-02') RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(email)
+        .fetch_one(pool)
+        .await
+        .expect("seeding the legajo");
+        seed_user_in(pool, tenant_id, email, role).await;
+        sqlx::query("UPDATE users SET employee_id = $1 WHERE email = $2")
+            .bind(employee_id)
+            .bind(email)
+            .execute(pool)
+            .await
+            .expect("linking the legajo");
+        employee_id
+    }
+
+    /// Sets a legajo's status straight in the DB (no session side effects).
+    async fn set_legajo_status(pool: &sqlx::PgPool, employee_id: Uuid, status: &str) {
+        sqlx::query("UPDATE employees SET status = $1 WHERE id = $2")
+            .bind(status)
+            .bind(employee_id)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    /// Session rows of the account `email`.
+    async fn sessions_of(pool: &sqlx::PgPool, email: &str) -> i64 {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.email = $1",
+        )
+        .bind(email)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_inactive_legajo_cannot_sign_in_and_never_leaks_it(pool: sqlx::PgPool) {
+        seed_user(&pool, "admin@nexo.test", "admin").await;
+        seed_linked_user(&pool, DEMO_ORG_ID, "activa@nexo.test", "employee").await;
+        let baja = seed_linked_user(&pool, DEMO_ORG_ID, "baja@nexo.test", "employee").await;
+        set_legajo_status(&pool, baja, "inactive").await;
+        let app = test_router(pool.clone());
+
+        // Right password: no session, the deactivated message.
+        let response = login_attempt(app.clone(), "baja@nexo.test", PASSWORD).await;
+        let body = assert_login_rejected(response, ACCOUNT_DEACTIVATED).await;
+        assert!(!body.contains(INVALID_CREDENTIALS), "{body}");
+        assert_eq!(session_count(&pool).await, 0, "no session is opened");
+
+        // Wrong password: exactly an ordinary wrong password (status and
+        // body), which is exactly an unknown email.
+        let response = login_attempt(app.clone(), "baja@nexo.test", "incorrecta").await;
+        let (status, inactive_wrong) = (response.status(), body_text(response).await);
+        let response = login_attempt(app.clone(), "activa@nexo.test", "incorrecta").await;
+        assert_eq!(response.status(), status, "same status");
+        let active_wrong = assert_login_rejected(response, INVALID_CREDENTIALS).await;
+        let response = login_attempt(app.clone(), "nadie@nexo.test", "incorrecta").await;
+        let unknown = assert_login_rejected(response, INVALID_CREDENTIALS).await;
+        assert_eq!(
+            inactive_wrong, active_wrong,
+            "same body as any wrong password"
+        );
+        assert_eq!(inactive_wrong, unknown, "same body as an unknown email");
+        assert_eq!(session_count(&pool).await, 0);
+
+        // No legajo (an HR admin) and an active legajo sign in as before.
+        login(app.clone(), "admin@nexo.test").await;
+        login(app.clone(), "activa@nexo.test").await;
+        assert_eq!(sessions_of(&pool, "baja@nexo.test").await, 0);
+
+        // Reactivating the legajo gives the access back (a fresh login).
+        set_legajo_status(&pool, baja, "active").await;
+        let token = login(app.clone(), "baja@nexo.test").await;
+        let response = form_post(app.clone(), CurrentUser::PATH, "", Some(&token)).await;
+        let text = body_text(response).await;
+        assert!(text.contains("\"email\":\"baja@nexo.test\""), "{text}");
+    }
+
+    /// A session of `email` behaves as signed out: a page redirects to the
+    /// sign-in page, `current_user` is `null`, a guarded call asks to sign in.
+    async fn assert_signed_out(app: axum::Router, token: &str, who: &str) {
+        let (status, location, body) = page_get(app.clone(), "/panel", Some(token)).await;
+        assert_eq!(status, StatusCode::FOUND, "{who}: page");
+        assert_eq!(location.as_deref(), Some("/acceso"), "{who}: page");
+        assert!(!body.contains(">Salir<"), "{who}: no shell");
+        let response = form_post(app.clone(), CurrentUser::PATH, "", Some(token)).await;
+        assert_eq!(body_text(response).await, "null", "{who}: current_user");
+        let response = form_post(
+            app,
+            SaveEmployee::PATH,
+            &save_employee_body("", "x@nexo.test", "Cargo"),
+            Some(token),
+        )
+        .await;
+        let text = body_text(response).await;
+        assert!(text.contains("Necesitás iniciar sesión."), "{who}: {text}");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn deactivating_a_legajo_ends_its_open_sessions(pool: sqlx::PgPool) {
+        seed_user(&pool, "admin@nexo.test", "admin").await;
+        let colabora = seed_linked_user(&pool, DEMO_ORG_ID, "colabora@nexo.test", "employee").await;
+        let org_b = seed_org(&pool, "empresa-b").await;
+        seed_linked_user(&pool, org_b, "colabora@empresa-b.test", "employee").await;
+        let app = test_router(pool.clone());
+        let admin = login(app.clone(), "admin@nexo.test").await;
+        let first = login(app.clone(), "colabora@nexo.test").await;
+        let second = login(app.clone(), "colabora@nexo.test").await;
+        let other = login(app.clone(), "colabora@empresa-b.test").await;
+        let (status, _, _) = page_get(app.clone(), "/panel", Some(&first)).await;
+        assert_eq!(status, StatusCode::OK, "valid while active");
+
+        let response = form_post(
+            app.clone(),
+            DeactivateEmployee::PATH,
+            &form_body(&[("id", colabora.to_string().as_str())]),
+            Some(&admin),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK, "deactivating succeeds");
+
+        // The deactivation deleted exactly that account's sessions.
+        assert_eq!(sessions_of(&pool, "colabora@nexo.test").await, 0);
+        assert_eq!(sessions_of(&pool, "admin@nexo.test").await, 1);
+        assert_eq!(sessions_of(&pool, "colabora@empresa-b.test").await, 1);
+        for token in [&first, &second] {
+            assert_signed_out(app.clone(), token, "colabora").await;
+        }
+        // The admin (no legajo) and the other tenant keep working.
+        for (token, email) in [
+            (&admin, "admin@nexo.test"),
+            (&other, "colabora@empresa-b.test"),
+        ] {
+            let (status, _, _) = page_get(app.clone(), "/panel", Some(token)).await;
+            assert_eq!(status, StatusCode::OK, "{email}");
+            let response = form_post(app.clone(), CurrentUser::PATH, "", Some(token)).await;
+            let text = body_text(response).await;
+            assert!(text.contains(&format!("\"email\":\"{email}\"")), "{text}");
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_session_whose_legajo_is_inactive_is_signed_out(pool: sqlx::PgPool) {
+        // Status changed outside the deactivation (rows not deleted): the
+        // session lookup itself refuses the inactive legajo.
+        let legajo = seed_linked_user(&pool, DEMO_ORG_ID, "colabora@nexo.test", "employee").await;
+        let app = test_router(pool.clone());
+        let token = login(app.clone(), "colabora@nexo.test").await;
+        set_legajo_status(&pool, legajo, "inactive").await;
+        assert_eq!(sessions_of(&pool, "colabora@nexo.test").await, 1);
+        assert_signed_out(app.clone(), &token, "inactive").await;
+
+        // Reactivated: a fresh login works (the old session too, since its
+        // row was never deleted).
+        set_legajo_status(&pool, legajo, "active").await;
+        let fresh = login(app.clone(), "colabora@nexo.test").await;
+        let (status, _, _) = page_get(app.clone(), "/panel", Some(&fresh)).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_deactivated_sign_in_counts_as_a_failed_attempt(pool: sqlx::PgPool) {
+        let baja = seed_linked_user(&pool, DEMO_ORG_ID, "baja@nexo.test", "employee").await;
+        set_legajo_status(&pool, baja, "inactive").await;
+        seed_user(&pool, "activa@nexo.test", "employee").await;
+        let app = test_router_with(pool.clone(), fast_backoff_limiter());
+
+        // An active account's right password refunds its attempt: never
+        // delayed. A deactivated account's right password is not refunded:
+        // past the 5 free attempts the next one waits.
+        for _ in 0..6 {
+            login(app.clone(), "activa@nexo.test").await;
+        }
+        for _ in 0..5 {
+            let response = login_attempt(app.clone(), "baja@nexo.test", PASSWORD).await;
+            assert_login_rejected(response, ACCOUNT_DEACTIVATED).await;
+        }
+        let started = Instant::now();
+        let response = login_attempt(app.clone(), "baja@nexo.test", PASSWORD).await;
+        assert_login_rejected(response, ACCOUNT_DEACTIVATED).await;
+        assert!(started.elapsed() >= Duration::from_millis(50));
+        assert_eq!(sessions_of(&pool, "baja@nexo.test").await, 0);
+    }
+
+    // --- R1-001: nobody locks the company out of administration ----------
+
+    const OWN_LEGAJO: &str =
+        "No podés desactivar tu propio legajo. Pedile a otra persona de Recursos Humanos que lo haga.";
+    const LAST_ADMIN: &str =
+        "No se puede desactivar: es la única cuenta de administración activa de la empresa.";
+
+    /// Posts `endpoint` (deactivation or its confirmation count) for legajo
+    /// `id` as `token`: the status and the body.
+    async fn about_legajo(
+        app: axum::Router,
+        endpoint: &str,
+        id: Uuid,
+        token: &str,
+    ) -> (StatusCode, String) {
+        let body = form_body(&[("id", id.to_string().as_str())]);
+        let response = form_post(app, endpoint, &body, Some(token)).await;
+        (response.status(), body_text(response).await)
+    }
+
+    async fn legajo_status(pool: &sqlx::PgPool, id: Uuid) -> String {
+        sqlx::query_scalar("SELECT status FROM employees WHERE id = $1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    /// Asserts both the confirmation count and the deactivation of `id` as
+    /// `token` are refused with `reason`.
+    async fn assert_refused(app: axum::Router, id: Uuid, token: &str, reason: &str) {
+        for endpoint in [FutureLeaveToCancel::PATH, DeactivateEmployee::PATH] {
+            let (status, text) = about_legajo(app.clone(), endpoint, id, token).await;
+            assert_eq!(
+                status,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{endpoint}: {text}"
+            );
+            assert!(text.contains(reason), "{endpoint}: {text}");
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_admin_cannot_deactivate_their_own_legajo(pool: sqlx::PgPool) {
+        let own = seed_linked_user(&pool, DEMO_ORG_ID, "admin@nexo.test", "admin").await;
+        // Another admin able to sign in: only the own-legajo rule applies.
+        seed_user(&pool, "rrhh@nexo.test", "admin").await;
+        // A leave request that has not started (relative to the date, never
+        // to the year or the time of day).
+        let leave: Uuid = sqlx::query_scalar(
+            "INSERT INTO leave_requests \
+                 (tenant_id, employee_id, leave_type_id, start_date, end_date, status) \
+             SELECT $1, $2, id, CURRENT_DATE + 60, CURRENT_DATE + 62, 'approved' \
+             FROM leave_types WHERE tenant_id = $1 AND code = 'vacaciones' RETURNING id",
+        )
+        .bind(DEMO_ORG_ID)
+        .bind(own)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let app = test_router(pool.clone());
+        let token = login(app.clone(), "admin@nexo.test").await;
+        let leave_row = |pool: sqlx::PgPool| async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT row_to_json(lr)::text FROM leave_requests lr WHERE id = $1",
+            )
+            .bind(leave)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let before = leave_row(pool.clone()).await;
+
+        assert_refused(app.clone(), own, &token, OWN_LEGAJO).await;
+
+        // Nothing written: still active, the leave and the session intact.
+        assert_eq!(legajo_status(&pool, own).await, "active");
+        assert_eq!(leave_row(pool.clone()).await, before);
+        assert_eq!(sessions_of(&pool, "admin@nexo.test").await, 1);
+        let (status, _, _) = page_get(app.clone(), "/panel", Some(&token)).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_last_admin_able_to_sign_in_cannot_be_deactivated(pool: sqlx::PgPool) {
+        let a = seed_linked_user(&pool, DEMO_ORG_ID, "a@nexo.test", "admin").await;
+        let b = seed_linked_user(&pool, DEMO_ORG_ID, "b@nexo.test", "admin").await;
+        // Another company's admin (no legajo) never counts for this one.
+        let org_b = seed_org(&pool, "empresa-b").await;
+        seed_user_in(&pool, org_b, "admin@empresa-b.test", "admin").await;
+        let app = test_router(pool.clone());
+        let token_a = login(app.clone(), "a@nexo.test").await;
+
+        // A deactivates B: allowed, B's legajo inactive.
+        let (status, text) =
+            about_legajo(app.clone(), FutureLeaveToCancel::PATH, b, &token_a).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let (status, text) = about_legajo(app.clone(), DeactivateEmployee::PATH, b, &token_a).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(legajo_status(&pool, b).await, "inactive");
+
+        // Now A is the only admin able to sign in: A cannot deactivate A.
+        assert_refused(app.clone(), a, &token_a, OWN_LEGAJO).await;
+        assert_eq!(legajo_status(&pool, a).await, "active");
+        assert_eq!(sessions_of(&pool, "a@nexo.test").await, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_admin_without_legajo_counts_as_able_to_sign_in(pool: sqlx::PgPool) {
+        let a = seed_linked_user(&pool, DEMO_ORG_ID, "a@nexo.test", "admin").await;
+        seed_user(&pool, "rrhh@nexo.test", "admin").await;
+        let app = test_router(pool.clone());
+        let token_a = login(app.clone(), "a@nexo.test").await;
+        let token = login(app.clone(), "rrhh@nexo.test").await;
+
+        // The last admin with a legajo, deactivated by the one without.
+        let (status, text) = about_legajo(app.clone(), DeactivateEmployee::PATH, a, &token).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(legajo_status(&pool, a).await, "inactive");
+        assert_eq!(sessions_of(&pool, "a@nexo.test").await, 0);
+        assert_signed_out(app.clone(), &token_a, "a").await;
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn two_admins_deactivating_each_other_leave_one_admin(pool: sqlx::PgPool) {
+        // Several rounds, one company each, to give the race a chance.
+        for round in 0..6 {
+            let org = seed_org(&pool, &format!("ronda-{round}")).await;
+            let a_email = format!("a{round}@nexo.test");
+            let b_email = format!("b{round}@nexo.test");
+            let a = seed_linked_user(&pool, org, &a_email, "admin").await;
+            let b = seed_linked_user(&pool, org, &b_email, "admin").await;
+            let app = test_router(pool.clone());
+            let token_a = login(app.clone(), &a_email).await;
+            let token_b = login(app.clone(), &b_email).await;
+
+            let (first, second) = tokio::join!(
+                about_legajo(app.clone(), DeactivateEmployee::PATH, b, &token_a),
+                about_legajo(app.clone(), DeactivateEmployee::PATH, a, &token_b),
+            );
+            let succeeded = [&first, &second]
+                .iter()
+                .filter(|(status, _)| *status == StatusCode::OK)
+                .count();
+            assert_eq!(succeeded, 1, "round {round}: {first:?} {second:?}");
+            // The other one was refused, or found its own session gone.
+            let (_, refused) = [&first, &second]
+                .into_iter()
+                .find(|(status, _)| *status != StatusCode::OK)
+                .unwrap();
+            assert!(
+                refused.contains(LAST_ADMIN) || refused.contains("Necesitás iniciar sesión."),
+                "round {round}: {refused}"
+            );
+            let active = [legajo_status(&pool, a).await, legajo_status(&pool, b).await]
+                .iter()
+                .filter(|status| *status == "active")
+                .count();
+            assert_eq!(active, 1, "round {round}: one admin remains");
+        }
     }
 }
