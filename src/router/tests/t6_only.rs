@@ -430,80 +430,210 @@ async fn t6p_item6_last_admin_variants(pool: sqlx::PgPool) {
     }
 }
 
+/// How one deactivation of a race answered: it deactivated its target
+/// (`Done`; there was no future leave to cancel), it was refused as the
+/// last admin (`Last`), or its actor's own legajo was already inactive when
+/// the request was authenticated (`SignIn`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    Done,
+    Last,
+    SignIn,
+}
+
+/// The outcome of a deactivation answered over HTTP; any other answer fails.
+fn outcome(r: &(StatusCode, String)) -> Outcome {
+    match (r.0, short(&r.1)) {
+        (StatusCode::OK, _) if r.1 == "0" => Outcome::Done,
+        (StatusCode::INTERNAL_SERVER_ERROR, "LAST") => Outcome::Last,
+        (StatusCode::INTERNAL_SERVER_ERROR, "SIGNIN") => Outcome::SignIn,
+        _ => panic!("not a known outcome: {r:?}"),
+    }
+}
+
+/// One admin of a cycle: its email, its active legajo and a session token.
+struct Admin {
+    email: String,
+    legajo: Uuid,
+    tok: String,
+}
+
+/// `n` admins of `org`, each with an active legajo and signed in.
+async fn seed_admins(
+    pool: &sqlx::PgPool,
+    app: &axum::Router,
+    org: Uuid,
+    tag: &str,
+    n: usize,
+) -> Vec<Admin> {
+    let mut admins = Vec::new();
+    for who in ["a", "b", "c"].into_iter().take(n) {
+        let email = format!("{who}{tag}@r.test");
+        let legajo = linked(pool, org, &email, "admin", "active").await;
+        let tok = login(app.clone(), &email).await;
+        admins.push(Admin { email, legajo, tok });
+    }
+    admins
+}
+
+/// What every interleaving of a deactivation cycle must leave. `answers`
+/// are (actor, target, outcome) as indexes into `admins`; every admin is
+/// the target of exactly one request (2 or 3 admins).
+///
+/// A refusal needs a deactivation that already committed: `Last` means
+/// every other admin was already inactive, `SignIn` that the actor's own
+/// legajo was. Each success takes away one distinct admin, and the last
+/// active one is never taken. So exactly n - 1 requests succeed and one is
+/// refused, whatever the order (with 3 admins, one success could take away
+/// only one actor, never the two actors that two `SignIn` refusals would
+/// need). The only legal final state: the target of the refused request is
+/// the one active admin, still signed in; every other legajo is inactive
+/// and none of their sessions works.
+async fn assert_cycle(
+    pool: &sqlx::PgPool,
+    app: &axum::Router,
+    org: Uuid,
+    admins: &[Admin],
+    answers: &[(usize, usize, Outcome)],
+    label: &str,
+) {
+    let mut targets: Vec<usize> = answers.iter().map(|a| a.1).collect();
+    targets.sort_unstable();
+    assert_eq!(
+        targets,
+        (0..admins.len()).collect::<Vec<_>>(),
+        "{label}: a cycle"
+    );
+    let refused: Vec<_> = answers.iter().filter(|a| a.2 != Outcome::Done).collect();
+    assert_eq!(
+        refused.len(),
+        1,
+        "{label}: exactly one refused: {answers:?}"
+    );
+    let survivor = refused[0].1;
+    for (i, adm) in admins.iter().enumerate() {
+        let status: String = sqlx::query_scalar("SELECT status FROM employees WHERE id=$1")
+            .bind(adm.legajo)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        let sessions = sess(pool, &adm.email).await;
+        let cu =
+            body_text(form_post(app.clone(), CurrentUser::PATH, "", Some(&adm.tok)).await).await;
+        if i == survivor {
+            // The refused request changed nothing: its target is active and
+            // still signed in.
+            assert_eq!(status, "active", "{label}: {i} {answers:?}");
+            assert_eq!(sessions, 1, "{label}: {i}");
+            assert_ne!(cu, "null", "{label}: {i}");
+        } else {
+            // Each success deactivated its target and its sessions.
+            assert_eq!(status, "inactive", "{label}: {i} {answers:?}");
+            assert_eq!(sessions, 0, "{label}: {i}");
+            assert_eq!(cu, "null", "{label}: {i}");
+        }
+    }
+    assert_eq!(admins_able(pool, org).await, 1, "{label}");
+}
+
+/// Admins deactivating each other at once: two of them crosswise, and
+/// three in a cycle. Whatever order the requests are authenticated and take
+/// the lock in, the company keeps exactly one admin ([`assert_cycle`]).
 #[sqlx::test(migrations = "./migrations")]
 async fn t6p_item6_race(pool: sqlx::PgPool) {
     let app = test_router(pool.clone());
-    // Two admins deactivating each other, one company per round.
-    for round in 0..15 {
-        let org = seed_org(&pool, &format!("t6-r{round}")).await;
-        let a = linked(&pool, org, &format!("a{round}@r.test"), "admin", "active").await;
-        let b = linked(&pool, org, &format!("b{round}@r.test"), "admin", "active").await;
-        let ta = login(app.clone(), &format!("a{round}@r.test")).await;
-        let tb = login(app.clone(), &format!("b{round}@r.test")).await;
-        let (app1, app2) = (app.clone(), app.clone());
-        let h1 = tokio::spawn(async move { about(app1, DeactivateEmployee::PATH, b, &ta).await });
-        let h2 = tokio::spawn(async move { about(app2, DeactivateEmployee::PATH, a, &tb).await });
-        let (r1, r2) = (h1.await.unwrap(), h2.await.unwrap());
-        assert_eq!(
-            [r1.0, r2.0]
-                .iter()
-                .filter(|s| **s == StatusCode::OK)
-                .count(),
-            1,
-            "round {round}: {r1:?} {r2:?}"
-        );
-        let refused = [&r1.1, &r2.1]
-            .into_iter()
-            .find(|b| short(b) != "OTHER")
-            .map(|b| short(b))
-            .unwrap_or("OTHER");
-        assert!(
-            refused == "LAST" || refused == "SIGNIN",
-            "round {round}: {refused}"
-        );
-        assert_eq!(admins_able(&pool, org).await, 1, "round {round}");
+    for (n, rounds) in [(2, 15), (3, 10)] {
+        for round in 0..rounds {
+            let tag = format!("{n}-{round}");
+            let org = seed_org(&pool, &format!("t6-r{tag}")).await;
+            let admins = seed_admins(&pool, &app, org, &tag, n).await;
+            let hs: Vec<_> = (0..n)
+                .map(|i| {
+                    let (app, tok, id) = (
+                        app.clone(),
+                        admins[i].tok.clone(),
+                        admins[(i + 1) % n].legajo,
+                    );
+                    tokio::spawn(
+                        async move { about(app, DeactivateEmployee::PATH, id, &tok).await },
+                    )
+                })
+                .collect();
+            let mut answers = Vec::new();
+            for (i, h) in hs.into_iter().enumerate() {
+                answers.push((i, (i + 1) % n, outcome(&h.await.unwrap())));
+            }
+            let label = format!("{n} admins, round {round}");
+            assert_cycle(&pool, &app, org, &admins, &answers, &label).await;
+        }
     }
-    // Three admins deactivating each other at once: one is refused as the
-    // last one, and one admin remains.
-    for round in 0..10 {
-        let org = seed_org(&pool, &format!("t6-c{round}")).await;
-        let mut ids = Vec::new();
-        let mut toks = Vec::new();
-        for who in ["a", "b", "c"] {
-            ids.push(
-                linked(
-                    &pool,
-                    org,
-                    &format!("{who}{round}@c.test"),
-                    "admin",
-                    "active",
-                )
-                .await,
-            );
-            toks.push(login(app.clone(), &format!("{who}{round}@c.test")).await);
+}
+
+/// The orders a race may or may not hit, built one step at a time so each
+/// outcome has its own exact check.
+#[sqlx::test(migrations = "./migrations")]
+async fn t6p_item6_cycle_orders(pool: sqlx::PgPool) {
+    let app = test_router(pool.clone());
+    for n in [2, 3] {
+        // Every request authenticated before any deactivation commits: the
+        // last one to take the lock is refused as the last admin.
+        let tag = format!("{n}-auth");
+        let org = seed_org(&pool, &format!("t6-o{tag}")).await;
+        let admins = seed_admins(&pool, &app, org, &tag, n).await;
+        let mut actors = Vec::new();
+        for adm in &admins {
+            let actor = crate::auth::ssr::session_user_by_token(&pool, &adm.tok)
+                .await
+                .unwrap();
+            actors.push(actor.expect("authenticated"));
         }
-        let hs: Vec<_> = (0..3)
-            .map(|i| {
-                let (app, tok, id) = (app.clone(), toks[i].clone(), ids[(i + 1) % 3]);
-                tokio::spawn(async move { about(app, DeactivateEmployee::PATH, id, &tok).await })
-            })
-            .collect();
-        let mut short_out = Vec::new();
-        for h in hs {
-            let r = h.await.unwrap();
-            short_out.push(short(&r.1));
+        let today = crate::leaves::clock::today(&pool, org).await.unwrap();
+        let mut answers = Vec::new();
+        for (i, actor) in actors.iter().enumerate() {
+            let t = (i + 1) % n;
+            let o = match crate::employees::ssr::deactivate(&pool, actor, admins[t].legajo, today)
+                .await
+            {
+                Ok(0) => Outcome::Done,
+                Err(e) if e.to_string().contains(LAST) => Outcome::Last,
+                other => panic!("{tag}: {other:?}"),
+            };
+            answers.push((i, t, o));
         }
+        let mut expected = vec![Outcome::Done; n - 1];
+        expected.push(Outcome::Last);
         assert_eq!(
-            short_out.iter().filter(|s| **s == "LAST").count(),
-            1,
-            "round {round}: {short_out:?}"
+            answers.iter().map(|a| a.2).collect::<Vec<_>>(),
+            expected,
+            "{tag}"
         );
+        assert_cycle(&pool, &app, org, &admins, &answers, &tag).await;
+
+        // One request after another: the second actor is authenticated only
+        // after the first request deactivated its legajo, so it is signed
+        // out; the third one (with 3 admins) still goes through.
+        let tag = format!("{n}-late");
+        let org = seed_org(&pool, &format!("t6-o{tag}")).await;
+        let admins = seed_admins(&pool, &app, org, &tag, n).await;
+        let mut answers = Vec::new();
+        for i in 0..n {
+            let t = (i + 1) % n;
+            let r = about(
+                app.clone(),
+                DeactivateEmployee::PATH,
+                admins[t].legajo,
+                &admins[i].tok,
+            )
+            .await;
+            answers.push((i, t, outcome(&r)));
+        }
+        let expected = [Outcome::Done, Outcome::SignIn, Outcome::Done];
         assert_eq!(
-            short_out.iter().filter(|s| **s == "OTHER").count(),
-            2,
-            "round {round}: {short_out:?}"
+            answers.iter().map(|a| a.2).collect::<Vec<_>>(),
+            expected[..n],
+            "{tag}"
         );
-        assert_eq!(admins_able(&pool, org).await, 1, "round {round}");
+        assert_cycle(&pool, &app, org, &admins, &answers, &tag).await;
     }
 }
 
