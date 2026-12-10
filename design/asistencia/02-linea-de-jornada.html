@@ -1,0 +1,726 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Asistencia — Línea de jornada (Nexo)</title>
+<style>
+/* Tokens de Nexo (design/system.md, style/tailwind.css). Solo se usan los valores permitidos. */
+:root{
+  --font-sans:"Inter",ui-sans-serif,system-ui,sans-serif;
+  --canvas:oklch(98.4% 0.003 247.858);
+  --surface:#fff;
+  --surface-muted:oklch(96.8% 0.007 247.896);
+  --line:oklch(92.9% 0.013 255.508);
+  --line-strong:oklch(86.9% 0.022 252.894);
+  --ink:oklch(20.8% 0.042 265.755);
+  --ink-muted:oklch(44.6% 0.043 257.281);
+  --ink-subtle:oklch(70.4% 0.04 256.788);
+  --brand-50:oklch(97% 0.014 254.604);
+  --brand-100:oklch(93.2% 0.032 255.585);
+  --brand-600:oklch(54.6% 0.245 262.881);
+  --brand-700:oklch(48.8% 0.243 264.376);
+  --on-brand:#fff;
+  --success:oklch(59.6% 0.145 163.225);
+  --success-subtle:oklch(97.9% 0.021 166.113);
+  --success-fg:oklch(50.8% 0.118 165.612);
+  --warning:oklch(66.6% 0.179 58.318);
+  --warning-subtle:oklch(98.7% 0.022 95.277);
+  --warning-fg:oklch(55.5% 0.163 48.998);
+  --danger:oklch(57.7% 0.245 27.325);
+  --danger-subtle:oklch(97.1% 0.013 17.38);
+  --danger-fg:oklch(50.5% 0.213 27.518);
+  --info:oklch(58.8% 0.158 241.966);
+  --info-subtle:oklch(97.7% 0.013 236.62);
+  --info-fg:oklch(50% 0.134 242.749);
+  --neutral:oklch(55.4% 0.046 257.417);
+  --neutral-subtle:oklch(96.8% 0.007 247.896);
+  --neutral-fg:oklch(44.6% 0.043 257.281);
+  --done:oklch(60% 0.118 184.704);
+  --done-subtle:oklch(98.4% 0.014 180.72);
+  --done-fg:oklch(51.1% 0.096 186.391);
+  --radius-card:1rem;
+  --radius-control:.5rem;
+  --radius-pill:9999px;
+  --shadow-card:0 1px 2px 0 rgb(15 23 42 / .04);
+  --shadow-overlay:0 12px 32px -4px rgb(15 23 42 / .16),0 2px 6px -2px rgb(15 23 42 / .08);
+  --topbar:4.5rem;
+  --sidebar:17.5rem;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font-family:var(--font-sans);font-size:1rem;line-height:1.5;color:var(--ink);background:var(--canvas);-webkit-font-smoothing:antialiased;min-height:100vh;display:flex;flex-direction:column}
+h1,h2,h3,p,figure,dl,dd{margin:0}
+ul{list-style:none;margin:0;padding:0}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+.i{width:1.25rem;height:1.25rem;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.i-16{width:1rem;height:1rem}
+.sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.sprite{position:absolute;width:0;height:0;overflow:hidden}
+:focus-visible{outline:2px solid var(--brand-600);outline-offset:2px}
+@media (prefers-reduced-motion:no-preference){
+  .tr{transition:background-color .15s ease,color .15s ease,border-color .15s ease}
+  .chev{transition:transform .15s ease}
+}
+
+/* ---------- Barra superior: 72 px ---------- */
+.topbar{position:sticky;top:0;z-index:30;height:var(--topbar);display:flex;align-items:center;gap:.625rem;padding:0 1rem;background:var(--surface);border-bottom:1px solid var(--line);flex:none}
+.icon-btn{width:2.5rem;height:2.5rem;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-control);color:var(--ink)}
+.icon-btn:hover{background:var(--surface-muted)}
+.brand{display:flex;align-items:center;gap:.75rem;min-width:0}
+.brand-mark{width:2.25rem;height:2.25rem;border-radius:var(--radius-control);background:var(--brand-600);color:var(--on-brand);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:1.125rem}
+.brand-name{font-size:1.125rem;line-height:1.75rem;font-weight:600;white-space:nowrap}
+.top-right{margin-left:auto;display:flex;align-items:center;gap:.5rem}
+.vdiv{width:1px;height:2.5rem;background:var(--line);margin:0 .5rem}
+.bell{position:relative}
+.bell .count{position:absolute;top:.125rem;right:.125rem;min-width:1.125rem;height:1.125rem;padding:0 .3125rem;border-radius:var(--radius-pill);background:var(--danger);color:#fff;font-weight:600;font-size:.75rem;line-height:1.125rem;text-align:center;box-shadow:0 0 0 2px var(--surface)}
+.user-btn{display:flex;align-items:center;gap:.625rem;height:2.75rem;padding:0 .5rem;border-radius:var(--radius-control);text-align:left}
+.user-btn:hover{background:var(--surface-muted)}
+.avatar{display:inline-flex;align-items:center;justify-content:center;flex:none;border-radius:var(--radius-pill);background:var(--brand-100);color:var(--brand-700);font-weight:600;width:2rem;height:2rem;font-size:.75rem;line-height:1}
+.user-txt{display:flex;flex-direction:column;line-height:1.1}
+.user-txt b{font-size:.875rem;font-weight:600}
+.user-txt small{font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+.user-btn .i{color:var(--ink-muted)}
+
+/* ---------- Shell ---------- */
+.shell{display:flex;align-items:flex-start;flex:1}
+.sidebar{position:sticky;top:var(--topbar);width:var(--sidebar);flex:none;height:calc(100vh - var(--topbar));overflow-y:auto;background:var(--surface);border-right:1px solid var(--line);padding:.75rem 1rem 1.5rem}
+.group+.group{margin-top:1rem}
+.group-toggle{width:100%;height:2rem;display:flex;align-items:center;justify-content:space-between;padding:0 .625rem;border-radius:var(--radius-control);font-weight:600;font-size:.75rem;line-height:1rem;letter-spacing:.025em;text-transform:uppercase;color:var(--ink-muted)}
+.group-toggle:hover{color:var(--ink)}
+.group-toggle .chev{transform:rotate(180deg)}
+.group-toggle[aria-expanded=false] .chev{transform:rotate(0deg)}
+.nav-list{display:flex;flex-direction:column;gap:.8125rem;margin-top:.25rem}
+.nav-item{height:3rem;display:flex;align-items:center;gap:.5rem;padding:0 .5rem;border-radius:var(--radius-card);font-weight:600;font-size:1rem;line-height:1.5rem;color:var(--ink-muted)}
+.nav-item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nav-item:hover{background:var(--surface-muted);color:var(--ink)}
+.nav-item[aria-current=page]{background:var(--brand-50);color:var(--ink)}
+.nav-item[aria-current=page] .i{color:var(--brand-600)}
+
+/* ---------- Contenido ---------- */
+.main{flex:1;min-width:0;padding:1.5rem 1.5rem 3rem}
+.page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+.page-head h1{font-size:1.875rem;line-height:2.25rem;font-weight:700}
+.page-sub{font-size:1rem;line-height:1.5rem;color:var(--ink-muted);margin-top:.25rem}
+.page-actions{display:flex;align-items:center;gap:.75rem}
+
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:.5rem;white-space:nowrap;border-radius:var(--radius-control);font-weight:600;font-size:.875rem;line-height:1.25rem;border:1px solid transparent;cursor:pointer}
+.btn-sm{height:2rem;padding:0 .75rem}
+.btn-md{height:2.5rem;padding:0 1rem}
+.btn-primary{background:var(--brand-600);color:var(--on-brand)}
+.btn-primary:hover{background:var(--brand-700)}
+.btn-outline{background:var(--surface);border-color:var(--brand-600);color:var(--brand-600)}
+.btn-outline:hover{background:var(--brand-50)}
+.btn-text{color:var(--brand-600)}
+.btn-text:hover{background:var(--brand-50)}
+.btn:disabled,.btn[aria-disabled=true]{background:var(--surface-muted);color:var(--ink-subtle);border-color:transparent;cursor:not-allowed}
+.btn-block{width:100%}
+
+.pill{display:inline-flex;align-items:center;gap:.375rem;padding:.125rem .625rem;border-radius:var(--radius-pill);font-size:.75rem;line-height:1rem;font-weight:600;white-space:nowrap}
+.pill .i{width:.875rem;height:.875rem}
+.dot{width:.5rem;height:.5rem;border-radius:var(--radius-pill);background:currentColor;flex:none}
+.tone-success{background:var(--success-subtle);color:var(--success-fg)}
+.tone-warning{background:var(--warning-subtle);color:var(--warning-fg)}
+.tone-danger{background:var(--danger-subtle);color:var(--danger-fg)}
+.tone-info{background:var(--info-subtle);color:var(--info-fg)}
+.tone-neutral{background:var(--neutral-subtle);color:var(--neutral-fg)}
+.tone-done{background:var(--done-subtle);color:var(--done-fg)}
+.tone-brand{background:var(--brand-100);color:var(--brand-700)}
+
+/* ---------- Tarjeta con la línea de jornada + reloj acoplado ---------- */
+.timeline-card{margin-top:1.5rem;display:grid;grid-template-columns:minmax(0,1fr) 19rem;border-radius:var(--radius-card);border:1px solid var(--line);background:var(--surface);box-shadow:var(--shadow-card);overflow:hidden}
+.tl-main{min-width:0;padding:1.25rem 1.5rem 1.5rem}
+.tl-head{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+.card-title{font-size:1rem;line-height:1.5rem;font-weight:600}
+.card-sub{display:flex;align-items:center;gap:.5rem;margin-top:.125rem;font-size:.875rem;line-height:1.25rem;font-weight:500;color:var(--ink-muted)}
+.tl{margin:1.25rem 0 0}
+
+.tl-top{position:relative;height:1.5rem}
+.tl-bottom{position:relative;height:1.5rem;margin-top:.25rem}
+.tl-tag{position:absolute;top:0;font-size:.75rem;line-height:1rem;font-weight:600;color:var(--ink);white-space:nowrap;transform:translateX(-50%)}
+.tl-tag.start{transform:none}
+.tl-tag.end{transform:translateX(-100%)}
+.tl-tag.muted{color:var(--ink-muted);font-weight:500}
+.tl-tag.now{color:var(--brand-700)}
+
+.tl-track{position:relative;height:2.75rem;border-radius:var(--radius-control);border:1px solid var(--line);background:var(--surface-muted);overflow:hidden;background-image:repeating-linear-gradient(to right,var(--line) 0 1px,transparent 1px 10%)}
+.seg{position:absolute;top:-1px;bottom:-1px;display:block}
+.seg.worked{background:var(--brand-600)}
+.seg.pause{background:var(--warning);box-shadow:inset 1px 0 0 var(--surface),inset -1px 0 0 var(--surface)}
+.seg.pending{background:repeating-linear-gradient(135deg,var(--line) 0 4px,var(--surface-muted) 4px 8px)}
+.tl-nowline{position:absolute;top:-1px;bottom:-1px;width:2px;background:var(--brand-700);transform:translateX(-50%)}
+.tl-nowline::after{content:"";position:absolute;top:.25rem;left:50%;width:.625rem;height:.625rem;border-radius:var(--radius-pill);background:var(--brand-700);transform:translateX(-50%);box-shadow:0 0 0 2px var(--surface)}
+
+.tl-hours{position:relative;height:1.5rem;margin-top:.375rem;border-top:1px solid var(--line)}
+.tl-hours span{position:absolute;top:.25rem;transform:translateX(-50%);font-size:.75rem;line-height:1rem;color:var(--ink-muted);font-variant-numeric:tabular-nums}
+.tl-hours span:first-child{transform:none}
+.tl-hours span:last-child{transform:translateX(-100%)}
+
+.tl-legend{display:flex;flex-wrap:wrap;align-items:center;gap:1rem;margin-top:.75rem;font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+.lg{display:inline-flex;align-items:center;gap:.375rem}
+.sw{width:.875rem;height:.5rem;border-radius:2px;background:var(--brand-600);flex:none}
+.sw.pause{background:var(--warning)}
+.sw.pending{background:repeating-linear-gradient(135deg,var(--line) 0 2px,var(--surface-muted) 2px 4px);border:1px solid var(--line)}
+
+.tl-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1rem;margin-top:1.25rem;padding-top:1.25rem;border-top:1px solid var(--line)}
+.tl-stat dt{font-size:.75rem;line-height:1rem;font-weight:500;color:var(--ink-muted)}
+.tl-stat dd{margin-top:.125rem;font-size:1.125rem;line-height:1.5rem;font-weight:700;font-variant-numeric:tabular-nums}
+.ok{color:var(--success-fg)}
+.warn{color:var(--warning-fg)}
+
+.tl-dock{border-left:1px solid var(--line);padding:1.25rem;display:flex;flex-direction:column;background:var(--surface)}
+.dock-top{display:flex;align-items:center;justify-content:space-between;gap:.5rem}
+.dock-label{font-size:.875rem;line-height:1.25rem;font-weight:600}
+.dock-counter{margin-top:.75rem;font-size:2.25rem;line-height:2.5rem;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.dock-cap{font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+.dock-list{margin-top:1rem;display:flex;flex-direction:column}
+.dock-list div{display:flex;align-items:baseline;justify-content:space-between;gap:.75rem;padding:.5rem 0;border-bottom:1px solid var(--line);font-size:.875rem;line-height:1.25rem}
+.dock-list div:last-child{border-bottom:0}
+.dock-list dt{color:var(--ink-muted)}
+.dock-list dd{font-weight:600;font-variant-numeric:tabular-nums}
+.dock-actions{display:flex;flex-direction:column;gap:.5rem;margin-top:auto;padding-top:1rem}
+.dock-hint{margin-top:.75rem;font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+.dock-hint b{color:var(--ink);font-weight:600}
+
+/* ---------- Estados en una sola franja ---------- */
+.sec-head{display:flex;align-items:baseline;justify-content:space-between;gap:1rem;margin-top:2rem;flex-wrap:wrap}
+.sec-title{font-size:1rem;line-height:1.5rem;font-weight:600}
+.sec-sub{font-size:.875rem;line-height:1.25rem;color:var(--ink-muted)}
+.states-strip{margin-top:.75rem;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-radius:var(--radius-card);border:1px solid var(--line);background:var(--surface);box-shadow:var(--shadow-card);overflow:hidden}
+.st{display:flex;flex-direction:column;padding:1.25rem}
+.st+.st{border-left:1px solid var(--line)}
+.st-name{font-size:.875rem;line-height:1.25rem;font-weight:600}
+.st .pill{margin-top:.5rem;align-self:flex-start}
+.st-counter{margin-top:.75rem;font-size:1.5rem;line-height:2rem;font-weight:700;font-variant-numeric:tabular-nums}
+.st-cap{font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+.st-meta{margin-top:.5rem;font-size:.875rem;line-height:1.25rem;color:var(--ink-muted);min-height:2.5rem}
+.st-actions{display:flex;flex-direction:column;gap:.5rem;margin-top:auto;padding-top:1rem}
+.st-note{margin-top:.5rem;font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+
+/* ---------- Historial como lista vertical de días ---------- */
+.history{margin-top:2rem}
+.month-nav{display:flex;align-items:center;gap:.25rem;border:1px solid var(--line);border-radius:var(--radius-control);background:var(--surface);padding:.125rem}
+.month-btn{width:2rem;height:2rem;display:inline-flex;align-items:center;justify-content:center;border-radius:calc(var(--radius-control) - 2px);color:var(--ink-muted)}
+.month-btn:hover:not(:disabled){background:var(--surface-muted);color:var(--ink)}
+.month-btn:disabled{color:var(--ink-subtle);cursor:not-allowed}
+.month-label{min-width:9rem;text-align:center;font-size:.875rem;line-height:1.25rem;font-weight:600}
+
+.days{margin-top:.75rem;border-radius:var(--radius-card);border:1px solid var(--line);background:var(--surface);box-shadow:var(--shadow-card);overflow:hidden}
+.days-head{display:grid;grid-template-columns:3.25rem minmax(0,1fr) 13rem 7rem 9.5rem 1.5rem;gap:1rem;align-items:center;height:2.75rem;padding:0 1rem;background:var(--surface-muted);font-size:.75rem;line-height:1rem;font-weight:600;letter-spacing:.02em;text-transform:uppercase;color:var(--ink-muted)}
+.day{border-top:1px solid var(--line)}
+.day:first-child{border-top:0}
+.day-head{display:grid;grid-template-columns:3.25rem minmax(0,1fr) 13rem 7rem 9.5rem 1.5rem;gap:1rem;align-items:center;width:100%;height:4.5rem;padding:0 1rem;text-align:left}
+.day-head:hover{background:var(--canvas)}
+.day-head[aria-expanded=true]{background:var(--canvas)}
+.day-head[aria-expanded=true] .chev{transform:rotate(180deg)}
+.dchip{width:3.25rem;height:3.25rem;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.0625rem;border-radius:var(--radius-control);border:1px solid var(--line);background:var(--surface-muted);line-height:1;font-variant-numeric:tabular-nums}
+.dchip small{font-size:.75rem;line-height:1rem;font-weight:600;color:var(--ink-muted)}
+.dchip b{font-size:1rem;line-height:1.25rem;font-weight:700}
+.dchip.today{background:var(--brand-600);border-color:var(--brand-600);color:var(--on-brand)}
+.dchip.today small{color:var(--on-brand)}
+.dname{display:flex;align-items:center;gap:.5rem;font-size:1rem;line-height:1.5rem;font-weight:500}
+.dsub{display:block;font-size:.875rem;line-height:1.25rem;color:var(--ink-muted);font-weight:400}
+.dbar{position:relative;height:.5rem;border-radius:var(--radius-pill);background:var(--surface-muted);border:1px solid var(--line);overflow:hidden}
+.dbar.empty{border-style:dashed;background:var(--surface)}
+.dseg{position:absolute;top:-1px;bottom:-1px}
+.dseg.worked{background:var(--brand-600)}
+.dseg.pause{background:var(--warning)}
+.dseg.unknown{background:repeating-linear-gradient(135deg,var(--warning) 0 2px,var(--warning-subtle) 2px 4px)}
+.dseg.pending{background:repeating-linear-gradient(135deg,var(--line) 0 2px,var(--surface-muted) 2px 4px)}
+.dtime{font-size:1rem;line-height:1.5rem;font-weight:600;text-align:right;font-variant-numeric:tabular-nums}
+.dtime small{display:block;font-size:.75rem;line-height:1rem;font-weight:400;color:var(--ink-muted)}
+.day-head .chev{color:var(--ink-muted);justify-self:end}
+.day-detail{padding:0 1rem 1.25rem;background:var(--canvas);border-top:0}
+.marks{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
+.mark{display:inline-flex;align-items:center;gap:.5rem;height:2.25rem;padding:0 .75rem;border:1px solid var(--line);border-radius:var(--radius-control);background:var(--surface);font-size:.875rem;line-height:1.25rem;color:var(--ink-muted)}
+.mark b{font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums}
+.mark.missing{border-style:dashed;border-color:var(--warning);background:var(--warning-subtle);color:var(--warning-fg)}
+.mark.missing b{color:var(--warning-fg)}
+.detail-note{margin-left:auto;font-size:.875rem;line-height:1.25rem;color:var(--ink-muted)}
+.marks .detail-note:only-child{margin-left:0}
+.tbl-foot{margin-top:.75rem;font-size:.875rem;line-height:1.25rem;color:var(--ink-muted)}
+.footnote{margin-top:2rem;font-size:.875rem;line-height:1.25rem;color:var(--ink-muted)}
+</style>
+</head>
+<body>
+
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/></symbol>
+  <symbol id="i-house" viewBox="0 0 24 24"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+  <symbol id="i-calendar-clock" viewBox="0 0 24 24"><path d="M16 2v3"/><path d="M17 15.5v1.7l1 .625"/><path d="M21 8.936V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.935"/><path d="M3 9h9.873"/><path d="M8 2v3"/><circle cx="17" cy="17" r="5"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></symbol>
+  <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M6 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L7.5 3.64A1 1 0 0 0 6 4.5z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/></symbol>
+  <symbol id="i-square" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+  <symbol id="i-coffee" viewBox="0 0 24 24"><path d="M17 8h1a3 3 0 0 1 0 6h-1"/><path d="M3 8h14v7a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/><path d="M6 2v2"/><path d="M10 2v2"/><path d="M14 2v2"/></symbol>
+  <symbol id="i-log-in" viewBox="0 0 24 24"><path d="m10 17 5-5-5-5"/><path d="M15 12H3"/><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/></symbol>
+  <symbol id="i-log-out" viewBox="0 0 24 24"><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/></symbol>
+  <symbol id="i-timer" viewBox="0 0 24 24"><path d="M10 2h4"/><path d="M12 14v-4"/><circle cx="12" cy="14" r="8"/></symbol>
+</svg>
+
+<header class="topbar">
+  <button class="icon-btn tr" type="button" aria-label="Contraer el menú lateral" aria-controls="menu-lateral" aria-expanded="true"><svg class="i" aria-hidden="true"><use href="#i-menu"/></svg></button>
+  <a class="brand" href="#" aria-label="Nexo, ir al inicio">
+    <span class="brand-mark" aria-hidden="true">N</span>
+    <span class="brand-name" aria-hidden="true">Nexo</span>
+  </a>
+  <div class="top-right">
+    <button class="btn btn-outline btn-md tr" type="button" title="Fichaje rápido: terminar la jornada desde cualquier pantalla"><svg class="i i-16" aria-hidden="true"><use href="#i-square"/></svg>Terminar jornada</button>
+    <button class="icon-btn bell tr" type="button" aria-label="Notificaciones, 3 sin leer" title="Notificaciones"><svg class="i" aria-hidden="true"><use href="#i-bell"/></svg><span class="count" aria-hidden="true">3</span></button>
+    <span class="vdiv" aria-hidden="true"></span>
+    <button class="user-btn tr" type="button" aria-label="Menú de Ana Ríos, Operaciones" aria-haspopup="menu" aria-expanded="false">
+      <span class="avatar" aria-hidden="true">AR</span>
+      <span class="user-txt" aria-hidden="true"><b>Ana Ríos</b><small>Operaciones</small></span>
+      <svg class="i i-16" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+    </button>
+  </div>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" id="menu-lateral">
+    <nav aria-label="Navegación principal">
+      <div class="group">
+        <button class="group-toggle" type="button" id="g-com" aria-expanded="true" aria-controls="g-com-lista">Comunicación<svg class="i i-16 tr chev" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+        <ul class="nav-list" id="g-com-lista" aria-labelledby="g-com">
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-house"/></svg><span>Muro</span></a></li>
+        </ul>
+      </div>
+      <div class="group">
+        <button class="group-toggle" type="button" id="g-tra" aria-expanded="true" aria-controls="g-tra-lista">Mi trabajo<svg class="i i-16 tr chev" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+        <ul class="nav-list" id="g-tra-lista" aria-labelledby="g-tra">
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-calendar"/></svg><span>Vacaciones</span></a></li>
+          <li><a class="nav-item tr" href="#" aria-current="page"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg><span>Asistencia</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-calendar-clock"/></svg><span>Turnos</span></a></li>
+        </ul>
+      </div>
+      <div class="group">
+        <button class="group-toggle" type="button" id="g-org" aria-expanded="true" aria-controls="g-org-lista">Organización<svg class="i i-16 tr chev" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+        <ul class="nav-list" id="g-org-lista" aria-labelledby="g-org">
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-users"/></svg><span>Personas</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-heart"/></svg><span>Cultura</span></a></li>
+        </ul>
+      </div>
+    </nav>
+  </aside>
+
+  <main class="main" id="contenido">
+    <div class="page-head">
+      <div>
+        <h1>Asistencia</h1>
+        <p class="page-sub">Miércoles 10 de diciembre</p>
+      </div>
+      <div class="page-actions">
+        <a class="btn btn-outline btn-md tr" href="#historial">Ver historial del mes</a>
+      </div>
+    </div>
+
+    <!-- La jornada como línea horizontal y el reloj acoplado a la derecha. -->
+    <section class="timeline-card" aria-labelledby="t-jornada">
+      <div class="tl-main">
+        <div class="tl-head">
+          <div>
+            <h2 class="card-title" id="t-jornada">Mi jornada de hoy</h2>
+            <p class="card-sub"><svg class="i i-16" aria-hidden="true"><use href="#i-calendar-clock"/></svg>Turno Mañana · 09:00 a 18:00</p>
+          </div>
+          <span class="pill tone-success"><span class="dot" aria-hidden="true"></span>Trabajando</span>
+        </div>
+
+        <figure class="tl">
+          <figcaption class="sr">Secuencia de la jornada: entrada 08:03, pausa de 12:00 a 12:45, ahora 13:15 y salida prevista 18:00.</figcaption>
+          <div class="tl-top" aria-hidden="true">
+            <span class="tl-tag start">Entrada 08:03</span>
+            <span class="tl-tag now" style="left:52.5%">Ahora 13:15</span>
+          </div>
+          <div class="tl-track" aria-hidden="true">
+            <span class="seg worked" style="left:.5%;width:39.5%"></span>
+            <span class="seg pause" style="left:40%;width:7.5%"></span>
+            <span class="seg worked" style="left:47.5%;width:5%"></span>
+            <span class="seg pending" style="left:52.5%;width:47.5%"></span>
+            <span class="tl-nowline" style="left:52.5%"></span>
+          </div>
+          <div class="tl-bottom" aria-hidden="true">
+            <span class="tl-tag muted" style="left:43.75%">Pausa 12:00 · Regreso 12:45</span>
+            <span class="tl-tag muted end" style="left:100%">Salida prevista 18:00</span>
+          </div>
+          <div class="tl-hours" aria-hidden="true">
+            <span style="left:0%">08</span>
+            <span style="left:10%">09</span>
+            <span style="left:20%">10</span>
+            <span style="left:30%">11</span>
+            <span style="left:40%">12</span>
+            <span style="left:50%">13</span>
+            <span style="left:60%">14</span>
+            <span style="left:70%">15</span>
+            <span style="left:80%">16</span>
+            <span style="left:90%">17</span>
+            <span style="left:100%">18</span>
+          </div>
+          <div class="tl-legend">
+            <span class="lg"><span class="sw" aria-hidden="true"></span>Trabajado</span>
+            <span class="lg"><span class="sw pause" aria-hidden="true"></span>Pausa</span>
+            <span class="lg"><span class="sw pending" aria-hidden="true"></span>Por trabajar hasta la salida</span>
+          </div>
+        </figure>
+
+        <dl class="tl-stats">
+          <div class="tl-stat"><dt>Trabajado</dt><dd>04:27:35</dd></div>
+          <div class="tl-stat"><dt>Pausas</dt><dd>00:45:12</dd></div>
+          <div class="tl-stat"><dt>Programado</dt><dd>09:00:00</dd></div>
+          <div class="tl-stat"><dt>Diferencia</dt><dd class="ok">+0:12</dd></div>
+        </dl>
+      </div>
+
+      <div class="tl-dock">
+        <div class="dock-top">
+          <span class="dock-label">Reloj</span>
+          <span class="pill tone-success"><span class="dot" aria-hidden="true"></span>Activa</span>
+        </div>
+        <p class="dock-counter"><time id="reloj" role="timer" aria-live="off" datetime="PT5H12M47S" data-inicio="1765364580000" data-servidor="1765383347000">05:12:47</time></p>
+        <p class="dock-cap">Tiempo desde la entrada, se actualiza cada segundo</p>
+        <dl class="dock-list">
+          <div><dt>Entrada</dt><dd>08:03</dd></div>
+          <div><dt>Turno</dt><dd>09:00 a 18:00</dd></div>
+          <div><dt>Pausas</dt><dd>00:45:12</dd></div>
+          <div><dt>Salida prevista</dt><dd>18:00</dd></div>
+        </dl>
+        <div class="dock-actions">
+          <button class="btn btn-primary btn-md btn-block tr" type="button"><svg class="i i-16" aria-hidden="true"><use href="#i-square"/></svg>Terminar jornada</button>
+          <button class="btn btn-outline btn-md btn-block tr" type="button"><svg class="i i-16" aria-hidden="true"><use href="#i-pause"/></svg>Pausar</button>
+        </div>
+        <p class="dock-hint"><b>Terminar jornada</b> es el botón de estado. <b>Pausar</b> descuenta del total del día.</p>
+      </div>
+    </section>
+
+    <!-- Los cuatro estados, en una franja continua. -->
+    <section aria-labelledby="t-estados">
+      <div class="sec-head">
+        <div>
+          <h2 class="sec-title" id="t-estados">Estados del reloj</h2>
+          <p class="sec-sub">La misma tarjeta en los cuatro momentos de la jornada.</p>
+        </div>
+      </div>
+      <div class="states-strip">
+        <div class="st">
+          <h3 class="st-name">Sin iniciar</h3>
+          <span class="pill tone-neutral">Sin entrada</span>
+          <p class="st-counter">00:00:00</p>
+          <p class="st-cap">Turno Mañana · 09:00 a 18:00</p>
+          <p class="st-meta">Sin entrada registrada. El botón principal inicia la jornada.</p>
+          <div class="st-actions">
+            <button class="btn btn-primary btn-sm btn-block tr" type="button"><svg class="i i-16" aria-hidden="true"><use href="#i-play"/></svg>Iniciar jornada</button>
+            <button class="btn btn-outline btn-sm btn-block tr" type="button" disabled><svg class="i i-16" aria-hidden="true"><use href="#i-pause"/></svg>Pausar</button>
+          </div>
+        </div>
+        <div class="st">
+          <h3 class="st-name">Trabajando</h3>
+          <span class="pill tone-success"><span class="dot" aria-hidden="true"></span>Activa</span>
+          <p class="st-counter">05:12:47</p>
+          <p class="st-cap">Tiempo desde la entrada</p>
+          <p class="st-meta">Entrada 08:03 · Pausas 00:45:12. La pausa está disponible.</p>
+          <div class="st-actions">
+            <button class="btn btn-primary btn-sm btn-block tr" type="button"><svg class="i i-16" aria-hidden="true"><use href="#i-square"/></svg>Terminar jornada</button>
+            <button class="btn btn-outline btn-sm btn-block tr" type="button"><svg class="i i-16" aria-hidden="true"><use href="#i-pause"/></svg>Pausar</button>
+          </div>
+        </div>
+        <div class="st">
+          <h3 class="st-name">En pausa</h3>
+          <span class="pill tone-warning"><svg class="i" aria-hidden="true"><use href="#i-coffee"/></svg>Pausada</span>
+          <p class="st-counter">05:17:59</p>
+          <p class="st-cap">En pausa desde 13:16</p>
+          <p class="st-meta">Pausas 00:50:11. El mismo control ahora reanuda.</p>
+          <div class="st-actions">
+            <button class="btn btn-primary btn-sm btn-block tr" type="button"><svg class="i i-16" aria-hidden="true"><use href="#i-square"/></svg>Terminar jornada</button>
+            <button class="btn btn-outline btn-sm btn-block tr" type="button"><svg class="i i-16" aria-hidden="true"><use href="#i-play"/></svg>Reanudar</button>
+          </div>
+        </div>
+        <div class="st">
+          <h3 class="st-name">Jornada terminada</h3>
+          <span class="pill tone-done"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Completada</span>
+          <p class="st-counter">09:10:00</p>
+          <p class="st-cap">Total trabajado</p>
+          <p class="st-meta">Entrada 08:03 · Salida 17:58 · Pausas 00:45:12.</p>
+          <p class="st-note">Ya cerraste la jornada. Podés volver a fichar mañana a las 09:00.</p>
+          <div class="st-actions">
+            <button class="btn btn-primary btn-sm btn-block tr" type="button" disabled><svg class="i i-16" aria-hidden="true"><use href="#i-play"/></svg>Iniciar jornada</button>
+            <button class="btn btn-outline btn-sm btn-block tr" type="button" disabled><svg class="i i-16" aria-hidden="true"><use href="#i-pause"/></svg>Pausar</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- S2: historial como lista vertical, con una mini barra por día. -->
+    <section class="history" id="historial" aria-labelledby="t-historial">
+      <div class="sec-head">
+        <div>
+          <h2 class="sec-title" id="t-historial">Mi historial</h2>
+          <p class="sec-sub">10 días de diciembre de 2025 · la barra muestra el turno de 08:00 a 18:00</p>
+        </div>
+        <div class="month-nav" role="group" aria-label="Cambiar de mes">
+          <button class="month-btn tr" type="button" aria-label="Mes anterior: noviembre de 2025"><svg class="i i-16" aria-hidden="true"><use href="#i-chevron-left"/></svg></button>
+          <span class="month-label" aria-live="polite">Diciembre 2025</span>
+          <button class="month-btn tr" type="button" aria-label="Mes siguiente: enero de 2026" disabled title="Todavía no hay meses futuros"><svg class="i i-16" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+        </div>
+      </div>
+
+      <div class="days">
+        <div class="days-head" aria-hidden="true">
+          <span>Día</span>
+          <span>Turno y marcajes</span>
+          <span>08:00 a 18:00</span>
+          <span style="text-align:right">Trabajado</span>
+          <span>Estado</span>
+          <span></span>
+        </div>
+        <ul>
+          <li class="day">
+            <button class="day-head" type="button" aria-expanded="false" aria-controls="d-1">
+              <span class="dchip" aria-hidden="true"><small>Lun</small><b>1</b></span>
+              <span><span class="dname">Lunes</span><span class="dsub">Turno Mañana · 09:00 a 18:00</span></span>
+              <span class="dbar" aria-hidden="true"><span class="dseg worked" style="left:.3%;width:39.7%"></span><span class="dseg pause" style="left:40%;width:7.5%"></span><span class="dseg worked" style="left:47.5%;width:51.5%"></span></span>
+              <span class="dtime">09:11:00<small class="ok">+0:11</small></span>
+              <span class="pill tone-done"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Completa</span>
+              <svg class="i i-16 chev" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+            </button>
+            <div class="day-detail" id="d-1" hidden>
+              <div class="marks">
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-log-in"/></svg>Entrada <b>08:02</b></span>
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-coffee"/></svg>Pausa <b>12:00</b></span>
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-play"/></svg>Regreso <b>12:45</b></span>
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-log-out"/></svg>Salida <b>17:58</b></span>
+                <p class="detail-note">Jornada completa, sin observaciones.</p>
+              </div>
+            </div>
+          </li>
+
+          <li class="day">
+            <button class="day-head" type="button" aria-expanded="false" aria-controls="d-2">
+              <span class="dchip" aria-hidden="true"><small>Mar</small><b>2</b></span>
+              <span><span class="dname">Martes</span><span class="dsub">Turno Mañana · 09:00 a 18:00</span></span>
+              <span class="dbar" aria-hidden="true"><span class="dseg worked" style="left:.8%;width:40.9%"></span><span class="dseg pause" style="left:41.7%;width:10%"></span><span class="dseg worked" style="left:51.7%;width:45.1%"></span></span>
+              <span class="dtime">08:41:00<small class="warn">-0:19</small></span>
+              <span class="pill tone-warning"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg>Con diferencia</span>
+              <svg class="i i-16 chev" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+            </button>
+            <div class="day-detail" id="d-2" hidden>
+              <div class="marks">
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-log-in"/></svg>Entrada <b>08:00</b></span>
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-coffee"/></svg>Pausa <b>12:10</b></span>
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-play"/></svg>Regreso <b>13:10</b></span>
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-log-out"/></svg>Salida <b>17:41</b></span>
+                <p class="detail-note">19 minutos menos que el turno.</p>
+              </div>
+            </div>
+          </li>
+
+          <li class="day">
+            <button class="day-head" type="button" aria-expanded="false" aria-controls="d-3">
+              <span class="dchip" aria-hidden="true"><small>Mié</small><b>3</b></span>
+              <span><span class="dname">Miércoles</span><span class="dsub">Turno Mañana · 09:00 a 18:00</span></span>
+              <span class="dbar" aria-hidden="true"><span class="dseg worked" style="left:.2%;width:39.8%"></span><span class="dseg pause" style="left:40%;width:7.5%"></span><span class="dseg worked" style="left:47.5%;width:52.5%"></span></span>
+              <span class="dtime">09:21:00<small class="ok">+0:21</small></span>
+              <span class="pill tone-done"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Completa</span>
+              <svg class="i i-16 chev" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+            </button>
+            <div class="day-detail" id="d-3" hidden>
+              <div class="marks">
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-log-in"/></svg>Entrada <b>08:01</b></span>
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-coffee"/></svg>Pausa <b>12:00</b></span>
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-play"/></svg>Regreso <b>12:45</b></span>
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-log-out"/></svg>Salida <b>18:07</b></span>
+                <p class="detail-note">Jornada completa, sin observaciones.</p>
+              </div>
+            </div>
+          </li>
+
+          <li class="day">
+            <button class="day-head" type="button" aria-expanded="true" aria-controls="d-4">
+              <span class="dchip" aria-hidden="true"><small>Jue</small><b>4</b></span>
+              <span><span class="dname">Jueves</span><span class="dsub">Turno Mañana · 09:00 a 18:00</span></span>
+              <span class="dbar" aria-hidden="true"><span class="dseg worked" style="left:.5%;width:39.5%"></span><span class="dseg pause" style="left:40%;width:7.5%"></span><span class="dseg unknown" style="left:47.5%;width:52.5%"></span></span>
+              <span class="dtime">—<small>sin salida</small></span>
+              <span class="pill tone-danger"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg>Marcaje faltante</span>
+              <svg class="i i-16 chev" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+            </button>
+            <div class="day-detail" id="d-4">
+              <div class="marks">
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-log-in"/></svg>Entrada <b>08:04</b></span>
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-coffee"/></svg>Pausa <b>12:00</b></span>
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-play"/></svg>Regreso <b>12:45</b></span>
+                <span class="mark missing"><svg class="i i-16" aria-hidden="true"><use href="#i-log-out"/></svg>Salida <b>sin marcar</b></span>
+                <p class="detail-note">Sin la salida no se puede calcular el total del día.</p>
+              </div>
+            </div>
+          </li>
+
+          <li class="day">
+            <button class="day-head" type="button" aria-expanded="false" aria-controls="d-5">
+              <span class="dchip" aria-hidden="true"><small>Vie</small><b>5</b></span>
+              <span><span class="dname">Viernes</span><span class="dsub">Turno Mañana · 09:00 a 18:00</span></span>
+              <span class="dbar" aria-hidden="true"><span class="dseg worked" style="left:.5%;width:39.5%"></span><span class="dseg pause" style="left:40%;width:7.5%"></span><span class="dseg worked" style="left:47.5%;width:51.8%"></span></span>
+              <span class="dtime">09:10:00<small class="ok">+0:10</small></span>
+              <span class="pill tone-done"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Completa</span>
+              <svg class="i i-16 chev" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+            </button>
+            <div class="day-detail" id="d-5" hidden>
+              <div class="marks">
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-log-in"/></svg>Entrada <b>08:03</b></span>
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-coffee"/></svg>Pausa <b>12:00</b></span>
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-play"/></svg>Regreso <b>12:45</b></span>
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-log-out"/></svg>Salida <b>17:58</b></span>
+                <p class="detail-note">Jornada completa, 10 minutos sobre el turno.</p>
+              </div>
+            </div>
+          </li>
+
+          <li class="day">
+            <button class="day-head" type="button" aria-expanded="false" aria-controls="d-6">
+              <span class="dchip" aria-hidden="true"><small>Sáb</small><b>6</b></span>
+              <span><span class="dname">Sábado</span><span class="dsub">Sin turno · fin de semana</span></span>
+              <span class="dbar empty" aria-hidden="true"></span>
+              <span class="dtime">—<small>franco</small></span>
+              <span class="pill tone-neutral">Franco</span>
+              <svg class="i i-16 chev" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+            </button>
+            <div class="day-detail" id="d-6" hidden>
+              <div class="marks">
+                <p class="detail-note">Día franco: no había turno asignado y no se registraron marcajes.</p>
+              </div>
+            </div>
+          </li>
+
+          <li class="day">
+            <button class="day-head" type="button" aria-expanded="false" aria-controls="d-7">
+              <span class="dchip" aria-hidden="true"><small>Dom</small><b>7</b></span>
+              <span><span class="dname">Domingo</span><span class="dsub">Sin turno · fin de semana</span></span>
+              <span class="dbar empty" aria-hidden="true"></span>
+              <span class="dtime">—<small>franco</small></span>
+              <span class="pill tone-neutral">Franco</span>
+              <svg class="i i-16 chev" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+            </button>
+            <div class="day-detail" id="d-7" hidden>
+              <div class="marks">
+                <p class="detail-note">Día franco: no había turno asignado y no se registraron marcajes.</p>
+              </div>
+            </div>
+          </li>
+
+          <li class="day">
+            <button class="day-head" type="button" aria-expanded="false" aria-controls="d-8">
+              <span class="dchip" aria-hidden="true"><small>Lun</small><b>8</b></span>
+              <span><span class="dname">Lunes</span><span class="dsub">Feriado nacional · Inmaculada Concepción</span></span>
+              <span class="dbar empty" aria-hidden="true"></span>
+              <span class="dtime">—<small>feriado</small></span>
+              <span class="pill tone-info"><svg class="i" aria-hidden="true"><use href="#i-info"/></svg>Feriado</span>
+              <svg class="i i-16 chev" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+            </button>
+            <div class="day-detail" id="d-8" hidden>
+              <div class="marks">
+                <p class="detail-note">Feriado nacional: no se esperaban marcajes y el turno no se programó.</p>
+              </div>
+            </div>
+          </li>
+
+          <li class="day">
+            <button class="day-head" type="button" aria-expanded="false" aria-controls="d-9">
+              <span class="dchip" aria-hidden="true"><small>Mar</small><b>9</b></span>
+              <span><span class="dname">Martes</span><span class="dsub">Turno Mañana · 09:00 a 18:00</span></span>
+              <span class="dbar" aria-hidden="true"><span class="dseg worked" style="left:.3%;width:39.7%"></span><span class="dseg pause" style="left:40%;width:7.5%"></span><span class="dseg worked" style="left:47.5%;width:52.5%"></span></span>
+              <span class="dtime">09:13:00<small class="ok">+0:13</small></span>
+              <span class="pill tone-done"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Completa</span>
+              <svg class="i i-16 chev" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+            </button>
+            <div class="day-detail" id="d-9" hidden>
+              <div class="marks">
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-log-in"/></svg>Entrada <b>08:02</b></span>
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-coffee"/></svg>Pausa <b>12:00</b></span>
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-play"/></svg>Regreso <b>12:45</b></span>
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-log-out"/></svg>Salida <b>18:00</b></span>
+                <p class="detail-note">Jornada completa, sin observaciones.</p>
+              </div>
+            </div>
+          </li>
+
+          <li class="day">
+            <button class="day-head" type="button" aria-expanded="false" aria-controls="d-10">
+              <span class="dchip today" aria-hidden="true"><small>Mié</small><b>10</b></span>
+              <span><span class="dname">Miércoles <span class="pill tone-brand">Hoy</span></span><span class="dsub">Turno Mañana · 09:00 a 18:00</span></span>
+              <span class="dbar" aria-hidden="true"><span class="dseg worked" style="left:.5%;width:39.5%"></span><span class="dseg pause" style="left:40%;width:7.5%"></span><span class="dseg worked" style="left:47.5%;width:5%"></span><span class="dseg pending" style="left:52.5%;width:47.5%"></span></span>
+              <span class="dtime">04:27:35<small class="ok">+0:12</small></span>
+              <span class="pill tone-success"><span class="dot" aria-hidden="true"></span>En curso</span>
+              <svg class="i i-16 chev" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+            </button>
+            <div class="day-detail" id="d-10" hidden>
+              <div class="marks">
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-log-in"/></svg>Entrada <b>08:03</b></span>
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-coffee"/></svg>Pausa <b>12:00</b></span>
+                <span class="mark"><svg class="i i-16" aria-hidden="true"><use href="#i-play"/></svg>Regreso <b>12:45</b></span>
+                <span class="mark missing"><svg class="i i-16" aria-hidden="true"><use href="#i-log-out"/></svg>Salida <b>pendiente</b></span>
+                <p class="detail-note">La jornada sigue abierta.</p>
+              </div>
+            </div>
+          </li>
+        </ul>
+      </div>
+
+      <p class="tbl-foot">La barra de cada día usa la misma escala de 08:00 a 18:00 que la línea de hoy. Los totales se calculan con la zona horaria de la empresa (GMT-3).</p>
+    </section>
+  </main>
+</div>
+
+<script>
+(function(){
+  'use strict';
+
+  // Grupos del menú lateral.
+  document.querySelectorAll('.group-toggle').forEach(function(b){
+    b.addEventListener('click',function(){
+      var abierto=b.getAttribute('aria-expanded')==='true';
+      b.setAttribute('aria-expanded',String(!abierto));
+      var lista=document.getElementById(b.getAttribute('aria-controls'));
+      if(lista) lista.hidden=abierto;
+    });
+  });
+
+  // S1: el contador corre desde el instante de inicio que entrega el servidor.
+  var reloj=document.getElementById('reloj');
+  if(reloj){
+    var inicio=Number(reloj.dataset.inicio);
+    var servidor=Number(reloj.dataset.servidor);
+    var t0=performance.now();
+    var dos=function(n){return (n<10?'0':'')+n;};
+    var pintar=function(){
+      var transcurrido=Math.max(0,Math.floor((servidor+(performance.now()-t0)-inicio)/1000));
+      var h=Math.floor(transcurrido/3600);
+      var m=Math.floor((transcurrido%3600)/60);
+      var s=transcurrido%60;
+      reloj.textContent=dos(h)+':'+dos(m)+':'+dos(s);
+      reloj.setAttribute('datetime','PT'+h+'H'+m+'M'+s+'S');
+    };
+    pintar();
+    setInterval(pintar,1000);
+  }
+
+  // Historial: marcajes al expandir.
+  document.querySelectorAll('.day-head').forEach(function(b){
+    b.addEventListener('click',function(){
+      var abierto=b.getAttribute('aria-expanded')==='true';
+      b.setAttribute('aria-expanded',String(!abierto));
+      var detalle=document.getElementById(b.getAttribute('aria-controls'));
+      if(detalle) detalle.hidden=abierto;
+    });
+  });
+})();
+</script>
+</body>
+</html>

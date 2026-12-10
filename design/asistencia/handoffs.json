@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "chosen": "01-tablero-vivo.html",
+  "handoffs": {
+    "01-tablero-vivo.html": {
+      "status": "in_progress",
+      "queued": false,
+      "sentAt": "2026-12-10T17:18:04.094Z",
+      "startedAt": "2026-12-10T17:18:35.771Z",
+      "implementedAt": null,
+      "feature": "odd/tasks/asistencia.md",
+      "note": "Arrancando la implementación del bloque Reloj: cronómetro, pausas, historial por día y chip en la barra superior."
+    }
+  }
+}

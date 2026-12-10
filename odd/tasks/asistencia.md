@@ -1,0 +1,49 @@
+# Asistencia: reloj, control horario y turnos
+
+Módulo completo de asistencia (issues #56–#66): fichaje de la jornada, control horario del equipo con incidencias y correcciones, y turnos con plantillas y publicación.
+
+## Specs
+
+S1 — Reloj (issue #56): tarjeta de cronómetro. Alcance de la referencia: "Contador en vivo desde la hora de inicio del servidor y un único botón que cambia de estado".
+
+S2 — Historial por día (issue #57): "Selector de mes, fila por día con chip de fecha y total, marcajes al expandir".
+
+S3 — Pausas en la jornada (issue #58): "Pausar y reanudar, descontando las pausas del total del día".
+
+S4 — Fichaje rápido en la top bar (issue #59): "Iniciar o terminar la jornada desde cualquier pantalla".
+
+S5 — Control horario del equipo (issue #60): "Tabla por día: programado (turno) vs. trabajado (fichajes), marcajes, navegación por fecha, alcance del líder".
+
+S6 — Incidencias de asistencia (issue #61): "Detectar ausencia, tardanza y marcaje faltante; filtro por incidencia".
+
+S7 — Correcciones de marcaje con aprobación (issue #62): "Pedido de corrección u horas extra y pestaña de aprobaciones del líder con contador".
+
+S8 — Export de control horario (issue #63): "CSV por rango de fechas".
+
+S9 — Grilla de turnos persona × día (issue #64): "Semana con celdas clicables, color por turno, búsqueda y filtro".
+
+S10 — Plantillas de turno (issue #65): "Repositorio de turnos: nombre, inicio, fin y color".
+
+S11 — Turnos en borrador y publicación (issue #66): "Cambios en borrador con contador y publicación en lote".
+
+S12 — Técnico y coherencia con el resto del producto: toda lectura de "hoy" y todo cálculo de jornada usan la zona horaria de la empresa (`src/leaves/clock.rs`), nunca `CURRENT_DATE` del servidor; multi-empresa por `tenant_id` con FKs compuestas como el resto de las tablas; la autoridad de decisión reutiliza el patrón existente (no se duplica); pruebas sin depender de la fecha ni del año; CSV que Excel abra bien (BOM).
+
+Fuera de alcance (otros issues del benchmark): políticas de marcaje F1-26/F1-27/F1-28 y F2-04, liquidación de horas extra en el recibo, kiosco/terminal físico, aplicación móvil.
+
+## Tasks
+
+- T1 | S1–S4, S9–S11 | padre | en curso — Relevamiento (hecho) y diseño con gentle-design de las pantallas del módulo. Sin código.
+- T2 | S10 | worker | pendiente — Plantillas de turno con color (ABM) y su consola admin. Risk: item 3 (contrato de turnos existente).
+- T3 | S9, S11 | worker | pendiente — Grilla persona × día con celdas clicables, y turnos en borrador con publicación en lote. Risk: item 3.
+- T4 | S1, S2, S4 | worker | pendiente — Reloj: cronómetro desde la hora del servidor, historial por día, fichaje en la barra superior. Risk: item 3 (zona horaria).
+- T5 | S3 | worker | pendiente — Pausas que descuentan del total del día. Risk: item 3 (totales).
+- T6 | S5, S6 | worker | pendiente — Control horario del equipo con programado vs. trabajado e incidencias. Risk: item 2 (alcance del líder).
+- T7 | S7 | worker | pendiente — Correcciones y horas extra con aprobación del líder. Risk: item 2 (autoridad).
+- T8 | S8 | worker | pendiente — Export CSV por rango de fechas. Risk: item 2 (qué datos salen por persona).
+
+## Log
+
+L1 — Pedido del usuario (verbatim, 10/12): "Lo siguiente es el módulo Asistencia (issues #56 a #66): relevar la referencia en solo lectura, diseñar con gentle-design, esperar mi OK y recién ahí implementar."L4 — Referencia del Reloj (capturas del usuario, 10/12). Tarjeta "Tiempo trabajado" con contador grande `00h 03m` + segundos chicos y un único botón rojo "Detener"; debajo "Historial de marcas" con selector de mes (‹ mes ›) arriba a la derecha y una sola tarjeta con una fila por día (chip con día de la semana y número, total del día, flecha para abrir); al abrir un día, subtítulo "Marcajes" y cada marcaje como tarjeta (hora grande, "Entrada · Trabajo remoto" con ícono de notebook; Presencial con ícono de edificio); día sin marcajes muestra estado vacío con ícono de info; avisos flotantes al arrancar y al detener; en la barra superior un chip con el contador en vivo mientras corre. El día actual lleva el chip de fecha teñido. Con esto se rehace la propuesta 01 con esa estructura y la identidad de Nexo.
+
+L3 — Diseño `design/asistencia/` (T1): tres direcciones de la pantalla del colaborador (cronómetro, pausas, resumen del día, historial del mes con marcajes y los cuatro estados del reloj), todas con el shell y los tokens de Nexo: `01-tablero-vivo.html` (el contador como héroe y el historial en tabla), `02-linea-de-jornada.html` (la jornada como línea de horas y el historial como lista con mini barra por día) y `03-agenda-compacta.html` (fichaje compacto junto a la semana de turnos e historial denso con los marcajes en columnas). Manifiesto en `design/asistencia/design.json`. Pendiente: el usuario elige una y con esa línea se diseñan las pantallas del líder y de administración (control horario, incidencias, correcciones, turnos).
+L2 — Relevamiento de solo lectura (10/12) del código y de los issues: los cuerpos de #56–#66 no traen criterios de aceptación, solo una línea "Alcance" y el vínculo al benchmark de la referencia. Ya existen de antes `attendance_events(employee_id, event_time, kind in|out)`, `shifts(name, start_time, end_time)` y `shift_assignments(employee_id, date, shift_id)` (migraciones 0004, 0006, 0010), con una grilla semanal de solo lectura en `/panel/turnos` y una tarjeta básica en `src/attendance.rs`. La asistencia todavía usa la fecha del servidor y no la zona de la empresa.
