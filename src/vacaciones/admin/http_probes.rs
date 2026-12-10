@@ -687,6 +687,7 @@ async fn probe_s5_flipping_the_rule_changes_balances_and_warns(pool: sqlx::PgPoo
         visible: true,
         cap_level: "off".into(),
         cap_amount: None,
+        no_effect: false,
     };
     let html = Owner::new().with(move || {
         let state = EditorState::new();

@@ -8,7 +8,7 @@ use chrono::{Datelike, NaiveDate};
 use uuid::Uuid;
 
 use super::super::super::tests::{add_type, insert_request, pday, type_id, user_with_legajo};
-use super::absences_db::{balance_warning, HOURS_TYPE, OWN_ABSENCE};
+use super::absences_db::{balance_warning, OWN_ABSENCE};
 use super::balances_tests::{admin, auth, errors, imports, log, refused};
 use super::db::{run, Mode, PERSON_UNKNOWN};
 use super::types::{SheetKind, NOTHING_IMPORTED_ERRORS};
@@ -208,7 +208,8 @@ async fn wrong_rows_say_why_and_nothing_is_written_unless_skipped(pool: sqlx::Pg
         (7, Some("Ese tipo de permiso no existe.")),
         (8, Some(HIDDEN_TYPE)),
         (9, Some(ARCHIVED_TYPE)),
-        (10, Some(HOURS_TYPE)),
+        // A type in hours needs its `horas` (`hours_tests`).
+        (10, Some(crate::leaves::hours::HOURS_INVALID)),
         (
             11,
             Some("La fecha de fin no puede ser anterior a la de inicio."),

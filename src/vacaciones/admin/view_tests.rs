@@ -27,6 +27,7 @@ fn kind(name: &str, icon: &str, deducts: bool, archived: bool, requests: i64) ->
         visible: true,
         cap_level: "off".into(),
         cap_amount: None,
+        no_effect: false,
     }
 }
 
@@ -285,4 +286,53 @@ fn changing_the_rule_of_a_type_with_approved_requests_warns_first() {
     used.approved_requests = 0;
     let html = editor(Some(used), "Permiso especial", true);
     assert!(!html.contains(r#"data-licencias="aviso-saldo""#), "{html}");
+}
+
+#[test]
+fn the_hours_bank_card_says_it_has_no_effect_while_the_bank_is_off() {
+    let bank = |no_effect: bool| {
+        let mut bank = kind("Bolsa de horas", "clock", false, false, 0);
+        bank.code = crate::leaves::hours::BANK_CODE.into();
+        bank.unit = "hours".into();
+        bank.no_effect = no_effect;
+        bank
+    };
+    let html = grid(
+        vec![kind("Vacaciones", "tree-palm", true, false, 0), bank(true)],
+        None,
+    );
+    assert_eq!(nesting_violations(&html), Vec::<String>::new());
+    let card = |html: &str, name: &str| {
+        let start = html.find(&format!(r#"data-leave-type="{name}""#)).unwrap();
+        let end = html[start..].find("</li>").unwrap() + start;
+        html[start..end].to_owned()
+    };
+    let off = card(&html, "Bolsa de horas");
+    assert!(off.contains(">Sin efecto<"), "{off}");
+    let note = super::super::tests::region(&off, r#"data-tipos="bolsa-apagada""#);
+    let text: String = note
+        .split('<')
+        .filter_map(|part| part.split_once('>').map(|(_, text)| text))
+        .collect();
+    assert_eq!(
+        text, "La bolsa de horas está apagada en Políticas",
+        "{note}"
+    );
+    let links = open_tags(note, "<a");
+    assert_eq!(links.len(), 1, "{note}");
+    assert_eq!(
+        attr(links[0], "href"),
+        Some("/admin/vacaciones?tab=politicas")
+    );
+    // Its switch still says what RR.HH. chose, and works.
+    let switch = open_tags(&off, r#"role="switch""#);
+    assert_eq!(attr(switch[0], "aria-checked"), Some("true"));
+    let vacation = card(&html, "Vacaciones");
+    assert!(!vacation.contains("Sin efecto"), "{vacation}");
+    assert!(!vacation.contains("bolsa-apagada"), "{vacation}");
+
+    // With the bank on it reads as any other type.
+    let on = grid(vec![bank(false)], None);
+    assert!(!on.contains("Sin efecto"), "{on}");
+    assert!(!on.contains("tab=politicas"), "{on}");
 }

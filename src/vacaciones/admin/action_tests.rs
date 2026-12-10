@@ -28,6 +28,7 @@ fn kind(name: &str, icon: &str, deducts: bool, archived: bool, requests: i64) ->
         visible: true,
         cap_level: "off".into(),
         cap_amount: None,
+        no_effect: false,
     }
 }
 

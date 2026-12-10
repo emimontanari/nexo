@@ -77,6 +77,10 @@ pub struct AdminLeaveType {
     /// The cap in the type's unit, kept while the level is `off`.
     #[serde(default)]
     pub cap_amount: Option<i64>,
+    /// The hours-bank type while the company's hours bank is off in
+    /// Políticas: nobody gets it, whatever `visible` says (S9).
+    #[serde(default)]
+    pub no_effect: bool,
 }
 
 /// The editor's values (create and update).

@@ -172,7 +172,8 @@ async fn locked(
 
 /// Every type of the tenant with its request counts: active first, then
 /// archived, each in the order RR.HH. chose (S5; a type without a
-/// position after the rest, by name).
+/// position after the rest, by name). The hours-bank type has no effect
+/// while the company's hours bank is off (S9).
 pub async fn list(pool: &PgPool, tenant_id: Uuid) -> Result<Vec<AdminLeaveType>, ServerFnError> {
     type Row = (
         Uuid,
@@ -204,6 +205,8 @@ pub async fn list(pool: &PgPool, tenant_id: Uuid) -> Result<Vec<AdminLeaveType>,
     .bind(tenant_id)
     .fetch_all(pool)
     .await?;
+    let bank_on =
+        crate::leaves::hours::ssr::enabled(&mut *pool.acquire().await?, tenant_id).await?;
     Ok(rows
         .into_iter()
         .map(
@@ -231,6 +234,7 @@ pub async fn list(pool: &PgPool, tenant_id: Uuid) -> Result<Vec<AdminLeaveType>,
                 requests,
                 approved_requests,
                 policy_description,
+                no_effect: !bank_on && code == crate::leaves::hours::BANK_CODE,
                 code,
                 visible,
                 cap_level,

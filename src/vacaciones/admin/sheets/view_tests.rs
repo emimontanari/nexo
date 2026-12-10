@@ -71,7 +71,7 @@ fn the_panel_offers_both_templates_with_a_bom_and_a_file_picker() {
         (
             "ausencias",
             "planilla-vacaciones-otorgadas.csv",
-            "email%3Btipo%3Bdesde%3Bhasta%3Bcomentario",
+            "email%3Btipo%3Bdesde%3Bhasta%3Bhoras%3Bcomentario",
         ),
     ] {
         let link = open_tags(&html, &format!(r#"data-planilla-plantilla="{key}""#))[0];

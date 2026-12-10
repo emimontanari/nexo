@@ -606,3 +606,96 @@ async fn migration_0030_records_what_the_approved_bank_requests_took(pool: sqlx:
     }
     assert_eq!(stored, [Some(6 * 60), None, None, None, None]);
 }
+
+/// The person's visible movements and the company's, each summed, next to
+/// the stored balance.
+async fn sums(pool: &sqlx::PgPool, employee: Uuid) -> (i64, i64, i64) {
+    let mut conn = pool.acquire().await.unwrap();
+    let zone = crate::leaves::clock::time_zone_in(&mut conn, DEMO_ORG_ID)
+        .await
+        .unwrap();
+    let own = bank::bank(&mut conn, DEMO_ORG_ID, employee, &zone)
+        .await
+        .unwrap();
+    let company = bank::company_movements(&mut conn, DEMO_ORG_ID, &zone)
+        .await
+        .unwrap();
+    (
+        own.balance_minutes,
+        own.movements.iter().map(|m| m.minutes).sum(),
+        company.iter().map(|m| m.minutes).sum(),
+    )
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_movements_always_add_up_to_the_balance(pool: sqlx::PgPool) {
+    let worker = person(&pool, "ana@horas.test").await;
+    let boss = account(&pool, "jefe@horas.test", Role::Admin).await;
+    bank::set_enabled(&pool, &boss, true).await.unwrap();
+    bank::add_extra(&pool, &boss, &worker.to_string(), "10", "Carga")
+        .await
+        .unwrap();
+    assert_eq!(sums(&pool, worker).await, (600, 600, 600), "extra hours");
+
+    let mut approved = Vec::new();
+    for (n, hours) in [(10, "6"), (12, "2")] {
+        let id = ssr::create(
+            &pool,
+            DEMO_ORG_ID,
+            worker,
+            &input("bolsa_horas", future(n), future(n), Some(hours)),
+        )
+        .await
+        .unwrap();
+        ssr::decide(&pool, &boss, id, true).await.unwrap();
+        approved.push(id);
+    }
+    assert_eq!(sums(&pool, worker).await, (120, 120, 120), "two approvals");
+
+    // Approved without a debit (NULL): not a movement.
+    sqlx::query(
+        "INSERT INTO leave_requests \
+             (tenant_id, employee_id, leave_type_id, start_date, end_date, status, hours, \
+              approver_id, decided_at) \
+         SELECT $1, $2, id, $3, $3, 'approved', 3, $4, now() FROM leave_types \
+         WHERE tenant_id = $1 AND code = 'bolsa_horas'",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(worker)
+    .bind(future(14))
+    .bind(boss.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(sums(&pool, worker).await, (120, 120, 120), "no debit");
+
+    // The type's unit and code change after the approvals: the debits
+    // still show, with what was taken.
+    sqlx::query(
+        "UPDATE leave_types SET unit = 'days', code = 'bolsa_vieja' \
+         WHERE tenant_id = $1 AND code = 'bolsa_horas'",
+    )
+    .bind(DEMO_ORG_ID)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(sums(&pool, worker).await, (120, 120, 120), "type edited");
+
+    // An annulment shows the debit and its refund with the same amount.
+    crate::leaves::annul::ssr::annul(&pool, &boss, &approved[1].to_string(), Some("Error"))
+        .await
+        .unwrap();
+    assert_eq!(sums(&pool, worker).await, (240, 240, 240), "annulled");
+    let mut conn = pool.acquire().await.unwrap();
+    let zone = crate::leaves::clock::time_zone_in(&mut conn, DEMO_ORG_ID)
+        .await
+        .unwrap();
+    let mut seen: Vec<i64> = bank::movements(&mut conn, DEMO_ORG_ID, worker, &zone)
+        .await
+        .unwrap()
+        .iter()
+        .map(|m| m.minutes)
+        .collect();
+    seen.sort_unstable();
+    assert_eq!(seen, [-360, -120, 120, 600]);
+}

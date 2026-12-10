@@ -1367,7 +1367,8 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 || x.as_str() == "leave_types|visible|boolean"
                 || x.as_str() == "leave_types|position|integer"
                 // 0029 (the sheets' import trail, S9 of `vacaciones-cierre`)
-                // too; its UNIQUE on leave_requests adds no column.
+                // too; its UNIQUE on leave_requests adds no column. 0031
+                // adds the trail's `hours` (S9 of `licencias-referencia`).
                 || x.starts_with("leave_sheet_imports|")
                 || x.starts_with("leave_sheet_import_rows|")
                 // 0030 (what an approval took from the bank) too.
