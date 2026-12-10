@@ -709,7 +709,12 @@ async fn zz_s3_request_rules(pool: sqlx::PgPool) {
         let (st, _, body) = post(
             &app,
             path,
-            &req_body("permiso", tue_n + week, tue_n + week + Days::new(2), behalf),
+            &req_body(
+                "enfermedad",
+                tue_n + week,
+                tue_n + week + Days::new(2),
+                behalf,
+            ),
             Some(session),
         )
         .await;
@@ -1338,7 +1343,13 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 // 0025 (approvers and their substitutes, S8 of
                 // `vacaciones-cierre`) too.
                 || x.starts_with("leave_approver_rules|")
-                || x.starts_with("leave_approver_substitutes|")),
+                || x.starts_with("leave_approver_substitutes|")
+                // 0026 (reference catalog, hours and the bank) too.
+                || x.as_str() == "leave_types|unit|text"
+                || x.as_str() == "leave_requests|hours|integer"
+                || x.starts_with("leave_hours_bank_policy|")
+                || x.starts_with("employee_hours_bank|")
+                || x.starts_with("hours_extra_entries|")),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

@@ -423,6 +423,8 @@ async fn gestion_keeps_cancelled_out_of_the_queue_and_lists_it_filtered(pool: sq
 
 fn view(status: &str) -> crate::leaves::LeaveRequestView {
     crate::leaves::LeaveRequestView {
+        leave_type_unit: "days".to_owned(),
+        hours: None,
         id: Uuid::new_v4(),
         leave_type_code: "vacaciones".into(),
         leave_type_name: "Vacaciones".into(),
@@ -465,6 +467,9 @@ fn the_row_menu_offers_cancel_only_while_the_request_is_pending() {
 
 fn sample(status: &str, owner: bool) -> super::detail::RequestDetail {
     super::detail::RequestDetail {
+        leave_type_unit: "days".to_owned(),
+        hours: None,
+        hours_bank: None,
         id: Uuid::new_v4(),
         leave_type_name: "Vacaciones".into(),
         status: status.into(),

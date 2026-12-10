@@ -2253,7 +2253,7 @@ mod tests {
             (
                 crate::leaves::CreateLeaveRequest::PATH,
                 form_body(&[
-                    ("input[leave_type_code]", "permiso"),
+                    ("input[leave_type_code]", "enfermedad"),
                     ("input[start_date]", "2030-03-04"),
                     ("input[end_date]", "2030-03-05"),
                     ("input[reason]", LEAVE_MARKER),

@@ -664,7 +664,7 @@ async fn t34_s9_visibility(pool: sqlx::PgPool) {
         let lines: Vec<&str> = csv.split("\r\n").filter(|l| !l.is_empty()).collect();
         // A BOM first and the legajo's state after the área (S6, S10 of
         // `vacaciones-cierre`).
-        assert_eq!(lines[0], "\u{FEFF}Nombre,Correo,Área,Legajo,Tipo de licencia,Estado,Solicitada el,Desde,Hasta,Días,Comentario,Excepción,Motivo del rechazo,Anulada por,Anulada el,Motivo de la anulación");
+        assert_eq!(lines[0], "\u{FEFF}Nombre,Correo,Área,Legajo,Tipo de licencia,Estado,Solicitada el,Desde,Hasta,Duración,Comentario,Excepción,Motivo del rechazo,Anulada por,Anulada el,Motivo de la anulación");
         assert_eq!(
             lines
                 .iter()

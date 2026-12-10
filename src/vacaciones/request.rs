@@ -19,16 +19,18 @@ use super::absences::AreaOverlaps;
 use super::absences::OverlapSummary;
 use super::data::{LeaveBalance, MyBalances};
 use super::exception_view::{exception_fields, ExceptionForm};
-use super::format::{check, day_month, request_summary, request_summary_in, type_help};
-use super::format::{type_option, type_option_in};
+use super::format::{check_for, day_month, hours_summary, type_help};
+use super::format::{request_summary, request_summary_in, type_option, type_option_in};
 use super::period_estimate::{period_of_start, PeriodBalances};
 use super::quota::{quota_ask, QuotaChecks};
 use super::team::{CreateLeaveRequestFor, TeamBalances};
 use super::warnings_view::rule_callouts;
+use crate::leaves::hours::{UNIT_DAYS, UNIT_HOURS};
 use crate::leaves::{CreateLeaveRequest, LeaveRequestInput};
+use crate::ui::form::InputKind;
 use crate::ui::{
     DateField, Drawer, DrawerFooter, DrawerSection, DrawerSubmit, SelectField, SelectOption,
-    TextAreaField,
+    TextAreaField, TextField,
 };
 
 /// Id of the dialog (its title is `<id>-title`).
@@ -48,6 +50,8 @@ pub(super) struct RequestForm {
     pub start: RwSignal<String>,
     /// ISO date (`aaaa-mm-dd`).
     pub end: RwSignal<String>,
+    /// Total hours of an hours request, as typed (S2).
+    pub hours: RwSignal<String>,
     pub comment: RwSignal<String>,
     /// The server's answer about the área's requests in the range.
     pub overlap: RwSignal<Option<OverlapSummary>>,
@@ -62,6 +66,7 @@ impl RequestForm {
             leave_type: RwSignal::new(String::new()),
             start: RwSignal::new(String::new()),
             end: RwSignal::new(String::new()),
+            hours: RwSignal::new(String::new()),
             comment: RwSignal::new(String::new()),
             overlap: RwSignal::new(None),
             exception: ExceptionForm::new(),
@@ -74,6 +79,7 @@ impl RequestForm {
             self.leave_type,
             self.start,
             self.end,
+            self.hours,
             self.comment,
         ] {
             field.set(String::new());
@@ -254,8 +260,25 @@ pub(super) fn RequestDrawer(
         create_for.value().set(None);
     };
     let pending = Signal::derive(move || create.pending().get() || create_for.pending().get());
-    let state =
-        Memo::new(move |_| check(&form.leave_type.get(), &form.start.get(), &form.end.get()));
+    // The unit of the chosen type: an hours request also asks its hours.
+    let unit = Memo::new(move |_| {
+        let code = form.leave_type.get();
+        balances.with(|all| {
+            all.iter()
+                .find(|b| b.code == code)
+                .map(|b| b.unit.clone())
+                .unwrap_or_else(|| UNIT_DAYS.to_owned())
+        })
+    });
+    let state = Memo::new(move |_| {
+        check_for(
+            &form.leave_type.get(),
+            &unit.get(),
+            &form.hours.get(),
+            &form.start.get(),
+            &form.end.get(),
+        )
+    });
 
     // S7: who of the área already asked for these dates (informational,
     // never blocks). Asked once per (person, start, end); the answer is
@@ -356,6 +379,7 @@ pub(super) fn RequestDrawer(
             start_date: form.start.get_untracked(),
             end_date: form.end.get_untracked(),
             reason: (!comment.trim().is_empty()).then_some(comment),
+            hours: (unit.get_untracked() == UNIT_HOURS).then(|| form.hours.get_untracked()),
         };
         if behalf {
             create_for.dispatch(CreateLeaveRequestFor {
@@ -467,7 +491,11 @@ pub(super) fn RequestDrawer(
                     let balance = shown
                         .as_ref()
                         .and_then(|all| all.iter().find(|b| b.code == code));
-                    request_summary_in(balance, &start, &end, *other)
+                    if balance.is_some_and(|b| b.unit == UNIT_HOURS) {
+                        hours_summary(balance, &start, &end, &form.hours.get())
+                    } else {
+                        request_summary_in(balance, &start, &end, *other)
+                    }
                 })
             })
             .flatten();
@@ -494,6 +522,25 @@ pub(super) fn RequestDrawer(
                 {type_select}
                 <p class="text-sm text-ink-muted" aria-live="polite">{help}</p>
             </DrawerSection>
+            {move || {
+                (unit.get() == UNIT_HOURS).then(|| {
+                    let error = Signal::derive(move || state.get().hours_error);
+                    view! {
+                        <DrawerSection title="¿Cuántas horas?" id="vac-horas">
+                            <TextField
+                                label="¿Cuántas horas?"
+                                hide_label=true
+                                value=form.hours
+                                kind=InputKind::Number
+                                required=true
+                                help="Las horas que pedís en total, de 1 a 999."
+                                error=error
+                                id="vac-horas-campo"
+                            />
+                        </DrawerSection>
+                    }
+                })
+            }}
             <DrawerSection title="¿Qué día empezás?" id="vac-desde">
                 <DateField
                     label="¿Qué día empezás?"
@@ -573,6 +620,10 @@ mod tests {
 
     fn data() -> MyBalances {
         let balance = |code: &str, name: &str, deducts: bool| LeaveBalance {
+            unit: "days".to_owned(),
+            used_minutes: 0,
+            pending_minutes: 0,
+            bank_minutes: None,
             code: code.into(),
             name: name.into(),
             icon: "calendar-days".into(),
@@ -588,6 +639,7 @@ mod tests {
             pending_days: 0,
         };
         MyBalances {
+            hours_bank: None,
             period: 2026,
             period_end: NaiveDate::from_ymd_opt(2027, 9, 30).unwrap(),
             balances: vec![
@@ -664,6 +716,55 @@ mod tests {
                 .into_view()
                 .to_html()
         })
+    }
+
+    #[test]
+    fn an_hours_type_asks_its_hours_and_shows_the_bank() {
+        let render = |hours: &str| {
+            Owner::new().with(move || {
+                let mut data = data();
+                data.balances.push(LeaveBalance {
+                    code: "bolsa_horas".into(),
+                    name: "Bolsa de horas".into(),
+                    icon: "clock".into(),
+                    archived: false,
+                    deducts_balance: false,
+                    unit: "hours".into(),
+                    used_minutes: 0,
+                    pending_minutes: 0,
+                    bank_minutes: Some(6 * 60),
+                    base_days: 0,
+                    carried_days: 0,
+                    total_days: 0,
+                    remaining_days: None,
+                    carried_left_days: 0,
+                    carried_older: false,
+                    used_days: 0,
+                    pending_days: 0,
+                });
+                let form = RequestForm::new();
+                form.leave_type.set("bolsa_horas".into());
+                form.start.set("2026-12-28".into());
+                form.end.set("2026-12-28".into());
+                form.hours.set(hours.to_owned());
+                let (open, refresh) = (RwSignal::new(true), RwSignal::new(0));
+                view! { <RequestDrawer open data refresh form/> }
+                    .into_view()
+                    .to_html()
+            })
+        };
+        // Without its hours the request cannot be sent.
+        let html = render("");
+        assert_eq!(nesting_violations(&html), Vec::<String>::new());
+        assert!(html.contains(">¿Cuántas horas?</h3>"), "{html}");
+        assert!(html.contains(r#"id="vac-horas-campo""#), "{html}");
+        assert!(html.contains("Bolsa de horas · 6 h disponibles"), "{html}");
+        assert!(open_tags(&html, r#"type="submit""#)[0].contains(" disabled"));
+        // With them, it can, and the summary reads in hours.
+        let html = render("6");
+        assert!(!open_tags(&html, r#"type="submit""#)[0].contains(" disabled"));
+        assert!(html.contains("Estás pidiendo 6 h el 28/12"), "{html}");
+        assert!(html.contains("Te quedarán 0 h en la bolsa"), "{html}");
     }
 
     #[test]
@@ -876,6 +977,10 @@ mod tests {
             email: "x@nexo.test".into(),
             area: "Ventas".into(),
             balances: vec![LeaveBalance {
+                unit: "days".to_owned(),
+                used_minutes: 0,
+                pending_minutes: 0,
+                bank_minutes: None,
                 code: "vacaciones".into(),
                 name: "Vacaciones".into(),
                 icon: "tree-palm".into(),
@@ -921,6 +1026,7 @@ mod tests {
             let open = RwSignal::new(true);
             let refresh = RwSignal::new(0);
             let data = MyBalances {
+                hours_bank: None,
                 period: 2026,
                 period_end: NaiveDate::from_ymd_opt(2027, 9, 30).unwrap(),
                 balances: Vec::new(),
@@ -995,6 +1101,7 @@ mod tests {
             form.person.set(team.members[0].id.to_string());
             let (open, refresh) = (RwSignal::new(true), RwSignal::new(0));
             let data = MyBalances {
+                hours_bank: None,
                 period: 2026,
                 period_end: NaiveDate::from_ymd_opt(2027, 9, 30).unwrap(),
                 balances: Vec::new(),

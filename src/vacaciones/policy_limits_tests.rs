@@ -38,6 +38,7 @@ fn plus(day: NaiveDate, n: u64) -> NaiveDate {
 
 fn input(code: &str, start: NaiveDate, end: NaiveDate) -> LeaveRequestInput {
     LeaveRequestInput {
+        hours: None,
         leave_type_code: code.into(),
         start_date: start.to_string(),
         end_date: end.to_string(),
@@ -143,7 +144,7 @@ async fn blocked_dates_refuse_own_and_on_behalf_requests_and_write_nothing(pool:
     // The days next to it are free; a type that does not deduct is never
     // refused.
     assert_eq!(said(create("vacaciones", m, plus(m, 6)).await), "ok");
-    assert_eq!(said(create("permiso", from, to).await), "ok");
+    assert_eq!(said(create("enfermedad", from, to).await), "ok");
     assert_eq!(requests(&pool).await, before + 2);
 
     // With another blocking rule: one message, the rules first.
@@ -215,7 +216,7 @@ async fn warn_level_dates_only_warn_and_the_approver_sees_both_levels(pool: sqlx
     // A type that does not deduct: no blocked-date warning. (Beto's: Ana's
     // vacation already takes these days, S1 of `vacaciones-cierre`.)
     let beto = user_with_legajo(&pool, "beto@nexo.test", "Beto", Role::Employee).await;
-    let permiso = type_id(&pool, DEMO_ORG_ID, "permiso").await;
+    let permiso = type_id(&pool, DEMO_ORG_ID, "enfermedad").await;
     let other = insert_request(
         &pool,
         DEMO_ORG_ID,
@@ -277,9 +278,10 @@ async fn the_quota_warns_the_approver_and_never_stops_a_request(pool: sqlx::PgPo
     user_with_legajo(&pool, "admin@nexo.test", "Ada", Role::Admin).await;
     let admin = auth(&pool, "admin@nexo.test").await;
     // Any type: a permiso that does not deduct balance.
-    let id = crate::leaves::ssr::create(&pool, DEMO_ORG_ID, ana, &input("permiso", m, plus(m, 4)))
-        .await
-        .expect("the quota never refuses");
+    let id =
+        crate::leaves::ssr::create(&pool, DEMO_ORG_ID, ana, &input("enfermedad", m, plus(m, 4)))
+            .await
+            .expect("the quota never refuses");
     let shown = crate::vacaciones::detail::ssr::detail(&pool, &admin, &id.to_string())
         .await
         .unwrap();

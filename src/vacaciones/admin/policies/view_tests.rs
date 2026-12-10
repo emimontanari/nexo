@@ -10,8 +10,10 @@ use super::types::{
     BalanceValues, ChangeEntry, PolicyPage, MIN_STRETCH_HELP, MIN_STRETCH_INVALID, NOTICE_HELP,
     NOTICE_INVALID, SAVED,
 };
+use crate::leaves::hours::CompanyHoursMovement;
 use crate::leaves::rules::{RequestRules, MIN_STRETCH_MAX, NOTICE_MAX};
 use crate::test_support::{attr, nesting_violations, open_tags};
+use crate::vacaciones::admin::policies::approvers::TargetOption;
 
 fn values(carry: &str, first: &str) -> BalanceValues {
     BalanceValues {
@@ -22,6 +24,8 @@ fn values(carry: &str, first: &str) -> BalanceValues {
 
 fn page(pending: Option<BalanceValues>, history: Vec<ChangeEntry>) -> PolicyPage {
     PolicyPage {
+        hours_bank: false,
+        hours_movements: Vec::new(),
         current_period: 2026,
         balance_now: values("all", "proportional"),
         carry_over_since: None,
@@ -44,6 +48,35 @@ fn page(pending: Option<BalanceValues>, history: Vec<ChangeEntry>) -> PolicyPage
         areas: Vec::new(),
         approvers: Vec::new(),
     }
+}
+
+#[test]
+fn the_hours_bank_card_has_its_switch_form_and_movements() {
+    let mut page = page(None, Vec::new());
+    page.hours_bank = true;
+    page.people = vec![TargetOption {
+        id: uuid::Uuid::new_v4(),
+        name: "Ana Prueba".into(),
+    }];
+    page.hours_movements = vec![CompanyHoursMovement {
+        on: chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+        person: "Ana Prueba".into(),
+        minutes: 90,
+        reason: "Horas extra".into(),
+    }];
+    let html = render(page, false);
+    assert_eq!(nesting_violations(&html), Vec::<String>::new());
+    let card = section(&html, r#"data-politicas="bolsa-horas""#);
+    assert!(card.contains(">Bolsa de horas</h3>"), "{card}");
+    let switch = open_tags(card, r#"role="switch""#)[0];
+    assert_eq!(attr(switch, "aria-checked"), Some("true"), "{switch}");
+    assert!(switch.contains("politicas-bolsa-horas-switch"), "{switch}");
+    assert!(card.contains(r#"id="politicas-horas-persona""#), "{card}");
+    assert!(card.contains(r#"id="politicas-horas-cantidad""#), "{card}");
+    assert!(card.contains(r#"id="politicas-horas-motivo""#), "{card}");
+    assert!(card.contains("Ana Prueba"), "{card}");
+    assert!(card.contains("1,5 h"), "{card}");
+    assert!(card.contains("Horas extra"), "{card}");
 }
 
 fn render(page: PolicyPage, saved: bool) -> String {
@@ -129,9 +162,20 @@ fn the_four_sections_with_their_help() {
     );
     // Nothing changed yet: one save per section, disabled until a change.
     let saves: Vec<_> = open_tags(&html, r#"type="submit""#);
-    assert_eq!(saves.len(), 3);
-    assert!(
-        saves.iter().all(|tag| tag.contains(" disabled")),
+    assert_eq!(saves.len(), 4, "the hours card's extra-hours form too");
+    // The three section saves start disabled; the hours card's extra-hours
+    // form has its own submit, enabled until it is sent.
+    assert_eq!(
+        saves.iter().filter(|tag| tag.contains(" disabled")).count(),
+        3,
+        "{saves:?}"
+    );
+    assert_eq!(
+        saves
+            .iter()
+            .filter(|tag| !tag.contains(" disabled"))
+            .count(),
+        1,
         "{saves:?}"
     );
     assert_eq!(html.matches(">Guardar cambios").count(), 3);

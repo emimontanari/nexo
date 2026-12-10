@@ -54,6 +54,9 @@ pub mod failures;
 pub mod holidays;
 #[cfg(all(test, feature = "ssr"))]
 mod holidays_tests;
+pub mod hours;
+#[cfg(all(test, feature = "ssr"))]
+mod hours_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod migration_0014_tests;
 #[cfg(all(test, feature = "ssr"))]
@@ -64,6 +67,8 @@ mod migration_0020_tests;
 mod migration_0022_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod migration_0025_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod migration_0026_tests;
 pub mod offboarding;
 #[cfg(all(test, feature = "ssr"))]
 mod offboarding_tests;
@@ -103,6 +108,12 @@ pub struct LeaveRequestView {
     pub start_date: NaiveDate,
     pub end_date: NaiveDate,
     pub days: i64,
+    /// `days` or `hours` ([`hours::UNIT_DAYS`], [`hours::UNIT_HOURS`]).
+    #[serde(default)]
+    pub leave_type_unit: String,
+    /// An hours request's total hours; `None` for a day request.
+    #[serde(default)]
+    pub hours: Option<i32>,
     pub reason: Option<String>,
     pub status: String,
     /// The day the request was made, in the company's zone.
@@ -164,6 +175,9 @@ pub struct LeaveRequestInput {
     pub start_date: String,
     pub end_date: String,
     pub reason: Option<String>,
+    /// An hours request's total hours, as typed; `None` for a day type.
+    #[serde(default)]
+    pub hours: Option<String>,
 }
 
 /// The signed-in employee's own requests, newest first.
@@ -298,6 +312,7 @@ pub mod ssr {
             "SELECT lr.id, lt.code AS leave_type_code, lt.name AS leave_type_name, \
                     lt.deducts_balance, lr.start_date, lr.end_date, \
                     (lr.end_date - lr.start_date + 1)::bigint AS days, \
+                    lt.unit AS leave_type_unit, lr.hours, \
                     lr.reason, lr.status, \
                     (lr.created_at AT TIME ZONE {zone})::date AS requested_on, \
                     e.id AS requester_id, \
@@ -422,6 +437,21 @@ pub mod ssr {
         decide_with(pool, approver, id, approve, None).await
     }
 
+    /// One request as the decision reads it: its dates, its type's rule
+    /// and unit, who asked and whether they are still active.
+    #[derive(sqlx::FromRow)]
+    struct Decidable {
+        start_date: NaiveDate,
+        end_date: NaiveDate,
+        deducts_balance: bool,
+        employee_id: Uuid,
+        status: String,
+        active: bool,
+        code: String,
+        unit: String,
+        hours: Option<i32>,
+    }
+
     /// [`decide`] with the rejection's `reason` (S4 of
     /// `odd/tasks/vacaciones-cierre.md`): rejecting needs one, trimmed and
     /// up to 300 characters ([`super::reasons::rejection_reason`]), stored
@@ -437,10 +467,10 @@ pub mod ssr {
     ) -> Result<(), ServerFnError> {
         let tenant_id = approver.tenant_id;
         ensure_active_user(&mut *pool.acquire().await?, tenant_id, approver.id).await?;
-        type Row = (NaiveDate, NaiveDate, bool, Uuid, String, bool);
-        let row: Option<Row> = sqlx::query_as(
+        let row: Option<Decidable> = sqlx::query_as(
             "SELECT lr.start_date, lr.end_date, lt.deducts_balance, \
-                    e.id, lr.status, e.status = 'active' \
+                    e.id AS employee_id, lr.status, e.status = 'active' AS active, \
+                    lt.code, lt.unit, lr.hours \
              FROM leave_requests lr \
              JOIN leave_types lt ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
              JOIN employees e ON e.id = lr.employee_id AND e.tenant_id = lr.tenant_id \
@@ -450,7 +480,18 @@ pub mod ssr {
         .bind(tenant_id)
         .fetch_optional(pool)
         .await?;
-        let Some((start, end, deducts, requester_id, status, active)) = row else {
+        let Some(Decidable {
+            start_date: start,
+            end_date: end,
+            deducts_balance: deducts,
+            employee_id: requester_id,
+            status,
+            active,
+            code,
+            unit,
+            hours,
+        }) = row
+        else {
             return Err(ServerFnError::new(REQUEST_NOT_FOUND));
         };
 
@@ -482,12 +523,25 @@ pub mod ssr {
             Some(super::reasons::rejection_reason(reason).map_err(ServerFnError::new)?)
         };
 
-        // An approval of a deducting type consumes balance: wait for any
-        // other one of the same employee to finish first.
+        // An approval of a deducting type consumes days, and one of the
+        // "Bolsa de horas" type consumes the bank: wait for any other one
+        // of the same employee on the same ledger to finish first.
         let consumes = approve && deducts;
+        let bank_minutes =
+            if approve && unit == super::hours::UNIT_HOURS && code == super::hours::BANK_CODE {
+                hours.map_or(0, |hours| {
+                    super::hours::minutes_from_hours(i64::from(hours))
+                })
+            } else {
+                0
+            };
+        let consumes_bank = bank_minutes > 0;
         let mut tx = pool.begin().await?;
         if consumes {
             lock_balance(&mut tx, "leave", tenant_id, requester_id).await?;
+        }
+        if consumes_bank {
+            lock_balance(&mut tx, "hours", tenant_id, requester_id).await?;
         }
 
         // Conditional on still pending, and on the person still active: a
@@ -521,6 +575,18 @@ pub mod ssr {
             } else {
                 REQUEST_ALREADY_DECIDED
             }));
+        }
+
+        // An approved hours request takes its hours from the bank, under
+        // the lock above; one the bank cannot pay for rolls back and stays
+        // pending.
+        if consumes_bank {
+            if let Err(err) =
+                super::hours::ssr::consume(&mut tx, tenant_id, requester_id, bank_minutes).await
+            {
+                tx.rollback().await?;
+                return Err(err);
+            }
         }
 
         // The approved days of the request's period (now including it)
@@ -731,6 +797,7 @@ pub(crate) mod tests {
     /// A form input for a leave request between two dates.
     fn leave_input(code: &str, start: NaiveDate, end: NaiveDate) -> LeaveRequestInput {
         LeaveRequestInput {
+            hours: None,
             leave_type_code: code.into(),
             start_date: start.format("%Y-%m-%d").to_string(),
             end_date: end.format("%Y-%m-%d").to_string(),
@@ -1067,7 +1134,7 @@ pub(crate) mod tests {
             &pool,
             DEMO_ORG_ID,
             report,
-            &leave_input("permiso", start, start),
+            &leave_input("enfermedad", start, start),
         )
         .await
         .unwrap();
@@ -1104,11 +1171,10 @@ pub(crate) mod tests {
         .fetch_one(pool)
         .await
         .unwrap();
-        // Migrations seed only the demo org's catalog: B gets its own, with a
-        // shared code (`vacaciones`) and one A lacks (`sabatico`).
+        // The trigger of migration 0026 seeds B's reference catalog; its
+        // `vacaciones` is A's code too, and `sabatico` is one A lacks.
         let (vacation_type_id,): (Uuid,) = sqlx::query_as(
-            "INSERT INTO leave_types (tenant_id, code, name, deducts_balance) \
-             VALUES ($1, 'vacaciones', 'Vacaciones B', TRUE) RETURNING id",
+            "SELECT id FROM leave_types WHERE tenant_id = $1 AND code = 'vacaciones'",
         )
         .bind(tenant_id)
         .fetch_one(pool)

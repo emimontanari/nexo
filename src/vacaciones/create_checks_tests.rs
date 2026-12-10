@@ -27,6 +27,7 @@ fn input(
     reason: Option<String>,
 ) -> LeaveRequestInput {
     LeaveRequestInput {
+        hours: None,
         leave_type_code: code.into(),
         start_date: start.to_string(),
         end_date: end.to_string(),
@@ -62,7 +63,7 @@ async fn the_comment_has_up_to_250_characters(pool: sqlx::PgPool) {
     let t = team(&pool).await;
     let lidia = auth(&pool, "lidia@nexo.test").await;
     let day = today() + Days::new(20);
-    let long = input("permiso", day, day, Some("ñ".repeat(251)));
+    let long = input("enfermedad", day, day, Some("ñ".repeat(251)));
     let own = leaves::create(&pool, DEMO_ORG_ID, t.rita, &long).await;
     assert_eq!(outcome(own), COMMENT);
     let behalf = team_ssr::create_for(&pool, &lidia, &t.rita.to_string(), &long).await;
@@ -71,7 +72,7 @@ async fn the_comment_has_up_to_250_characters(pool: sqlx::PgPool) {
 
     // 250 fit (spaces around do not count).
     let fits = input(
-        "permiso",
+        "enfermedad",
         day,
         day,
         Some(format!("  {}  ", "ñ".repeat(250))),
@@ -98,7 +99,7 @@ async fn the_start_cannot_be_before_today_in_the_company_zone(pool: sqlx::PgPool
     let create = |person, start: NaiveDate| {
         let pool = pool.clone();
         async move {
-            let input = input("permiso", start, start, None);
+            let input = input("enfermedad", start, start, None);
             outcome(leaves::create_at(&pool, DEMO_ORG_ID, person, &input, own, None, at).await)
         }
     };
@@ -126,7 +127,7 @@ async fn only_an_admin_on_behalf_of_someone_else_loads_past_dates(pool: sqlx::Pg
     let lidia = auth(&pool, "lidia@nexo.test").await;
     let admin = auth(&pool, "admin@nexo.test").await;
     let past = input(
-        "permiso",
+        "enfermedad",
         today() - Days::new(10),
         today() - Days::new(8),
         None,
@@ -150,7 +151,7 @@ async fn an_inactive_legajo_cannot_ask_nor_be_asked_for(pool: sqlx::PgPool) {
     let lidia = auth(&pool, "lidia@nexo.test").await;
     let admin = auth(&pool, "admin@nexo.test").await;
     let day = today() + Days::new(20);
-    let one = input("permiso", day, day, None);
+    let one = input("enfermedad", day, day, None);
     // A pending request of Raúl, before Lidia leaves.
     let raul = leaves::create(&pool, DEMO_ORG_ID, t.raul, &one)
         .await
@@ -189,8 +190,8 @@ async fn a_request_lasts_up_to_365_days(pool: sqlx::PgPool) {
     let t = team(&pool).await;
     let lidia = auth(&pool, "lidia@nexo.test").await;
     let start = today() + Days::new(1);
-    let longest = input("permiso", start, start + Days::new(364), None);
-    let over = input("permiso", start, start + Days::new(365), None);
+    let longest = input("enfermedad", start, start + Days::new(364), None);
+    let over = input("enfermedad", start, start + Days::new(365), None);
     let own = leaves::create(&pool, DEMO_ORG_ID, t.rita, &over).await;
     assert_eq!(outcome(own), TOO_LONG, "366 days");
     let behalf = team_ssr::create_for(&pool, &lidia, &t.raul.to_string(), &over).await;

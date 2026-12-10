@@ -150,6 +150,7 @@ fn set(ids: &[Uuid]) -> BTreeSet<Uuid> {
 fn input(code: &str) -> LeaveRequestInput {
     let start = crate::leaves::clock_tests::demo_today() + chrono::Days::new(30);
     LeaveRequestInput {
+        hours: None,
         leave_type_code: code.into(),
         start_date: start.to_string(),
         end_date: (start + chrono::Days::new(2)).to_string(),
@@ -303,7 +304,9 @@ async fn csv_exports_the_filtered_rows_of_the_viewer(pool: sqlx::PgPool) {
         "{text}"
     );
     assert!(
-        text.contains(&format!(",{y}-02-02,{y}-02-04,3,\"Viaje, \"\"largo\"\"\"")),
+        text.contains(&format!(
+            ",{y}-02-02,{y}-02-04,3 días,\"Viaje, \"\"largo\"\"\""
+        )),
         "{text}"
     );
 
@@ -386,7 +389,7 @@ async fn on_behalf_follows_the_reporting_line(pool: sqlx::PgPool) {
     let mine = ssr::create_for(&pool, &leader, &t.rita.to_string(), &input("vacaciones"))
         .await
         .unwrap();
-    let other = ssr::create_for(&pool, &admin, &t.olga.to_string(), &input("permiso"))
+    let other = ssr::create_for(&pool, &admin, &t.olga.to_string(), &input("enfermedad"))
         .await
         .unwrap();
     for (id, employee) in [(mine, t.rita), (other, t.olga)] {
@@ -409,7 +412,7 @@ async fn on_behalf_follows_the_reporting_line(pool: sqlx::PgPool) {
 async fn bulk_approve_decides_each_row_and_never_overdraws(pool: sqlx::PgPool) {
     let t = team(&pool).await;
     let vacation = type_id(&pool, DEMO_ORG_ID, "vacaciones").await;
-    let permiso = type_id(&pool, DEMO_ORG_ID, "permiso").await;
+    let permiso = type_id(&pool, DEMO_ORG_ID, "enfermedad").await;
     // Rita: 12 of her 14 days of the period in force used.
     insert_request(
         &pool,
@@ -739,6 +742,8 @@ async fn gestion_streams_the_data_of_every_suspense(pool: sqlx::PgPool) {
 pub(super) fn row(name: &str, status: &str, can_decide: bool) -> team::TeamRequest {
     team::TeamRequest {
         request: crate::leaves::LeaveRequestView {
+            leave_type_unit: "days".to_owned(),
+            hours: None,
             id: Uuid::new_v4(),
             leave_type_code: "vacaciones".into(),
             leave_type_name: "Vacaciones".into(),

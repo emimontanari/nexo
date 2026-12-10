@@ -6,7 +6,8 @@
 //! 0010 (the demo one) or by a direct insert. Whatever the path, a trigger
 //! of migration 0018 preloads every new organization with the national
 //! holidays of [`crate::leaves::holidays`] (S8 of
-//! `odd/tasks/politicas-empresa.md`).
+//! `odd/tasks/politicas-empresa.md`), and one of 0026 with the reference
+//! leave-type catalog (S1 of `odd/tasks/licencias-referencia.md`).
 
 use uuid::Uuid;
 
@@ -221,7 +222,7 @@ mod tests {
                 "leave_requests" => {
                     "(to_jsonb(t) - 'cancelled_by' - 'cancelled_at' - 'exception_reason' \
                       - 'exception_by' - 'exception_at' - 'created_by' - 'rejection_reason' \
-                      - 'annulled_by' - 'annulled_at' - 'annulment_reason')"
+                      - 'annulled_by' - 'annulled_at' - 'annulment_reason' - 'hours')"
                 }
                 "departments" => "(to_jsonb(t) - 'max_absent')",
                 _ => "t",
@@ -252,25 +253,37 @@ mod tests {
             .unwrap();
         assert_eq!(sessions, 0, "0011 must invalidate the legacy sessions");
         for (table, before) in DATA_TABLES.iter().zip(before) {
+            // 0026 gives the catalog the reference types: it updates the
+            // two seeded ones and archives "permiso" (asserted below).
+            if *table == "leave_types" {
+                continue;
+            }
             assert_eq!(
                 fingerprint(table).await,
                 before,
                 "{table} rows must survive the later migrations unchanged"
             );
         }
-        let icons: Vec<(String, String, bool)> =
-            sqlx::query_as("SELECT code, icon, archived_at IS NULL FROM leave_types ORDER BY code")
-                .fetch_all(&pool)
-                .await
-                .unwrap();
+        let icons: Vec<(String, String, String, String, bool)> = sqlx::query_as(
+            "SELECT code, name, icon, unit, archived_at IS NOT NULL              FROM leave_types ORDER BY code",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
         assert_eq!(
             icons,
             [
-                ("enfermedad".into(), "stethoscope".into(), true),
-                ("permiso".into(), "briefcase".into(), true),
-                ("vacaciones".into(), "tree-palm".into(), true),
+                ("bolsa_horas".into(), "Bolsa de horas".into(), "clock".into(), "hours".into(), false),
+                ("cumpleanos".into(), "Día de Cumpleaños".into(), "cake".into(), "days".into(), false),
+                ("enfermedad".into(), "Licencia por Enfermedad".into(), "stethoscope".into(), "days".into(), false),
+                ("estudio".into(), "Días de estudio".into(), "graduation-cap".into(), "days".into(), false),
+                ("excedencia".into(), "Licencia por Excedencia".into(), "briefcase".into(), "days".into(), false),
+                ("maternidad".into(), "Licencia por maternidad".into(), "baby".into(), "days".into(), false),
+                ("paternidad".into(), "Licencia por Paternidad".into(), "baby".into(), "days".into(), false),
+                ("permiso".into(), "Permiso especial".into(), "briefcase".into(), "days".into(), true),
+                ("vacaciones".into(), "Vacaciones".into(), "tree-palm".into(), "days".into(), false),
             ],
-            "0013 gives the seeded types their icon and leaves them active"
+            "0013 gives the seeded types their icon; 0026 adds the reference catalog and archives permiso"
         );
         let (openings, cancellations): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM employees WHERE opening_leave_days <> 0), \
@@ -297,7 +310,7 @@ mod tests {
         assert_tenant_columns(&pool).await;
 
         let demo = Uuid::parse_str(DEMO).unwrap();
-        for (table, expected) in [("leave_types", 3), ("shifts", 4), ("company_values", 4)] {
+        for (table, expected) in [("leave_types", 9), ("shifts", 4), ("company_values", 4)] {
             let in_demo: i64 = sqlx::query_scalar(&format!(
                 "SELECT COUNT(*) FROM {table} WHERE tenant_id = $1"
             ))
@@ -321,7 +334,7 @@ mod tests {
         let per_tenant = [
             "INSERT INTO departments (tenant_id, name) VALUES ($1, 'Ventas')",
             "INSERT INTO leave_types (tenant_id, code, name) \
-             VALUES ($1, 'vacaciones', 'Vacaciones')",
+             VALUES ($1, 'mudanza', 'Mudanza')",
             "INSERT INTO shifts (tenant_id, name, start_time, end_time) \
              VALUES ($1, 'Mañana', '09:00', '17:00')",
             "INSERT INTO company_values (tenant_id, emoji, name) \

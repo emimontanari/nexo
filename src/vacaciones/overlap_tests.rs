@@ -21,6 +21,7 @@ fn fday(n: u64) -> NaiveDate {
 
 fn input(code: &str, (start, end): (NaiveDate, NaiveDate)) -> LeaveRequestInput {
     LeaveRequestInput {
+        hours: None,
         leave_type_code: code.into(),
         start_date: start.to_string(),
         end_date: end.to_string(),
@@ -68,7 +69,7 @@ async fn count(pool: &sqlx::PgPool) -> i64 {
 async fn a_request_sharing_a_day_with_a_pending_or_approved_one_is_refused(pool: sqlx::PgPool) {
     let t = team(&pool).await;
     let vacation = type_id(&pool, DEMO_ORG_ID, "vacaciones").await;
-    let permiso = type_id(&pool, DEMO_ORG_ID, "permiso").await;
+    let permiso = type_id(&pool, DEMO_ORG_ID, "enfermedad").await;
     let row = |range, status: &'static str, kind| {
         let pool = pool.clone();
         async move { insert_request(&pool, DEMO_ORG_ID, t.rita, kind, range, status, None).await }
@@ -103,7 +104,7 @@ async fn a_request_sharing_a_day_with_a_pending_or_approved_one_is_refused(pool:
         ("an approved one", (fday(31), fday(33)), approved),
     ];
     for (label, range, existing) in refused {
-        for code in ["vacaciones", "permiso"] {
+        for code in ["vacaciones", "enfermedad"] {
             let got =
                 outcome(leaves::create(&pool, DEMO_ORG_ID, t.rita, &input(code, range)).await);
             assert_eq!(got, own(existing.0, existing.1), "{label} ({code})");
@@ -147,7 +148,7 @@ async fn concurrent_overlapping_requests_store_only_one(pool: sqlx::PgPool) {
     let t = team(&pool).await;
     let lidia = auth(&pool, "lidia@nexo.test").await;
     let first = input("vacaciones", (fday(10), fday(14)));
-    let second = input("permiso", (fday(14), fday(16)));
+    let second = input("enfermedad", (fday(14), fday(16)));
     // Both read before either writes: the first waits on Rita's legajo row
     // (its insert checks the foreign key), the second behind it.
     let (a, b) = crate::leaves::tests::race_behind_row_locks(

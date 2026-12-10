@@ -109,6 +109,7 @@ fn rrhh(grant: &ExceptionGrant) -> super::ssr::Author {
 /// One day of vacations on `day`.
 fn one_day(day: chrono::NaiveDate) -> super::LeaveRequestInput {
     super::LeaveRequestInput {
+        hours: None,
         leave_type_code: "vacaciones".into(),
         start_date: day.to_string(),
         end_date: day.to_string(),

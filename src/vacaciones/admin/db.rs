@@ -4,8 +4,8 @@
 
 use super::icons::is_leave_icon;
 use super::types::{
-    code_slug, normalize_name, AdminLeaveType, LeaveTypeInput, ICON_INVALID, IN_USE, LAST_ACTIVE,
-    NAME_TAKEN, NOT_FOUND,
+    code_slug, normalize_name, normalize_unit, AdminLeaveType, LeaveTypeInput, ICON_INVALID,
+    IN_USE, LAST_ACTIVE, NAME_TAKEN, NOT_FOUND,
 };
 use leptos::prelude::*;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
@@ -19,12 +19,13 @@ fn not_found() -> ServerFnError {
 }
 
 /// The stored name and icon of `input`, or the field's message.
-fn validate(input: &LeaveTypeInput) -> Result<(String, String), ServerFnError> {
+fn validate(input: &LeaveTypeInput) -> Result<(String, String, String), ServerFnError> {
     let name = normalize_name(&input.name).map_err(ServerFnError::new)?;
     if !is_leave_icon(&input.icon) {
         return Err(ServerFnError::new(ICON_INVALID));
     }
-    Ok((name, input.icon.clone()))
+    let unit = normalize_unit(&input.unit).map_err(ServerFnError::new)?;
+    Ok((name, input.icon.clone(), unit))
 }
 
 /// A unique-name violation (a concurrent writer won) reads like the
@@ -112,9 +113,10 @@ async fn locked(
 /// Every type of the tenant with its request counts: active first, then
 /// by name.
 pub async fn list(pool: &PgPool, tenant_id: Uuid) -> Result<Vec<AdminLeaveType>, ServerFnError> {
-    type Row = (Uuid, String, String, bool, bool, i64, i64);
+    type Row = (Uuid, String, String, String, bool, bool, i64, i64);
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT lt.id, lt.name, lt.icon, lt.deducts_balance, lt.archived_at IS NOT NULL, \
+        "SELECT lt.id, lt.name, lt.icon, lt.unit, lt.deducts_balance, \
+                lt.archived_at IS NOT NULL, \
                 COUNT(lr.id), COUNT(lr.id) FILTER (WHERE lr.status = 'approved') \
          FROM leave_types lt \
          LEFT JOIN leave_requests lr \
@@ -129,11 +131,12 @@ pub async fn list(pool: &PgPool, tenant_id: Uuid) -> Result<Vec<AdminLeaveType>,
     Ok(rows
         .into_iter()
         .map(
-            |(id, name, icon, deducts_balance, archived, requests, approved_requests)| {
+            |(id, name, icon, unit, deducts_balance, archived, requests, approved_requests)| {
                 AdminLeaveType {
                     id,
                     name,
                     icon,
+                    unit,
                     deducts_balance,
                     archived,
                     requests,
@@ -171,20 +174,21 @@ pub async fn create(
     tenant_id: Uuid,
     input: &LeaveTypeInput,
 ) -> Result<Uuid, ServerFnError> {
-    let (name, icon) = validate(input)?;
+    let (name, icon, unit) = validate(input)?;
     let mut tx = locked(pool, tenant_id).await?;
     if name_taken(&mut tx, tenant_id, &name, None).await? {
         return Err(ServerFnError::new(NAME_TAKEN));
     }
     let code = free_code(&mut tx, tenant_id, &code_slug(&name)).await?;
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO leave_types (tenant_id, code, name, icon, deducts_balance) \
-         VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        "INSERT INTO leave_types (tenant_id, code, name, icon, unit, deducts_balance) \
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
     )
     .bind(tenant_id)
     .bind(&code)
     .bind(&name)
     .bind(&icon)
+    .bind(&unit)
     .bind(input.deducts_balance)
     .fetch_one(&mut *tx)
     .await
@@ -204,18 +208,19 @@ pub async fn update(
 ) -> Result<(), ServerFnError> {
     let mut tx = locked(pool, tenant_id).await?;
     let (id, _) = find(&mut tx, tenant_id, raw_id).await?;
-    let (name, icon) = validate(input)?;
+    let (name, icon, unit) = validate(input)?;
     if name_taken(&mut tx, tenant_id, &name, Some(id)).await? {
         return Err(ServerFnError::new(NAME_TAKEN));
     }
     sqlx::query(
-        "UPDATE leave_types SET name = $3, icon = $4, deducts_balance = $5 \
+        "UPDATE leave_types SET name = $3, icon = $4, unit = $5, deducts_balance = $6 \
          WHERE id = $1 AND tenant_id = $2",
     )
     .bind(id)
     .bind(tenant_id)
     .bind(&name)
     .bind(&icon)
+    .bind(&unit)
     .bind(input.deducts_balance)
     .execute(&mut *tx)
     .await

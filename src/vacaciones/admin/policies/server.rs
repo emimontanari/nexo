@@ -212,3 +212,37 @@ pub async fn delete_approver_substitute(id: String) -> Result<(), ServerFnError>
     };
     crate::leaves::failures::logged("delete_approver_substitute", admin.tenant_id, result.await)
 }
+
+/// Turns the company's hours bank on or off (S3 of
+/// `odd/tasks/licencias-referencia.md`), in force at once.
+#[server]
+pub async fn save_hours_bank(enabled: bool) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let result = async {
+        let pool = pool().await?;
+        crate::leaves::hours::ssr::set_enabled(&pool, &admin, enabled).await
+    };
+    crate::leaves::failures::logged("save_hours_bank", admin.tenant_id, result.await)
+}
+
+/// Loads extra hours for a person of the company (S3), under the policy
+/// lock and with its change-log row.
+#[server]
+pub async fn add_hours_extra(
+    employee_id: String,
+    hours: String,
+    reason: String,
+) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let result = async {
+        let pool = pool().await?;
+        crate::leaves::hours::ssr::add_extra(&pool, &admin, &employee_id, &hours, &reason).await
+    };
+    crate::leaves::failures::logged("add_hours_extra", admin.tenant_id, result.await)
+}

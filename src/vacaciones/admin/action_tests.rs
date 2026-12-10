@@ -15,6 +15,7 @@ use crate::test_support::open_tags;
 
 fn kind(name: &str, icon: &str, deducts: bool, archived: bool, requests: i64) -> AdminLeaveType {
     AdminLeaveType {
+        unit: String::new(),
         id: Uuid::new_v4(),
         name: name.into(),
         icon: icon.into(),

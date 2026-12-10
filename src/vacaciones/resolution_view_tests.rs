@@ -108,6 +108,9 @@ fn the_row_menu_rejects_and_annuls_through_the_drawer_form() {
 /// Rita's approved request as her leader sees it, annullable.
 fn approved_detail() -> RequestDetail {
     RequestDetail {
+        leave_type_unit: "days".to_owned(),
+        hours: None,
+        hours_bank: None,
         status: "approved".into(),
         can_decide: false,
         can_cancel: false,
@@ -144,6 +147,9 @@ fn annulling_from_the_drawer_asks_for_the_reason_in_place() {
 
     // Nobody else gets it: the person, or a viewer who may not annul.
     let own = RequestDetail {
+        leave_type_unit: "days".to_owned(),
+        hours: None,
+        hours_bank: None,
         requester: None,
         resolution: Resolution::default(),
         ..approved_detail()
@@ -231,6 +237,9 @@ fn date(y: i32, m: u32, d: u32) -> NaiveDate {
 #[test]
 fn the_detail_shows_the_rejection_reason_and_the_annulment_trail() {
     let rejected = RequestDetail {
+        leave_type_unit: "days".to_owned(),
+        hours: None,
+        hours_bank: None,
         status: "rejected".into(),
         can_decide: false,
         can_cancel: false,
@@ -246,12 +255,18 @@ fn the_detail_shows_the_rejection_reason_and_the_annulment_trail() {
     assert!(card.contains(">Cierre de mes<"), "{card}");
     // A rejection stored before reasons were asked: no card.
     let old = RequestDetail {
+        leave_type_unit: "days".to_owned(),
+        hours: None,
+        hours_bank: None,
         resolution: Resolution::default(),
         ..rejected
     };
     assert!(!cards(&drawer_with(old, |_| ())).contains(&"motivo-rechazo"));
 
     let annulled = RequestDetail {
+        leave_type_unit: "days".to_owned(),
+        hours: None,
+        hours_bank: None,
         status: "annulled".into(),
         resolution: Resolution {
             annulment: Some(Annulment {

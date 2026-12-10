@@ -23,7 +23,7 @@ use leptos::prelude::*;
 
 use super::detail_view::{DetailState, VIEW};
 use super::exception_view::exception_badge;
-use super::format::{days, short_date};
+use super::format::{duration, short_date};
 use super::period::DateRange;
 use super::reason_form::{bulk_question, ReasonForm, BULK_REJECT};
 use super::request::error_text;
@@ -326,7 +326,12 @@ fn columns() -> Vec<Column<TeamRequest>> {
             view! { <DateRange start=r.request.start_date end=r.request.end_date/> }
         }),
         Column::new("Duración", |r: &TeamRequest| {
-            view! { <span class="whitespace-nowrap tabular-nums">{days(r.request.days)}</span> }
+            let text = duration(
+                &r.request.leave_type_unit,
+                r.request.days,
+                r.request.hours,
+            );
+            view! { <span class="whitespace-nowrap tabular-nums">{text}</span> }
         }),
     ]
 }

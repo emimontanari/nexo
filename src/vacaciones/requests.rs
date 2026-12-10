@@ -9,7 +9,7 @@
 use leptos::prelude::*;
 
 use super::detail_view::{DetailState, RequestDetailDrawer, VIEW};
-use super::format::{days, short_date};
+use super::format::{duration, short_date};
 use super::period::DateRange;
 use crate::leaves::LeaveRequestView;
 use crate::ui::{
@@ -83,7 +83,8 @@ fn columns() -> Vec<Column<LeaveRequestView>> {
             view! { <DateRange start=r.start_date end=r.end_date/> }
         }),
         Column::new("Duración", |r: &LeaveRequestView| {
-            view! { <span class="whitespace-nowrap tabular-nums">{days(r.days)}</span> }
+            let text = duration(&r.leave_type_unit, r.days, r.hours);
+            view! { <span class="whitespace-nowrap tabular-nums">{text}</span> }
         }),
     ]
 }

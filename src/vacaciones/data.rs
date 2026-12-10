@@ -24,6 +24,19 @@ pub struct LeaveBalance {
     /// decides them. Types that do not (e.g. Enfermedad) show what was
     /// used.
     pub deducts_balance: bool,
+    /// `days` or `hours` (S2 of `odd/tasks/licencias-referencia.md`).
+    #[serde(default)]
+    pub unit: String,
+    /// Hours types: approved hours of the period, in minutes.
+    #[serde(default)]
+    pub used_minutes: i64,
+    /// Hours types: pending hours of the period, in minutes.
+    #[serde(default)]
+    pub pending_minutes: i64,
+    /// The "Bolsa de horas" card's balance, in minutes, when the company
+    /// enabled the bank (S3).
+    #[serde(default)]
+    pub bank_minutes: Option<i64>,
     /// The period's balance, shared by every capped type
     /// ([`crate::leaves::LeaveSummary`]): days by seniority or by hand,
     /// days carried from the previous period, and their sum.
@@ -63,6 +76,10 @@ pub struct MyBalances {
     /// `None` when the payload is not about one person's own drawer.
     #[serde(default)]
     pub approver: Option<String>,
+    /// The person's hours bank (balance and latest movements), when the
+    /// company enabled it (S3).
+    #[serde(default)]
+    pub hours_bank: Option<crate::leaves::hours::HoursBank>,
 }
 
 /// The signed-in employee's balance for each leave type of their tenant.
@@ -128,6 +145,13 @@ pub mod ssr {
                 .await?
                 .label(),
         );
+        let mut conn = pool.acquire().await?;
+        if crate::leaves::hours::ssr::enabled(&mut conn, tenant_id).await? {
+            let zone = crate::leaves::clock::time_zone_in(&mut conn, tenant_id).await?;
+            data.hours_bank = Some(
+                crate::leaves::hours::ssr::bank(&mut conn, tenant_id, employee_id, &zone).await?,
+            );
+        }
         Ok(data)
     }
 
@@ -197,20 +221,41 @@ pub mod ssr {
         let (start, end) = policy.period_bounds(period);
         let warning_rules =
             crate::leaves::blocked::ssr::warning_rules(&mut conn, tenant_id, policy.advice).await?;
-        type Row = (Uuid, String, String, String, bool, bool, i64, i64);
+        // S3 of `licencias-referencia`: with the hours bank off, its type
+        // is not offered at all (neither its card nor its option).
+        let bank_on = crate::leaves::hours::ssr::enabled(&mut conn, tenant_id).await?;
+        type Row = (
+            Uuid,
+            String,
+            String,
+            String,
+            bool,
+            bool,
+            String,
+            i64,
+            i64,
+            i64,
+            i64,
+        );
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT e.id, lt.code, lt.name, lt.icon, lt.archived_at IS NOT NULL, \
-                    lt.deducts_balance, \
+                    lt.deducts_balance, lt.unit, \
                     COALESCE(SUM(lr.end_date - lr.start_date + 1) \
                              FILTER (WHERE lr.status = 'approved'), 0)::bigint, \
                     COALESCE(SUM(lr.end_date - lr.start_date + 1) \
-                             FILTER (WHERE lr.status = 'pending'), 0)::bigint \
+                             FILTER (WHERE lr.status = 'pending'), 0)::bigint, \
+                    COALESCE(SUM(lr.hours * 60) \
+                             FILTER (WHERE lr.status = 'approved' \
+                                       AND lr.hours IS NOT NULL), 0)::bigint, \
+                    COALESCE(SUM(lr.hours * 60) \
+                             FILTER (WHERE lr.status = 'pending' \
+                                       AND lr.hours IS NOT NULL), 0)::bigint \
              FROM unnest($2::uuid[]) AS e(id) \
              CROSS JOIN leave_types lt \
              LEFT JOIN leave_requests lr \
                ON lr.leave_type_id = lt.id AND lr.tenant_id = lt.tenant_id \
               AND lr.employee_id = e.id AND lr.start_date BETWEEN $3 AND $4 \
-             WHERE lt.tenant_id = $1 \
+             WHERE lt.tenant_id = $1 AND (lt.code <> $5 OR $6) \
              GROUP BY e.id, lt.id \
              HAVING lt.archived_at IS NULL OR COUNT(lr.id) > 0 \
              ORDER BY e.id, lt.deducts_balance DESC, lt.name",
@@ -219,8 +264,27 @@ pub mod ssr {
         .bind(employee_ids)
         .bind(start)
         .bind(end)
+        .bind(crate::leaves::hours::BANK_CODE)
+        .bind(bank_on)
         .fetch_all(&mut *conn)
         .await?;
+        // The bank of every person asked about, once (none when it is off).
+        let mut banks: HashMap<Uuid, i64> = HashMap::new();
+        if bank_on {
+            let balances: Vec<(Uuid, i32)> = sqlx::query_as(
+                "SELECT employee_id, balance_minutes FROM employee_hours_bank \
+                 WHERE tenant_id = $1 AND employee_id = ANY($2)",
+            )
+            .bind(tenant_id)
+            .bind(employee_ids)
+            .fetch_all(&mut *conn)
+            .await?;
+            banks.extend(
+                balances
+                    .into_iter()
+                    .map(|(id, minutes)| (id, i64::from(minutes))),
+            );
+        }
         let mut all: HashMap<Uuid, MyBalances> = summaries
             .iter()
             .map(|(id, summary)| {
@@ -230,20 +294,40 @@ pub mod ssr {
                     balances: Vec::new(),
                     warning_rules: warning_rules.clone(),
                     approver: None,
+                    hours_bank: None,
                 };
                 (*id, empty)
             })
             .collect();
-        for (id, code, name, icon, archived, deducts_balance, used_days, pending_days) in rows {
+        for (
+            id,
+            code,
+            name,
+            icon,
+            archived,
+            deducts_balance,
+            unit,
+            used_days,
+            pending_days,
+            used_minutes,
+            pending_minutes,
+        ) in rows
+        {
             let (Some(summary), Some(mine)) = (summaries.get(&id), all.get_mut(&id)) else {
                 continue;
             };
+            let bank_minutes = (bank_on && code == crate::leaves::hours::BANK_CODE)
+                .then(|| banks.get(&id).copied().unwrap_or(0));
             mine.balances.push(LeaveBalance {
                 code,
                 name,
                 icon,
                 archived,
                 deducts_balance,
+                unit,
+                used_minutes,
+                pending_minutes,
+                bank_minutes,
                 base_days: summary.base_days,
                 carried_days: summary.carried_days,
                 total_days: summary.total_days,

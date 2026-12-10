@@ -28,7 +28,7 @@ use leptos::prelude::*;
 use super::absences::{AreaOverlaps, OverlapSummary};
 use super::detail::{leave_request_detail, RequestDetail};
 use super::exception_view::exception_value;
-use super::format::{carried_line, days, dmy, period_line};
+use super::format::{carried_line, days, dmy, duration, period_line};
 use super::period::PeriodTiles;
 use super::request::{callout, error_text, overlap_text};
 use super::requests::status;
@@ -305,6 +305,38 @@ fn saldo(balance: crate::leaves::LeaveSummary) -> AnyView {
     .into_any()
 }
 
+/// "Bolsa de horas": the person's balance and its latest movements, on an
+/// hours request (S3 of `odd/tasks/licencias-referencia.md`).
+fn hours_bank(bank: &crate::leaves::hours::HoursBank) -> AnyView {
+    let movements = bank
+        .movements
+        .iter()
+        .map(|movement| {
+            view! {
+                <li data-detalle="movimiento" class="flex flex-wrap justify-between gap-2">
+                    <span>{dmy(movement.on)}</span>
+                    <span class="tabular-nums">
+                        {crate::leaves::hours::hours_text(movement.minutes)}
+                    </span>
+                    <span class="min-w-0 flex-1 text-right text-ink-muted">
+                        {movement.reason.clone()}
+                    </span>
+                </li>
+            }
+        })
+        .collect_view();
+    view! {
+        <span class="block font-semibold">
+            {crate::leaves::hours::hours_text(bank.balance_minutes)}
+        </span>
+        <ul class="mt-2 flex flex-col gap-1 text-xs">
+            <li class="font-semibold">"Últimos movimientos"</li>
+            {movements}
+        </ul>
+    }
+    .into_any()
+}
+
 /// "Cancelada por": who cancelled it, the day, and "por baja del legajo"
 /// when it was not the person (S8).
 fn cancelled_by(cancellation: &crate::vacaciones::cancellation::Cancellation) -> AnyView {
@@ -393,9 +425,16 @@ fn cards(detail: &RequestDetail) -> impl IntoView {
         let person = view! { <PersonCell name=author/> }.into_any();
         cards.push(card("cargada-por", "Cargada por", person));
     }
-    cards.push(card("tiempo", "Tiempo solicitado", bold(days(detail.days))));
+    cards.push(card(
+        "tiempo",
+        "Tiempo solicitado",
+        bold(duration(&detail.leave_type_unit, detail.days, detail.hours)),
+    ));
     if let Some(balance) = detail.balance.clone() {
         cards.push(card("saldo", "Saldo disponible", saldo(balance)));
+    }
+    if let Some(bank) = detail.hours_bank.as_ref() {
+        cards.push(card("bolsa-horas", "Bolsa de horas", hours_bank(bank)));
     }
     let (start, end) = (detail.start_date, detail.end_date);
     let period = view! { <PeriodTiles start end/> }.into_any();

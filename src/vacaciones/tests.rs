@@ -44,6 +44,35 @@ pub(super) fn employee_input(first: &str, email: &str) -> EmployeeInput {
     }
 }
 
+/// The demo catalog as migration 0005 left it: the three types, with
+/// "permiso" active. Tests of other features use it so the reference
+/// catalog of 0026 does not change what they count; the seed itself is
+/// tested in `leaves::migration_0026_tests`.
+pub(super) async fn legacy_catalog(pool: &sqlx::PgPool, tenant_id: Uuid) {
+    sqlx::query(
+        "DELETE FROM leave_types WHERE tenant_id = $1 \
+           AND code NOT IN ('vacaciones', 'permiso', 'enfermedad')",
+    )
+    .bind(tenant_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE leave_types SET archived_at = NULL WHERE tenant_id = $1 AND code = 'permiso'",
+    )
+    .bind(tenant_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE leave_types SET name = 'Enfermedad' WHERE tenant_id = $1 AND code = 'enfermedad'",
+    )
+    .bind(tenant_id)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 /// A demo-organization user with a legajo of its own; returns the legajo.
 pub(super) async fn user_with_legajo(
     pool: &sqlx::PgPool,
@@ -51,6 +80,7 @@ pub(super) async fn user_with_legajo(
     first: &str,
     role: Role,
 ) -> Uuid {
+    legacy_catalog(pool, DEMO_ORG_ID).await;
     let employee_id = legajo::save(pool, DEMO_ORG_ID, None, &employee_input(first, email))
         .await
         .unwrap();
@@ -90,7 +120,9 @@ pub(super) async fn add_type(
 ) -> Uuid {
     sqlx::query_scalar(
         "INSERT INTO leave_types (tenant_id, code, name, deducts_balance) \
-         VALUES ($1, $2, $3, $4) RETURNING id",
+         VALUES ($1, $2, $3, $4) \
+         ON CONFLICT (tenant_id, code) \
+         DO UPDATE SET name = $3, deducts_balance = $4 RETURNING id",
     )
     .bind(tenant_id)
     .bind(code)
@@ -161,6 +193,14 @@ pub(super) async fn org_b(pool: &sqlx::PgPool) -> (Uuid, Uuid, Uuid) {
     .unwrap();
     let vacation = add_type(pool, tenant_id, "vacaciones", "Vacaciones B", true).await;
     let extra = add_type(pool, tenant_id, "sabatico", "Sabático B", false).await;
+    // B keeps only those two: the rest of the reference seed goes.
+    sqlx::query(
+        "DELETE FROM leave_types WHERE tenant_id = $1 AND code NOT IN ('vacaciones', 'sabatico')",
+    )
+    .bind(tenant_id)
+    .execute(pool)
+    .await
+    .unwrap();
     (tenant_id, vacation, extra)
 }
 

@@ -29,6 +29,8 @@ fn render(offset: &str, loaded: Option<String>) -> String {
     let offset = offset.to_owned();
     Owner::new().with(move || {
         let page = PolicyPage {
+            hours_bank: false,
+            hours_movements: Vec::new(),
             current_period: 2026,
             balance_now: BalanceValues {
                 carry_over: "all".into(),

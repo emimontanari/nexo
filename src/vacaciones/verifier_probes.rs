@@ -443,6 +443,9 @@ async fn http_a_cancelled_request_leaves_every_public_count(pool: sqlx::PgPool) 
 
 fn own_pending() -> super::detail::RequestDetail {
     super::detail::RequestDetail {
+        leave_type_unit: "days".to_owned(),
+        hours: None,
+        hours_bank: None,
         id: Uuid::new_v4(),
         leave_type_name: "Vacaciones".into(),
         status: "pending".into(),
@@ -491,6 +494,8 @@ fn drawer_html(
 
 fn row_view(status: &str) -> LeaveRequestView {
     LeaveRequestView {
+        leave_type_unit: "days".to_owned(),
+        hours: None,
         id: Uuid::new_v4(),
         leave_type_code: "vacaciones".into(),
         leave_type_name: "Vacaciones".into(),

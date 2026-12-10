@@ -438,6 +438,9 @@ fn table_dates_join_start_and_end_with_an_arrow() {
 /// Rita herself sees it.
 pub(super) fn sample(approver: bool) -> RequestDetail {
     RequestDetail {
+        leave_type_unit: "days".to_owned(),
+        hours: None,
+        hours_bank: None,
         id: Uuid::new_v4(),
         leave_type_name: "Vacaciones".into(),
         status: "pending".into(),

@@ -117,7 +117,7 @@ async fn a_decision_goes_to_the_person_with_its_reason(pool: sqlx::PgPool) {
     );
 
     // Another type: "tu solicitud".
-    let permiso = type_id(&pool, DEMO_ORG_ID, "permiso").await;
+    let permiso = type_id(&pool, DEMO_ORG_ID, "enfermedad").await;
     let id = insert_request(
         &pool,
         DEMO_ORG_ID,

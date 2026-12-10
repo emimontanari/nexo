@@ -195,7 +195,7 @@ pub fn csv_field(value: &str) -> String {
 pub fn csv(rows: &[TeamRequest]) -> String {
     let mut out = String::from(
         "\u{FEFF}Nombre,Correo,Área,Legajo,Tipo de licencia,Estado,Solicitada el,Desde,Hasta,\
-         Días,Comentario,Excepción,Motivo del rechazo,Anulada por,Anulada el,\
+         Duración,Comentario,Excepción,Motivo del rechazo,Anulada por,Anulada el,\
          Motivo de la anulación\r\n",
     );
     for row in rows {
@@ -215,7 +215,7 @@ pub fn csv(rows: &[TeamRequest]) -> String {
             r.requested_on.to_string(),
             r.start_date.to_string(),
             r.end_date.to_string(),
-            r.days.to_string(),
+            crate::vacaciones::format::duration(&r.leave_type_unit, r.days, r.hours),
             r.reason.clone().unwrap_or_default(),
             row.exception
                 .as_ref()

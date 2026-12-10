@@ -43,6 +43,10 @@ const EVERY: [&str; 4] = [
 
 fn balance(code: &str, name: &str, deducts: bool) -> LeaveBalance {
     LeaveBalance {
+        unit: "days".to_owned(),
+        used_minutes: 0,
+        pending_minutes: 0,
+        bank_minutes: None,
         code: code.into(),
         name: name.into(),
         icon: "tree-palm".into(),
@@ -69,6 +73,7 @@ fn balances() -> Vec<LeaveBalance> {
 /// Period 2026 in force (until Sep 30 2027).
 fn data(balances: Vec<LeaveBalance>) -> MyBalances {
     MyBalances {
+        hours_bank: None,
         period: 2026,
         period_end: date(2027, 9, 30),
         balances,
@@ -180,6 +185,9 @@ fn the_request_drawer_warns_only_for_vacations_with_complete_dates() {
 /// A pending request as an approver sees it, with `warnings`.
 fn detail_with(warnings: Vec<LeaveWarning>, approver: bool) -> String {
     let detail = RequestDetail {
+        leave_type_unit: "days".to_owned(),
+        hours: None,
+        hours_bank: None,
         id: Uuid::new_v4(),
         leave_type_name: "Vacaciones".into(),
         status: "pending".into(),
@@ -337,6 +345,7 @@ async fn a_request_with_every_warning_is_created_and_approved(pool: sqlx::PgPool
         .find(|day| day.weekday() == Weekday::Tue && (5..=9).contains(&day.month()))
         .unwrap();
     let input = crate::leaves::LeaveRequestInput {
+        hours: None,
         leave_type_code: "vacaciones".into(),
         start_date: start.to_string(),
         end_date: (start + Duration::days(2)).to_string(),

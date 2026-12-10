@@ -41,10 +41,13 @@ async fn the_last_active_type_cannot_be_archived_or_deleted(pool: sqlx::PgPool) 
         id("permiso").await,
         id("enfermedad").await,
     );
-    for archived in [&vacation, &leave] {
-        catalog::set_archived(&pool, DEMO_ORG_ID, archived, true)
-            .await
-            .unwrap();
+    // Every active type but `enfermedad`, so it is the last one.
+    for kind in catalog::list(&pool, DEMO_ORG_ID).await.unwrap() {
+        if !kind.archived && kind.id.to_string() != illness {
+            catalog::set_archived(&pool, DEMO_ORG_ID, &kind.id.to_string(), true)
+                .await
+                .unwrap();
+        }
     }
     let before = catalog_rows(&pool).await;
     let archive = catalog::set_archived(&pool, DEMO_ORG_ID, &illness, true).await;
@@ -78,8 +81,12 @@ async fn the_last_active_type_cannot_be_archived_or_deleted(pool: sqlx::PgPool) 
         .into_iter()
         .map(|t| (t.name, t.archived))
         .collect();
-    assert_eq!(
-        states,
-        [("Vacaciones".into(), false), ("Enfermedad".into(), true)]
-    );
+    let state = |name: &str| {
+        states
+            .iter()
+            .find(|(listed, _)| listed == name)
+            .map(|(_, archived)| *archived)
+    };
+    assert_eq!(state("Vacaciones"), Some(false));
+    assert_eq!(state("Licencia por Enfermedad"), Some(true));
 }

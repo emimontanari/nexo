@@ -177,10 +177,21 @@ pub struct PolicyPage {
     /// whose legajo is active (or who have none).
     #[serde(default)]
     pub approvers: Vec<super::approvers::ApproverOption>,
+    /// The company's hours bank switch (S3 of
+    /// `odd/tasks/licencias-referencia.md`).
+    #[serde(default)]
+    pub hours_bank: bool,
+    /// The company's latest hours-bank movements, newest first.
+    #[serde(default)]
+    pub hours_movements: Vec<crate::leaves::hours::CompanyHoursMovement>,
 }
 
 /// How many changes the history shows.
 pub const HISTORY_MAX: i64 = 50;
+
+/// The history field of the hours bank switch (S3 of
+/// `odd/tasks/licencias-referencia.md`).
+pub const HOURS_BANK_FIELD: &str = "hours_bank";
 
 /// What the history calls a stored field.
 pub fn field_label(field: &str, from_period: Option<i32>) -> String {
@@ -192,6 +203,9 @@ pub fn field_label(field: &str, from_period: Option<i32>) -> String {
     }
     if let Some(approver) = field.strip_prefix("approver_substitute:") {
         return format!("Sustitución de {approver}");
+    }
+    if let Some(person) = field.strip_prefix("hours_extra:") {
+        return format!("Horas extra de {person}");
     }
     if let Some(label) = super::holiday_types::holiday_field_label(field) {
         return label;
@@ -208,6 +222,7 @@ pub fn field_label(field: &str, from_period: Option<i32>) -> String {
         "notice" => "Anticipación mínima",
         "notice_days" => "Anticipación mínima (días)",
         "time_zone" => "Zona horaria",
+        "hours_bank" => "Bolsa de horas",
         "blocked_date" => "Fecha bloqueada",
         other => other,
     };
@@ -231,6 +246,14 @@ pub fn value_label(field: &str, value: &str) -> String {
     }
     if field.starts_with("approver_substitute:") && value.is_empty() {
         return "—".to_owned();
+    }
+    if field == HOURS_BANK_FIELD {
+        return match value {
+            "on" => "Activada",
+            "off" => "Desactivada",
+            _ => value,
+        }
+        .to_owned();
     }
     let named = match field {
         "carry_over" => CarryOver::parse(value).map(Choice::label),

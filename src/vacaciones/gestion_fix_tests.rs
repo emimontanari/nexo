@@ -227,6 +227,9 @@ async fn the_solicitudes_tab_counts_only_what_the_viewer_can_decide(pool: sqlx::
 
 fn decided_detail() -> super::detail::RequestDetail {
     super::detail::RequestDetail {
+        leave_type_unit: "days".to_owned(),
+        hours: None,
+        hours_bank: None,
         id: Uuid::new_v4(),
         leave_type_name: "Vacaciones".into(),
         status: "approved".into(),

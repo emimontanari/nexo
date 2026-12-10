@@ -171,6 +171,9 @@ async fn an_offboarding_keeps_who_approved_and_stores_who_cancelled(pool: sqlx::
 fn the_drawer_shows_who_approved_and_who_cancelled() {
     let on = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
     let offboarded = super::detail::RequestDetail {
+        leave_type_unit: "days".to_owned(),
+        hours: None,
+        hours_bank: None,
         status: "cancelled".into(),
         can_decide: false,
         cancellation: Some(Cancellation {
@@ -203,6 +206,9 @@ fn the_drawer_shows_who_approved_and_who_cancelled() {
 
     // Cancelled by the person while pending: no approver, no "baja".
     let own = super::detail::RequestDetail {
+        leave_type_unit: "days".to_owned(),
+        hours: None,
+        hours_bank: None,
         status: "cancelled".into(),
         can_cancel: false,
         cancellation: Some(Cancellation {

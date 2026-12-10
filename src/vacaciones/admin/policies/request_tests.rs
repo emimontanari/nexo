@@ -74,6 +74,7 @@ fn tuesday() -> NaiveDate {
 
 fn input(code: &str, start: NaiveDate, end: NaiveDate) -> LeaveRequestInput {
     LeaveRequestInput {
+        hours: None,
         leave_type_code: code.into(),
         start_date: start.to_string(),
         end_date: end.to_string(),
@@ -127,7 +128,7 @@ async fn a_blocking_rule_refuses_an_own_request_and_writes_nothing(pool: sqlx::P
     // A type that does not deduct is never refused (two weeks later: the
     // first request already takes this Tuesday, S1 of `vacaciones-cierre`).
     let later = tue + Days::new(14);
-    assert_eq!(said(create("permiso", later, later).await), "ok");
+    assert_eq!(said(create("enfermedad", later, later).await), "ok");
     // A Monday start: the other rules only warn.
     let monday = tue - Days::new(1);
     assert_eq!(said(create("vacaciones", monday, monday).await), "ok");

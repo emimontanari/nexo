@@ -18,11 +18,25 @@ S6 — Calendario de ausencias comprensible (pedido del usuario: "no me convence
 
 Fuera de alcance: liquidación de horas extra en el recibo, integración con fichaje (módulo Asistencia), aprobación de horas extra por el líder (por ahora las carga RR.HH.).
 
+### S7 — Panel lateral por tarjeta (pedido del 9/12, segunda parte)
+
+Pedido verbatim: "las tarjetas, como si podés analizar el sistema original, Toda la información [...] hacerle clic a la tarjeta, por ejemplo, solicitar el día de cumpleaños y quiero que sea igual para todas las tarjetas y hay otras también que tienen la opción una vez que se abre el menú. [...] si hacemos clic en Licencia por Paternidad Tenés dos botones, uno de solicitar. y Descripción de la política. Ahí figura como un resumen de la ley. Eso quiero que lo apliquemos a los que corresponden y a los otros no."
+
+Relevado en la referencia (solo lectura, 9/12):
+- Clic en cualquier tarjeta abre un panel a la derecha titulado con el tipo, con una tarjeta "Detalle del saldo": Tipo de solicitud, Ciclo actual (desde - hasta), Tiempo utilizado, Tiempo disponible (solo si el tipo tiene saldo), Próximo vencimiento (cuando aplica).
+- Pie del panel: botón principal "Solicitar" (siempre) y, solo en los tipos que tienen texto cargado, botón secundario "Descripción de la política".
+- "Ver conformación del saldo" (todos menos la bolsa de horas) abre una segunda vista con flecha de volver: pestaña "Saldo actual" (ciclo, estado Activo, saldo inicial, saldo final, "Consumidos: N de M días") y, en los tipos con saldo, pestaña "Saldo proyectado" (ciclo siguiente, disponible proyectado, resumen: acreditación, remanente esperado, tiempo solicitado).
+- "Descripción de la política" abre una vista con flecha de volver y un párrafo: resumen de la regla o de la ley.
+- Tienen descripción: Vacaciones, Licencia por Paternidad, Licencia por Excedencia, Bolsa de horas. No tienen: Día de Cumpleaños, Días de estudio, Licencia por Enfermedad, Licencia por maternidad.
+
+Para Nexo: mismo comportamiento con textos propios (no copiar los de la referencia). La descripción es un campo opcional del tipo que RR.HH. edita; el botón aparece solo si hay texto. "Solicitar" abre el formulario con ese tipo ya elegido.
+
 ## Tasks
 
 - T1 | S1, S2, S3 | delegado | pendiente — Catálogo de tipos de la referencia, unidad de horas y bolsa de horas con horas extra. Risk: item 1 (migración de tipos y datos), item 3 (saldos).
 - T2 | S4, S5 | delegado | pendiente — Topes por tipo y tarjetas configurables. Risk: item 3.
 - T3 | S6 | delegado | pendiente — Rediseño del calendario con gentle-design. Risk: ninguno (solo UI).
+| T1b | S7 | worker | panel lateral por tarjeta: detalle del saldo, conformación, descripción de la política, Solicitar |
 
 ## Log
 
@@ -30,3 +44,4 @@ L1 — Pedido del usuario (verbatim, 2026-12-09): "la vacaciones que tiene colab
 L2 — Relevamiento del padre en la referencia (2026-12-09, solo lectura): ocho tarjetas — Bolsa de horas (0 Horas, "Tiempo disponible"), Día de Cumpleaños (1 Día), Días de estudio (9 Días), Licencia por Enfermedad (0 Días, "Tiempo utilizado"), Licencia por maternidad (0 Días, "Tiempo utilizado"), Vacaciones (14 Días, "Tiempo disponible"), Licencia por Excedencia, Licencia por Paternidad (0 Días). Título "Tipos de solicitudes" con "Ver más" y botón "Solicitar"; carrusel con flecha; debajo "Solicitudes realizadas".
 L3 — Datos de demo limpiados por el padre: 25 solicitudes eliminadas de la base `nexo_demo` (la colaboradora aparecía con más días pedidos que su saldo).
 L4 — Decisión del padre pendiente de confirmación: al ocultar un tipo, se oculta también al pedir (no solo la tarjeta), para no ofrecer algo que la empresa decidió no usar; si el usuario prefiere que se pueda pedir igual, se ajusta.
+- L5 (9/12): pedido del panel por tarjeta (S7, verbatim arriba). T4 del cierre en `9f48328`; T1 en `221e180` (942 pruebas; revisión nativa pendiente por partes: el commit excede el presupuesto del revisor).
