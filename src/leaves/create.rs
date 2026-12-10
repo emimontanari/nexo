@@ -424,7 +424,7 @@ pub mod ssr {
 
     /// The first pending or approved request of `employee_id` in
     /// `tenant_id` sharing a day with `start..=end`: its dates.
-    async fn overlapping(
+    pub async fn overlapping(
         conn: &mut PgConnection,
         tenant_id: Uuid,
         employee_id: Uuid,

@@ -224,6 +224,8 @@ pub fn field_label(field: &str, from_period: Option<i32>) -> String {
         "time_zone" => "Zona horaria",
         "hours_bank" => "Bolsa de horas",
         "blocked_date" => "Fecha bloqueada",
+        "sheet_balances" => "Planilla de saldos iniciales",
+        "sheet_absences" => "Planilla de vacaciones ya otorgadas",
         other => other,
     };
     match from_period {
@@ -245,6 +247,9 @@ pub fn value_label(field: &str, value: &str) -> String {
         return "—".to_owned();
     }
     if field.starts_with("approver_substitute:") && value.is_empty() {
+        return "—".to_owned();
+    }
+    if field.starts_with("sheet_") && value.is_empty() {
         return "—".to_owned();
     }
     if field == HOURS_BANK_FIELD {

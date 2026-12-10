@@ -114,7 +114,7 @@ async fn the_policies_tab_is_deep_linkable_for_admins_only(pool: sqlx::PgPool) {
     );
     assert_eq!(body.matches("<aside").count(), 1, "only the sidebar");
     let tabs = open_tags(&body, r#"role="tab""#);
-    assert_eq!(tabs.len(), 2, "{tabs:?}");
+    assert_eq!(tabs.len(), 3, "{tabs:?}");
     assert_eq!(
         attr(tabs[1], "href"),
         Some("/admin/vacaciones?tab=politicas")

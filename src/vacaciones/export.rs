@@ -45,9 +45,9 @@ pub(super) fn DownloadCsv(state: ListState) -> impl IntoView {
 
 /// `text` as a `data:` URL, percent-encoded. The server's CSV already
 /// starts with a UTF-8 BOM ([`super::team::csv`]), so spreadsheets read
-/// the accents.
-#[cfg(any(feature = "hydrate", test))]
-fn data_url(text: &str) -> String {
+/// the accents. Also the href of the sheet templates
+/// ([`super::admin::sheets`]).
+pub(super) fn data_url(text: &str) -> String {
     let mut url = String::from("data:text/csv;charset=utf-8,");
     for byte in text.bytes() {
         match byte {

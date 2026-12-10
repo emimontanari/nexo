@@ -28,6 +28,7 @@ pub mod icons;
 pub mod page;
 pub mod policies;
 pub mod server;
+pub mod sheets;
 pub mod types;
 
 pub use page::LeaveTypesAdminPage;
