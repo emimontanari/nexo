@@ -3,12 +3,13 @@
   "chosen": "03-menus-de-celda.html",
   "handoffs": {
     "03-menus-de-celda.html": {
-      "status": "sent",
-      "queued": true,
-      "sentAt": "2026-12-11T13:31:18.439Z",
-      "startedAt": null,
+      "status": "in_progress",
+      "queued": false,
+      "sentAt": "2026-12-11T14:19:30.751Z",
+      "startedAt": "2026-12-11T14:19:33.147Z",
       "implementedAt": null,
-      "feature": "odd/tasks/asistencia.md"
+      "feature": "odd/tasks/asistencia.md",
+      "note": "Va con la grilla (T5a). Antes se cierran el repositorio de turnos y las plantillas, de los que dependen los menús."
     }
   }
 }
