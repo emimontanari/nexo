@@ -145,27 +145,29 @@ const MENU: [(&str, &str, bool); 3] = [
     ("reactivar", "Reactivar", false),
 ];
 
-/// The menu of a template: "Editar" and either "Archivar" or
+/// The menu of a template: "Editar" (unless it is not
+/// [`editable`](ShiftTemplate::editable)) and either "Archivar" or
 /// "Reactivar". There is no delete: an archived template stays for the
 /// assignments that already use it.
-fn menu_items(template: &ShiftTemplate) -> Vec<MenuItem> {
+pub(super) fn menu_items(template: &ShiftTemplate) -> Vec<MenuItem> {
     let key = if template.archived {
         "reactivar"
     } else {
         "archivar"
     };
     MENU.iter()
-        .filter(|(menu_key, ..)| {
-            *menu_key != "archivar" && *menu_key != "reactivar" || *menu_key == key
+        .filter(|(menu_key, ..)| match *menu_key {
+            "editar" => template.editable(),
+            menu_key => menu_key == key,
         })
         .map(|(menu_key, label, _)| MenuItem::new(*menu_key, *label))
         .collect()
 }
 
 /// What choosing the menu item `key` on `template` does.
-fn on_menu(state: CatalogState, template: &ShiftTemplate, key: &str) {
+pub(super) fn on_menu(state: CatalogState, template: &ShiftTemplate, key: &str) {
     match key {
-        "editar" => state.editor.open_edit(template.clone()),
+        "editar" if template.editable() => state.editor.open_edit(template.clone()),
         "archivar" if !template.archived => {
             state.notice.set(None);
             state.confirm_archive.set(Some(template.id));

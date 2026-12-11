@@ -227,6 +227,13 @@ impl ShiftTemplate {
     pub fn range(&self) -> String {
         range_label(self.start_time, self.end_time)
     }
+
+    /// Whether the editor may open it: a legacy row whose end equals its
+    /// start (the seeded rest-day marker) could never be saved as it is,
+    /// so it is only archived or restored.
+    pub fn editable(&self) -> bool {
+        self.start_time != self.end_time
+    }
 }
 
 /// The editor's values (create and update): times as typed (`HH:MM`).

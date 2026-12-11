@@ -4,16 +4,15 @@
 //! the refused equal range, archiving and restoring, the admin guard, and
 //! the unchanged `/panel/turnos` roster.
 //!
-//! No test depends on the machine's date or year: the days used are the
-//! company's own (or the server's, derived at runtime) and every expected
-//! text is fixed.
+//! No test depends on the machine's date, time of day or year: the days
+//! used come from the company's clock and every expected text is fixed.
 
 use axum::body::{to_bytes, Body};
 use axum::http::{
     header::{ACCEPT, CONTENT_TYPE, COOKIE, SET_COOKIE},
     Request, StatusCode,
 };
-use chrono::{NaiveDate, NaiveTime};
+use chrono::{Datelike, Days, NaiveDate, NaiveTime};
 use leptos::prelude::*;
 use leptos::server_fn::ServerFn;
 use tower::ServiceExt;
@@ -85,11 +84,9 @@ async fn company_today(pool: &sqlx::PgPool) -> NaiveDate {
         .unwrap()
 }
 
-/// The day it is for the server's clock (what the old roster uses).
-async fn server_today(pool: &sqlx::PgPool) -> NaiveDate {
-    sqlx::query_scalar("SELECT CURRENT_DATE")
-        .fetch_one(pool)
-        .await
+/// The Monday of `date`'s week.
+fn monday_of(date: NaiveDate) -> NaiveDate {
+    date.checked_sub_days(Days::new(date.weekday().num_days_from_monday() as u64))
         .unwrap()
 }
 
@@ -416,12 +413,30 @@ async fn an_equal_range_is_refused_and_a_night_shift_round_trips(pool: sqlx::PgP
 async fn archiving_hides_it_from_the_catalog_and_keeps_the_roster(pool: sqlx::PgPool) {
     let employee_id = user_with_legajo(&pool, "rita@nexo.test", "Rita", Role::Employee).await;
     let shift = template_id(&pool, "Mañana").await;
-    let company_day = company_today(&pool).await;
-    let server_day = server_today(&pool).await;
-    for day in [company_day, server_day] {
+    // Rita works it every day of the company's week, plus the Sunday
+    // before and the Monday after, which that week must not count. The
+    // company is in Buenos Aires (UTC-3) and every zone is within 17 hours
+    // of it, so the roster's own "today" is at most a day away from the
+    // company's: its week always holds some of these days.
+    assert_eq!(
+        crate::leaves::clock::time_zone(&pool, DEMO_ORG_ID)
+            .await
+            .unwrap(),
+        crate::leaves::clock::DEFAULT_TIME_ZONE
+    );
+    let monday = monday_of(company_today(&pool).await);
+    let days: Vec<NaiveDate> = (0..9)
+        .map(|offset| {
+            monday
+                .checked_sub_days(Days::new(1))
+                .and_then(|sunday| sunday.checked_add_days(Days::new(offset)))
+                .unwrap()
+        })
+        .collect();
+    for day in days {
         sqlx::query(
             "INSERT INTO shift_assignments (tenant_id, employee_id, date, shift_id) \
-             VALUES ($1, $2, $3, $4) ON CONFLICT (employee_id, date) DO NOTHING",
+             VALUES ($1, $2, $3, $4)",
         )
         .bind(DEMO_ORG_ID)
         .bind(employee_id)
@@ -431,17 +446,17 @@ async fn archiving_hides_it_from_the_catalog_and_keeps_the_roster(pool: sqlx::Pg
         .await
         .unwrap();
     }
-    // The company's week counts the company's day.
+    // The company's week counts its seven days and nothing around them.
     let template = listed(&pool, "Mañana").await;
     assert!(!template.archived);
-    assert_eq!(template.assignments, 1);
+    assert_eq!(template.assignments, 7);
 
     catalog::set_archived(&pool, DEMO_ORG_ID, &shift.to_string(), true)
         .await
         .unwrap();
     let template = listed(&pool, "Mañana").await;
     assert!(template.archived, "archived, not deleted");
-    assert_eq!(template.assignments, 1, "its assignments keep counting");
+    assert_eq!(template.assignments, 7, "its assignments keep counting");
     let assignments: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM shift_assignments WHERE tenant_id = $1 AND shift_id = $2",
     )
@@ -450,8 +465,7 @@ async fn archiving_hides_it_from_the_catalog_and_keeps_the_roster(pool: sqlx::Pg
     .fetch_one(&pool)
     .await
     .unwrap();
-    let expected_rows = if server_day == company_day { 1 } else { 2 };
-    assert_eq!(assignments, expected_rows, "no assignment was removed");
+    assert_eq!(assignments, 9, "no assignment was removed");
 
     // The existing week roster keeps showing it, exactly as before.
     let app = app(pool.clone());
@@ -723,6 +737,39 @@ fn the_catalog_table_shows_colour_hours_duration_and_usage() {
         html.contains(r#"aria-label="Acciones de Mañana""#),
         "{html}"
     );
+}
+
+#[test]
+fn a_legacy_equal_range_row_is_not_offered_for_editing() {
+    // The rest-day marker seeded by migration 0006 (00:00–00:00) cannot be
+    // saved as it is, so its menu only archives or restores it.
+    let keys = |template: &ShiftTemplate| -> Vec<String> {
+        super::page::menu_items(template)
+            .into_iter()
+            .map(|item| item.key)
+            .collect()
+    };
+    let rest = template("Descanso", "brand", "00:00", "00:00", false);
+    assert_eq!(keys(&rest), ["archivar"]);
+    assert_eq!(
+        keys(&template("Descanso", "brand", "00:00", "00:00", true)),
+        ["reactivar"]
+    );
+    // Every other template, a night shift too, keeps "Editar".
+    assert_eq!(
+        keys(&template("Noche", "done", "22:00", "06:00", false)),
+        ["editar", "archivar"]
+    );
+
+    // Choosing "editar" on it anyway does not open the drawer.
+    Owner::new().with(|| {
+        let state = super::page::CatalogState::new();
+        super::page::on_menu(state, &rest, "editar");
+        assert!(!state.editor.open.get_untracked());
+        let night = template("Noche", "done", "22:00", "06:00", false);
+        super::page::on_menu(state, &night, "editar");
+        assert!(state.editor.open.get_untracked());
+    });
 }
 
 #[test]
