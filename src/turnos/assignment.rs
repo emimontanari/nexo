@@ -1,8 +1,10 @@
 //! Server fns of the schedule (S9, S11, S13 and S14 of
 //! `odd/tasks/asistencia.md`, T5a): assigning a shift, a rest day, an
 //! explicit "empty" and a shift pattern to people, editing and deleting
-//! them, publishing the pending changes (all of them or one) or discarding
-//! one, and reading a week or a month of the grid.
+//! them ("Editar turno" of the grid saves the shift and the rule of the day
+//! in one transaction, [`save_schedule_edit`]), publishing the pending
+//! changes (all of them or one) or discarding one, and reading a week or a
+//! month of the grid.
 //!
 //! Every change is a draft the person does not see until it is published.
 //! A published row is never changed in place: an edit is a draft that
@@ -368,7 +370,9 @@ pub mod ssr {
         if people.is_empty() {
             return Ok(range);
         }
-        let loaded = load(pool, tenant_id, &ids, from, to, view.drafts()).await?;
+        let mut conn = pool.acquire().await?;
+        let loaded = load(&mut conn, tenant_id, &ids, from, to, view.drafts()).await?;
+        drop(conn);
         let dates = dates_between(from, to);
         let nothing: Vec<ShiftEntry> = Vec::new();
         let no_patterns: Vec<PatternAssignment> = Vec::new();
@@ -399,7 +403,9 @@ pub mod ssr {
         employee_id: Uuid,
         date: NaiveDate,
     ) -> Result<DaySchedule, ServerFnError> {
-        let loaded = load(pool, tenant_id, &[employee_id], date, date, false).await?;
+        let mut conn = pool.acquire().await?;
+        let loaded = load(&mut conn, tenant_id, &[employee_id], date, date, false).await?;
+        drop(conn);
         let nothing: Vec<ShiftEntry> = Vec::new();
         let no_patterns: Vec<PatternAssignment> = Vec::new();
         let facts = DayFacts {
@@ -589,10 +595,11 @@ pub mod ssr {
         }
     }
 
-    /// Loads what resolving `from`..`to` for `ids` reads. Drafts are left
-    /// out when the reader is the person.
+    /// Loads what resolving `from`..`to` for `ids` reads, on `conn` (a
+    /// writer reads inside its own transaction). Drafts are left out when
+    /// the reader is the person.
     async fn load(
-        pool: &PgPool,
+        conn: &mut sqlx::PgConnection,
         tenant_id: Uuid,
         ids: &[Uuid],
         from: NaiveDate,
@@ -600,10 +607,11 @@ pub mod ssr {
         drafts: bool,
     ) -> Result<Loaded, ServerFnError> {
         let mut loaded = Loaded::default();
-        let mut conn = pool.acquire().await?;
         let ids: Vec<Uuid> = ids.to_vec();
 
         // The manual entries of the company: the ones of migration 0035…
+        // (entries written in one transaction, as a paste does, share their
+        // `created_at`: the id keeps their order the same on every read)
         let ranges = ranges_expr_of_s();
         let visible = Rules::Entries.visible();
         let rows: Vec<EntryRow> = sqlx::query_as(&format!(
@@ -617,7 +625,7 @@ pub mod ssr {
              WHERE r.tenant_id = $1 AND r.employee_id = ANY($2) \
                AND r.start_date <= $4 AND (r.until_date IS NULL OR r.until_date >= $3) \
                AND {visible} \
-             ORDER BY r.start_date, r.created_at"
+             ORDER BY r.start_date, r.created_at, r.id"
         ))
         .bind(tenant_id)
         .bind(&ids)
@@ -666,7 +674,7 @@ pub mod ssr {
              WHERE r.tenant_id = $1 AND r.employee_id = ANY($2) \
                AND r.start_date <= $4 AND (r.until_date IS NULL OR r.until_date >= $3) \
                AND {visible} \
-             ORDER BY r.start_date, r.created_at",
+             ORDER BY r.start_date, r.created_at, r.id",
             visible = Rules::Assignments.visible()
         ))
         .bind(tenant_id)
@@ -679,7 +687,7 @@ pub mod ssr {
         let pattern_ids: Vec<Uuid> = rows.iter().map(|row| row.pattern_id).collect();
         let mut days: HashMap<Uuid, Vec<PatternDay>> = HashMap::new();
         if !pattern_ids.is_empty() {
-            days = pattern_days(&mut conn, tenant_id, Some(&pattern_ids)).await?;
+            days = pattern_days(&mut *conn, tenant_id, Some(&pattern_ids)).await?;
         }
         let nothing: Vec<PatternDay> = Vec::new();
         for row in rows {
@@ -705,7 +713,7 @@ pub mod ssr {
 
         // The company's holidays of the range.
         let holidays =
-            crate::leaves::holidays::ssr::between(&mut conn, tenant_id, from, to).await?;
+            crate::leaves::holidays::ssr::between(&mut *conn, tenant_id, from, to).await?;
         for holiday in holidays {
             loaded.holidays.insert(holiday.day, holiday.name);
         }
@@ -1010,6 +1018,18 @@ pub mod ssr {
     ) -> Result<(), ServerFnError> {
         let mut tx = locked(pool, tenant_id).await?;
         let stored = stored(&mut tx, Rules::Entries, tenant_id, raw_id).await?;
+        delete_entry_locked(&mut tx, tenant_id, &stored).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// [`delete_shift_entry`] of a stored entry, on the caller's
+    /// transaction.
+    async fn delete_entry_locked(
+        tx: &mut sqlx::PgConnection,
+        tenant_id: Uuid,
+        stored: &Stored,
+    ) -> Result<(), ServerFnError> {
         let published = if stored.published {
             Some(stored.id)
         } else {
@@ -1031,10 +1051,91 @@ pub mod ssr {
                 .bind(published)
                 .execute(&mut *tx)
                 .await?;
-                draft_copy(&mut tx, Rules::Entries, tenant_id, published, true).await?;
+                draft_copy(tx, Rules::Entries, tenant_id, published, true).await?;
             }
         }
-        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The days of `ids` from `from` to `to` as RR.HH. sees them (drafts
+    /// included), keyed by person and date, read on the caller's
+    /// transaction: what copy and paste reads before it writes.
+    pub(crate) async fn admin_days(
+        tx: &mut sqlx::PgConnection,
+        tenant_id: Uuid,
+        ids: &[Uuid],
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Result<HashMap<(Uuid, NaiveDate), DaySchedule>, ServerFnError> {
+        let loaded = load(tx, tenant_id, ids, from, to, true).await?;
+        let nothing: Vec<ShiftEntry> = Vec::new();
+        let no_patterns: Vec<PatternAssignment> = Vec::new();
+        let mut days = HashMap::new();
+        for id in ids {
+            for date in dates_between(from, to) {
+                let facts = DayFacts {
+                    date,
+                    holiday: loaded.holidays.get(&date).map(String::as_str),
+                    on_leave: loaded.leaves.contains(&(*id, date)),
+                    entries: loaded.entries.get(id).unwrap_or(&nothing),
+                    patterns: loaded.patterns.get(id).unwrap_or(&no_patterns),
+                };
+                days.insert((*id, date), resolve(*id, &facts));
+            }
+        }
+        Ok(days)
+    }
+
+    /// Makes `employee_id`'s `date` hold exactly `shifts` (or a rest day,
+    /// when `rest`), as drafts: the one-off entries of that date go the way
+    /// "Eliminar" takes them (a draft disappears, a published one gets a
+    /// removal draft) and one-off entries of what is pasted take their
+    /// place, landing on a holiday too. A repetition or a pattern covering
+    /// the date stays, and the one-off entry decides the day.
+    pub(crate) async fn replace_day(
+        tx: &mut sqlx::PgConnection,
+        tenant_id: Uuid,
+        employee_id: Uuid,
+        date: NaiveDate,
+        shifts: &[Uuid],
+        rest: bool,
+    ) -> Result<(), ServerFnError> {
+        let once: Vec<Uuid> = sqlx::query_scalar(&format!(
+            "SELECT r.id FROM shift_entry_rules r \
+             WHERE r.tenant_id = $1 AND r.employee_id = $2 AND r.start_date = $3 \
+               AND r.frequency = 'once' AND {current}",
+            current = Rules::Entries.current()
+        ))
+        .bind(tenant_id)
+        .bind(employee_id)
+        .bind(date)
+        .fetch_all(&mut *tx)
+        .await?;
+        for id in once {
+            if let Some(stored) = stored_in(tx, Rules::Entries, tenant_id, id).await? {
+                delete_entry_locked(tx, tenant_id, &stored).await?;
+            }
+        }
+        let day = |kind: EntryKind, shift_id: Option<Uuid>| EntryValues {
+            start: date,
+            kind,
+            shift_id,
+            frequency: Frequency::Once,
+            until: None,
+            include_holidays: true,
+        };
+        if rest {
+            insert_entries(tx, tenant_id, &[employee_id], &day(EntryKind::Rest, None)).await?;
+        }
+        for shift in shifts {
+            insert_entries(
+                tx,
+                tenant_id,
+                &[employee_id],
+                &day(EntryKind::Shift, Some(*shift)),
+            )
+            .await?;
+        }
         Ok(())
     }
 
@@ -1062,7 +1163,7 @@ pub mod ssr {
     }
 
     /// Every legajo of `employees` must be one of the company's.
-    async fn confirm_employees(
+    pub(crate) async fn confirm_employees(
         conn: &mut sqlx::PgConnection,
         tenant_id: Uuid,
         employees: &[Uuid],

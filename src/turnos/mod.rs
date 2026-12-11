@@ -33,6 +33,7 @@
 //! every range it has. The same holds for a shift a shift pattern uses.
 
 pub mod assignment;
+pub mod copy;
 pub mod editor;
 pub mod grid;
 pub mod grid_filters;

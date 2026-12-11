@@ -33,6 +33,12 @@
 //! resource (no navigation) and reports itself in a toast; an answer that
 //! arrives after the page is gone, or after a newer action, is ignored.
 //!
+//! RR.HH. also copies a day ("Copiar" of a filled cell) and pastes it on
+//! another cell (its menu, or the panel of an empty one) or on every cell
+//! chosen with "Seleccionar todo"; "Duplicar planificación" copies the
+//! period on screen for the people on screen onto another period after a
+//! confirmation that says how many days change ([`super::copy`]).
+//!
 //! Left out on purpose: sedes and ubicación (decision of 11/12).
 
 use chrono::{Datelike, Days, Months, NaiveDate, Weekday};
@@ -47,10 +53,13 @@ use super::assignment::{
     discard_schedule_change, publish_schedule, publish_schedule_change, save_schedule_edit,
     schedule_month, schedule_week,
 };
+use super::copy::{
+    duplicate_schedule, paste_schedule, preview_duplicate, CellRef, DuplicateInput, PasteInput,
+};
 use super::grid_filters::{grid_href, period_of, FilterForm, FilterPanel, Filters, Period};
 use super::grid_panels::{
-    AssignPanel, Catalog, Confirmation, DetailPanel, EditForm, EditPanel, PatternForm,
-    PatternPanel, RestForm, RestPanel, ShiftForm, ShiftPanel,
+    AssignPanel, Catalog, Confirmation, DetailPanel, DuplicateForm, DuplicatePanel, EditForm,
+    EditPanel, PatternForm, PatternPanel, RestForm, RestPanel, ShiftForm, ShiftPanel,
 };
 use super::schedule::{
     DayClearInput, DayRule, DaySchedule, Frequency, PatternAssignmentDetails,
@@ -61,8 +70,8 @@ use super::server::{admin_shift_patterns, admin_shift_templates};
 use super::types::{color_of, error_text};
 use crate::shell::ADMIN_SHIFTS_ROUTE;
 use crate::ui::{
-    Avatar, AvatarSize, Button, ButtonVariant, Icon, IconButton, IconName, MenuButton, MenuItem,
-    PageActions, PageHeader, SearchInput, Skeleton, SkeletonKind, ToastRegion, Toasts,
+    Avatar, AvatarSize, Button, ButtonSize, ButtonVariant, Icon, IconButton, IconName, MenuButton,
+    MenuItem, PageActions, PageHeader, SearchInput, Skeleton, SkeletonKind, ToastRegion, Toasts,
 };
 
 /// Title of the page.
@@ -392,6 +401,8 @@ pub enum Panel {
     Edit(CellKey),
     /// "Filtrar por".
     Filters,
+    /// "Duplicar planificación": the destination.
+    Duplicate,
 }
 
 /// What the inline confirmation is about to do.
@@ -401,6 +412,8 @@ pub enum Confirm {
     PublishAll,
     /// "Eliminar" of a cell.
     Remove(CellKey),
+    /// "Duplicar planificación", once its preview counted the days.
+    Duplicate,
 }
 
 /// What an edit changes beside the shift's own fields.
@@ -432,6 +445,10 @@ pub enum Act {
     AssignShift(ShiftEntryInput),
     /// "Asignar plantilla".
     AssignPattern(PatternAssignmentInput),
+    /// "Pegar": the copied day onto one cell or the chosen ones.
+    Paste(PasteInput),
+    /// "Duplicar planificación".
+    Duplicate(DuplicateInput),
     /// "Editar turno": the shift's own fields when they changed, and the
     /// rule of the day when it changed. Only what changed is written, so an
     /// edit of the shift's name never leaves a spurious draft behind, and
@@ -464,6 +481,14 @@ impl Act {
             Act::AssignShift(_) => (
                 "Asignaste el turno",
                 Some("Queda en borrador hasta que lo publiques."),
+            ),
+            Act::Paste(_) => (
+                "Pegaste el día",
+                Some("Queda en borrador hasta que lo publiques."),
+            ),
+            Act::Duplicate(_) => (
+                "Duplicaste la planificación",
+                Some("Queda en borrador hasta que la publiques."),
             ),
             Act::AssignPattern(_) => (
                 "Asignaste la plantilla",
@@ -513,6 +538,8 @@ impl Act {
             Act::Rest(input) => assign_rest_day(input).await.map(|_| ()),
             Act::AssignShift(input) => assign_shift_entries(input).await.map(|_| ()),
             Act::AssignPattern(input) => assign_pattern(input).await.map(|_| ()),
+            Act::Paste(input) => paste_schedule(input).await.map(|_| ()),
+            Act::Duplicate(input) => duplicate_schedule(input).await.map(|_| ()),
             Act::Edit { id, shift, details } => {
                 let (shift_id, shift) = match shift {
                     Some((shift_id, input)) => (shift_id, Some(input)),
@@ -564,6 +591,12 @@ pub struct GridState {
     pub edit: EditForm,
     /// The fields of "Filtrar por".
     pub filters: FilterForm,
+    /// The day "Copiar" took: the server reads it again when it is pasted.
+    pub clipboard: RwSignal<Option<CellKey>>,
+    /// The cells "Seleccionar todo" chose, where "Pegar" goes.
+    pub selected: RwSignal<Vec<CellKey>>,
+    /// "Duplicar planificación": its destination and its preview.
+    pub duplicate: DuplicateForm,
 }
 
 impl GridState {
@@ -583,7 +616,89 @@ impl GridState {
             pattern: PatternForm::new(),
             edit: EditForm::new(),
             filters: FilterForm::new(),
+            clipboard: RwSignal::new(None),
+            selected: RwSignal::new(Vec::new()),
+            duplicate: DuplicateForm::new(),
         }
+    }
+
+    /// "Copiar": `key`'s day is what "Pegar" pastes from now on.
+    pub fn copy(self, key: CellKey) {
+        self.clipboard.set(Some(key));
+        self.toasts.push(
+            "Copiaste el día",
+            Some("Pegalo desde el menú de otro día o en los días que elijas.".to_owned()),
+        );
+    }
+
+    /// "Seleccionar todo": every cell on screen.
+    pub fn select_all(self, cells: Vec<CellKey>) {
+        self.selected.set(cells);
+    }
+
+    /// "Limpiar selección".
+    pub fn clear_selection(self) {
+        self.selected.set(Vec::new());
+    }
+
+    /// The paste of the copied day onto `targets`; `None` while nothing is
+    /// copied or there is nowhere to paste.
+    pub fn paste_act(self, targets: Vec<CellKey>) -> Option<Act> {
+        let source = self.clipboard.get_untracked()?;
+        if targets.is_empty() {
+            return None;
+        }
+        let cell = |key: CellKey| CellRef {
+            employee_id: key.employee.to_string(),
+            date: key.date.format("%Y-%m-%d").to_string(),
+        };
+        Some(Act::Paste(PasteInput {
+            source: cell(source),
+            targets: targets.into_iter().map(cell).collect(),
+        }))
+    }
+
+    /// Pastes the copied day onto the chosen cells, and chooses none again.
+    pub fn paste_selection(self) {
+        if let Some(act) = self.paste_act(self.selected.get_untracked()) {
+            self.clear_selection();
+            self.run(act);
+        }
+    }
+
+    /// Opens "Duplicar planificación" for `people` and the `period` of
+    /// `start`.
+    pub fn open_duplicate(self, people: Vec<Uuid>, period: Period, start: NaiveDate) {
+        self.duplicate.reset(people, period, start);
+        self.open(Panel::Duplicate);
+    }
+
+    /// Asks the server how many days `input` changes; the answer opens the
+    /// confirmation that says it. Dropped when the page is gone or a newer
+    /// action started.
+    pub fn preview(self, input: DuplicateInput) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.generation.update(|n| *n += 1);
+        let generation = self.generation.get_untracked();
+        self.notice.set(None);
+        self.busy.set(true);
+        leptos::task::spawn_local(async move {
+            let result = preview_duplicate(input.clone()).await;
+            if self.generation.try_get_untracked() != Some(generation) {
+                return;
+            }
+            self.busy.set(false);
+            match result {
+                Ok(count) => {
+                    self.duplicate.preview.set(Some((input, count)));
+                    self.panel.set(Panel::Closed);
+                    self.confirm.set(Some(Confirm::Duplicate));
+                }
+                Err(err) => self.notice.set(Some(error_text(&err))),
+            }
+        });
     }
 
     /// Opens `panel`, with no error from before.
@@ -880,6 +995,51 @@ fn ScheduleGrid(
                 .into_any()
         })
     };
+    let people = Signal::derive(move || {
+        shown()
+            .into_iter()
+            .map(|person| person.id)
+            .collect::<Vec<Uuid>>()
+    });
+    // The chosen cells, with what can be done with them.
+    let selection = move || {
+        let chosen = state.selected.with(Vec::len);
+        (viewer.writes() && chosen > 0).then(|| {
+            let what = if chosen == 1 {
+                "1 día seleccionado".to_owned()
+            } else {
+                format!("{chosen} días seleccionados")
+            };
+            let busy = Signal::derive(move || state.busy.get());
+            let nothing_copied = Signal::derive(move || state.clipboard.with(Option::is_none));
+            view! {
+                <div
+                    data-turnos="seleccion"
+                    role="region"
+                    aria-label="Días seleccionados"
+                    class="mx-6 mb-4 flex flex-wrap items-center gap-3 rounded-card bg-brand-50 px-4 py-3 text-sm font-semibold text-brand-700"
+                >
+                    <span aria-live="polite">{what}</span>
+                    <span class="flex-1"></span>
+                    <Button
+                        size=ButtonSize::Sm
+                        icon=IconName::Clipboard
+                        disabled=Signal::derive(move || busy.get() || nothing_copied.get())
+                        on:click=move |_| state.paste_selection()
+                    >
+                        "Pegar"
+                    </Button>
+                    <Button
+                        variant=ButtonVariant::Text
+                        size=ButtonSize::Sm
+                        on:click=move |_| state.clear_selection()
+                    >
+                        "Limpiar selección"
+                    </Button>
+                </div>
+            }
+        })
+    };
     let people_count = move || {
         let shown = shown().len();
         let total = range.with_value(|range| range.people.len());
@@ -942,7 +1102,8 @@ fn ScheduleGrid(
                 })}
             <Confirmation range state/>
             <div class="rounded-card border border-line bg-surface shadow-card">
-                <Toolbar viewer period start end filters state/>
+                <Toolbar viewer period start end filters people state/>
+                {selection}
                 <div class="px-6 pb-4">
                     <SearchInput
                         value=state.query
@@ -979,6 +1140,7 @@ fn ScheduleGrid(
         <DetailPanel viewer range state/>
         <EditPanel range state/>
         {viewer.drafts().then(|| view! { <FilterPanel range state period anchor=start/> })}
+        {viewer.writes().then(|| view! { <DuplicatePanel state/> })}
     }
 }
 
@@ -991,6 +1153,8 @@ fn Toolbar(
     start: NaiveDate,
     end: NaiveDate,
     filters: Memo<Filters>,
+    /// The people on screen (filters and search applied), in order.
+    people: Signal<Vec<Uuid>>,
     state: GridState,
 ) -> impl IntoView {
     let (previous, next) = match period {
@@ -1088,6 +1252,46 @@ fn Toolbar(
             </MenuButton>
         }
     });
+    // "Más acciones": paste on the chosen cells, choose every cell on
+    // screen, duplicate the period on screen.
+    let batch = viewer.writes().then(|| {
+        let dates = days_between(start, end);
+        let on_select = Callback::new(move |key: String| match key.as_str() {
+            "pegar" => state.paste_selection(),
+            "seleccionar" => {
+                let cells = people
+                    .get_untracked()
+                    .into_iter()
+                    .flat_map(|employee| {
+                        dates.iter().map(move |date| CellKey {
+                            employee,
+                            date: *date,
+                        })
+                    })
+                    .collect();
+                state.select_all(cells);
+            }
+            "duplicar" => state.open_duplicate(people.get_untracked(), period, start),
+            _ => {}
+        });
+        move || {
+            let items = batch_menu(
+                state.clipboard.with(Option::is_some),
+                state.selected.with(Vec::len),
+            );
+            view! {
+                <MenuButton
+                    items
+                    on_select
+                    label="Más acciones"
+                    id="turnos-lote"
+                    class=TOOLBAR_ICON
+                >
+                    <Icon name=IconName::Ellipsis size=20/>
+                </MenuButton>
+            }
+        }
+    });
     let repository = viewer.writes().then(|| {
         view! {
             <Button variant=ButtonVariant::Outline icon=IconName::Calendar href=ADMIN_SHIFTS_ROUTE>
@@ -1143,6 +1347,7 @@ fn Toolbar(
             </div>
             <span class="flex-1"></span>
             {assign}
+            {batch}
             {repository}
             <IconButton
                 icon=IconName::Maximize
@@ -1230,11 +1435,15 @@ fn face_class(kind: CellKind, day: &DaySchedule, draft: bool, compact: bool) -> 
     }
 }
 
-/// The start of a day's first shift and the end of its last one, as the
-/// month's narrow cell shows them ("09:00", "18:00").
+/// The earliest start and the latest end of a day's shifts, as the month's
+/// narrow cell shows them ("09:00", "18:00"); a range that ends the next
+/// day ends after every other one. The order of the shifts does not matter.
 pub fn compact_times(day: &DaySchedule) -> Option<(String, String)> {
-    let start = day.shifts.first()?.ranges.0.first()?.start;
-    let end = day.shifts.last()?.ranges.0.last()?.end;
+    let ranges = || day.shifts.iter().flat_map(|shift| shift.ranges.0.iter());
+    let start = ranges().map(|range| range.start).min()?;
+    let end = ranges()
+        .max_by_key(|range| (range.end <= range.start, range.end))?
+        .end;
     Some((
         start.format("%H:%M").to_string(),
         end.format("%H:%M").to_string(),
@@ -1292,13 +1501,19 @@ fn face(kind: CellKind, day: &DaySchedule, compact: bool) -> AnyView {
 /// The menu of a filled cell (RR.HH.): ver detalle, editar its one shift,
 /// publicar turno while something is pending, and eliminar while something
 /// is scheduled.
-fn cell_menu(day: &DaySchedule) -> Vec<MenuItem> {
+fn cell_menu(day: &DaySchedule, can_paste: bool) -> Vec<MenuItem> {
     let mut items = vec![MenuItem::new("detalle", "Ver detalle").with_icon(IconName::Eye)];
     if super::grid_panels::editable_rule(day).is_some() {
         items.push(MenuItem::new("editar", "Editar").with_icon(IconName::Pencil));
     }
     if !pending_ids(day).is_empty() {
         items.push(MenuItem::new("publicar", "Publicar turno").with_icon(IconName::CalendarCheck));
+    }
+    if !day.is_empty() {
+        items.push(MenuItem::new("copiar", "Copiar").with_icon(IconName::Copy));
+    }
+    if can_paste {
+        items.push(MenuItem::new("pegar", "Pegar").with_icon(IconName::Clipboard));
     }
     if !day.rules.is_empty() {
         items.push(
@@ -1308,6 +1523,21 @@ fn cell_menu(day: &DaySchedule) -> Vec<MenuItem> {
         );
     }
     items
+}
+
+/// The "Más acciones" menu of the toolbar (RR.HH.): "Pegar" only with a
+/// day copied and cells chosen.
+fn batch_menu(copied: bool, chosen: usize) -> Vec<MenuItem> {
+    let paste = MenuItem::new("pegar", "Pegar").with_icon(IconName::Clipboard);
+    vec![
+        if copied && chosen > 0 {
+            paste
+        } else {
+            paste.disabled()
+        },
+        MenuItem::new("seleccionar", "Seleccionar todo").with_icon(IconName::SquareDashed),
+        MenuItem::new("duplicar", "Duplicar planificación"),
+    ]
 }
 
 /// What a cell's tooltip says: the holiday's name, or the conflict.
@@ -1362,24 +1592,36 @@ fn DayCell(
                 "detalle" => state.open(Panel::Detail(key)),
                 "editar" => state.open_edit(&editable),
                 "publicar" => state.run(Act::Publish(pending.clone())),
+                "copiar" => state.copy(key),
+                "pegar" => {
+                    if let Some(act) = state.paste_act(vec![key]) {
+                        state.run(act);
+                    }
+                }
                 "eliminar" => {
                     state.notice.set(None);
                     state.confirm.set(Some(Confirm::Remove(key)));
                 }
                 _ => {}
             });
-            view! {
-                <MenuButton
-                    items=cell_menu(&day)
-                    on_select
-                    label=label
-                    id=format!("celda-{}-{}", day.employee_id, day.date)
-                    wrapper_class="flex w-full"
-                    class=face_class(kind, &day, draft, compact)
-                >
-                    {face(kind, &day, compact)}
-                </MenuButton>
-            }
+            // The menu offers "Pegar" once a day is copied.
+            let day = day.clone();
+            (move || {
+                let can_paste = state.clipboard.with(Option::is_some);
+                let inside = face(kind, &day, compact);
+                view! {
+                    <MenuButton
+                        items=cell_menu(&day, can_paste)
+                        on_select
+                        label=label.clone()
+                        id=format!("celda-{}-{}", day.employee_id, day.date)
+                        wrapper_class="flex w-full"
+                        class=face_class(kind, &day, draft, compact)
+                    >
+                        {inside}
+                    </MenuButton>
+                }
+            })
             .into_any()
         }
         _ => view! {
@@ -1393,12 +1635,22 @@ fn DayCell(
     } else {
         format!("{height} border-r border-b border-line")
     };
+    // A cell chosen by "Seleccionar todo" is marked until the paste.
+    let selected = move || state.selected.with(|cells| cells.contains(&key));
+    let class = move || {
+        if selected() {
+            format!("{class} outline-2 -outline-offset-2 outline-brand-600")
+        } else {
+            class.clone()
+        }
+    };
     view! {
         <td
             data-cell=cell
             data-kind=kind.slug()
             data-draft=draft.then_some("true")
             data-conflict=conflict.then_some("true")
+            data-selected=move || selected().then_some("true")
             title=title
             class=class
         >
@@ -1623,6 +1875,32 @@ mod tests {
     }
 
     #[test]
+    fn a_month_cell_shows_the_earliest_start_and_the_latest_end() {
+        let mut overlap = day("2026-12-09");
+        overlap.shifts.push(shift("Tarde", &[("14:00", "22:00")]));
+        overlap.shifts.push(shift("Mañana", &[("09:00", "17:00")]));
+        let times = Some(("09:00".to_owned(), "22:00".to_owned()));
+        assert_eq!(compact_times(&overlap), times);
+        overlap.shifts.reverse();
+        assert_eq!(compact_times(&overlap), times, "in any order");
+        let mut split = day("2026-12-10");
+        split
+            .shifts
+            .push(shift("Partido", &[("09:00", "13:00"), ("14:00", "18:00")]));
+        assert_eq!(
+            compact_times(&split),
+            Some(("09:00".to_owned(), "18:00".to_owned()))
+        );
+        let mut night = day("2026-12-11");
+        night.shifts.push(shift("Noche", &[("22:00", "06:00")]));
+        assert_eq!(
+            compact_times(&night),
+            Some(("22:00".to_owned(), "06:00".to_owned()))
+        );
+        assert_eq!(compact_times(&day("2026-12-12")), None);
+    }
+
+    #[test]
     fn the_times_of_a_day_join_ranges_and_shifts_as_documented() {
         let mut split = day("2026-12-09");
         split
@@ -1723,28 +2001,39 @@ mod tests {
     }
 
     #[test]
-    fn a_filled_cell_offers_detail_edit_publish_and_delete() {
+    fn a_filled_cell_offers_detail_edit_publish_copy_and_delete() {
         let keys = |day: &DaySchedule| -> Vec<String> {
-            cell_menu(day).into_iter().map(|item| item.key).collect()
+            cell_menu(day, false)
+                .into_iter()
+                .map(|item| item.key)
+                .collect()
         };
         let mut monday = day("2026-12-07");
         let mut drafted = rule(entry(Frequency::Once), true);
         drafted.shift = Some(shift("Mañana", &[("09:00", "17:00")]));
         monday.shifts = vec![drafted.shift.clone().unwrap()];
         monday.rules.push(drafted);
-        assert_eq!(keys(&monday), ["detalle", "editar", "publicar", "eliminar"]);
+        assert_eq!(
+            keys(&monday),
+            ["detalle", "editar", "publicar", "copiar", "eliminar"]
+        );
 
         // A row of the old grid is read, not edited from here.
         let mut legacy = monday.clone();
         legacy.rules[0].origin = RuleOrigin::Legacy;
         legacy.rules[0].draft = false;
-        assert_eq!(keys(&legacy), ["detalle", "eliminar"]);
+        assert_eq!(keys(&legacy), ["detalle", "copiar", "eliminar"]);
 
-        // A rest day has no shift to edit.
+        // A rest day has no shift to edit, but it is copied.
         let mut rest = day("2026-12-12");
         rest.rest = true;
         rest.rules.push(rule(entry(Frequency::Once), false));
-        assert_eq!(keys(&rest), ["detalle", "eliminar"]);
+        assert_eq!(keys(&rest), ["detalle", "copiar", "eliminar"]);
+
+        // A day that only waits for its removal holds nothing to copy.
+        let mut removing = day("2026-12-10");
+        removing.removed.push(rule(entry(Frequency::Once), true));
+        assert_eq!(keys(&removing), ["detalle", "publicar"]);
 
         // Two shifts on the day have no single subject to edit.
         let mut overlap = monday.clone();
@@ -1893,6 +2182,91 @@ mod tests {
             state.open_edit(&rest);
             assert!(!state.edit.valid(), "there is nothing to edit");
             assert!(state.edit.act().is_none());
+        });
+    }
+
+    #[test]
+    fn once_something_is_copied_every_filled_cell_offers_to_paste_it() {
+        let mut monday = day("2026-12-07");
+        let mut published = rule(entry(Frequency::Once), false);
+        published.shift = Some(shift("Mañana", &[("09:00", "17:00")]));
+        monday.shifts = vec![published.shift.clone().unwrap()];
+        monday.rules.push(published);
+        let keys: Vec<String> = cell_menu(&monday, true)
+            .into_iter()
+            .map(|item| item.key)
+            .collect();
+        assert_eq!(keys, ["detalle", "editar", "copiar", "pegar", "eliminar"]);
+    }
+
+    #[test]
+    fn the_batch_menu_pastes_only_with_something_copied_and_cells_chosen() {
+        let menu = |copied: bool, chosen: usize| -> Vec<(String, bool)> {
+            batch_menu(copied, chosen)
+                .into_iter()
+                .map(|item| (item.label, item.disabled))
+                .collect()
+        };
+        let expected = |paste_off: bool| {
+            vec![
+                ("Pegar".to_owned(), paste_off),
+                ("Seleccionar todo".to_owned(), false),
+                ("Duplicar planificación".to_owned(), false),
+            ]
+        };
+        assert_eq!(menu(false, 0), expected(true));
+        assert_eq!(menu(true, 0), expected(true), "nowhere to paste");
+        assert_eq!(menu(false, 3), expected(true), "nothing to paste");
+        assert_eq!(menu(true, 3), expected(false));
+    }
+
+    #[test]
+    fn copying_selecting_and_pasting_send_the_copied_day_to_every_chosen_cell() {
+        Owner::new().with(|| {
+            let state = GridState::new();
+            let ana = Uuid::new_v4();
+            let source = CellKey {
+                employee: ana,
+                date: date("2026-12-07"),
+            };
+            assert!(state.paste_act(Vec::new()).is_none(), "nothing copied");
+            state.copy(source);
+            assert_eq!(state.clipboard.get_untracked(), Some(source));
+            assert_eq!(state.toasts.get_untracked().len(), 1, "the copy is told");
+
+            let chosen = vec![
+                CellKey {
+                    employee: ana,
+                    date: date("2026-12-11"),
+                },
+                CellKey {
+                    employee: Uuid::new_v4(),
+                    date: date("2026-12-12"),
+                },
+            ];
+            state.select_all(chosen.clone());
+            assert_eq!(state.selected.get_untracked(), chosen);
+            match state.paste_act(state.selected.get_untracked()) {
+                Some(Act::Paste(input)) => {
+                    assert_eq!(input.source.employee_id, ana.to_string());
+                    assert_eq!(input.source.date, "2026-12-07");
+                    let targets: Vec<(String, String)> = input
+                        .targets
+                        .iter()
+                        .map(|cell| (cell.employee_id.clone(), cell.date.clone()))
+                        .collect();
+                    assert_eq!(
+                        targets,
+                        chosen
+                            .iter()
+                            .map(|key| (key.employee.to_string(), key.date.to_string()))
+                            .collect::<Vec<_>>()
+                    );
+                }
+                other => panic!("{other:?}"),
+            }
+            state.clear_selection();
+            assert!(state.selected.get_untracked().is_empty());
         });
     }
 

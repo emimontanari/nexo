@@ -15,6 +15,11 @@
 //! - Every action the page wires (assign a rest day with its repetition,
 //!   publish one change or all of them, delete an entry, clear a pattern's
 //!   day, discard a change) is a real endpoint whose effect the page shows.
+//! - The month (`?vista=mensual&mes=`, artboard `02-grilla-mensual`) keeps
+//!   each profile's scope; the filters of `07-filtros` and "Conflictos (n)"
+//!   travel in the URL; "Editar turno" saves the shift and the rule of the
+//!   day together or not at all (T5b).
+//! - Copy, paste and "Duplicar planificación" live in [`copy_tests`].
 //!
 //! No test depends on the machine's date: the week is a fixed one of 2026
 //! (07/12 to 13/12, with the seeded non-working day of the 7th and holiday
@@ -412,6 +417,8 @@ fn only_the_filter_opens_a_dialog(grid: &str) {
     assert_eq!(attr(dialogs[0], "data-turnos"), Some("filtrar"), "{grid}");
 }
 
+mod copy_tests;
+
 // ---------------------------------------------------------------------------
 // What each profile sees
 // ---------------------------------------------------------------------------
@@ -437,9 +444,8 @@ async fn rrhh_sees_everybody_the_drafts_the_counters_and_every_control(pool: sql
     assert!(grid.contains(">Publicar (2)<"), "{grid}");
 
     // The toolbar: the filter, the view selector (a menu: weekly or
-    // monthly), the range with its arrows, the assign menu, the repository
-    // and full screen; the batch menu belongs to a later unit and is not
-    // offered.
+    // monthly), the range with its arrows, the assign menu, the batch menu
+    // (paste, select all, duplicate), the repository and full screen.
     assert!(grid.contains(r#"data-turnos="filtrar""#), "{grid}");
     assert!(grid.contains(r#"data-turnos="vista""#), "{grid}");
     assert!(grid.contains(">Semanal<"), "{grid}");
@@ -461,15 +467,9 @@ async fn rrhh_sees_everybody_the_drafts_the_counters_and_every_control(pool: sql
     let add = open_tags(grid, r#"aria-label="Asignar""#);
     assert_eq!(add.len(), 1, "{grid}");
     assert_eq!(attr(add[0], "aria-haspopup"), Some("menu"));
-    assert!(!grid.contains(r#"aria-label="Más acciones""#), "{grid}");
-    for omitted in [
-        "Pegar",
-        "Seleccionar todo",
-        "Duplicar planificación",
-        "Copiar",
-    ] {
-        assert!(!grid.contains(omitted), "{omitted} is a later unit: {grid}");
-    }
+    let batch = open_tags(grid, r#"aria-label="Más acciones""#);
+    assert_eq!(batch.len(), 1, "{grid}");
+    assert_eq!(attr(batch[0], "aria-haspopup"), Some("menu"));
     let repository = open_tags(grid, ">Repositorio de turnos");
     assert!(
         grid.contains(r#"href="/admin/turnos""#),
