@@ -16,6 +16,14 @@
       "sessions": 1,
       "memories": 1,
       "prompts": 0
+    },
+    {
+      "id": "cd94338a",
+      "created_by": "developer",
+      "created_at": "2026-12-11T12:03:24.020603491Z",
+      "sessions": 22,
+      "memories": 1,
+      "prompts": 0
     }
   ]
 }
