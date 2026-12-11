@@ -22,6 +22,7 @@ pub mod orgchart;
 pub mod shell;
 pub mod showcase;
 pub mod tenant;
+pub mod turnos;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod ui;

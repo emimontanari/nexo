@@ -51,6 +51,9 @@ pub const ADMIN_USERS_ROUTE: &str = admin_path!("usuarios");
 /// Vacaciones y permisos: the leave-type catalog (issue #51).
 pub const ADMIN_LEAVE_ROUTE: &str = admin_path!("vacaciones");
 
+/// Turnos: the shift-template catalog (issue #65).
+pub const ADMIN_SHIFTS_ROUTE: &str = admin_path!("turnos");
+
 /// Where Legajos lived in the collaborator app before F0-24; it now sends
 /// admins to [`ADMIN_USERS_ROUTE`] so old links and bookmarks keep working.
 pub const LEGACY_LEGAJOS_ROUTE: &str = panel_path!("colaboradores");
@@ -214,7 +217,8 @@ pub const COLLAB_NAV: &[NavItem] = &[
 /// The admin console navigation (README §3.3: Personas, Tiempo,
 /// Comunicación, Cultura, Organización), in display order. Lists only the
 /// sections that have a page today: Personas → Usuarios (the Legajos
-/// page) and Tiempo → Vacaciones y permisos (the leave-type catalog).
+/// page) and Tiempo → Vacaciones y permisos (the leave-type catalog) and
+/// Turnos (the shift-template catalog, issue #65).
 pub const ADMIN_NAV: &[NavItem] = &[
     NavItem {
         label: "Usuarios",
@@ -227,6 +231,13 @@ pub const ADMIN_NAV: &[NavItem] = &[
         label: "Vacaciones y permisos",
         route: ADMIN_LEAVE_ROUTE,
         icon: IconName::Calendar,
+        group: NavGroup::Tiempo,
+        roles: ADMINS,
+    },
+    NavItem {
+        label: "Turnos",
+        route: ADMIN_SHIFTS_ROUTE,
+        icon: IconName::CalendarClock,
         group: NavGroup::Tiempo,
         roles: ADMINS,
     },
@@ -371,6 +382,7 @@ mod tests {
             [
                 ("Usuarios", ADMIN_USERS_ROUTE, NavGroup::Personas),
                 ("Vacaciones y permisos", ADMIN_LEAVE_ROUTE, NavGroup::Tiempo),
+                ("Turnos", ADMIN_SHIFTS_ROUTE, NavGroup::Tiempo),
             ]
         );
         assert!(ShellKind::Admin.items_for(Role::Leader).is_empty());
@@ -381,6 +393,7 @@ mod tests {
         }
         assert_eq!(ADMIN_USERS_ROUTE, "/admin/usuarios");
         assert_eq!(ADMIN_LEAVE_ROUTE, "/admin/vacaciones");
+        assert_eq!(ADMIN_SHIFTS_ROUTE, "/admin/turnos");
         assert_eq!(LEGACY_LEGAJOS_ROUTE, "/panel/colaboradores");
     }
 
@@ -482,6 +495,14 @@ mod tests {
         assert_eq!(
             active_route(&admin, "/admin/vacaciones"),
             Some(ADMIN_LEAVE_ROUTE)
+        );
+        assert_eq!(
+            active_route(&admin, "/admin/turnos"),
+            Some(ADMIN_SHIFTS_ROUTE)
+        );
+        assert_eq!(
+            active_route(&admin, "/admin/turnos/123"),
+            Some(ADMIN_SHIFTS_ROUTE)
         );
         assert_eq!(active_route(&admin, ADMIN_HOME), None);
         assert_eq!(active_route(&admin, "/admin/usuariosx"), None);

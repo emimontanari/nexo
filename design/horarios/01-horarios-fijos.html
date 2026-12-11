@@ -1,0 +1,770 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Horarios y turnos — horarios fijos (Nexo)</title>
+<style>
+/* Tokens de Nexo (design/system.md, style/tailwind.css). Solo se usan los valores permitidos. */
+:root{
+  --font-sans:"Inter",ui-sans-serif,system-ui,sans-serif;
+  --canvas:oklch(98.4% 0.003 247.858);
+  --surface:#fff;
+  --surface-muted:oklch(96.8% 0.007 247.896);
+  --line:oklch(92.9% 0.013 255.508);
+  --line-strong:oklch(86.9% 0.022 252.894);
+  --ink:oklch(20.8% 0.042 265.755);
+  --ink-muted:oklch(44.6% 0.043 257.281);
+  --ink-subtle:oklch(70.4% 0.04 256.788);
+  --brand-50:oklch(97% 0.014 254.604);
+  --brand-100:oklch(93.2% 0.032 255.585);
+  --brand-600:oklch(54.6% 0.245 262.881);
+  --brand-700:oklch(48.8% 0.243 264.376);
+  --on-brand:#fff;
+  --danger:oklch(57.7% 0.245 27.325);
+  --danger-subtle:oklch(97.1% 0.013 17.38);
+  --danger-fg:oklch(50.5% 0.213 27.518);
+  --info-subtle:oklch(97.7% 0.013 236.62);
+  --info-fg:oklch(50% 0.134 242.749);
+  --neutral:oklch(55.4% 0.046 257.417);
+  --neutral-subtle:oklch(96.8% 0.007 247.896);
+  --neutral-fg:oklch(44.6% 0.043 257.281);
+  --sidebar-admin:oklch(20.8% 0.042 265.755);
+  --sidebar-admin-active:oklch(27.9% 0.041 260.031);
+  --sidebar-admin-ink:oklch(96.8% 0.007 247.896);
+  --sidebar-admin-ink-muted:oklch(70.4% 0.04 256.788);
+  --radius-card:1rem;
+  --radius-control:.5rem;
+  --radius-pill:9999px;
+  --shadow-card:0 1px 2px 0 rgb(15 23 42 / .04);
+  --shadow-overlay:0 12px 32px -4px rgb(15 23 42 / .16),0 2px 6px -2px rgb(15 23 42 / .08);
+  --topbar:4.5rem;
+  --sidebar:17.5rem;
+  --drawer:37.5rem;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font-family:var(--font-sans);font-size:1rem;line-height:1.5;color:var(--ink);background:var(--canvas);-webkit-font-smoothing:antialiased;min-height:100vh;display:flex;flex-direction:column}
+h1,h2,h3,p{margin:0}
+ul{list-style:none;margin:0;padding:0}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+fieldset{margin:0;padding:0;border:0;min-width:0}
+legend{padding:0}
+[hidden]{display:none !important}
+.i{width:1.25rem;height:1.25rem;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.i-12{width:.75rem;height:.75rem}
+.i-14{width:.875rem;height:.875rem}
+.i-16{width:1rem;height:1rem}
+.sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.sprite{position:absolute;width:0;height:0;overflow:hidden}
+.skip{position:absolute;left:.5rem;top:-4rem;z-index:80;padding:.5rem .75rem;border-radius:var(--radius-control);background:var(--surface);box-shadow:var(--shadow-overlay);font-weight:600}
+.skip:focus{top:.5rem}
+:focus-visible{outline:2px solid var(--brand-600);outline-offset:2px}
+@media (prefers-reduced-motion:no-preference){
+  .tr{transition:background-color .15s ease,color .15s ease,border-color .15s ease}
+}
+
+/* ---------- Barra superior de la consola: 72 px ---------- */
+.topbar{position:sticky;top:0;z-index:30;height:var(--topbar);display:flex;align-items:center;gap:.625rem;padding:0 1rem;background:var(--surface);border-bottom:1px solid var(--line);flex:none}
+.icon-btn{width:2.5rem;height:2.5rem;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-control);color:var(--ink)}
+.icon-btn:hover{background:var(--surface-muted)}
+.icon-btn.sm{width:2rem;height:2rem}
+.brand{display:flex;align-items:center;gap:.75rem;min-width:0;border-radius:var(--radius-control)}
+.brand-mark{width:2.25rem;height:2.25rem;border-radius:var(--radius-control);background:var(--brand-600);color:var(--on-brand);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:1.125rem}
+.brand-name{font-size:1.125rem;line-height:1.75rem;font-weight:600;white-space:nowrap}
+.admin-badge{flex:none;padding:.125rem .5rem;border-radius:var(--radius-pill);background:var(--sidebar-admin);color:var(--sidebar-admin-ink);font-size:.75rem;line-height:1rem;font-weight:600}
+.top-right{margin-left:auto;display:flex;align-items:center;gap:.5rem}
+.top-action{display:inline-flex;align-items:center;gap:.375rem;height:2.5rem;min-width:6.5rem;padding:0 .75rem;border:1px solid var(--brand-600);border-radius:var(--radius-control);background:var(--surface);color:var(--brand-600);font-size:.875rem;line-height:1.25rem;font-weight:600;white-space:nowrap}
+.top-action:hover{background:var(--brand-50)}
+.vdiv{width:1px;height:2.5rem;background:var(--line);margin:0 .5rem}
+.bell{position:relative}
+.bell .count{position:absolute;top:.125rem;right:.125rem;min-width:1.125rem;height:1.125rem;padding:0 .3125rem;border-radius:var(--radius-pill);background:var(--danger);color:#fff;font-weight:600;font-size:.75rem;line-height:1.125rem;text-align:center;box-shadow:0 0 0 2px var(--surface)}
+.user-btn{display:flex;align-items:center;gap:.625rem;height:2.75rem;padding:0 .5rem;border-radius:var(--radius-pill);text-align:left}
+.user-btn:hover{background:var(--surface-muted)}
+.avatar{display:inline-flex;align-items:center;justify-content:center;flex:none;border-radius:var(--radius-pill);background:var(--brand-100);color:var(--brand-700);font-weight:600;width:2rem;height:2rem;font-size:.75rem;line-height:1}
+.avatar.xs{width:1.5rem;height:1.5rem;font-size:.625rem}
+.user-txt{display:flex;flex-direction:column;line-height:1.1}
+.user-txt b{font-size:.875rem;font-weight:500}
+.user-txt small{font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+.user-btn .i{color:var(--ink-muted)}
+
+/* ---------- Shell: menú lateral oscuro de la consola ---------- */
+.shell{display:flex;align-items:flex-start;flex:1}
+.sidebar{position:sticky;top:var(--topbar);width:var(--sidebar);flex:none;height:calc(100vh - var(--topbar));overflow-y:auto;background:var(--sidebar-admin);color:var(--sidebar-admin-ink);border-right:1px solid var(--sidebar-admin-active);padding:.75rem 1rem 1.5rem}
+.sidebar :focus-visible{outline-color:var(--sidebar-admin-ink)}
+.group+.group{margin-top:1rem}
+.group-toggle{width:100%;height:2rem;display:flex;align-items:center;justify-content:space-between;padding:0 .625rem;border-radius:var(--radius-control);font-weight:600;font-size:.75rem;line-height:1rem;letter-spacing:.025em;text-transform:uppercase;color:var(--sidebar-admin-ink-muted)}
+.group-toggle:hover{color:var(--sidebar-admin-ink)}
+.group-toggle .chev{transform:rotate(180deg)}
+.group-toggle[aria-expanded=false] .chev{transform:rotate(0deg)}
+.nav-list{display:flex;flex-direction:column;gap:.8125rem;margin-top:.25rem}
+.nav-item{height:3rem;display:flex;align-items:center;gap:.5rem;padding:0 .5rem;border-radius:var(--radius-card);font-weight:600;font-size:1rem;line-height:1.5rem;color:var(--sidebar-admin-ink-muted)}
+.nav-item .i{width:1.5rem;height:1.5rem}
+.nav-item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nav-item:hover{background:var(--sidebar-admin-active);color:var(--sidebar-admin-ink)}
+.nav-item[aria-current=page]{background:var(--sidebar-admin-active);color:#fff}
+
+/* ---------- Contenido ----------
+   Con el panel abierto, la página deja libre la columna del panel (600 px), como en
+   design/turnos/02-plantillas-turno.html; al cerrarlo vuelve a todo el ancho. */
+.main{flex:1;min-width:0;padding:1.5rem}
+.page-wrap{max-width:none}
+body.con-panel .page-wrap{max-width:calc(100vw - var(--sidebar) - var(--drawer) - 3rem)}
+.page-top{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem}
+.page-head h1{font-size:1.875rem;line-height:2.25rem;font-weight:700}
+.tabs{display:flex;gap:.25rem;margin-top:.5rem;border-bottom:1px solid var(--line);overflow-x:auto}
+.tab{display:inline-flex;align-items:center;gap:.5rem;height:2.5rem;padding:0 .5rem;margin-bottom:-1px;border-bottom:2px solid transparent;border-radius:var(--radius-control) var(--radius-control) 0 0;font-size:.875rem;line-height:1.25rem;font-weight:600;color:var(--ink-muted);white-space:nowrap}
+.tab:hover{background:var(--surface-muted);color:var(--ink)}
+.tab[aria-current=page]{border-bottom-color:var(--brand-600);background:var(--brand-50);color:var(--brand-700)}
+
+/* Botones */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:.5rem;white-space:nowrap;border-radius:var(--radius-control);font-weight:600;font-size:.875rem;line-height:1.25rem;border:1px solid transparent;cursor:pointer}
+.btn-md{height:2.5rem;padding:0 1rem}
+.btn-sm{height:2rem;padding:0 .75rem}
+.btn-primary{background:var(--brand-600);color:var(--on-brand)}
+.btn-primary:hover{background:var(--brand-700)}
+.btn-outline{background:var(--surface);border-color:var(--brand-600);color:var(--brand-600)}
+.btn-outline:hover{background:var(--brand-50)}
+.btn-text{display:inline-flex;align-items:center;gap:.375rem;height:2rem;padding:0 .5rem;border-radius:var(--radius-control);color:var(--brand-600);font-size:.875rem;line-height:1.25rem;font-weight:600;white-space:nowrap}
+.btn-text:hover{background:var(--brand-50)}
+
+/* Pills */
+.pill{display:inline-flex;align-items:center;gap:.25rem;padding:.125rem .625rem;border-radius:var(--radius-pill);font-size:.75rem;line-height:1rem;font-weight:600;white-space:nowrap}
+.tone-brand{background:var(--brand-50);color:var(--brand-700)}
+.tone-info{background:var(--info-subtle);color:var(--info-fg)}
+.tone-neutral{background:var(--neutral-subtle);color:var(--neutral-fg)}
+
+/* ---------- Franja explicativa: cómo se arma la semana ---------- */
+.model{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin-top:1rem;border:1px solid var(--line);border-radius:var(--radius-card);background:var(--surface);box-shadow:var(--shadow-card)}
+body.con-panel .model{grid-template-columns:minmax(0,1fr)}
+.step{display:flex;align-items:flex-start;gap:.75rem;padding:1rem 1.25rem}
+.step+.step{border-left:1px solid var(--line)}
+body.con-panel .step+.step{border-left:0;border-top:1px solid var(--line)}
+.step-n{width:1.75rem;height:1.75rem;flex:none;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-pill);font-size:.875rem;font-weight:700}
+.step-n.main-n{background:var(--brand-600);color:var(--on-brand)}
+.step-n.sec-n{background:var(--surface-muted);color:var(--ink-muted);border:1px solid var(--line-strong)}
+.step-title{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;font-size:1rem;line-height:1.5rem;font-weight:600}
+.step-help{margin-top:.125rem;font-size:.875rem;line-height:1.25rem;color:var(--ink-muted)}
+.step-help a{color:var(--brand-700);font-weight:600;text-decoration:underline;text-underline-offset:2px}
+
+/* ---------- Tabla de horarios (DataTable del kit) ---------- */
+.sec-head{display:flex;align-items:flex-end;justify-content:space-between;gap:1rem;margin-top:1.5rem}
+.sec-title{font-size:1rem;line-height:1.5rem;font-weight:600}
+.sec-help{font-size:.875rem;line-height:1.25rem;color:var(--ink-muted)}
+.table-card{margin-top:.75rem;border:1px solid var(--line);border-radius:var(--radius-card);background:var(--surface);box-shadow:var(--shadow-card)}
+.table-scroll{overflow-x:auto;border-radius:calc(var(--radius-card) - 1px)}
+body:not(.con-panel) .table-scroll{overflow:visible}
+table.sched{width:100%;min-width:68rem;border-collapse:separate;border-spacing:0;table-layout:fixed;font-size:1rem}
+.sched thead th{height:3.75rem;padding:0 .25rem;background:var(--surface-muted);font-size:1rem;font-weight:600;color:var(--ink-muted);text-align:center;white-space:nowrap}
+.sched thead th:first-child{border-top-left-radius:calc(var(--radius-card) - 1px)}
+.sched thead th:last-child{border-top-right-radius:calc(var(--radius-card) - 1px)}
+.sched .c-name{width:13.5rem;padding:0 1rem;text-align:left;position:sticky;left:0;z-index:2}
+.sched thead .c-name{background:var(--surface-muted)}
+.sched .c-people{width:6rem}
+.sched .c-act{width:3.5rem}
+.sched tbody td,.sched tbody th{height:4rem;padding:.5rem .25rem;border-top:1px solid var(--line);vertical-align:middle;background:var(--surface)}
+.sched tbody tr:hover td,.sched tbody tr:hover th{background:var(--canvas)}
+.sched tbody th.c-name{padding:.5rem 1rem;text-align:left;font-weight:400}
+.sched tbody tr:last-child th{border-bottom-left-radius:calc(var(--radius-card) - 1px)}
+.sched tbody tr:last-child td:last-child{border-bottom-right-radius:calc(var(--radius-card) - 1px)}
+.s-name{display:block;font-size:1rem;line-height:1.5rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.s-meta{display:flex;align-items:center;gap:.375rem;flex-wrap:wrap;font-size:.75rem;line-height:1rem;color:var(--ink-muted);font-variant-numeric:tabular-nums}
+/* Rango de un día: chip con borde; descanso: texto apagado sin borde. */
+.day{display:flex;align-items:center;justify-content:center;height:2rem;padding:0 .375rem;border:1px solid var(--line-strong);border-radius:var(--radius-pill);background:var(--surface);font-size:.75rem;line-height:1rem;font-weight:500;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+.day.rest{border-color:transparent;background:var(--surface-muted);color:var(--ink-muted)}
+.c-people-v{text-align:center;font-variant-numeric:tabular-nums}
+.c-people-v b{font-weight:600}
+.c-people-v small{display:block;font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+.row-act{position:relative;display:flex;justify-content:center}
+.menu{position:absolute;top:calc(100% + .25rem);right:0;z-index:40;min-width:12rem;padding:.25rem 0;border:1px solid var(--line);border-radius:var(--radius-control);background:var(--surface);box-shadow:var(--shadow-overlay);text-align:left}
+.menu button{display:flex;align-items:center;gap:.5rem;width:100%;padding:.5rem .75rem;font-size:.875rem;line-height:1.25rem;font-weight:500;text-align:left;color:var(--ink)}
+.menu button:hover,.menu button:focus-visible{background:var(--surface-muted);outline:none}
+.menu .danger{color:var(--danger-fg)}
+.menu .danger:hover,.menu .danger:focus-visible{background:var(--danger-subtle)}
+.menu button[aria-disabled=true]{color:var(--ink-muted);cursor:not-allowed}
+.menu button[aria-disabled=true]:hover{background:none}
+.menu-note{padding:.25rem .75rem .5rem 2.25rem;font-size:.75rem;line-height:1rem;color:var(--ink-muted);max-width:14rem}
+
+/* ---------- A quién aplica ---------- */
+.asg{margin-top:.75rem;border:1px solid var(--line);border-radius:var(--radius-card);background:var(--surface);box-shadow:var(--shadow-card)}
+.rule{display:flex;align-items:flex-start;gap:.5rem;padding:.75rem 1.25rem;border-bottom:1px solid var(--line);font-size:.875rem;line-height:1.25rem;color:var(--ink)}
+.rule .i{color:var(--info-fg);margin-top:.125rem}
+.rule b{font-weight:600}
+.way{padding:.25rem 0}
+.way+.way{border-top:1px solid var(--line)}
+.way-head{display:flex;align-items:center;gap:.5rem;min-height:2.75rem;padding:.5rem 1rem .25rem 1.25rem}
+.way-head h3{display:flex;align-items:center;gap:.5rem;font-size:.875rem;line-height:1.25rem;font-weight:600;color:var(--ink)}
+.way-head h3 .i{color:var(--ink-muted)}
+.way-head .btn-text{margin-left:auto}
+.asg-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr) 9rem 2.5rem;grid-template-areas:"who sched desde act";align-items:center;gap:.75rem 1rem;padding:.625rem 1rem .625rem 1.25rem}
+.asg-row+.asg-row{border-top:1px dashed var(--line)}
+body.con-panel .asg-row{grid-template-columns:minmax(0,1fr) 2.5rem;grid-template-areas:"who act" "sched sched" "desde desde";gap:.375rem .75rem}
+.a-who{grid-area:who;display:flex;align-items:center;gap:.625rem;min-width:0}
+.a-sched{grid-area:sched;min-width:0}
+.a-desde{grid-area:desde;font-size:.875rem;line-height:1.25rem;color:var(--ink-muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.a-desde b{font-weight:600;color:var(--ink)}
+.a-act{grid-area:act;position:relative;display:flex;justify-content:flex-end}
+.who-ic{width:2rem;height:2rem;flex:none;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-pill);background:var(--surface-muted);color:var(--ink-muted)}
+.a-txt{min-width:0}
+.a-txt b{display:block;font-size:.875rem;line-height:1.25rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.a-txt small{display:block;font-size:.75rem;line-height:1rem;color:var(--ink-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.a-sched-top{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;font-size:.875rem;line-height:1.25rem;font-weight:600}
+.a-sched-top .i{color:var(--ink-muted)}
+.a-sched small{display:block;font-size:.75rem;line-height:1rem;color:var(--ink-muted);font-variant-numeric:tabular-nums}
+.a-sched small a{color:var(--brand-700);font-weight:600;text-decoration:underline;text-underline-offset:2px}
+
+/* ---------- Panel "Nuevo horario" (Drawer + Field del kit) ---------- */
+.drawer{position:fixed;top:0;right:0;bottom:0;z-index:60;width:100%;max-width:var(--drawer);display:flex;flex-direction:column;background:var(--surface);border-left:1px solid var(--line);border-radius:var(--radius-card) 0 0 var(--radius-card);box-shadow:var(--shadow-overlay)}
+.dr-head{height:var(--topbar);flex:none;display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:0 1rem 0 1.5rem;border-bottom:1px solid var(--line)}
+.dr-title{font-size:1rem;line-height:1.5rem;font-weight:600}
+.dr-body{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:1.5rem;padding:1.5rem}
+.field{display:flex;flex-direction:column;gap:.375rem}
+.label{display:block;font-size:.875rem;line-height:1.25rem;font-weight:500;color:var(--ink)}
+.help{font-size:.875rem;line-height:1.25rem;color:var(--ink-muted)}
+.ctl{width:100%;height:2.875rem;padding:0 .75rem;border:1px solid var(--line-strong);border-radius:var(--radius-control);background:var(--surface);font:inherit;font-size:1rem;line-height:1.5rem;color:var(--ink)}
+.ctl::placeholder{color:var(--ink-muted)}
+.ctl:focus-visible{outline:2px solid var(--brand-600);outline-offset:0}
+.ctl[aria-invalid=true]{border-color:var(--danger)}
+.ctl[aria-invalid=true]:focus-visible{outline-color:var(--danger)}
+.ctl:disabled{background:var(--surface-muted);color:var(--ink-subtle);cursor:not-allowed}
+.ctl.time{font-variant-numeric:tabular-nums;text-align:center;padding:0 .5rem}
+/* DrawerSection */
+.dr-section{display:flex;flex-direction:column;gap:.5rem;padding:1rem;border-radius:var(--radius-card);background:var(--surface-muted)}
+.dr-section-head{display:flex;align-items:flex-start;justify-content:space-between;gap:.75rem}
+.dr-section h3{font-size:1rem;line-height:1.5rem;font-weight:600;color:var(--ink)}
+.dr-section .help{margin-top:.125rem}
+/* Editor de la semana: una fila por día. */
+.wk{display:flex;flex-direction:column;gap:.375rem;margin-top:.25rem}
+.wk-cols,.wk-row{display:grid;grid-template-columns:5.75rem 3.5rem minmax(0,1fr) minmax(0,1fr) 5.5rem;align-items:center;gap:.75rem}
+.wk-cols{padding:0 .5rem;font-size:.75rem;line-height:1rem;font-weight:600;color:var(--ink-muted)}
+.wk-row{padding:.25rem .5rem;border-radius:var(--radius-control);background:var(--surface);border:1px solid var(--line)}
+.wk-row.off{background:transparent;border-style:dashed;border-color:var(--line-strong)}
+.wk-day{font-size:.875rem;line-height:1.25rem;font-weight:600}
+.wk-row.off .wk-day{color:var(--ink-muted)}
+.wk-note{font-size:.75rem;line-height:1rem;color:var(--ink-muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.wk-note .next-day{display:block;font-weight:600;color:var(--ink)}
+.wk-row.off .wk-note{font-weight:600;color:var(--ink-muted)}
+.wk-err{grid-column:1 / -1;display:flex;align-items:flex-start;gap:.375rem;font-size:.875rem;line-height:1.25rem;color:var(--danger-fg)}
+.wk-err .i{margin-top:.1875rem}
+/* Switch "Trabaja": la posición de la perilla y el texto de la fila también cambian, no solo el color. */
+.switch{position:relative;width:2.75rem;height:1.5rem;flex:none;border:1px solid var(--neutral);border-radius:var(--radius-pill);background:var(--surface-muted)}
+.switch::after{content:"";position:absolute;top:.1875rem;left:.1875rem;width:1rem;height:1rem;border-radius:var(--radius-pill);background:var(--neutral)}
+.switch[aria-checked=true]{border-color:var(--brand-600);background:var(--brand-600)}
+.switch[aria-checked=true]::after{left:auto;right:.1875rem;background:var(--on-brand)}
+.switch:hover{border-color:var(--ink-muted)}
+.switch[aria-checked=true]:hover{background:var(--brand-700);border-color:var(--brand-700)}
+.summary{display:flex;align-items:center;gap:.5rem;padding:.75rem 1rem;border:1px solid var(--line);border-radius:var(--radius-control);font-size:.875rem;line-height:1.25rem;color:var(--ink-muted);font-variant-numeric:tabular-nums}
+.summary b{font-weight:600;color:var(--ink)}
+.summary .i{color:var(--brand-600)}
+.check{display:flex;align-items:flex-start;gap:.75rem;cursor:pointer}
+.check input{width:1.125rem;height:1.125rem;margin:.1875rem 0 0;flex:none;accent-color:var(--brand-600);cursor:pointer}
+.check-txt b{display:block;font-size:.875rem;line-height:1.25rem;font-weight:500}
+.dr-foot{flex:none;display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:1rem 1.5rem;border-top:1px solid var(--line)}
+.dr-note{font-size:.875rem;line-height:1.25rem;color:var(--ink-muted)}
+.dr-actions{display:flex;align-items:center;gap:.5rem}
+</style>
+</head>
+<body class="con-panel">
+<a class="skip" href="#contenido">Saltar al contenido</a>
+
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></symbol>
+  <symbol id="i-user-plus" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6"/><path d="M22 11h-6"/></symbol>
+  <symbol id="i-building" viewBox="0 0 24 24"><path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z"/><path d="M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/><path d="M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2"/><path d="M10 6h4"/><path d="M10 10h4"/><path d="M10 14h4"/><path d="M10 18h4"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/></symbol>
+  <symbol id="i-calendar-clock" viewBox="0 0 24 24"><path d="M16 2v3"/><path d="M17 15.5v1.7l1 .625"/><path d="M21 8.936V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.935"/><path d="M3 9h9.873"/><path d="M8 2v3"/><circle cx="17" cy="17" r="5"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></symbol>
+  <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="12" cy="19" r="1"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+  <symbol id="i-archive" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/></symbol>
+  <symbol id="i-repeat" viewBox="0 0 24 24"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></symbol>
+</svg>
+
+<header class="topbar">
+  <button class="icon-btn tr" type="button" aria-label="Contraer el menú lateral" aria-controls="menu-lateral" aria-expanded="true"><svg class="i" aria-hidden="true"><use href="#i-menu"/></svg></button>
+  <a class="brand" href="#" aria-label="Nexo, ir al inicio">
+    <span class="brand-mark" aria-hidden="true">N</span>
+    <span class="brand-name" aria-hidden="true">Nexo</span>
+  </a>
+  <span class="admin-badge">Admin</span>
+  <div class="top-right">
+    <a class="top-action tr" href="#"><svg class="i i-16" aria-hidden="true"><use href="#i-user-plus"/></svg>Invitar personas</a>
+    <a class="top-action tr" href="#"><svg class="i i-16" aria-hidden="true"><use href="#i-arrow-left"/></svg>Ir a la app</a>
+    <button class="icon-btn bell tr" type="button" aria-label="Notificaciones, 2 sin leer" title="Notificaciones"><svg class="i" aria-hidden="true"><use href="#i-bell"/></svg><span class="count" aria-hidden="true">2</span></button>
+    <span class="vdiv" aria-hidden="true"></span>
+    <button class="user-btn tr" type="button" aria-label="Menú de Paula Herrera, RR.HH." aria-haspopup="menu" aria-expanded="false">
+      <span class="avatar" aria-hidden="true">PH</span>
+      <span class="user-txt" aria-hidden="true"><b>Paula Herrera</b><small>RR.HH.</small></span>
+      <svg class="i i-16" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+    </button>
+  </div>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" id="menu-lateral">
+    <nav aria-label="Navegación de la consola">
+      <div class="group">
+        <button class="group-toggle" type="button" id="g-per" aria-expanded="true" aria-controls="g-per-lista">Personas<svg class="i i-16 chev" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+        <ul class="nav-list" id="g-per-lista" aria-labelledby="g-per">
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-users"/></svg><span>Usuarios</span></a></li>
+        </ul>
+      </div>
+      <div class="group">
+        <button class="group-toggle" type="button" id="g-tie" aria-expanded="true" aria-controls="g-tie-lista">Tiempo<svg class="i i-16 chev" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+        <ul class="nav-list" id="g-tie-lista" aria-labelledby="g-tie">
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-calendar"/></svg><span>Vacaciones y permisos</span></a></li>
+          <li><a class="nav-item tr" href="#" aria-current="page"><svg class="i" aria-hidden="true"><use href="#i-calendar-clock"/></svg><span>Horarios y turnos</span></a></li>
+        </ul>
+      </div>
+    </nav>
+  </aside>
+
+  <main class="main" id="contenido">
+    <div class="page-wrap">
+      <div class="page-top">
+        <div class="page-head"><h1>Horarios y turnos</h1></div>
+        <button class="btn btn-primary btn-md tr" type="button" id="open-drawer" aria-haspopup="dialog" aria-controls="drawer" aria-expanded="true"><svg class="i i-16" aria-hidden="true"><use href="#i-plus"/></svg>Nuevo horario</button>
+      </div>
+
+      <nav class="tabs" aria-label="Secciones de Horarios y turnos">
+        <a class="tab tr" href="#" aria-current="page">Horarios fijos</a>
+        <a class="tab tr" href="02-grilla-con-horario.html">Grilla semanal</a>
+        <a class="tab tr" href="../turnos/02-plantillas-turno.html">Plantillas de turno</a>
+      </nav>
+
+      <!-- S13: el modelo en dos pasos, en palabras simples. Primero el horario fijo; la grilla es la segunda opción. -->
+      <section class="model" aria-label="Cómo se arma la semana de cada persona">
+        <div class="step">
+          <span class="step-n main-n" aria-hidden="true">1</span>
+          <div>
+            <h2 class="step-title">Horario fijo <span class="pill tone-brand">Lo normal</span></h2>
+            <p class="step-help">Lo definís una vez, día por día, y vale todas las semanas. Nadie tiene que cargar nada semana a semana.</p>
+          </div>
+        </div>
+        <div class="step">
+          <span class="step-n sec-n" aria-hidden="true">2</span>
+          <div>
+            <h2 class="step-title">Grilla semanal</h2>
+            <p class="step-help">Solo para equipos con turnos rotativos y para cambios puntuales de un día sobre el horario fijo. <a href="02-grilla-con-horario.html">Ir a la grilla</a></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tabla de horarios: un chip por día, de lunes a domingo. -->
+      <div class="sec-head">
+        <div>
+          <h2 class="sec-title" id="t-title">Horarios</h2>
+          <p class="sec-help">3 horarios · 8 personas con horario asignado</p>
+        </div>
+      </div>
+      <div class="table-card">
+        <div class="table-scroll">
+          <table class="sched" aria-labelledby="t-title">
+            <thead>
+              <tr>
+                <th class="c-name" scope="col">Nombre</th>
+                <th scope="col"><abbr title="Lunes" style="text-decoration:none">Lun</abbr></th>
+                <th scope="col"><abbr title="Martes" style="text-decoration:none">Mar</abbr></th>
+                <th scope="col"><abbr title="Miércoles" style="text-decoration:none">Mié</abbr></th>
+                <th scope="col"><abbr title="Jueves" style="text-decoration:none">Jue</abbr></th>
+                <th scope="col"><abbr title="Viernes" style="text-decoration:none">Vie</abbr></th>
+                <th scope="col"><abbr title="Sábado" style="text-decoration:none">Sáb</abbr></th>
+                <th scope="col"><abbr title="Domingo" style="text-decoration:none">Dom</abbr></th>
+                <th class="c-people" scope="col">Personas</th>
+                <th class="c-act" scope="col"><span class="sr">Acciones</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th class="c-name" scope="row">
+                  <span class="s-name">Administración</span>
+                  <span class="s-meta"><span class="pill tone-brand">Horario de la empresa</span>45 h</span>
+                </th>
+                <td><span class="day">08:00 – 17:00</span></td>
+                <td><span class="day">08:00 – 17:00</span></td>
+                <td><span class="day">08:00 – 17:00</span></td>
+                <td><span class="day">08:00 – 17:00</span></td>
+                <td><span class="day">08:00 – 17:00</span></td>
+                <td><span class="day rest">Descanso</span></td>
+                <td><span class="day rest">Descanso</span></td>
+                <td class="c-people-v"><b>3</b><small>personas</small></td>
+                <td>
+                  <div class="row-act">
+                    <button class="icon-btn sm tr" type="button" aria-label="Acciones del horario Administración" aria-haspopup="menu" aria-expanded="false" aria-controls="m-adm"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
+                    <div class="menu" id="m-adm" role="menu" aria-label="Acciones de Administración" hidden>
+                      <button class="tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-pencil"/></svg>Editar</button>
+                      <button class="tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-copy"/></svg>Duplicar</button>
+                      <button class="tr" type="button" role="menuitem" aria-disabled="true" aria-describedby="m-adm-note"><svg class="i i-16" aria-hidden="true"><use href="#i-archive"/></svg>Archivar</button>
+                      <p class="menu-note" id="m-adm-note">Es el horario de la empresa: elegí otro antes de archivarlo.</p>
+                    </div>
+                  </div>
+                </td>
+              </tr>
+              <tr>
+                <th class="c-name" scope="row">
+                  <span class="s-name">Atención al público</span>
+                  <span class="s-meta">49 h</span>
+                </th>
+                <td><span class="day">09:00 – 18:00</span></td>
+                <td><span class="day">09:00 – 18:00</span></td>
+                <td><span class="day">09:00 – 18:00</span></td>
+                <td><span class="day">09:00 – 18:00</span></td>
+                <td><span class="day">09:00 – 18:00</span></td>
+                <td><span class="day">09:00 – 13:00</span></td>
+                <td><span class="day rest">Descanso</span></td>
+                <td class="c-people-v"><b>1</b><small>persona</small></td>
+                <td>
+                  <div class="row-act">
+                    <button class="icon-btn sm tr" type="button" aria-label="Acciones del horario Atención al público" aria-haspopup="menu" aria-expanded="false" aria-controls="m-ate"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
+                    <div class="menu" id="m-ate" role="menu" aria-label="Acciones de Atención al público" hidden>
+                      <button class="tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-pencil"/></svg>Editar</button>
+                      <button class="tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-copy"/></svg>Duplicar</button>
+                      <button class="danger tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-archive"/></svg>Archivar</button>
+                    </div>
+                  </div>
+                </td>
+              </tr>
+              <tr>
+                <th class="c-name" scope="row">
+                  <span class="s-name">Depósito</span>
+                  <span class="s-meta">43 h · el viernes sale antes</span>
+                </th>
+                <td><span class="day">07:00 – 16:00</span></td>
+                <td><span class="day">07:00 – 16:00</span></td>
+                <td><span class="day">07:00 – 16:00</span></td>
+                <td><span class="day">07:00 – 16:00</span></td>
+                <td><span class="day">07:00 – 14:00</span></td>
+                <td><span class="day rest">Descanso</span></td>
+                <td><span class="day rest">Descanso</span></td>
+                <td class="c-people-v"><b>2</b><small>personas</small></td>
+                <td>
+                  <div class="row-act">
+                    <button class="icon-btn sm tr" type="button" aria-label="Acciones del horario Depósito" aria-haspopup="menu" aria-expanded="false" aria-controls="m-dep"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
+                    <div class="menu" id="m-dep" role="menu" aria-label="Acciones de Depósito" hidden>
+                      <button class="tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-pencil"/></svg>Editar</button>
+                      <button class="tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-copy"/></svg>Duplicar</button>
+                      <button class="danger tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-archive"/></svg>Archivar</button>
+                    </div>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- A quién aplica: empresa, área o persona, cada una con su "Desde". Gana la más específica. -->
+      <div class="sec-head">
+        <div>
+          <h2 class="sec-title" id="a-title">A quién aplica</h2>
+          <p class="sec-help">Cada asignación vale desde su fecha y sigue hasta que la cambies.</p>
+        </div>
+      </div>
+      <section class="asg" aria-labelledby="a-title">
+        <p class="rule"><svg class="i i-16" aria-hidden="true"><use href="#i-info"/></svg><span>Si a alguien le toca más de una, <b>gana la más específica: persona, después área, después empresa.</b></span></p>
+
+        <div class="way">
+          <div class="way-head">
+            <h3><svg class="i i-16" aria-hidden="true"><use href="#i-building"/></svg>Toda la empresa</h3>
+            <span class="pill tone-neutral">Por defecto</span>
+          </div>
+          <ul aria-label="Asignación a toda la empresa">
+            <li class="asg-row">
+              <div class="a-who"><span class="who-ic" aria-hidden="true"><svg class="i i-16"><use href="#i-building"/></svg></span><div class="a-txt"><b>Todas las personas</b><small>También quienes entren de ahora en más</small></div></div>
+              <div class="a-sched"><p class="a-sched-top">Administración <span class="pill tone-brand">Horario de la empresa</span></p><small>Lun a vie 08:00 – 17:00</small></div>
+              <p class="a-desde">Desde <b>1/3/2026</b></p>
+              <div class="a-act"><button class="icon-btn sm tr" type="button" aria-label="Cambiar el horario de toda la empresa"><svg class="i i-16" aria-hidden="true"><use href="#i-pencil"/></svg></button></div>
+            </li>
+          </ul>
+        </div>
+
+        <div class="way">
+          <div class="way-head">
+            <h3><svg class="i i-16" aria-hidden="true"><use href="#i-users"/></svg>Por área</h3>
+            <button class="btn-text tr" type="button"><svg class="i i-16" aria-hidden="true"><use href="#i-plus"/></svg>Asignar a un área</button>
+          </div>
+          <ul aria-label="Asignaciones por área">
+            <li class="asg-row">
+              <div class="a-who"><span class="who-ic" aria-hidden="true"><svg class="i i-16"><use href="#i-users"/></svg></span><div class="a-txt"><b>Atención al cliente</b><small>1 persona</small></div></div>
+              <div class="a-sched"><p class="a-sched-top">Atención al público</p><small>Lun a vie 09:00 – 18:00 · sáb 09:00 – 13:00</small></div>
+              <p class="a-desde">Desde <b>1/6/2026</b></p>
+              <div class="a-act"><button class="icon-btn sm tr" type="button" aria-label="Editar la asignación del área Atención al cliente"><svg class="i i-16" aria-hidden="true"><use href="#i-pencil"/></svg></button></div>
+            </li>
+            <li class="asg-row">
+              <div class="a-who"><span class="who-ic" aria-hidden="true"><svg class="i i-16"><use href="#i-users"/></svg></span><div class="a-txt"><b>Logística</b><small>2 personas</small></div></div>
+              <div class="a-sched"><p class="a-sched-top">Depósito</p><small>Lun a jue 07:00 – 16:00 · vie 07:00 – 14:00</small></div>
+              <p class="a-desde">Desde <b>1/9/2026</b></p>
+              <div class="a-act"><button class="icon-btn sm tr" type="button" aria-label="Editar la asignación del área Logística"><svg class="i i-16" aria-hidden="true"><use href="#i-pencil"/></svg></button></div>
+            </li>
+            <li class="asg-row">
+              <div class="a-who"><span class="who-ic" aria-hidden="true"><svg class="i i-16"><use href="#i-users"/></svg></span><div class="a-txt"><b>Operaciones</b><small>3 personas · 1 con horario propio</small></div></div>
+              <div class="a-sched"><p class="a-sched-top"><span class="pill tone-info"><svg class="i i-12" aria-hidden="true"><use href="#i-repeat"/></svg>Turnos rotativos</span></p><small>Sin horario fijo: se planifica en la <a href="02-grilla-con-horario.html">grilla semanal</a></small></div>
+              <p class="a-desde">Desde <b>1/9/2026</b></p>
+              <div class="a-act"><button class="icon-btn sm tr" type="button" aria-label="Editar la asignación del área Operaciones"><svg class="i i-16" aria-hidden="true"><use href="#i-pencil"/></svg></button></div>
+            </li>
+          </ul>
+        </div>
+
+        <div class="way">
+          <div class="way-head">
+            <h3><svg class="i i-16" aria-hidden="true"><use href="#i-user"/></svg>Por persona</h3>
+            <button class="btn-text tr" type="button"><svg class="i i-16" aria-hidden="true"><use href="#i-plus"/></svg>Asignar a una persona</button>
+          </div>
+          <ul aria-label="Asignaciones por persona">
+            <li class="asg-row">
+              <div class="a-who"><span class="avatar" aria-hidden="true">DF</span><div class="a-txt"><b>Diego Fuentes</b><small>Operaciones · líder</small></div></div>
+              <div class="a-sched"><p class="a-sched-top">Administración</p><small>Reemplaza a Turnos rotativos de su área</small></div>
+              <p class="a-desde">Desde <b>1/12/2026</b></p>
+              <div class="a-act"><button class="icon-btn sm tr" type="button" aria-label="Editar la asignación de Diego Fuentes"><svg class="i i-16" aria-hidden="true"><use href="#i-pencil"/></svg></button></div>
+            </li>
+          </ul>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<!-- Panel abierto: alta de un horario fijo, definido una vez por día de la semana. -->
+<div class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="dr-title">
+  <div class="dr-head">
+    <h2 class="dr-title" id="dr-title">Nuevo horario</h2>
+    <button class="icon-btn tr" type="button" id="dr-close" aria-label="Cerrar el panel de nuevo horario"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+  </div>
+  <div class="dr-body">
+    <div class="field">
+      <label class="label" for="nombre">Nombre</label>
+      <input class="ctl" id="nombre" type="text" value="Mantenimiento" autocomplete="off">
+      <p class="help">Así lo ves en la lista y al asignarlo a un área o a una persona.</p>
+    </div>
+
+    <section class="dr-section" role="group" aria-labelledby="wk-title" aria-describedby="wk-help">
+      <div class="dr-section-head">
+        <div>
+          <h3 id="wk-title">Días y horarios</h3>
+          <p class="help" id="wk-help">Prendé los días que se trabaja. Si el fin es antes que el inicio, termina al día siguiente.</p>
+        </div>
+        <button class="btn-text tr" type="button" id="copy-monday"><svg class="i i-16" aria-hidden="true"><use href="#i-copy"/></svg>Copiar el lunes a los días hábiles</button>
+      </div>
+      <div class="wk" id="wk">
+        <div class="wk-cols" aria-hidden="true"><span>Día</span><span>Trabaja</span><span>Inicio</span><span>Fin</span><span></span></div>
+        <!-- Las siete filas las arma el script desde DIAS, con el mismo marcado para cada día. -->
+      </div>
+    </section>
+
+    <p class="summary" id="summary" role="status" aria-live="polite"><svg class="i i-16" aria-hidden="true"><use href="#i-clock"/></svg><span><b>40 h por semana</b> · 5 días de trabajo y 2 de descanso</span></p>
+
+    <label class="check" for="empresa">
+      <input type="checkbox" id="empresa" aria-describedby="empresa-help">
+      <span class="check-txt"><b>Usar como horario de la empresa</b><span class="help" id="empresa-help">Lo reciben las personas nuevas y quienes no tengan horario de su área ni propio. Hoy es Administración.</span></span>
+    </label>
+  </div>
+  <div class="dr-foot">
+    <p class="dr-note">Después elegís a quién aplica.</p>
+    <div class="dr-actions">
+      <button class="btn btn-outline btn-md tr" type="button" id="dr-cancel">Cancelar</button>
+      <button class="btn btn-primary btn-md tr" type="button" id="dr-save">Guardar</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  'use strict';
+
+  // Grupos del menú lateral.
+  Array.prototype.forEach.call(document.querySelectorAll('.group-toggle'), function(b){
+    b.addEventListener('click', function(){
+      var abierto = b.getAttribute('aria-expanded') === 'true';
+      b.setAttribute('aria-expanded', String(!abierto));
+      var lista = document.getElementById(b.getAttribute('aria-controls'));
+      if (lista) lista.hidden = abierto;
+    });
+  });
+
+  // Menús de fila (editar, duplicar, archivar). Uno abierto a la vez.
+  var triggers = Array.prototype.slice.call(document.querySelectorAll('[aria-haspopup=menu][aria-controls]'));
+  function cerrarMenus(excepto){
+    triggers.forEach(function(t){
+      if (t === excepto) return;
+      t.setAttribute('aria-expanded','false');
+      var m = document.getElementById(t.getAttribute('aria-controls'));
+      if (m) m.hidden = true;
+    });
+  }
+  triggers.forEach(function(t){
+    var m = document.getElementById(t.getAttribute('aria-controls'));
+    if (!m) return;
+    t.addEventListener('click', function(e){
+      e.stopPropagation();
+      var abierto = t.getAttribute('aria-expanded') === 'true';
+      cerrarMenus(t);
+      t.setAttribute('aria-expanded', String(!abierto));
+      m.hidden = abierto;
+      if (!abierto){ var primero = m.querySelector('[role=menuitem]'); if (primero) primero.focus(); }
+    });
+    m.addEventListener('keydown', function(e){
+      var items = Array.prototype.slice.call(m.querySelectorAll('[role=menuitem]'));
+      var i = items.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp'){
+        e.preventDefault();
+        items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
+      } else if (e.key === 'Escape'){
+        e.stopPropagation();
+        cerrarMenus(null);
+        t.focus();
+      }
+    });
+  });
+  document.addEventListener('click', function(e){ if (!e.target.closest('.menu')) cerrarMenus(null); });
+
+  // Panel "Nuevo horario".
+  var drawer = document.getElementById('drawer');
+  var abrir = document.getElementById('open-drawer');
+  function mostrarPanel(visible){
+    drawer.hidden = !visible;
+    abrir.setAttribute('aria-expanded', String(visible));
+    document.body.classList.toggle('con-panel', visible);
+    if (visible) document.getElementById('nombre').focus();
+    else abrir.focus();
+  }
+  abrir.addEventListener('click', function(){ mostrarPanel(drawer.hidden); });
+  ['dr-close','dr-cancel','dr-save'].forEach(function(id){
+    document.getElementById(id).addEventListener('click', function(){ mostrarPanel(false); });
+  });
+  document.addEventListener('keydown', function(e){
+    if (e.key !== 'Escape') return;
+    if (triggers.some(function(t){ return t.getAttribute('aria-expanded') === 'true'; })){ cerrarMenus(null); return; }
+    if (!drawer.hidden) mostrarPanel(false);
+  });
+
+  // Editor de la semana: siete filas, una por día.
+  var DIAS = [
+    {id:'lun', nombre:'Lunes', trabaja:true, ini:'07:00', fin:'15:00', habil:true},
+    {id:'mar', nombre:'Martes', trabaja:true, ini:'07:00', fin:'15:00', habil:true},
+    {id:'mie', nombre:'Miércoles', trabaja:true, ini:'07:00', fin:'15:00', habil:true},
+    {id:'jue', nombre:'Jueves', trabaja:true, ini:'07:00', fin:'15:00', habil:true},
+    {id:'vie', nombre:'Viernes', trabaja:true, ini:'07:00', fin:'15:00', habil:true},
+    {id:'sab', nombre:'Sábado', trabaja:false, ini:'', fin:'', habil:false},
+    {id:'dom', nombre:'Domingo', trabaja:false, ini:'', fin:'', habil:false}
+  ];
+  var wk = document.getElementById('wk');
+  var filas = {};
+
+  function minutos(txt){
+    var m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(txt.trim());
+    return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+  }
+  function horas(min){
+    var h = Math.floor(min / 60), r = min % 60;
+    return r ? h + ' h ' + r + ' min' : h + ' h';
+  }
+
+  DIAS.forEach(function(d){
+    var row = document.createElement('div');
+    row.className = 'wk-row';
+    row.setAttribute('role','group');
+    row.setAttribute('aria-label', d.nombre);
+    row.innerHTML =
+      '<span class="wk-day" aria-hidden="true"></span>' +
+      '<button class="switch tr" type="button" role="switch"></button>' +
+      '<input class="ctl time" type="text" inputmode="numeric" maxlength="5" autocomplete="off" placeholder="--:--">' +
+      '<input class="ctl time" type="text" inputmode="numeric" maxlength="5" autocomplete="off" placeholder="--:--">' +
+      '<span class="wk-note"></span>' +
+      '<p class="wk-err" hidden><svg class="i i-14" aria-hidden="true"><use href="#i-alert"/></svg><span>El horario de fin no puede ser igual al de inicio.</span></p>';
+    var sw = row.querySelector('.switch');
+    var ins = row.querySelectorAll('input');
+    var err = row.querySelector('.wk-err');
+    row.querySelector('.wk-day').textContent = d.nombre;
+    sw.setAttribute('aria-label', 'Trabaja el ' + d.nombre.toLowerCase());
+    ins[0].setAttribute('aria-label', 'Inicio del ' + d.nombre.toLowerCase());
+    ins[1].setAttribute('aria-label', 'Fin del ' + d.nombre.toLowerCase());
+    err.id = 'err-' + d.id;
+    ins[0].value = d.ini; ins[1].value = d.fin;
+    var f = {dia:d, row:row, sw:sw, ini:ins[0], fin:ins[1], note:row.querySelector('.wk-note'), err:err, guardado:{ini:d.ini || '09:00', fin:d.fin || '18:00'}};
+    filas[d.id] = f;
+    sw.addEventListener('click', function(){ ponerTrabaja(f, sw.getAttribute('aria-checked') !== 'true'); calcular(); });
+    ins[0].addEventListener('input', calcular);
+    ins[1].addEventListener('input', calcular);
+    wk.appendChild(row);
+    ponerTrabaja(f, d.trabaja);
+  });
+
+  function ponerTrabaja(f, si){
+    if (!si && f.ini.value){ f.guardado = {ini:f.ini.value, fin:f.fin.value}; }
+    f.sw.setAttribute('aria-checked', String(si));
+    f.row.classList.toggle('off', !si);
+    f.ini.disabled = !si; f.fin.disabled = !si;
+    if (si && !f.ini.value){ f.ini.value = f.guardado.ini; f.fin.value = f.guardado.fin; }
+    if (!si){ f.ini.value = ''; f.fin.value = ''; }
+  }
+
+  // Resumen: horas de la semana. Fin anterior al inicio = termina al día siguiente; fin igual = error.
+  function calcular(){
+    var total = 0, trabajo = 0, descanso = 0, errores = 0;
+    DIAS.forEach(function(d){
+      var f = filas[d.id];
+      var si = f.sw.getAttribute('aria-checked') === 'true';
+      f.err.hidden = true;
+      f.fin.removeAttribute('aria-invalid');
+      f.fin.removeAttribute('aria-describedby');
+      if (!si){ descanso += 1; f.note.textContent = 'Descanso'; return; }
+      trabajo += 1;
+      var a = minutos(f.ini.value), b = minutos(f.fin.value);
+      if (a === null || b === null){ f.note.textContent = ''; return; }
+      if (a === b){
+        errores += 1;
+        f.note.textContent = '';
+        f.err.hidden = false;
+        f.fin.setAttribute('aria-invalid','true');
+        f.fin.setAttribute('aria-describedby', f.err.id);
+        return;
+      }
+      var dur = b > a ? b - a : b + 1440 - a;
+      total += dur;
+      f.note.innerHTML = '';
+      if (b < a){
+        var nd = document.createElement('span');
+        nd.className = 'next-day';
+        nd.textContent = '+1 día';
+        f.note.appendChild(nd);
+      }
+      f.note.appendChild(document.createTextNode(horas(dur)));
+    });
+    var s = document.getElementById('summary').querySelector('span');
+    s.innerHTML = '';
+    var b = document.createElement('b');
+    b.textContent = horas(total) + ' por semana';
+    s.appendChild(b);
+    s.appendChild(document.createTextNode(' · ' + trabajo + (trabajo === 1 ? ' día' : ' días') + ' de trabajo y ' + descanso + ' de descanso' + (errores ? ' · revisá ' + (errores === 1 ? 'un día' : errores + ' días') : '')));
+  }
+
+  // Atajo: el lunes se copia a martes, miércoles, jueves y viernes.
+  document.getElementById('copy-monday').addEventListener('click', function(){
+    var lun = filas.lun;
+    var si = lun.sw.getAttribute('aria-checked') === 'true';
+    DIAS.forEach(function(d){
+      if (!d.habil || d.id === 'lun') return;
+      var f = filas[d.id];
+      ponerTrabaja(f, si);
+      if (si){ f.ini.value = lun.ini.value; f.fin.value = lun.fin.value; }
+    });
+    calcular();
+  });
+
+  calcular();
+})();
+</script>
+</body>
+</html>

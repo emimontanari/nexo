@@ -1730,7 +1730,12 @@ mod tests {
     /// Notice every admin-only page shows to a leader or an employee.
     const DENIED: &str = "No tenés permisos para esta acción.";
     /// Every `/admin` URL the console serves.
-    const ADMIN_URLS: [&str; 3] = ["/admin", "/admin/usuarios", "/admin/vacaciones"];
+    const ADMIN_URLS: [&str; 4] = [
+        "/admin",
+        "/admin/usuarios",
+        "/admin/vacaciones",
+        "/admin/turnos",
+    ];
 
     /// The element (`<p …>…</p>`) that carries the denied notice.
     fn denied_notice(body: &str) -> Option<&str> {
@@ -1774,12 +1779,13 @@ mod tests {
             let hrefs: Vec<String> = links(aside).into_iter().map(|(href, _)| href).collect();
             assert_eq!(
                 hrefs,
-                ["/admin/usuarios", "/admin/vacaciones"],
+                ["/admin/usuarios", "/admin/vacaciones", "/admin/turnos"],
                 "{path}: admin entries"
             );
             for (group, label) in [
                 ("personas", "Usuarios"),
                 ("tiempo", "Vacaciones y permisos"),
+                ("tiempo", "Turnos"),
             ] {
                 let header = open_tags(aside, &format!(r#"id="nav-grupo-{group}""#));
                 assert_eq!(header.len(), 1, "{path}: grouped under {group}");
@@ -1831,14 +1837,16 @@ mod tests {
             .into_iter()
             .filter(|tag| has_class(tag, "rounded-card"))
             .collect();
-        assert_eq!(hub.len(), 2, "one hub card per admin section");
+        assert_eq!(hub.len(), 3, "one hub card per admin section");
         assert_eq!(attr(hub[0], "href"), Some("/admin/usuarios"));
         assert_eq!(attr(hub[1], "href"), Some("/admin/vacaciones"));
+        assert_eq!(attr(hub[2], "href"), Some("/admin/turnos"));
         assert!(main.contains(">Usuarios</span>"), "hub card title");
         assert!(
             main.contains(">Vacaciones y permisos</span>"),
             "hub card title"
         );
+        assert!(main.contains(">Turnos</span>"), "hub card title");
     }
 
     #[sqlx::test(migrations = "./migrations")]
