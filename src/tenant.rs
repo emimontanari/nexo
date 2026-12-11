@@ -216,6 +216,8 @@ mod tests {
         // `annulment_reason`, empty for every row (below). 0026 adds `hours`
         // and 0030 `bank_minutes_consumed`, empty for a days request. 0031
         // adds the mark's `workplace`, unknown (empty) for every legacy mark.
+        // 0032 adds the template's `color` (defaulted) and `archived_at`
+        // (empty: every seeded template stays active).
         let fingerprint = |table: &'static str| {
             let pool = pool.clone();
             let row = match table {
@@ -229,6 +231,9 @@ mod tests {
                 }
                 "departments" => "(to_jsonb(t) - 'max_absent')",
                 "attendance_events" => "(to_jsonb(t) - 'workplace')",
+                // 0032 adds the template's colour and archive trail; the
+                // seeded rows keep every other column.
+                "shifts" => "(to_jsonb(t) - 'color' - 'archived_at')",
                 _ => "t",
             };
             async move {

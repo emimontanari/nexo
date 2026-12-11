@@ -24,6 +24,7 @@ pub mod showcase;
 pub mod tenant;
 #[cfg(test)]
 pub(crate) mod test_support;
+pub mod turnos;
 pub mod ui;
 pub mod vacaciones;
 

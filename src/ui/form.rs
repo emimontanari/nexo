@@ -71,6 +71,8 @@ pub enum InputKind {
     Number,
     /// `search`.
     Search,
+    /// `time` (an hour of the day, `HH:MM`).
+    Time,
 }
 
 impl InputKind {
@@ -84,6 +86,7 @@ impl InputKind {
             InputKind::Url => "url",
             InputKind::Number => "number",
             InputKind::Search => "search",
+            InputKind::Time => "time",
         }
     }
 }
