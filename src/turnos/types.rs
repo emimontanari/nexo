@@ -432,6 +432,9 @@ pub struct PatternShift {
     /// Token of [`COLORS`].
     pub color: String,
     pub ranges: ShiftRanges,
+    /// The repository's description of the shift; empty when it has none.
+    #[serde(default)]
+    pub description: String,
 }
 
 impl PatternShift {
@@ -442,6 +445,7 @@ impl PatternShift {
             name: template.name.clone(),
             color: template.color.clone(),
             ranges: template.ranges.clone(),
+            description: template.description.clone(),
         }
     }
 
@@ -510,9 +514,13 @@ impl PatternTotals {
 
     /// "7 (5 turnos, 2 descansos)", as the list shows the days.
     pub fn days(&self) -> String {
+        format!("{} ({})", self.cycle(), self.counts())
+    }
+
+    /// "5 turnos, 2 descansos", as the assign panel's list shows them.
+    pub fn counts(&self) -> String {
         format!(
-            "{} ({} {}, {} {})",
-            self.cycle(),
+            "{} {}, {} {}",
             self.shifts,
             plural(self.shifts, "turno", "turnos"),
             self.rest_days,
@@ -864,6 +872,7 @@ mod tests {
                     .map(|(start, end)| range(start, end))
                     .collect(),
             ),
+            description: String::new(),
         }
     }
 

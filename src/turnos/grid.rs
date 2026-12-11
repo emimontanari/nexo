@@ -12,8 +12,10 @@
 //! What each profile gets:
 //! - RR.HH. (admin) sees every person, the drafts (dashed cells), the draft
 //!   chip and the counters "Conflictos (n)" and "Publicar (n)", and every
-//!   control that writes: the menu of a filled cell (ver detalle, publicar
-//!   turno, eliminar), the panel of an empty cell and the "+" menu.
+//!   control that writes: the menu of a filled cell (ver detalle, editar,
+//!   publicar turno, eliminar), the panel of an empty cell (asignar turno,
+//!   día de descanso or plantilla), the detail's "Editar turno" and the "+"
+//!   menu.
 //! - A leader sees their own team, drafts and counters included, and no
 //!   control that writes (L15).
 //! - A collaborator sees only their own published week: the server never
@@ -27,8 +29,8 @@
 //! action, is ignored.
 //!
 //! Left for the next units, and therefore not offered (no dead controls):
-//! the monthly view, assigning a shift or a pattern, editing, copy and
-//! paste, select all, duplicating a period, filters and sedes.
+//! the monthly view, copy and paste, select all, duplicating a period,
+//! filters and sedes.
 
 use chrono::{Datelike, Days, NaiveDate, Weekday};
 use leptos::prelude::*;
@@ -37,14 +39,20 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::assignment::{
-    assign_rest_day, clear_scheduled_day, delete_shift_entry, discard_schedule_change,
-    publish_schedule, publish_schedule_change, schedule_week,
+    assign_pattern, assign_rest_day, assign_shift_entries, clear_scheduled_day, delete_shift_entry,
+    discard_schedule_change, publish_schedule, publish_schedule_change, schedule_week,
+    update_pattern_assignment, update_shift_entry,
 };
-use super::grid_panels::{AssignPanel, Confirmation, DetailPanel, RestForm, RestPanel};
+use super::grid_panels::{
+    AssignPanel, Catalog, Confirmation, DetailPanel, EditForm, EditPanel, PatternForm,
+    PatternPanel, RestForm, RestPanel, ShiftForm, ShiftPanel,
+};
 use super::schedule::{
-    DayClearInput, DayRule, DaySchedule, Frequency, RestDayInput, RuleOrigin, SchedulePerson,
-    ScheduleRange,
+    DayClearInput, DayRule, DaySchedule, Frequency, PatternAssignmentDetails,
+    PatternAssignmentInput, RestDayInput, RuleOrigin, SchedulePerson, ScheduleRange,
+    ShiftEntryDetails, ShiftEntryInput,
 };
+use super::server::{admin_shift_patterns, admin_shift_templates, update_shift_template};
 use super::types::{color_of, error_text};
 use crate::shell::ADMIN_SHIFTS_ROUTE;
 use crate::ui::{
@@ -214,7 +222,9 @@ pub fn shift_names(day: &DaySchedule) -> String {
         .join(" + ")
 }
 
-/// "09:00 - 13:00 · 14:00 - 18:00": every range of a day's shifts.
+/// "09:00 - 13:00 · 14:00 - 18:00" for the ranges of one shift (a split
+/// shift); the shifts of a day are joined with " / ", as in
+/// "09:00 - 13:00 · 14:00 - 18:00 / 22:00 - 06:00".
 fn shift_times(day: &DaySchedule) -> String {
     day.shifts
         .iter()
@@ -351,12 +361,18 @@ pub struct CellKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
     Closed,
-    /// "Asignar" of an empty cell.
+    /// "Asignar" of an empty cell: a shift, a rest day or a pattern.
     Assign(CellKey),
+    /// "Asignar turno": the repository or a shift from scratch.
+    Shift,
+    /// "Asignar plantilla".
+    Pattern,
     /// "Asignar día de descanso".
     Rest,
     /// "Detalle del turno" of a filled cell.
     Detail(CellKey),
+    /// "Editar turno" of a filled cell.
+    Edit(CellKey),
 }
 
 /// What the inline confirmation is about to do.
@@ -366,6 +382,15 @@ pub enum Confirm {
     PublishAll,
     /// "Eliminar" of a cell.
     Remove(CellKey),
+}
+
+/// What an edit changes beside the shift's own fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditDetails {
+    /// A manual entry: its date, its repetition and its holidays.
+    Entry(ShiftEntryDetails),
+    /// A pattern assignment: its repetition and its holidays.
+    Pattern(PatternAssignmentDetails),
 }
 
 /// A write the page sends to the server.
@@ -384,6 +409,21 @@ pub enum Act {
     },
     /// "Asignar día de descanso".
     Rest(RestDayInput),
+    /// "Asignar turno": one shift, from the repository or from scratch.
+    AssignShift(ShiftEntryInput),
+    /// "Asignar plantilla".
+    AssignPattern(PatternAssignmentInput),
+    /// "Editar turno": the shift's own fields when they changed, and the
+    /// rule of the day when it changed. Only what changed is written, so an
+    /// edit of the shift's name never leaves a spurious draft behind.
+    Edit {
+        /// The entry or pattern assignment edited.
+        id: String,
+        /// The repository shift, with its new fields, when they changed:
+        /// every assignment of it reads them at once (11/12).
+        shift: Option<(String, super::types::ShiftInput)>,
+        details: Option<EditDetails>,
+    },
 }
 
 impl Act {
@@ -400,6 +440,18 @@ impl Act {
             Act::Rest(_) => (
                 "Asignaste el día de descanso",
                 Some("Queda en borrador hasta que publiques."),
+            ),
+            Act::AssignShift(_) => (
+                "Asignaste el turno",
+                Some("Queda en borrador hasta que lo publiques."),
+            ),
+            Act::AssignPattern(_) => (
+                "Asignaste la plantilla",
+                Some("Queda en borrador hasta que la publiques."),
+            ),
+            Act::Edit { .. } => (
+                "Guardaste el turno",
+                Some("Lo que editaste lo ven esas personas al instante."),
             ),
         }
     }
@@ -430,6 +482,22 @@ impl Act {
                 Ok(())
             }
             Act::Rest(input) => assign_rest_day(input).await.map(|_| ()),
+            Act::AssignShift(input) => assign_shift_entries(input).await.map(|_| ()),
+            Act::AssignPattern(input) => assign_pattern(input).await.map(|_| ()),
+            Act::Edit { id, shift, details } => {
+                // The shift's own fields first: they are what the people
+                // assigned to it see, and the rule only points at it.
+                if let Some((shift_id, input)) = shift {
+                    update_shift_template(shift_id, input).await?;
+                }
+                match details {
+                    Some(EditDetails::Entry(details)) => update_shift_entry(id, details).await,
+                    Some(EditDetails::Pattern(details)) => {
+                        update_pattern_assignment(id, details).await
+                    }
+                    None => Ok(()),
+                }
+            }
         }
     }
 }
@@ -454,6 +522,12 @@ pub struct GridState {
     pub toasts: Toasts,
     /// The fields of "Asignar día de descanso".
     pub rest: RestForm,
+    /// The fields of "Asignar turno".
+    pub shift: ShiftForm,
+    /// The fields of "Asignar plantilla".
+    pub pattern: PatternForm,
+    /// The fields of "Editar turno".
+    pub edit: EditForm,
 }
 
 impl GridState {
@@ -469,6 +543,9 @@ impl GridState {
             fullscreen: RwSignal::new(false),
             toasts: Toasts::new(),
             rest: RestForm::new(),
+            shift: ShiftForm::new(),
+            pattern: PatternForm::new(),
+            edit: EditForm::new(),
         }
     }
 
@@ -491,6 +568,27 @@ impl GridState {
         self.open(Panel::Rest);
     }
 
+    /// Opens "Asignar turno" for `people` on `date`.
+    pub fn open_shift(self, people: Vec<Uuid>, date: NaiveDate) {
+        self.shift.reset(people, date);
+        self.open(Panel::Shift);
+    }
+
+    /// Opens "Asignar plantilla" for `people` from `date`.
+    pub fn open_pattern(self, people: Vec<Uuid>, date: NaiveDate) {
+        self.pattern.reset(people, date);
+        self.open(Panel::Pattern);
+    }
+
+    /// Opens "Editar turno" of `day`'s one editable rule.
+    pub fn open_edit(self, day: &DaySchedule) {
+        self.edit.reset(day);
+        self.open(Panel::Edit(CellKey {
+            employee: day.employee_id,
+            date: day.date,
+        }));
+    }
+
     /// Sends `act`. Success closes the panel and the confirmation, reads
     /// the week again and says what happened; a failure shows its message.
     /// The answer is dropped when the page is gone or a newer action
@@ -511,17 +609,30 @@ impl GridState {
             if self.generation.try_get_untracked() != Some(generation) {
                 return;
             }
-            self.busy.set(false);
-            match result {
-                Ok(()) => {
-                    self.panel.set(Panel::Closed);
-                    self.confirm.set(None);
-                    self.refresh.update(|n| *n += 1);
-                    self.toasts.push(title, help.map(str::to_owned));
-                }
-                Err(err) => self.notice.set(Some(error_text(&err))),
-            }
+            self.settle(result, title, help);
         });
+    }
+
+    /// What the page does with the answer of an action. The week is read
+    /// again either way: an action sends one server call after another, so
+    /// some of them may have applied before another failed, and the grid
+    /// must never keep showing what the server no longer holds.
+    fn settle(
+        self,
+        result: Result<(), ServerFnError>,
+        title: &'static str,
+        help: Option<&'static str>,
+    ) {
+        self.busy.set(false);
+        self.refresh.update(|n| *n += 1);
+        match result {
+            Ok(()) => {
+                self.panel.set(Panel::Closed);
+                self.confirm.set(None);
+                self.toasts.push(title, help.map(str::to_owned));
+            }
+            Err(err) => self.notice.set(Some(error_text(&err))),
+        }
     }
 }
 
@@ -624,6 +735,26 @@ fn WeekGrid(viewer: Viewer, range: ScheduleRange, state: GridState) -> impl Into
             </PageActions>
         </PageHeader>
     };
+    // The repository the assign panels offer: the company's shifts and
+    // patterns, read only while one of those panels is open and only for
+    // RR.HH. (the server refuses them for anybody else).
+    let writes = viewer.writes();
+    let catalog = Resource::new(
+        move || {
+            (
+                state.refresh.get(),
+                matches!(state.panel.get(), Panel::Shift | Panel::Pattern),
+            )
+        },
+        move |(_, wanted)| async move {
+            if !wanted || !writes {
+                return Ok(Catalog::default());
+            }
+            let shifts = admin_shift_templates().await?;
+            let patterns = admin_shift_patterns().await?;
+            Ok(Catalog { shifts, patterns })
+        },
+    );
     let rows = move || {
         let query = state.query.get();
         range.with_value(|range| {
@@ -708,7 +839,7 @@ fn WeekGrid(viewer: Viewer, range: ScheduleRange, state: GridState) -> impl Into
                                     {people_count}
                                 </th>
                                 {dates.iter().map(|date| view! {
-                                    <th scope="col" class="h-18 px-1 text-center text-base font-semibold whitespace-nowrap text-ink">
+                                    <th scope="col" class="h-18 border-b border-line px-1 text-center text-base font-semibold whitespace-nowrap text-ink">
                                         {day_header(*date)}
                                     </th>
                                 }).collect_view()}
@@ -720,8 +851,11 @@ fn WeekGrid(viewer: Viewer, range: ScheduleRange, state: GridState) -> impl Into
             </div>
         </section>
         <AssignPanel range state/>
+        <ShiftPanel range state catalog/>
+        <PatternPanel range state catalog/>
         <RestPanel range state/>
         <DetailPanel viewer range state/>
+        <EditPanel range state/>
     }
 }
 
@@ -732,11 +866,16 @@ fn Toolbar(viewer: Viewer, start: NaiveDate, end: NaiveDate, state: GridState) -
     let previous = start.checked_sub_days(Days::new(7)).unwrap_or(start);
     let next = start.checked_add_days(Days::new(7)).unwrap_or(start);
     let assign = viewer.writes().then(|| {
-        let items = vec![MenuItem::new("descanso", "Asignar descanso").with_icon(IconName::Bed)];
-        let on_select = Callback::new(move |key: String| {
-            if key == "descanso" {
-                state.open_rest(Vec::new(), start);
-            }
+        let items = vec![
+            MenuItem::new("turno", "Asignar turno").with_icon(IconName::CalendarDays),
+            MenuItem::new("descanso", "Asignar descanso").with_icon(IconName::Bed),
+            MenuItem::new("plantilla", "Asignar plantilla").with_icon(IconName::LayoutList),
+        ];
+        let on_select = Callback::new(move |key: String| match key.as_str() {
+            "turno" => state.open_shift(Vec::new(), start),
+            "descanso" => state.open_rest(Vec::new(), start),
+            "plantilla" => state.open_pattern(Vec::new(), start),
+            _ => {}
         });
         view! {
             <MenuButton
@@ -858,7 +997,9 @@ fn face_class(kind: CellKind, day: &DaySchedule, draft: bool) -> String {
         CellKind::Rest => format!(
             "flex h-13 w-full items-center justify-center rounded-control border {line} border-line-strong bg-surface text-ink"
         ),
-        _ => "flex h-13 w-full items-center justify-center rounded-control border border-dashed border-line-strong bg-surface px-2 text-center text-xs text-ink-muted".to_owned(),
+        CellKind::Removing => "flex h-13 w-full items-center justify-center rounded-control border border-dashed border-line-strong bg-surface px-2 text-center text-xs text-ink-muted".to_owned(),
+        CellKind::Holiday => "flex h-13 w-full items-center justify-center rounded-control border border-dashed border-line-strong bg-surface-muted px-2 text-center text-xs text-ink".to_owned(),
+        CellKind::Empty => "flex h-13 w-full items-center justify-center rounded-control px-2".to_owned(),
     }
 }
 
@@ -892,14 +1033,20 @@ fn face(kind: CellKind, day: &DaySchedule) -> AnyView {
             .into_any()
         }
         CellKind::Rest => view! { <Icon name=IconName::Bed size=20/> }.into_any(),
-        _ => view! { <span>"Se quita al publicar"</span> }.into_any(),
+        CellKind::Removing => view! { <span>"Se quita al publicar"</span> }.into_any(),
+        CellKind::Holiday => view! { <span>"Feriado"</span> }.into_any(),
+        CellKind::Empty => ().into_any(),
     }
 }
 
-/// The menu of a filled cell (RR.HH.): ver detalle, publicar turno while
-/// something is pending, and eliminar while something is scheduled.
+/// The menu of a filled cell (RR.HH.): ver detalle, editar its one shift,
+/// publicar turno while something is pending, and eliminar while something
+/// is scheduled.
 fn cell_menu(day: &DaySchedule) -> Vec<MenuItem> {
     let mut items = vec![MenuItem::new("detalle", "Ver detalle").with_icon(IconName::Eye)];
+    if super::grid_panels::editable_rule(day).is_some() {
+        items.push(MenuItem::new("editar", "Editar").with_icon(IconName::Pencil));
+    }
     if !pending_ids(day).is_empty() {
         items.push(MenuItem::new("publicar", "Publicar turno").with_icon(IconName::CalendarCheck));
     }
@@ -941,8 +1088,10 @@ fn DayCell(viewer: Viewer, name: String, day: DaySchedule, state: GridState) -> 
         CellKind::Empty => ().into_any(),
         _ if viewer.writes() => {
             let pending = pending_ids(&day);
+            let editable = day.clone();
             let on_select = Callback::new(move |item: String| match item.as_str() {
                 "detalle" => state.open(Panel::Detail(key)),
+                "editar" => state.open_edit(&editable),
                 "publicar" => state.run(Act::Publish(pending.clone())),
                 "eliminar" => {
                     state.notice.set(None);
@@ -970,9 +1119,9 @@ fn DayCell(viewer: Viewer, name: String, day: DaySchedule, state: GridState) -> 
         .into_any(),
     };
     let class = if kind == CellKind::Holiday {
-        "h-19 border-b border-line bg-surface-muted px-1.5 text-center text-xs font-semibold text-ink"
+        "h-19 border-r border-b border-line bg-surface-muted px-1.5 text-center text-xs font-semibold text-ink"
     } else {
-        "h-19 border-b border-line px-1.5"
+        "h-19 border-r border-b border-line px-1.5"
     };
     view! {
         <td
@@ -1013,6 +1162,7 @@ mod tests {
                     })
                     .collect(),
             ),
+            description: String::new(),
         }
     }
 
@@ -1185,6 +1335,294 @@ mod tests {
             ]
         );
         assert!(pending_ids(&day("2026-12-08")).is_empty());
+    }
+
+    #[test]
+    fn only_a_pending_removal_says_it_goes_when_published() {
+        let render =
+            |kind: CellKind| Owner::new().with(|| face(kind, &day("2026-12-07")).to_html());
+        assert!(render(CellKind::Removing).contains("Se quita al publicar"));
+        for kind in [CellKind::Holiday, CellKind::Empty] {
+            assert!(
+                !render(kind).contains("Se quita al publicar"),
+                "{kind:?}: {}",
+                render(kind)
+            );
+        }
+    }
+
+    #[test]
+    fn the_times_of_a_day_join_ranges_and_shifts_as_documented() {
+        let mut split = day("2026-12-09");
+        split
+            .shifts
+            .push(shift("Partido", &[("09:00", "13:00"), ("14:00", "18:00")]));
+        assert_eq!(shift_times(&split), "09:00 - 13:00 · 14:00 - 18:00");
+        split.shifts.push(shift("Noche", &[("22:00", "06:00")]));
+        assert_eq!(
+            shift_times(&split),
+            "09:00 - 13:00 · 14:00 - 18:00 / 22:00 - 06:00"
+        );
+    }
+
+    /// A cell rendered inside a table, for the tests of what it shows.
+    fn render_cell(day: DaySchedule) -> String {
+        Owner::new().with(|| {
+            let state = GridState::new();
+            view! {
+                <table>
+                    <tbody>
+                        <tr>
+                            <DayCell viewer=Viewer::Admin name="Ana Prueba".to_owned() day state/>
+                        </tr>
+                    </tbody>
+                </table>
+            }
+            .into_view()
+            .to_html()
+        })
+    }
+
+    #[test]
+    fn every_cell_kind_keeps_the_tables_row_and_column_lines() {
+        let mut worked = day("2026-12-07");
+        worked.shifts.push(shift("Mañana", &[("09:00", "17:00")]));
+        let mut rest = day("2026-12-12");
+        rest.rest = true;
+        let mut removing = day("2026-12-10");
+        removing.removed.push(rule(entry(Frequency::Once), true));
+        let mut holiday = day("2026-12-08");
+        holiday.holiday = Some("Feriado de prueba".into());
+        let cases = [
+            (CellKind::Shift, worked),
+            (CellKind::Rest, rest),
+            (CellKind::Removing, removing),
+            (CellKind::Holiday, holiday),
+            (CellKind::Empty, day("2026-12-11")),
+        ];
+        for (kind, day) in cases {
+            let html = render_cell(day);
+            let at = html
+                .find("<td")
+                .unwrap_or_else(|| panic!("{kind:?}: {html}"));
+            let td = &html[at..=at + html[at..].find('>').unwrap()];
+            assert_eq!(
+                crate::test_support::attr(td, "data-kind"),
+                Some(kind.slug()),
+                "{kind:?}: {td}"
+            );
+            // The row and the column line of the table, for every kind: the
+            // lines of an empty cell cannot depend on what its face draws.
+            for class in ["h-19", "border-r", "border-b", "border-line"] {
+                assert!(
+                    crate::test_support::has_class(td, class),
+                    "{kind:?} lost {class}: {td}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_action_still_reads_the_week_again() {
+        Owner::new().with(|| {
+            let state = GridState::new();
+            state.open(Panel::Rest);
+            state.busy.set(true);
+            // One call of the action went through before another failed:
+            // what the page shows must come from the server again.
+            state.settle(
+                Err(ServerFnError::new("Esa asignación no existe.")),
+                "Publicaste el turno",
+                None,
+            );
+            assert_eq!(state.refresh.get_untracked(), 1, "the week is read again");
+            assert_eq!(
+                state.notice.get_untracked().as_deref(),
+                Some("Esa asignación no existe.")
+            );
+            assert_eq!(state.panel.get_untracked(), Panel::Rest, "still open");
+            assert!(!state.busy.get_untracked());
+            assert!(state.toasts.get_untracked().is_empty());
+
+            state.settle(Ok(()), "Publicaste el turno", None);
+            assert_eq!(state.refresh.get_untracked(), 2);
+            assert_eq!(state.panel.get_untracked(), Panel::Closed);
+            assert_eq!(state.toasts.get_untracked().len(), 1);
+        });
+    }
+
+    #[test]
+    fn a_filled_cell_offers_detail_edit_publish_and_delete() {
+        let keys = |day: &DaySchedule| -> Vec<String> {
+            cell_menu(day).into_iter().map(|item| item.key).collect()
+        };
+        let mut monday = day("2026-12-07");
+        let mut drafted = rule(entry(Frequency::Once), true);
+        drafted.shift = Some(shift("Mañana", &[("09:00", "17:00")]));
+        monday.shifts = vec![drafted.shift.clone().unwrap()];
+        monday.rules.push(drafted);
+        assert_eq!(keys(&monday), ["detalle", "editar", "publicar", "eliminar"]);
+
+        // A row of the old grid is read, not edited from here.
+        let mut legacy = monday.clone();
+        legacy.rules[0].origin = RuleOrigin::Legacy;
+        legacy.rules[0].draft = false;
+        assert_eq!(keys(&legacy), ["detalle", "eliminar"]);
+
+        // A rest day has no shift to edit.
+        let mut rest = day("2026-12-12");
+        rest.rest = true;
+        rest.rules.push(rule(entry(Frequency::Once), false));
+        assert_eq!(keys(&rest), ["detalle", "eliminar"]);
+
+        // Two shifts on the day have no single subject to edit.
+        let mut overlap = monday.clone();
+        let mut second = rule(entry(Frequency::Once), false);
+        second.shift = monday.rules[0].shift.clone();
+        overlap.rules.push(second);
+        assert!(
+            !keys(&overlap).contains(&"editar".to_owned()),
+            "{overlap:?}"
+        );
+    }
+
+    #[test]
+    fn an_edit_changes_the_shift_and_the_rule_of_the_day() {
+        Owner::new().with(|| {
+            let state = GridState::new();
+            let mut wednesday = day("2026-12-09");
+            let mut saved = rule(entry(Frequency::Once), false);
+            saved.start = date("2026-12-09");
+            saved.shift = Some(shift("Mañana", &[("09:00", "17:00")]));
+            wednesday.rules.push(saved.clone());
+            wednesday.shifts.push(saved.shift.clone().unwrap());
+
+            state.open_edit(&wednesday);
+            assert_eq!(
+                state.panel.get_untracked(),
+                Panel::Edit(CellKey {
+                    employee: wednesday.employee_id,
+                    date: wednesday.date,
+                })
+            );
+            assert!(!state.edit.changed(), "nothing changed yet");
+            assert!(state.edit.valid());
+
+            // A new name is a change of the shift itself; a repetition and
+            // its end are a change of the rule.
+            state.edit.fields.name.set("Mañana larga".into());
+            assert!(state.edit.changed());
+            state.edit.frequency.set("weekly".into());
+            state.edit.ends.set("date".into());
+            state.edit.until.set("2027-01-31".into());
+            state.edit.holidays.set(true);
+            let act = state.edit.act().expect("the form writes");
+            match act {
+                Act::Edit { id, shift, details } => {
+                    assert_eq!(id, saved.id().unwrap().to_string());
+                    let (shift_id, input) = shift.expect("the shift changed");
+                    assert_eq!(shift_id, saved.shift.as_ref().unwrap().id.to_string());
+                    assert_eq!(input.name, "Mañana larga");
+                    match details {
+                        Some(EditDetails::Entry(details)) => {
+                            assert_eq!(details.date, "2026-12-09");
+                            assert_eq!(details.shift_id, shift_id);
+                            assert_eq!(details.frequency, "weekly");
+                            assert_eq!(details.until, "2027-01-31");
+                            assert!(details.include_holidays);
+                        }
+                        other => panic!("{other:?}"),
+                    }
+                }
+                other => panic!("{other:?}"),
+            }
+        });
+    }
+
+    #[test]
+    fn renaming_a_shift_leaves_no_draft_of_the_rule() {
+        Owner::new().with(|| {
+            let state = GridState::new();
+            let mut wednesday = day("2026-12-09");
+            let mut saved = rule(entry(Frequency::Once), false);
+            saved.start = date("2026-12-09");
+            saved.shift = Some(shift("Mañana", &[("09:00", "17:00")]));
+            wednesday.rules.push(saved.clone());
+            wednesday.shifts.push(saved.shift.clone().unwrap());
+            state.open_edit(&wednesday);
+
+            state.edit.fields.name.set("Mañana larga".into());
+            let Act::Edit { shift, details, .. } = state.edit.act().expect("the shift changed")
+            else {
+                panic!("not an edit");
+            };
+            assert!(shift.is_some());
+            assert!(
+                details.is_none(),
+                "the rule of the day did not change, so no draft of it"
+            );
+        });
+    }
+
+    #[test]
+    fn a_pattern_day_is_edited_through_its_assignment() {
+        Owner::new().with(|| {
+            let state = GridState::new();
+            let pattern = Uuid::new_v4();
+            let mut wednesday = day("2026-12-09");
+            let mut cycle = rule(
+                RuleOrigin::Pattern {
+                    id: Uuid::new_v4(),
+                    pattern_id: pattern,
+                    name: "Rotativa".into(),
+                    repeat: true,
+                    day: 3,
+                    length: 7,
+                },
+                false,
+            );
+            cycle.start = date("2026-12-07");
+            cycle.shift = Some(shift("Mañana", &[("09:00", "17:00")]));
+            wednesday.rules.push(cycle.clone());
+            wednesday.shifts.push(cycle.shift.clone().unwrap());
+
+            state.open_edit(&wednesday);
+            assert!(!state.edit.changed(), "nothing changed yet");
+            state.edit.repeat.set(false);
+            state.edit.holidays.set(true);
+            assert!(state.edit.changed());
+            let act = state.edit.act().expect("the form writes");
+            match act {
+                Act::Edit { id, shift, details } => {
+                    assert_eq!(id, cycle.id().unwrap().to_string());
+                    assert!(shift.is_none(), "the shift itself did not change");
+                    match details {
+                        Some(EditDetails::Pattern(details)) => {
+                            assert_eq!(details.pattern_id, pattern.to_string());
+                            assert_eq!(details.start_date, "2026-12-07");
+                            assert!(!details.repeat);
+                            assert!(details.include_holidays);
+                            assert_eq!(details.until, "");
+                        }
+                        other => panic!("{other:?}"),
+                    }
+                }
+                other => panic!("{other:?}"),
+            }
+        });
+    }
+
+    #[test]
+    fn a_day_without_one_editable_rule_opens_no_edit() {
+        Owner::new().with(|| {
+            let state = GridState::new();
+            let mut rest = day("2026-12-12");
+            rest.rest = true;
+            rest.rules.push(rule(entry(Frequency::Once), false));
+            state.open_edit(&rest);
+            assert!(!state.edit.valid(), "there is nothing to edit");
+            assert!(state.edit.act().is_none());
+        });
     }
 
     #[test]

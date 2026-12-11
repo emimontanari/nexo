@@ -169,6 +169,9 @@ pub struct ScheduleShift {
     /// Token of [`super::types::COLORS`].
     pub color: String,
     pub ranges: ShiftRanges,
+    /// The repository's description of the shift; empty when it has none.
+    #[serde(default)]
+    pub description: String,
 }
 
 impl ScheduleShift {
@@ -179,6 +182,7 @@ impl ScheduleShift {
             name: shift.name.clone(),
             color: shift.color.clone(),
             ranges: shift.ranges.clone(),
+            description: shift.description.clone(),
         }
     }
 
@@ -990,6 +994,7 @@ mod tests {
                     })
                     .collect(),
             ),
+            description: String::new(),
         }
     }
 
@@ -1002,6 +1007,7 @@ mod tests {
                 start: NaiveTime::parse_from_str(start, "%H:%M").unwrap(),
                 end: NaiveTime::parse_from_str(end, "%H:%M").unwrap(),
             }]),
+            description: String::new(),
         })
     }
 

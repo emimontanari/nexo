@@ -451,6 +451,7 @@ pub mod ssr {
         shift_id: Option<Uuid>,
         shift_name: Option<String>,
         color: Option<String>,
+        description: Option<String>,
         #[sqlx(try_from = "Vec<NaiveTime>")]
         ranges: ShiftRanges,
         created_at: Option<DateTime<Utc>>,
@@ -466,6 +467,7 @@ pub mod ssr {
                 name,
                 color: row.color.unwrap_or_default(),
                 ranges: row.ranges,
+                description: row.description.unwrap_or_default(),
             }),
             (EntryKind::Shift, _, _) => return None,
             _ => None,
@@ -584,7 +586,7 @@ pub mod ssr {
         let rows: Vec<EntryRow> = sqlx::query_as(&format!(
             "SELECT r.id, r.employee_id, r.start_date, r.kind, r.frequency, r.until_date, \
                     r.include_holidays, r.published_at IS NOT NULL AS published, r.removes, \
-                    r.shift_id, s.name AS shift_name, s.color, \
+                    r.shift_id, s.name AS shift_name, s.color, s.description, \
                     CASE WHEN r.shift_id IS NULL THEN ARRAY[]::time[] \
                          ELSE ({ranges}) END AS ranges, r.created_at \
              FROM shift_entry_rules r \
@@ -612,7 +614,7 @@ pub mod ssr {
             "SELECT NULL::uuid AS id, sa.employee_id, sa.date AS start_date, 'shift' AS kind, \
                     'once' AS frequency, NULL::date AS until_date, \
                     TRUE AS include_holidays, TRUE AS published, FALSE AS removes, \
-                    sa.shift_id, s.name AS shift_name, s.color, {RANGES_OF_S}, \
+                    sa.shift_id, s.name AS shift_name, s.color, s.description, {RANGES_OF_S}, \
                     NULL::timestamptz AS created_at \
              FROM shift_assignments sa \
              JOIN shifts s ON s.id = sa.shift_id AND s.tenant_id = sa.tenant_id \

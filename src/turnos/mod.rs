@@ -24,7 +24,8 @@
 //!   pattern, publish the pending changes and read the week and the month.
 //! - [`grid`]: the week of shifts of `/panel/turnos` (T5a) for every
 //!   profile, with the menus of its cells; [`grid_panels`] holds its side
-//!   panels (assign, rest day, detail) and its confirmation.
+//!   panels (assign a shift, a rest day or a pattern, detail, edit) and its
+//!   confirmation.
 //!
 //! A shift some assignment uses is never deleted: removing it archives it,
 //! and the week roster of `/panel/turnos` and the Reloj keep showing it with
