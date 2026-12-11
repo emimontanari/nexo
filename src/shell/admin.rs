@@ -70,7 +70,9 @@ fn section_description(route: &str) -> &'static str {
     match route {
         ADMIN_USERS_ROUTE => "Legajos del personal: altas, ediciones y desactivaciones.",
         ADMIN_LEAVE_ROUTE => "Tipos de licencia: cuáles se piden, su ícono y si descuentan saldo.",
-        ADMIN_SHIFTS_ROUTE => "Turnos: las plantillas con su color, horario y duración.",
+        ADMIN_SHIFTS_ROUTE => {
+            "Repositorio de turnos: cada turno con su color, horarios y descripción."
+        }
         _ => "",
     }
 }

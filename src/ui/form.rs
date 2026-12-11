@@ -435,6 +435,10 @@ pub fn SelectField(
     /// Disables the select.
     #[prop(optional, into)]
     disabled: Signal<bool>,
+    /// Drawn inside the control, at its left (a colour dot); the select
+    /// leaves room for it.
+    #[prop(optional, into)]
+    leading: Option<ViewFn>,
 ) -> impl IntoView {
     let frame = Frame::new(id, label, help, error, optional, required).hidden_label(hide_label);
     let invalid = frame.invalid();
@@ -452,8 +456,14 @@ pub fn SelectField(
             }
         })
         .collect_view();
+    let shape = if leading.is_some() {
+        "h-11.5 appearance-none pr-11 pl-10"
+    } else {
+        "h-11.5 appearance-none pr-11"
+    };
     let control = view! {
         <div class="relative">
+            {leading.map(|leading| leading.run())}
             <select
                 id=frame.id.clone()
                 name=name
@@ -463,7 +473,7 @@ pub fn SelectField(
                 disabled=move || disabled.get()
                 aria-invalid=move || invalid().then_some("true")
                 aria-describedby=frame.described_by(None)
-                class=move || control_class("h-11.5 appearance-none pr-11", invalid())
+                class=move || control_class(shape, invalid())
             >
                 {placeholder}
                 {options}
@@ -1070,6 +1080,38 @@ mod tests {
         ));
         assert!(html.contains(">Día de estudio</option>"), "{html}");
         assert!(html.contains(r#"data-icon="chevron-down""#), "{html}");
+    }
+
+    #[test]
+    fn select_draws_a_leading_adornment_inside_the_control() {
+        let html = render(|| {
+            view! {
+                <SelectField label="Color" value=RwSignal::new("brand".to_owned())
+                    leading=ViewFn::from(|| view! { <span data-adorno=""></span> })
+                    options=vec![SelectOption::new("brand", "Azul")]/>
+            }
+        });
+        let adornment = html.find("data-adorno").expect("the adornment");
+        let select = html.find("<select").unwrap();
+        // Inside the control's wrapper, before the select, and the select
+        // leaves room for it.
+        assert!(adornment < select, "{html}");
+        assert!(
+            html[..adornment].rfind(r#"<div class="relative">"#)
+                > html[..adornment].rfind("<label"),
+            "{html}"
+        );
+        assert_has_classes(attr(tag_of(&html, "<select"), "class").unwrap(), "pl-10");
+
+        // Without one, the select keeps its own padding.
+        let plain = render(|| {
+            view! {
+                <SelectField label="Color" value=RwSignal::new(String::new())
+                    options=vec![SelectOption::new("brand", "Azul")]/>
+            }
+        });
+        let class = attr(tag_of(&plain, "<select"), "class").unwrap();
+        assert!(!class.split_whitespace().any(|c| c == "pl-10"), "{class}");
     }
 
     #[test]

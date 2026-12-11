@@ -1,16 +1,21 @@
-//! Turnos (S10 of `odd/tasks/asistencia.md`, issue #65): the shift-template
-//! catalog RR.HH. maintains from the admin console (`/admin/turnos`).
+//! Turnos (S10 and S14 of `odd/tasks/asistencia.md`, issue #65): the
+//! "Repositorio de turnos" RR.HH. maintains from the admin console
+//! (`/admin/turnos`).
 //!
 //! - [`types`]: what the page and its server fns exchange, the six palette
-//!   colours, the name and hour rules, and every message.
-//! - [`server`]: the server fns (admin only, tenant-scoped) and their SQL.
-//! - [`page`]: the catalog table with its archive confirmation.
-//! - [`editor`]: the create/edit drawer with the colour picker and the two
-//!   hour fields.
+//!   colours, the name, description and time-range rules, and every
+//!   message.
+//! - [`server`]: the server fns (admin only, tenant-scoped), their SQL and
+//!   the one way every reader selects a shift's ranges
+//!   ([`server::ssr::RANGES_OF_S`]).
+//! - [`page`]: the repository's two tabs and the list of shifts with its
+//!   search and removal confirmation.
+//! - [`editor`]: the create/edit panel with the colour, the time ranges
+//!   ("+" for a split shift) and the description.
 //!
-//! A template is never deleted: archiving keeps it for the assignments that
-//! already point at it, and the week roster of `/panel/turnos` keeps reading
-//! the same table exactly as before.
+//! A shift some assignment uses is never deleted: removing it archives it,
+//! and the week roster of `/panel/turnos` and the Reloj keep showing it with
+//! every range it has.
 
 pub mod editor;
 pub mod page;

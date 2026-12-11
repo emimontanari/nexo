@@ -217,7 +217,9 @@ mod tests {
         // and 0030 `bank_minutes_consumed`, empty for a days request. 0031
         // adds the mark's `workplace`, unknown (empty) for every legacy mark.
         // 0032 adds the template's `color` (defaulted) and `archived_at`
-        // (empty: every seeded template stays active).
+        // (empty: every seeded template stays active). 0033 adds its
+        // `description` (empty for every row, below) and the table of extra
+        // ranges (empty: every row keeps its one range where it was).
         let fingerprint = |table: &'static str| {
             let pool = pool.clone();
             let row = match table {
@@ -231,9 +233,9 @@ mod tests {
                 }
                 "departments" => "(to_jsonb(t) - 'max_absent')",
                 "attendance_events" => "(to_jsonb(t) - 'workplace')",
-                // 0032 adds the template's colour and archive trail; the
-                // seeded rows keep every other column.
-                "shifts" => "(to_jsonb(t) - 'color' - 'archived_at')",
+                // 0032 adds the template's colour and archive trail, 0033
+                // its description; the seeded rows keep every other column.
+                "shifts" => "(to_jsonb(t) - 'color' - 'archived_at' - 'description')",
                 _ => "t",
             };
             async move {
@@ -293,6 +295,18 @@ mod tests {
                 ("vacaciones".into(), "Vacaciones".into(), "tree-palm".into(), "days".into(), false),
             ],
             "0013 gives the seeded types their icon; 0026 adds the reference catalog and archives permiso"
+        );
+        let (described, extra_ranges): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM shifts WHERE description <> ''), \
+                    (SELECT COUNT(*) FROM shift_ranges)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (described, extra_ranges),
+            (0, 0),
+            "0033 makes up no description and moves no range out of its row"
         );
         let (openings, cancellations): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM employees WHERE opening_leave_days <> 0), \

@@ -1,15 +1,15 @@
-//! Server fns of the shift-template catalog (S10 of
-//! `odd/tasks/asistencia.md`, issue #65): admin only, always inside the
-//! caller's organization. An unknown, malformed or other-tenant id gets
+//! Server fns of the "Repositorio de turnos" (S10 and S14 of
+//! `odd/tasks/asistencia.md`): admin only, always inside the caller's
+//! organization. An unknown, malformed or other-tenant id gets
 //! [`NOT_FOUND`](super::types::NOT_FOUND), and nothing is written.
 
 use leptos::prelude::*;
 use uuid::Uuid;
 
-use super::types::ShiftInput;
+use super::types::{Removal, ShiftInput};
 
-/// Every template of the organization (archived ones too), with how many
-/// assignments use it in the current week.
+/// Every shift of the organization (archived ones too) with its ranges,
+/// description and whether some assignment uses it.
 #[server]
 pub async fn admin_shift_templates() -> Result<Vec<super::types::ShiftTemplate>, ServerFnError> {
     use crate::auth::ssr::{pool, require_any_role};
@@ -37,7 +37,7 @@ pub async fn create_shift_template(input: ShiftInput) -> Result<Uuid, ServerFnEr
     crate::leaves::failures::logged("create_shift_template", admin.tenant_id, result.await)
 }
 
-/// Changes the name, colour and hours of a shift template.
+/// Changes the name, colour, ranges and description of a shift.
 #[server]
 pub async fn update_shift_template(id: String, input: ShiftInput) -> Result<(), ServerFnError> {
     use crate::auth::ssr::{pool, require_any_role};
@@ -51,19 +51,19 @@ pub async fn update_shift_template(id: String, input: ShiftInput) -> Result<(), 
     crate::leaves::failures::logged("update_shift_template", admin.tenant_id, result.await)
 }
 
-/// Archives a shift template: no longer offered, kept for the assignments
-/// that already use it.
+/// Removes a shift from the repository: deleted when no assignment uses
+/// it, archived otherwise (no longer offered, kept for those assignments).
 #[server]
-pub async fn archive_shift_template(id: String) -> Result<(), ServerFnError> {
+pub async fn delete_shift_template(id: String) -> Result<Removal, ServerFnError> {
     use crate::auth::ssr::{pool, require_any_role};
     use crate::auth::Role;
 
     let admin = require_any_role(&[Role::Admin]).await?;
     let result = async {
         let pool = pool().await?;
-        ssr::set_archived(&pool, admin.tenant_id, &id, true).await
+        ssr::remove(&pool, admin.tenant_id, &id).await
     };
-    crate::leaves::failures::logged("archive_shift_template", admin.tenant_id, result.await)
+    crate::leaves::failures::logged("delete_shift_template", admin.tenant_id, result.await)
 }
 
 /// Offers an archived shift template again.
@@ -84,33 +84,53 @@ pub async fn restore_shift_template(id: String) -> Result<(), ServerFnError> {
 #[cfg(feature = "ssr")]
 pub mod ssr {
     use super::super::types::{
-        normalize_color, normalize_name, parse_range, ShiftInput, ShiftTemplate, NAME_TAKEN,
-        NOT_FOUND,
+        normalize_color, normalize_description, normalize_name, parse_ranges, Removal, ShiftInput,
+        ShiftRange, ShiftTemplate, NAME_TAKEN, NOT_FOUND,
     };
-    use chrono::{Datelike, Days, NaiveDate, NaiveTime};
+    use chrono::NaiveTime;
     use leptos::prelude::*;
     use sqlx::{PgConnection, PgPool, Postgres, Transaction};
     use uuid::Uuid;
 
-    /// The name, colour and hours of `input`, or the field's message.
+    /// Every range of the shift aliased `s`, in order, as one flat `time[]`
+    /// column named `ranges` (`[start, end, start, end, …]`): the row's own
+    /// range first, then its extra ones by position (migration 0033). Every
+    /// reader of a shift's hours selects it and reads it as
+    /// [`ShiftRanges`](super::super::types::ShiftRanges).
+    pub const RANGES_OF_S: &str = "ARRAY[s.start_time, s.end_time] || ARRAY( \
+            SELECT t FROM shift_ranges r \
+            CROSS JOIN LATERAL (VALUES (1, r.start_time), (2, r.end_time)) AS v (k, t) \
+            WHERE r.tenant_id = s.tenant_id AND r.shift_id = s.id \
+            ORDER BY r.position, v.k \
+        ) AS ranges";
+
+    /// The name, colour, ranges and description of `input`, or the
+    /// field's message.
     pub struct Valid {
         pub name: String,
         pub color: String,
-        pub start: NaiveTime,
-        pub end: NaiveTime,
+        pub ranges: Vec<ShiftRange>,
+        pub description: String,
     }
 
     pub fn validate(input: &ShiftInput) -> Result<Valid, ServerFnError> {
         let name = normalize_name(&input.name).map_err(ServerFnError::new)?;
         let color = normalize_color(&input.color).map_err(ServerFnError::new)?;
-        let (start, end) =
-            parse_range(&input.start_time, &input.end_time).map_err(ServerFnError::new)?;
+        let ranges = parse_ranges(&input.ranges).map_err(ServerFnError::new)?;
+        let description = normalize_description(&input.description).map_err(ServerFnError::new)?;
         Ok(Valid {
             name,
             color,
-            start,
-            end,
+            ranges,
+            description,
         })
+    }
+
+    impl Valid {
+        /// The first range: the row's own `start_time` / `end_time`.
+        fn first(&self) -> ShiftRange {
+            self.ranges[0]
+        }
     }
 
     /// A unique-name violation (a concurrent writer won) reads like the
@@ -145,7 +165,7 @@ pub mod ssr {
         ServerFnError::new(NOT_FOUND)
     }
 
-    /// The template `raw_id` of the tenant with its name and whether it is
+    /// The shift `raw_id` of the tenant with its name and whether it is
     /// archived; malformed, unknown and other-tenant ids all get
     /// [`NOT_FOUND`].
     async fn find(
@@ -165,7 +185,7 @@ pub mod ssr {
         .ok_or_else(not_found)
     }
 
-    /// Whether another active template of the tenant is called `name`,
+    /// Whether another active shift of the tenant is called `name`,
     /// ignoring case.
     async fn name_taken(
         conn: &mut PgConnection,
@@ -186,37 +206,53 @@ pub mod ssr {
         Ok(taken)
     }
 
-    /// The Monday of `date`'s week.
-    fn monday_of(date: NaiveDate) -> NaiveDate {
-        date.checked_sub_days(Days::new(date.weekday().num_days_from_monday() as u64))
-            .unwrap_or(date)
-    }
-
-    /// Every template of the tenant with its assignments in the current
-    /// week (the company's week, in its zone): active first, then archived,
-    /// each by start time and name.
-    pub async fn list(pool: &PgPool, tenant_id: Uuid) -> Result<Vec<ShiftTemplate>, ServerFnError> {
-        let today = crate::leaves::clock::today(pool, tenant_id).await?;
-        let first = monday_of(today);
-        let last = first.checked_add_days(Days::new(6)).unwrap_or(first);
-        let rows = sqlx::query_as::<_, ShiftTemplate>(
-            "SELECT s.id, s.name, s.color, s.start_time, s.end_time, \
-                    s.archived_at IS NOT NULL AS archived, \
-                    (SELECT COUNT(*) FROM shift_assignments sa \
-                     WHERE sa.tenant_id = s.tenant_id AND sa.shift_id = s.id \
-                       AND sa.date BETWEEN $2 AND $3) AS assignments \
-             FROM shifts s WHERE s.tenant_id = $1 \
-             ORDER BY s.archived_at IS NOT NULL, s.start_time, lower(s.name)",
+    /// Replaces the extra ranges of shift `id` (the second one onwards)
+    /// with `extra`, numbered from position 2 in order.
+    async fn write_extra_ranges(
+        conn: &mut PgConnection,
+        tenant_id: Uuid,
+        id: Uuid,
+        extra: &[ShiftRange],
+    ) -> Result<(), ServerFnError> {
+        sqlx::query("DELETE FROM shift_ranges WHERE tenant_id = $1 AND shift_id = $2")
+            .bind(tenant_id)
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+        let starts: Vec<NaiveTime> = extra.iter().map(|range| range.start).collect();
+        let ends: Vec<NaiveTime> = extra.iter().map(|range| range.end).collect();
+        sqlx::query(
+            "INSERT INTO shift_ranges (tenant_id, shift_id, position, start_time, end_time) \
+             SELECT $1, $2, r.n + 1, r.start_time, r.end_time \
+             FROM UNNEST($3::time[], $4::time[]) WITH ORDINALITY AS r (start_time, end_time, n)",
         )
         .bind(tenant_id)
-        .bind(first)
-        .bind(last)
+        .bind(id)
+        .bind(starts)
+        .bind(ends)
+        .execute(conn)
+        .await?;
+        Ok(())
+    }
+
+    /// Every shift of the tenant with its ranges and whether an assignment
+    /// uses it: active first, then archived, each by start time and name.
+    pub async fn list(pool: &PgPool, tenant_id: Uuid) -> Result<Vec<ShiftTemplate>, ServerFnError> {
+        let rows = sqlx::query_as::<_, ShiftTemplate>(&format!(
+            "SELECT s.id, s.name, s.color, s.description, {RANGES_OF_S}, \
+                    s.archived_at IS NOT NULL AS archived, \
+                    EXISTS (SELECT 1 FROM shift_assignments sa \
+                            WHERE sa.tenant_id = s.tenant_id AND sa.shift_id = s.id) AS in_use \
+             FROM shifts s WHERE s.tenant_id = $1 \
+             ORDER BY s.archived_at IS NOT NULL, s.start_time, lower(s.name)"
+        ))
+        .bind(tenant_id)
         .fetch_all(pool)
         .await?;
         Ok(rows)
     }
 
-    /// Creates a template; the name must be free among the active ones.
+    /// Creates a shift; the name must be free among the active ones.
     pub async fn create(
         pool: &PgPool,
         tenant_id: Uuid,
@@ -227,24 +263,26 @@ pub mod ssr {
         if name_taken(&mut tx, tenant_id, &valid.name, None).await? {
             return Err(ServerFnError::new(NAME_TAKEN));
         }
+        let first = valid.first();
         let id = sqlx::query_scalar(
-            "INSERT INTO shifts (tenant_id, name, color, start_time, end_time) \
-             VALUES ($1, $2, $3, $4, $5) RETURNING id",
+            "INSERT INTO shifts (tenant_id, name, color, start_time, end_time, description) \
+             VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
         )
         .bind(tenant_id)
         .bind(&valid.name)
         .bind(&valid.color)
-        .bind(valid.start)
-        .bind(valid.end)
+        .bind(first.start)
+        .bind(first.end)
+        .bind(&valid.description)
         .fetch_one(&mut *tx)
         .await
         .map_err(name_conflict)?;
+        write_extra_ranges(&mut tx, tenant_id, id, &valid.ranges[1..]).await?;
         tx.commit().await?;
         Ok(id)
     }
 
-    /// Changes a template; the name must be free among the other active
-    /// ones.
+    /// Changes a shift; the name must be free among the other active ones.
     pub async fn update(
         pool: &PgPool,
         tenant_id: Uuid,
@@ -254,29 +292,69 @@ pub mod ssr {
         let valid = validate(input)?;
         let mut tx = locked(pool, tenant_id).await?;
         let (id, _, archived) = find(&mut tx, tenant_id, raw_id).await?;
-        // An archived template holds no name, so only an active one checks it.
+        // An archived shift holds no name, so only an active one checks it.
         if !archived && name_taken(&mut tx, tenant_id, &valid.name, Some(id)).await? {
             return Err(ServerFnError::new(NAME_TAKEN));
         }
+        let first = valid.first();
         sqlx::query(
-            "UPDATE shifts SET name = $3, color = $4, start_time = $5, end_time = $6 \
+            "UPDATE shifts SET name = $3, color = $4, start_time = $5, end_time = $6, \
+                               description = $7 \
              WHERE id = $1 AND tenant_id = $2",
         )
         .bind(id)
         .bind(tenant_id)
         .bind(&valid.name)
         .bind(&valid.color)
-        .bind(valid.start)
-        .bind(valid.end)
+        .bind(first.start)
+        .bind(first.end)
+        .bind(&valid.description)
         .execute(&mut *tx)
         .await
         .map_err(name_conflict)?;
+        write_extra_ranges(&mut tx, tenant_id, id, &valid.ranges[1..]).await?;
         tx.commit().await?;
         Ok(())
     }
 
-    /// Archives a template (no longer offered) or offers it again; a
-    /// restore checks the name again, since an archived one freed it.
+    /// Removes a shift: deleted (with its ranges) when no assignment uses
+    /// it, archived otherwise.
+    pub async fn remove(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        raw_id: &str,
+    ) -> Result<Removal, ServerFnError> {
+        let mut tx = locked(pool, tenant_id).await?;
+        let (id, _, archived) = find(&mut tx, tenant_id, raw_id).await?;
+        // The extra ranges go with the row (ON DELETE CASCADE). Any
+        // assignment pointing at the id keeps the row: the foreign key of
+        // `shift_assignments` is on the id alone.
+        let deleted = sqlx::query(
+            "DELETE FROM shifts s WHERE s.id = $1 AND s.tenant_id = $2 \
+               AND NOT EXISTS (SELECT 1 FROM shift_assignments sa WHERE sa.shift_id = s.id)",
+        )
+        .bind(id)
+        .bind(tenant_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if deleted == 0 && !archived {
+            sqlx::query("UPDATE shifts SET archived_at = now() WHERE id = $1 AND tenant_id = $2")
+                .bind(id)
+                .bind(tenant_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(if deleted == 0 {
+            Removal::Archived
+        } else {
+            Removal::Deleted
+        })
+    }
+
+    /// Archives a shift (no longer offered) or offers it again; a restore
+    /// checks the name again, since an archived one freed it.
     pub async fn set_archived(
         pool: &PgPool,
         tenant_id: Uuid,

@@ -22,30 +22,27 @@
 //! the top bar tick on the same timer, send the same requests and read their
 //! data again on the same counter.
 
-use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, Utc};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::format;
 use super::marks::{self, ClockPhase, Mark};
+use crate::turnos::types::ShiftRanges;
 
 /// The shift assigned to a day, for the line under the counter.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShiftLine {
     pub name: String,
-    pub start: NaiveTime,
-    pub end: NaiveTime,
+    /// Every range of the shift, in order (a split shift has more than one).
+    pub ranges: ShiftRanges,
 }
 
 impl ShiftLine {
-    /// "Turno Mañana · 09:00 a 18:00".
+    /// "Mañana · 09:00 a 18:00", or "Partido · 09:00 a 13:00 y 14:00 a
+    /// 18:00" for a split shift.
     pub fn text(&self) -> String {
-        format!(
-            "{} · {} a {}",
-            self.name,
-            self.start.format("%H:%M"),
-            self.end.format("%H:%M")
-        )
+        format!("{} · {}", self.name, self.ranges.label())
     }
 }
 
@@ -614,18 +611,22 @@ pub mod ssr {
         employee_id: Uuid,
         day: NaiveDate,
     ) -> Result<Option<ShiftLine>, ServerFnError> {
-        let row: Option<(String, chrono::NaiveTime, chrono::NaiveTime)> = sqlx::query_as(
-            "SELECT s.name, s.start_time, s.end_time \
+        let row: Option<(String, Vec<chrono::NaiveTime>)> = sqlx::query_as(&format!(
+            "SELECT s.name, {} \
              FROM shift_assignments sa \
              JOIN shifts s ON s.id = sa.shift_id AND s.tenant_id = sa.tenant_id \
              WHERE sa.tenant_id = $1 AND sa.employee_id = $2 AND sa.date = $3",
-        )
+            crate::turnos::server::ssr::RANGES_OF_S
+        ))
         .bind(tenant_id)
         .bind(employee_id)
         .bind(day)
         .fetch_optional(pool)
         .await?;
-        Ok(row.map(|(name, start, end)| ShiftLine { name, start, end }))
+        Ok(row.map(|(name, times)| ShiftLine {
+            name,
+            ranges: crate::turnos::types::ShiftRanges::from(times),
+        }))
     }
 
     /// Today's clock: the phase of the single button, the counter's

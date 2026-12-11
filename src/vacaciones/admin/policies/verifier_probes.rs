@@ -1378,7 +1378,11 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 // 0032 (the shift template's colour and archive trail, S10)
                 // too; its CHECK, UNIQUE and partial index add no column.
                 || x.as_str() == "shifts|color|text"
-                || x.as_str() == "shifts|archived_at|timestamp with time zone"),
+                || x.as_str() == "shifts|archived_at|timestamp with time zone"
+                // 0033 (the shift's description and extra ranges, S14) too;
+                // its CHECKs and keys add no other column.
+                || x.as_str() == "shifts|description|text"
+                || x.starts_with("shift_ranges|")),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

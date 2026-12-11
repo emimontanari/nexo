@@ -1,46 +1,70 @@
-//! The create/edit drawer of a shift template (S10 of
-//! `odd/tasks/asistencia.md`, issue #65): name, one of the six palette
-//! colours, and the start and end hours. Errors stay inline, next to the
-//! field they are about. Saving closes the drawer and bumps `refresh`.
+//! The "Crear turno" / "Editar turno" panel of the repository (S10 and S14
+//! of `odd/tasks/asistencia.md`): name, one of the six palette colours,
+//! one or more time ranges ("+" adds another one: a split shift) and an
+//! optional description of up to 250 characters, with "Descartar turno"
+//! and the save button at the bottom. Errors stay inline, next to the
+//! block they are about. Saving closes the panel and bumps `refresh`.
 //!
-//! An end before the start is a valid night shift (it ends the next day);
-//! an end equal to the start is refused, here and on the server.
+//! An end before the start is a valid night range (it ends the next day);
+//! an end equal to the start, or two ranges covering the same minute, are
+//! refused here and on the server.
 
 use leptos::prelude::*;
 
 use super::server::{create_shift_template, update_shift_template};
 use super::types::{
-    is_color, parse_time, ShiftInput, ShiftTemplate, COLORS, COLOR_INVALID, DEFAULT_COLOR,
-    NAME_MAX, NAME_REQUIRED, NAME_TAKEN, NAME_TOO_LONG, SAME_START_END, TIME_INVALID,
+    color_of, is_color, normalize_description, parse_ranges, parse_time, RangeInput, ShiftInput,
+    ShiftTemplate, COLORS, COLOR_INVALID, DEFAULT_COLOR, DESCRIPTION_MAX, DESCRIPTION_TOO_LONG,
+    NAME_MAX, NAME_REQUIRED, NAME_TAKEN, NAME_TOO_LONG, RANGES_OVERLAP, RANGES_REQUIRED,
+    SAME_START_END, TIME_INVALID,
 };
 use crate::ui::form::InputKind;
-use crate::ui::{Drawer, DrawerFooter, DrawerSection, DrawerSubmit, TextField};
+use crate::ui::{
+    Button, ButtonSize, ButtonType, ButtonVariant, Drawer, DrawerFooter, DrawerSection, IconButton,
+    IconName, SelectField, SelectOption, TextAreaField, TextField,
+};
 
 /// Id of the dialog.
 const DRAWER_ID: &str = "turno-editor";
-/// Shared `name` of the colour radios.
-const COLOR_FIELD: &str = "turno-color";
-/// Help of the two hour fields.
-const RANGE_HELP: &str = "Si el fin es anterior al inicio, el turno termina al día siguiente.";
+/// Id of the error line of the time ranges.
+const RANGES_ERROR_ID: &str = "turno-horario-error";
+/// Help of the "Horario" block.
+const RANGE_HELP: &str = "Si la salida es anterior a la entrada, ese horario termina al día \
+                          siguiente. Con + sumás otro horario al mismo turno.";
 
-/// The drawer's values and state, shared with the page that opens it.
+/// One time range of the panel, bound to its two inputs.
+#[derive(Clone, Copy)]
+pub struct RangeDraft {
+    /// Stable key of the row (ids and `<For>`).
+    pub key: u64,
+    pub start: RwSignal<String>,
+    pub end: RwSignal<String>,
+}
+
+/// The panel's values and state, shared with the page that opens it.
 #[derive(Clone, Copy)]
 pub struct EditorState {
     pub open: RwSignal<bool>,
-    /// The template being edited (`None`: a new one).
+    /// The shift being edited (`None`: a new one).
     pub editing: RwSignal<Option<ShiftTemplate>>,
     pub name: RwSignal<String>,
     pub color: RwSignal<String>,
-    pub start: RwSignal<String>,
-    pub end: RwSignal<String>,
+    pub ranges: RwSignal<Vec<RangeDraft>>,
+    pub description: RwSignal<String>,
     pub name_error: RwSignal<Option<String>>,
     pub color_error: RwSignal<Option<String>>,
     pub time_error: RwSignal<Option<String>>,
-    /// Any other server error, above the submit.
+    pub description_error: RwSignal<Option<String>>,
+    /// Any other server error, above the buttons.
     pub form_error: RwSignal<Option<String>>,
     pub saving: RwSignal<bool>,
     /// Bumped on every opening: an answer for an older one is ignored.
     pub generation: RwSignal<u64>,
+    /// Next key of a range row.
+    next_key: StoredValue<u64>,
+    /// The owner of the panel: the signals of every range row live in it,
+    /// also when a row is added from a click.
+    owner: StoredValue<Owner>,
 }
 
 impl EditorState {
@@ -50,36 +74,60 @@ impl EditorState {
             editing: RwSignal::new(None),
             name: RwSignal::new(String::new()),
             color: RwSignal::new(DEFAULT_COLOR.to_owned()),
-            start: RwSignal::new(String::new()),
-            end: RwSignal::new(String::new()),
+            ranges: RwSignal::new(Vec::new()),
+            description: RwSignal::new(String::new()),
             name_error: RwSignal::new(None),
             color_error: RwSignal::new(None),
             time_error: RwSignal::new(None),
+            description_error: RwSignal::new(None),
             form_error: RwSignal::new(None),
             saving: RwSignal::new(false),
             generation: RwSignal::new(0),
+            next_key: StoredValue::new(0),
+            owner: StoredValue::new(Owner::current().unwrap_or_default()),
         }
     }
 
+    /// A new range row with these values.
+    fn draft(self, start: String, end: String) -> RangeDraft {
+        let key = self.next_key.get_value();
+        self.next_key.set_value(key + 1);
+        self.owner.with_value(|owner| {
+            owner.with(|| RangeDraft {
+                key,
+                start: RwSignal::new(start),
+                end: RwSignal::new(end),
+            })
+        })
+    }
+
     fn reset(self, editing: Option<ShiftTemplate>) {
-        let (name, color, start, end) = match &editing {
+        let (name, color, description) = match &editing {
             Some(template) => (
                 template.name.clone(),
                 template.color.clone(),
-                template.start_time.format("%H:%M").to_string(),
-                template.end_time.format("%H:%M").to_string(),
+                template.description.clone(),
             ),
-            None => (
-                String::new(),
-                DEFAULT_COLOR.to_owned(),
-                String::new(),
-                String::new(),
-            ),
+            None => (String::new(), DEFAULT_COLOR.to_owned(), String::new()),
+        };
+        let ranges: Vec<RangeDraft> = match &editing {
+            Some(template) if !template.ranges.0.is_empty() => template
+                .ranges
+                .0
+                .iter()
+                .map(|range| {
+                    self.draft(
+                        range.start.format("%H:%M").to_string(),
+                        range.end.format("%H:%M").to_string(),
+                    )
+                })
+                .collect(),
+            _ => vec![self.draft(String::new(), String::new())],
         };
         self.name.set(name);
         self.color.set(color);
-        self.start.set(start);
-        self.end.set(end);
+        self.ranges.set(ranges);
+        self.description.set(description);
         self.editing.set(editing);
         for error in self.errors() {
             error.set(None);
@@ -89,40 +137,72 @@ impl EditorState {
         self.open.set(true);
     }
 
-    /// Every inline error of the drawer.
-    fn errors(self) -> [RwSignal<Option<String>>; 4] {
+    /// Every inline error of the panel.
+    fn errors(self) -> [RwSignal<Option<String>>; 5] {
         [
             self.name_error,
             self.color_error,
             self.time_error,
+            self.description_error,
             self.form_error,
         ]
     }
 
-    /// Opens the drawer empty, for a new template.
+    /// Opens the panel empty, for a new shift.
     pub fn open_new(self) {
         self.reset(None);
     }
 
-    /// Opens the drawer on `template`'s values.
+    /// Opens the panel on `template`'s values.
     pub fn open_edit(self, template: ShiftTemplate) {
         self.reset(Some(template));
     }
 
-    /// Both hours parse.
-    fn time_fits(self) -> bool {
-        self.start.with(|text| parse_time(text).is_ok())
-            && self.end.with(|text| parse_time(text).is_ok())
+    /// Adds an empty range row at the end.
+    pub fn add_range(self) {
+        let draft = self.draft(String::new(), String::new());
+        self.ranges.update(|ranges| ranges.push(draft));
     }
 
-    /// The refused range: both hours parse and are the same minute.
-    fn same_range(self) -> bool {
-        let start = self.start.with(|text| parse_time(text).ok());
-        let end = self.end.with(|text| parse_time(text).ok());
-        matches!((start, end), (Some(start), Some(end)) if start == end)
+    /// Removes the range row `key`; the last row always stays.
+    pub fn remove_range(self, key: u64) {
+        self.ranges.update(|ranges| {
+            if ranges.len() > 1 {
+                ranges.retain(|draft| draft.key != key);
+            }
+        });
     }
 
-    /// Puts a server error next to its field, then moves the focus there
+    /// The ranges as typed, in order.
+    fn range_inputs(self) -> Vec<RangeInput> {
+        self.ranges.with(|ranges| {
+            ranges
+                .iter()
+                .map(|draft| RangeInput {
+                    start: draft.start.get(),
+                    end: draft.end.get(),
+                })
+                .collect()
+        })
+    }
+
+    /// Every hour of every range parses.
+    fn times_fit(self) -> bool {
+        self.range_inputs()
+            .iter()
+            .all(|range| parse_time(&range.start).is_ok() && parse_time(&range.end).is_ok())
+    }
+
+    /// What the ranges already break while typing: an equal range or an
+    /// overlap (an hour not typed yet is no error).
+    fn ranges_problem(self) -> Option<&'static str> {
+        match parse_ranges(&self.range_inputs()) {
+            Err(problem) if [SAME_START_END, RANGES_OVERLAP].contains(&problem) => Some(problem),
+            _ => None,
+        }
+    }
+
+    /// Puts a server error next to its block, then moves the focus there
     /// (the submit was disabled while saving, so the focus was lost).
     fn show_error(self, message: String) {
         let target = error_focus(&message);
@@ -130,6 +210,7 @@ impl EditorState {
             ErrorField::Name => self.name_error.set(Some(message)),
             ErrorField::Color => self.color_error.set(Some(message)),
             ErrorField::Time => self.time_error.set(Some(message)),
+            ErrorField::Description => self.description_error.set(Some(message)),
             ErrorField::Form => self.form_error.set(Some(message)),
         }
         // After the re-render (the submit is enabled again).
@@ -150,12 +231,13 @@ impl Default for EditorState {
     }
 }
 
-/// The part of the drawer a server error is about.
+/// The part of the panel a server error is about.
 enum ErrorField {
     Name,
     Color,
     Time,
-    /// Anything else: shown above the submit.
+    Description,
+    /// Anything else: shown above the buttons.
     Form,
 }
 
@@ -164,117 +246,136 @@ fn error_field(message: &str) -> ErrorField {
         ErrorField::Name
     } else if message == COLOR_INVALID {
         ErrorField::Color
-    } else if [TIME_INVALID, SAME_START_END].contains(&message) {
+    } else if [
+        TIME_INVALID,
+        SAME_START_END,
+        RANGES_OVERLAP,
+        RANGES_REQUIRED,
+    ]
+    .contains(&message)
+    {
         ErrorField::Time
+    } else if message == DESCRIPTION_TOO_LONG {
+        ErrorField::Description
     } else {
         ErrorField::Form
     }
 }
 
 /// Where the focus goes after a failed save: the field the error is about
-/// (the checked colour for the colour error), else the submit button.
+/// (the first hour for a range error), else the save button.
 fn error_focus(message: &str) -> &'static str {
     match error_field(message) {
         ErrorField::Name => "#turno-nombre",
-        ErrorField::Color => r#"input[name="turno-color"]:checked"#,
-        ErrorField::Time => "#turno-inicio",
+        ErrorField::Color => "#turno-color",
+        ErrorField::Time => r#"[data-turnos="horarios"] input"#,
+        ErrorField::Description => "#turno-descripcion",
         ErrorField::Form => r##"#turno-editor button[type="submit"]"##,
     }
 }
 
-/// The colour picker: a radio group of the six palette swatches, each
-/// named for screen readers (arrow keys move between them, as in any radio
-/// group).
-#[component]
-fn ColorPicker(state: EditorState) -> impl IntoView {
-    let error_id = format!("{COLOR_FIELD}-error");
-    let choices = COLORS
+/// The six colours as the select offers them, by their Nexo names.
+fn color_options() -> Vec<SelectOption> {
+    COLORS
         .iter()
-        .map(|color| {
-            let checked = move || state.color.with(|token| token == color.token);
-            view! {
-                <label
-                    title=color.label
-                    class="flex h-11 cursor-pointer items-center justify-center gap-2 rounded-control border \
-                        border-line bg-surface text-ink-muted transition-colors hover:bg-surface-muted \
-                        has-checked:border-brand-600 has-checked:bg-brand-50 has-checked:text-brand-700 \
-                        has-focus-visible:outline-2 has-focus-visible:outline-offset-2 \
-                        has-focus-visible:outline-brand-600"
-                >
-                    <input
-                        type="radio"
-                        class="sr-only"
-                        name=COLOR_FIELD
-                        value=color.token
-                        checked=checked
-                        prop:checked=checked
-                        on:change=move |_| {
-                            state.color.set(color.token.to_owned());
-                            state.color_error.set(None);
-                        }
-                    />
-                    <span
-                        aria-hidden="true"
-                        data-turnos="muestra"
-                        data-color=color.token
-                        class=format!("inline-block size-4 rounded-pill {}", color.swatch)
-                    ></span>
-                    <span class="text-sm">{color.label}</span>
-                </label>
-            }
-        })
-        .collect_view();
-    let described = move || {
-        state
-            .color_error
-            .with(Option::is_some)
-            .then(|| error_id.clone())
-    };
+        .map(|color| SelectOption::new(color.token, color.label))
+        .collect()
+}
+
+/// The dot of the chosen colour, drawn inside the colour select.
+fn color_dot(state: EditorState) -> ViewFn {
+    ViewFn::from(move || {
+        view! {
+            <span
+                aria-hidden="true"
+                data-turnos="muestra"
+                data-color=move || state.color.get()
+                class=move || format!(
+                    "pointer-events-none absolute top-1/2 left-3 block size-4.5 -translate-y-1/2 rounded-pill {}",
+                    color_of(&state.color.get()).swatch
+                )
+            ></span>
+        }
+    })
+}
+
+/// One range row: entry and exit hours, and a remove button while the
+/// shift has more than one range.
+#[component]
+fn RangeRow(state: EditorState, draft: RangeDraft) -> impl IntoView {
+    let key = draft.key;
+    let removable = move || state.ranges.with(|ranges| ranges.len() > 1);
     view! {
-        <fieldset data-turnos="colores" aria-describedby=described>
-            <legend class="mb-2 text-sm font-medium text-ink">"Color"</legend>
-            <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">{choices}</div>
-            {move || state.color_error.get().map(|text| view! {
-                <p id=format!("{COLOR_FIELD}-error") class="mt-2 text-sm text-danger-fg">{text}</p>
+        <div data-turnos="rango" class="flex items-end gap-2">
+            <div class="grid min-w-0 flex-1 grid-cols-2 gap-4">
+                <TextField
+                    label="Hora de entrada"
+                    value=draft.start
+                    kind=InputKind::Time
+                    required=true
+                    id=format!("turno-entrada-{key}")
+                />
+                <TextField
+                    label="Hora de salida"
+                    value=draft.end
+                    kind=InputKind::Time
+                    required=true
+                    id=format!("turno-salida-{key}")
+                />
+            </div>
+            {move || removable().then(|| view! {
+                <IconButton
+                    icon=IconName::X
+                    label="Quitar este horario"
+                    variant=ButtonVariant::Text
+                    class="mb-1"
+                    on:click=move |_| state.remove_range(key)
+                />
             })}
-        </fieldset>
+        </div>
     }
 }
 
-/// The drawer; `refresh` is bumped after a save.
+/// The panel; `refresh` is bumped after a save.
 #[component]
 pub fn ShiftEditor(state: EditorState, refresh: RwSignal<i64>) -> impl IntoView {
-    // A new answer about the name or the colour replaces the previous one.
+    // A new answer about a block replaces the previous one.
     Effect::new(move |_| {
         state.name.track();
         state.name_error.set(None);
     });
     Effect::new(move |_| {
-        state.start.track();
-        state.end.track();
+        state.range_inputs();
         state.time_error.set(None);
+    });
+    Effect::new(move |_| {
+        state.description.track();
+        state.description_error.set(None);
     });
     let valid = move || {
         state.name.with(|name| {
             let name = name.trim();
             !name.is_empty() && name.chars().count() <= NAME_MAX
         }) && state.color.with(|color| is_color(color))
-            && state.time_fits()
+            && state.times_fit()
+            && state
+                .description
+                .with(|text| normalize_description(text).is_ok())
             && !state.saving.get()
     };
     let submit = Callback::new(move |()| {
         if !valid() {
             return;
         }
-        if state.same_range() {
-            state.time_error.set(Some(SAME_START_END.to_owned()));
+        if let Some(problem) = state.ranges_problem() {
+            state.time_error.set(Some(problem.to_owned()));
             return;
         }
         let input = ShiftInput {
             name: state.name.get_untracked(),
             color: state.color.get_untracked(),
-            start_time: state.start.get_untracked(),
-            end_time: state.end.get_untracked(),
+            ranges: state.range_inputs(),
+            description: state.description.get_untracked(),
         };
         let editing = state
             .editing
@@ -289,8 +390,8 @@ pub fn ShiftEditor(state: EditorState, refresh: RwSignal<i64>) -> impl IntoView 
                 Some(id) => update_shift_template(id, input).await,
                 None => create_shift_template(input).await.map(|_| ()),
             };
-            // The catalog changed either way: the table re-fetches. The
-            // drawer only reacts while it still shows the same opening.
+            // The repository changed either way: the list re-fetches. The
+            // panel only reacts while it still shows the same opening.
             if result.is_ok() {
                 refresh.try_update(|n| *n += 1);
             }
@@ -313,18 +414,20 @@ pub fn ShiftEditor(state: EditorState, refresh: RwSignal<i64>) -> impl IntoView 
                 .then(|| NAME_TOO_LONG.to_owned())
         })
     });
-    let time_error = Signal::derive(move || {
+    let color_error = Signal::derive(move || state.color_error.get());
+    let description_error = Signal::derive(move || state.description_error.get());
+    let time_error = move || {
         state
             .time_error
             .get()
-            .or_else(|| state.same_range().then(|| SAME_START_END.to_owned()))
-    });
+            .or_else(|| state.ranges_problem().map(str::to_owned))
+    };
     let drawer = move || {
         let editing = state.editing.with(Option::is_some);
         let title = if editing {
             "Editar turno"
         } else {
-            "Nuevo turno"
+            "Crear turno"
         };
         let action = if editing {
             "Guardar cambios"
@@ -334,41 +437,53 @@ pub fn ShiftEditor(state: EditorState, refresh: RwSignal<i64>) -> impl IntoView 
         view! {
             <Drawer open=state.open on_close=close title=title id=DRAWER_ID on_submit=submit>
                 <DrawerSection>
-                    <TextField
-                        label="Nombre"
-                        value=state.name
-                        required=true
-                        max_length=NAME_MAX
-                        placeholder="Por ejemplo: Mañana"
-                        error=name_error
-                        id="turno-nombre"
+                    <div class="grid gap-4 sm:grid-cols-[minmax(0,1fr)_12.5rem]">
+                        <TextField
+                            label="Nombre del turno"
+                            value=state.name
+                            required=true
+                            max_length=NAME_MAX
+                            placeholder="Ej.: Turno mañana"
+                            error=name_error
+                            id="turno-nombre"
+                        />
+                        <SelectField
+                            label="Color"
+                            value=state.color
+                            options=color_options()
+                            error=color_error
+                            leading=color_dot(state)
+                            id="turno-color"
+                        />
+                    </div>
+                </DrawerSection>
+                <DrawerSection title="Horario" help=RANGE_HELP id="turno-horario">
+                    <div data-turnos="horarios" class="flex flex-col gap-3">
+                        <For each=move || state.ranges.get() key=|draft| draft.key let:draft>
+                            <RangeRow state draft/>
+                        </For>
+                    </div>
+                    {move || time_error().map(|text| view! {
+                        <p id=RANGES_ERROR_ID role="alert" class="text-sm text-danger-fg">{text}</p>
+                    })}
+                    <IconButton
+                        icon=IconName::Plus
+                        label="Agregar otro rango horario"
+                        class="mt-2 self-center"
+                        on:click=move |_| state.add_range()
                     />
                 </DrawerSection>
                 <DrawerSection>
-                    <ColorPicker state/>
-                </DrawerSection>
-                <DrawerSection>
-                    <div class="flex flex-col gap-3">
-                        <div class="grid grid-cols-2 gap-3">
-                            <TextField
-                                label="Inicio"
-                                value=state.start
-                                kind=InputKind::Time
-                                required=true
-                                help=RANGE_HELP
-                                error=time_error
-                                id="turno-inicio"
-                            />
-                            <TextField
-                                label="Fin"
-                                value=state.end
-                                kind=InputKind::Time
-                                required=true
-                                error=time_error
-                                id="turno-fin"
-                            />
-                        </div>
-                    </div>
+                    <TextAreaField
+                        label="Descripción"
+                        value=state.description
+                        max_length=DESCRIPTION_MAX
+                        optional=true
+                        rows=3
+                        placeholder="Escribí una descripción"
+                        error=description_error
+                        id="turno-descripcion"
+                    />
                 </DrawerSection>
                 <DrawerFooter slot>
                     <div class="flex flex-col gap-2">
@@ -377,9 +492,24 @@ pub fn ShiftEditor(state: EditorState, refresh: RwSignal<i64>) -> impl IntoView 
                                 {text}
                             </p>
                         })}
-                        <DrawerSubmit valid=Signal::derive(valid)>
-                            {move || if state.saving.get() { "Guardando…" } else { action }}
-                        </DrawerSubmit>
+                        <div class="flex gap-4">
+                            <Button
+                                variant=ButtonVariant::Text
+                                size=ButtonSize::Lg
+                                class="flex-1"
+                                on:click=move |_| close.run(())
+                            >
+                                "Descartar turno"
+                            </Button>
+                            <Button
+                                kind=ButtonType::Submit
+                                size=ButtonSize::Lg
+                                class="flex-1"
+                                disabled=Signal::derive(move || !valid())
+                            >
+                                {move || if state.saving.get() { "Guardando…" } else { action }}
+                            </Button>
+                        </div>
                     </div>
                 </DrawerFooter>
             </Drawer>
