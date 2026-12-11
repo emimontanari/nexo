@@ -55,7 +55,14 @@ mod tests {
 
     /// Every data table created after 0010, which therefore holds no
     /// legacy row.
-    const LATER_DATA_TABLES: [&str; 2] = ["shift_patterns", "shift_pattern_days"];
+    const LATER_DATA_TABLES: [&str; 4] = [
+        "shift_patterns",
+        "shift_pattern_days",
+        // 0035: the schedule of a person (manual entries and pattern
+        // assignments), one row per rule.
+        "shift_entry_rules",
+        "shift_pattern_assignments",
+    ];
 
     /// Rows written the pre-0010 way (no tenant_id), one or more per data
     /// table, using the catalogs migrations 0005/0006/0009 seed.

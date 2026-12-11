@@ -604,28 +604,22 @@ pub mod ssr {
             .collect())
     }
 
-    /// The shift assigned to `employee_id` on `day`, in the tenant.
+    /// The shift of `employee_id` on `day`, as the person sees it: the day
+    /// of the schedule ([`crate::turnos::schedule`]), which is where the
+    /// precedence of a manual entry over a pattern and the holiday rule
+    /// live. Only published entries reach the person, so the line never
+    /// shows a draft.
     pub async fn shift_of(
         pool: &PgPool,
         tenant_id: Uuid,
         employee_id: Uuid,
         day: NaiveDate,
     ) -> Result<Option<ShiftLine>, ServerFnError> {
-        let row: Option<(String, Vec<chrono::NaiveTime>)> = sqlx::query_as(&format!(
-            "SELECT s.name, {} \
-             FROM shift_assignments sa \
-             JOIN shifts s ON s.id = sa.shift_id AND s.tenant_id = sa.tenant_id \
-             WHERE sa.tenant_id = $1 AND sa.employee_id = $2 AND sa.date = $3",
-            crate::turnos::server::ssr::RANGES_OF_S
-        ))
-        .bind(tenant_id)
-        .bind(employee_id)
-        .bind(day)
-        .fetch_optional(pool)
-        .await?;
-        Ok(row.map(|(name, times)| ShiftLine {
-            name,
-            ranges: crate::turnos::types::ShiftRanges::from(times),
+        let schedule =
+            crate::turnos::assignment::ssr::day_of(pool, tenant_id, employee_id, day).await?;
+        Ok(schedule.shifts.first().map(|shift| ShiftLine {
+            name: shift.name.clone(),
+            ranges: shift.ranges.clone(),
         }))
     }
 

@@ -156,9 +156,10 @@ pub mod ssr {
     use super::{EmployeeOption, ShiftAssignmentView, ShiftTemplateView};
     use crate::auth::{AuthUser, Role};
     use crate::turnos::server::ssr::RANGES_OF_S;
-    use chrono::{Datelike, Days, NaiveDate};
+    use chrono::NaiveDate;
     use leptos::prelude::*;
     use sqlx::PgPool;
+    use std::collections::HashMap;
     use uuid::Uuid;
 
     /// Today's date straight from the database clock — the single source of
@@ -284,57 +285,46 @@ pub mod ssr {
         Ok(())
     }
 
-    /// The week's assignments from `start` (normalized to its Monday;
-    /// `None` = the database clock's current week), plus the week's first
-    /// and last day. Scope: admins see everyone, leaders their reports,
-    /// employees themselves.
+    /// The week's schedule from `start` (normalized to its Monday; `None` =
+    /// the company's current week, from the company's clock, never the
+    /// server's date), plus the week's first and last day.
+    ///
+    /// The rows come from the schedule `turnos::schedule` resolves, so this
+    /// roster, the new grid and the clock of the Reloj tell the same story
+    /// (a manual entry over a pattern, the holidays and the drafts). Scope:
+    /// admins see everyone, leaders their reports, employees themselves, and
+    /// an unpublished change reaches the person it is about only when it is
+    /// published.
     pub async fn week_for(
         pool: &PgPool,
         user: &AuthUser,
         start: Option<NaiveDate>,
     ) -> Result<(NaiveDate, NaiveDate, Vec<ShiftAssignmentView>), ServerFnError> {
-        let today = db_today(pool).await?;
-        let first = monday_of(start.unwrap_or(today));
-        let last = first.checked_add_days(Days::new(6)).unwrap_or(first);
-
-        // Role scope: admins see everyone, leaders their reports, employees
-        // themselves.
-        let scope_sql = match user.role {
-            Role::Admin => "",
-            Role::Leader => " AND e.manager_id = $4",
-            Role::Employee => " AND sa.employee_id = $4",
-        };
-        // Only the caller's tenant rows, joined to an employee and a shift of
-        // that same tenant.
-        let sql = format!(
-            "SELECT sa.employee_id, \
-                    (e.first_name || ' ' || e.last_name) AS employee_name, \
-                    sa.date, sa.shift_id, s.name AS shift_name, \
-                    {RANGES_OF_S} \
-             FROM shift_assignments sa \
-             JOIN employees e ON e.id = sa.employee_id AND e.tenant_id = sa.tenant_id \
-             JOIN shifts s ON s.id = sa.shift_id AND s.tenant_id = sa.tenant_id \
-             WHERE sa.tenant_id = $3 AND sa.date BETWEEN $1 AND $2{scope_sql} \
-             ORDER BY sa.date, e.last_name, e.first_name"
-        );
-        let mut query = sqlx::query_as::<_, ShiftAssignmentView>(&sql)
-            .bind(first)
-            .bind(last)
-            .bind(user.tenant_id);
-        if user.role != Role::Admin {
-            let Some(linked) = user.employee_id else {
-                return Ok((first, last, Vec::new()));
-            };
-            query = query.bind(linked);
-        }
-        let rows = query.fetch_all(pool).await?;
-        Ok((first, last, rows))
-    }
-
-    /// The Monday of `date`'s week.
-    fn monday_of(date: NaiveDate) -> NaiveDate {
-        date.checked_sub_days(Days::new(date.weekday().num_days_from_monday() as u64))
-            .unwrap_or(date)
+        let range = crate::turnos::assignment::ssr::week(pool, user, start).await?;
+        let names: HashMap<Uuid, String> = range
+            .people
+            .iter()
+            .map(|person| (person.id, person.name.clone()))
+            .collect();
+        let mut rows: Vec<ShiftAssignmentView> = range
+            .days
+            .iter()
+            .filter_map(|day| {
+                let shift = day.shifts.first()?;
+                Some(ShiftAssignmentView {
+                    employee_id: day.employee_id,
+                    employee_name: names.get(&day.employee_id).cloned().unwrap_or_default(),
+                    date: day.date,
+                    shift_id: shift.id,
+                    shift_name: shift.name.clone(),
+                    ranges: shift.ranges.clone(),
+                })
+            })
+            .collect();
+        rows.sort_by(|left, right| {
+            (left.date, &left.employee_name).cmp(&(right.date, &right.employee_name))
+        });
+        Ok((range.start, range.end, rows))
     }
 }
 

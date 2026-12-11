@@ -129,7 +129,8 @@ pub async fn update_shift_pattern(id: String, input: PatternInput) -> Result<(),
     crate::leaves::failures::logged("update_shift_pattern", admin.tenant_id, result.await)
 }
 
-/// Removes a shift pattern from the repository, with its days.
+/// Removes a shift pattern from the repository, with its days; a pattern
+/// somebody has assigned is archived instead (kept for that schedule).
 #[server]
 pub async fn delete_shift_pattern(id: String) -> Result<(), ServerFnError> {
     use crate::auth::ssr::{pool, require_any_role};
@@ -138,7 +139,9 @@ pub async fn delete_shift_pattern(id: String) -> Result<(), ServerFnError> {
     let admin = require_any_role(&[Role::Admin]).await?;
     let result = async {
         let pool = pool().await?;
-        ssr::remove_pattern(&pool, admin.tenant_id, &id).await
+        ssr::remove_pattern(&pool, admin.tenant_id, &id)
+            .await
+            .map(|_| ())
     };
     crate::leaves::failures::logged("delete_shift_pattern", admin.tenant_id, result.await)
 }
@@ -186,7 +189,7 @@ pub mod ssr {
 
     /// [`RANGES_OF_S`] without the name of its column, for a query that
     /// computes the ranges of a day of a pattern and names the column itself.
-    fn ranges_expr_of_s() -> &'static str {
+    pub(crate) fn ranges_expr_of_s() -> &'static str {
         RANGES_OF_S
             .strip_suffix(" AS ranges")
             .expect("RANGES_OF_S keeps the name of its column")
@@ -240,7 +243,11 @@ pub mod ssr {
         Ok(())
     }
 
-    async fn locked(
+    /// Serializes the catalog writes of one tenant until the transaction
+    /// ends, so the name check sees every write that committed before. Also
+    /// taken by whoever writes a schedule entry: a shift armed from scratch
+    /// is a catalog write too (`assignment::ssr`).
+    pub(crate) async fn locked(
         pool: &PgPool,
         tenant_id: Uuid,
     ) -> Result<Transaction<'static, Postgres>, ServerFnError> {
@@ -256,7 +263,7 @@ pub mod ssr {
     /// The shift `raw_id` of the tenant with its name and whether it is
     /// archived; malformed, unknown and other-tenant ids all get
     /// [`NOT_FOUND`].
-    async fn find(
+    pub(crate) async fn find(
         conn: &mut PgConnection,
         tenant_id: Uuid,
         raw_id: &str,
@@ -323,9 +330,9 @@ pub mod ssr {
         Ok(())
     }
 
-    /// Every shift of the tenant with its ranges and whether an assignment
-    /// or a shift pattern uses it: active first, then archived, each by
-    /// start time and name.
+    /// Every shift of the tenant with its ranges and whether an assignment,
+    /// a shift pattern or a schedule entry uses it: active first, then
+    /// archived, each by start time and name.
     pub async fn list(pool: &PgPool, tenant_id: Uuid) -> Result<Vec<ShiftTemplate>, ServerFnError> {
         let rows = sqlx::query_as::<_, ShiftTemplate>(&format!(
             "SELECT s.id, s.name, s.color, s.description, {RANGES_OF_S}, \
@@ -333,7 +340,9 @@ pub mod ssr {
                     (EXISTS (SELECT 1 FROM shift_assignments sa \
                              WHERE sa.tenant_id = s.tenant_id AND sa.shift_id = s.id) \
                      OR EXISTS (SELECT 1 FROM shift_pattern_days d \
-                                WHERE d.tenant_id = s.tenant_id AND d.shift_id = s.id)) AS in_use \
+                                WHERE d.tenant_id = s.tenant_id AND d.shift_id = s.id) \
+                     OR EXISTS (SELECT 1 FROM shift_entry_rules r \
+                                WHERE r.tenant_id = s.tenant_id AND r.shift_id = s.id)) AS in_use \
              FROM shifts s WHERE s.tenant_id = $1 \
              ORDER BY s.archived_at IS NOT NULL, s.start_time, lower(s.name)"
         ))
@@ -349,9 +358,22 @@ pub mod ssr {
         tenant_id: Uuid,
         input: &ShiftInput,
     ) -> Result<Uuid, ServerFnError> {
-        let valid = validate(input)?;
         let mut tx = locked(pool, tenant_id).await?;
-        if name_taken(&mut tx, tenant_id, &valid.name, None).await? {
+        let id = create_locked(&mut tx, tenant_id, input).await?;
+        tx.commit().await?;
+        Ok(id)
+    }
+
+    /// Creates a shift on the caller's transaction, which must already hold
+    /// the catalog lock ([`locked`]): the schedule's "armar un turno desde
+    /// cero" writes a repository shift and its entry in one transaction.
+    pub(crate) async fn create_locked(
+        conn: &mut PgConnection,
+        tenant_id: Uuid,
+        input: &ShiftInput,
+    ) -> Result<Uuid, ServerFnError> {
+        let valid = validate(input)?;
+        if name_taken(conn, tenant_id, &valid.name, None).await? {
             return Err(ServerFnError::new(NAME_TAKEN));
         }
         let first = valid.first();
@@ -365,11 +387,10 @@ pub mod ssr {
         .bind(first.start)
         .bind(first.end)
         .bind(&valid.description)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *conn)
         .await
         .map_err(name_conflict)?;
-        write_extra_ranges(&mut tx, tenant_id, id, &valid.ranges[1..]).await?;
-        tx.commit().await?;
+        write_extra_ranges(conn, tenant_id, id, &valid.ranges[1..]).await?;
         Ok(id)
     }
 
@@ -408,8 +429,8 @@ pub mod ssr {
         Ok(())
     }
 
-    /// Removes a shift: deleted (with its ranges) when neither an assignment
-    /// nor a shift pattern uses it, archived otherwise.
+    /// Removes a shift: deleted (with its ranges) when no assignment, shift
+    /// pattern or schedule entry uses it, archived otherwise.
     pub async fn remove(
         pool: &PgPool,
         tenant_id: Uuid,
@@ -418,13 +439,15 @@ pub mod ssr {
         let mut tx = locked(pool, tenant_id).await?;
         let (id, _, archived) = find(&mut tx, tenant_id, raw_id).await?;
         // The extra ranges go with the row (ON DELETE CASCADE). Any
-        // assignment or pattern day pointing at the id keeps the row: the
-        // foreign keys are on the id alone.
+        // assignment, pattern day or schedule entry pointing at the id keeps
+        // the row: the foreign keys are on the id alone.
         let deleted = sqlx::query(
             "DELETE FROM shifts s WHERE s.id = $1 AND s.tenant_id = $2 \
                AND NOT EXISTS (SELECT 1 FROM shift_assignments sa WHERE sa.shift_id = s.id) \
                AND NOT EXISTS (SELECT 1 FROM shift_pattern_days d \
-                               WHERE d.tenant_id = s.tenant_id AND d.shift_id = s.id)",
+                               WHERE d.tenant_id = s.tenant_id AND d.shift_id = s.id) \
+               AND NOT EXISTS (SELECT 1 FROM shift_entry_rules r \
+                               WHERE r.tenant_id = s.tenant_id AND r.shift_id = s.id)",
         )
         .bind(id)
         .bind(tenant_id)
@@ -493,10 +516,10 @@ pub mod ssr {
         ranges: ShiftRanges,
     }
 
-    /// The days of every pattern of the tenant, in order. A rest day has no
-    /// shift: `shift_id` is NULL and it carries no range. A worked day reads
-    /// the hours of its shift the one way every reader does
-    /// ([`RANGES_OF_S`]).
+    /// The days of every pattern of the tenant (or only of `ids`, when it is
+    /// given), in order. A rest day has no shift: `shift_id` is NULL and it
+    /// carries no range. A worked day reads the hours of its shift the one
+    /// way every reader does ([`RANGES_OF_S`]).
     fn days_of_patterns() -> String {
         let ranges = ranges_expr_of_s();
         format!(
@@ -505,7 +528,7 @@ pub mod ssr {
                          ELSE ({ranges}) END AS ranges \
              FROM shift_pattern_days d \
              LEFT JOIN shifts s ON s.tenant_id = d.tenant_id AND s.id = d.shift_id \
-             WHERE d.tenant_id = $1 \
+             WHERE d.tenant_id = $1 AND ($2::uuid[] IS NULL OR d.pattern_id = ANY($2)) \
              ORDER BY d.pattern_id, d.position"
         )
     }
@@ -521,6 +544,26 @@ pub mod ssr {
             }),
             _ => PatternDay::rest(),
         }
+    }
+
+    /// The days of the patterns `ids` of the tenant (`None` is all of
+    /// them), in order and keyed by pattern: the one reader of the days of a
+    /// pattern, shared by the repository and the schedule.
+    pub(crate) async fn pattern_days(
+        conn: &mut PgConnection,
+        tenant_id: Uuid,
+        ids: Option<&[Uuid]>,
+    ) -> Result<HashMap<Uuid, Vec<PatternDay>>, ServerFnError> {
+        let stored: Vec<DayRow> = sqlx::query_as(&days_of_patterns())
+            .bind(tenant_id)
+            .bind(ids)
+            .fetch_all(conn)
+            .await?;
+        let mut days: HashMap<Uuid, Vec<PatternDay>> = HashMap::new();
+        for row in stored {
+            days.entry(row.pattern_id).or_default().push(day_of(row));
+        }
+        Ok(days)
     }
 
     fn pattern_not_found() -> ServerFnError {
@@ -539,7 +582,7 @@ pub mod ssr {
     /// The pattern `raw_id` of the tenant with its name and whether it is
     /// archived; malformed, unknown and other-tenant ids all get
     /// [`PATTERN_NOT_FOUND`].
-    async fn find_pattern(
+    pub(crate) async fn find_pattern(
         conn: &mut PgConnection,
         tenant_id: Uuid,
         raw_id: &str,
@@ -637,14 +680,9 @@ pub mod ssr {
         .bind(tenant_id)
         .fetch_all(pool)
         .await?;
-        let mut days: HashMap<Uuid, Vec<PatternDay>> = HashMap::new();
-        let stored: Vec<DayRow> = sqlx::query_as(&days_of_patterns())
-            .bind(tenant_id)
-            .fetch_all(pool)
-            .await?;
-        for row in stored {
-            days.entry(row.pattern_id).or_default().push(day_of(row));
-        }
+        let mut conn = pool.acquire().await?;
+        let mut days = pattern_days(&mut conn, tenant_id, None).await?;
+        drop(conn);
         Ok(rows
             .into_iter()
             .map(|(id, name, description, archived)| ShiftPattern {
@@ -721,24 +759,42 @@ pub mod ssr {
         Ok(())
     }
 
-    /// Removes a pattern with its days. Nothing points at a pattern yet
-    /// (T5a assigns them to people), so the removal is final; the archive
-    /// below is what keeps one a future assignment points at.
+    /// Removes a pattern with its days when nobody has it assigned; a
+    /// pattern a schedule entry points at is archived instead (the row is
+    /// kept, the way a shift in use is), so nobody's schedule disappears.
     pub async fn remove_pattern(
         pool: &PgPool,
         tenant_id: Uuid,
         raw_id: &str,
-    ) -> Result<(), ServerFnError> {
+    ) -> Result<Removal, ServerFnError> {
         let mut tx = locked(pool, tenant_id).await?;
-        let (id, _, _) = find_pattern(&mut tx, tenant_id, raw_id).await?;
+        let (id, _, archived) = find_pattern(&mut tx, tenant_id, raw_id).await?;
         // The days go with the row (ON DELETE CASCADE).
-        sqlx::query("DELETE FROM shift_patterns WHERE id = $1 AND tenant_id = $2")
+        let deleted = sqlx::query(
+            "DELETE FROM shift_patterns p WHERE p.id = $1 AND p.tenant_id = $2 \
+               AND NOT EXISTS (SELECT 1 FROM shift_pattern_assignments a \
+                               WHERE a.tenant_id = p.tenant_id AND a.pattern_id = p.id)",
+        )
+        .bind(id)
+        .bind(tenant_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if deleted == 0 && !archived {
+            sqlx::query(
+                "UPDATE shift_patterns SET archived_at = now() WHERE id = $1 AND tenant_id = $2",
+            )
             .bind(id)
             .bind(tenant_id)
             .execute(&mut *tx)
             .await?;
+        }
         tx.commit().await?;
-        Ok(())
+        Ok(if deleted == 0 {
+            Removal::Archived
+        } else {
+            Removal::Deleted
+        })
     }
 
     /// Archives a pattern (no longer offered, its name free again) or offers
