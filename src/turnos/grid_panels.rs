@@ -13,10 +13,11 @@
 //! holidays or not; "Asignar plantilla" offers the cycles with their counts
 //! and hours, repeating by default and without holidays, as the reference
 //! does; "Editar turno" changes the shift itself — a change the people
-//! assigned to it see at once, which the panel says out loud — and the rule
-//! of the day (its date, its repetition, its holidays). Everything that is
-//! assigned or edited stays a draft until it is published, except the
-//! shift's own fields.
+//! assigned to it see at once — and the rule of the day (its date, its
+//! repetition, its holidays), which stays a draft; the panel says which is
+//! which ([`IN_USE_EDIT`]) and both are saved in one server call.
+//! Everything that is assigned or edited stays a draft until it is
+//! published, except the shift's own fields.
 //!
 //! The detail says where the day comes from (a pattern, a manual entry), how
 //! it repeats, whether it lands on holidays and whether it is a draft;
@@ -1703,6 +1704,13 @@ fn PatternBody(form: PatternForm, catalog: Catalog) -> impl IntoView {
 // "Editar turno" (artboard 04, #editar)
 // ---------------------------------------------------------------------------
 
+/// The warning of "Editar turno": what reaches the people at once (the
+/// shift's own fields, decision of 11/12) and what stays a draft (the rule
+/// of the day), so the panel never promises more than the save does.
+pub const IN_USE_EDIT: &str = "Nombre, color, horarios y descripción son del turno: si los \
+     cambiás, los ven al instante todas las personas que lo tienen asignado. Fecha, repetición \
+     y feriados quedan en borrador hasta que publiques.";
+
 /// The rule a cell's "Editar" changes: one shift of the day, in the
 /// repository and in its own rule.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1997,7 +2005,7 @@ fn EditBody(form: EditForm, name: String, day: DaySchedule) -> impl IntoView {
         SelectOption::new(Frequency::Weekly.as_str(), "Todas las semanas"),
     ];
     view! {
-        <InUseWarning text=super::editor::IN_USE_SHIFT/>
+        <InUseWarning text=IN_USE_EDIT/>
         <ShiftFieldsView fields=form.fields prefix="turnos-editar"/>
         <DrawerSection title="Colaboradores" id="turnos-editar-colaboradores">
             <span class="inline-flex h-10 items-center rounded-control border border-brand-100 bg-brand-50 px-3 text-base font-semibold text-brand-700">
@@ -2096,7 +2104,7 @@ fn EditBody(form: EditForm, name: String, day: DaySchedule) -> impl IntoView {
 /// The people an assignment is for: the chips of the chosen ones and the
 /// list that adds another. Shared by the three panels.
 #[component]
-fn PeopleField(
+pub(crate) fn PeopleField(
     people: RwSignal<Vec<Uuid>>,
     adding: RwSignal<String>,
     range: StoredValue<ScheduleRange>,
@@ -2265,6 +2273,7 @@ mod tests {
             people: vec![SchedulePerson {
                 id: ana,
                 name: "Ana Prueba".into(),
+                ..Default::default()
             }],
             days: vec![
                 wednesday,
@@ -2493,6 +2502,26 @@ mod tests {
         );
     }
 
+    /// The warning of "Editar turno" says what reaches the people at once
+    /// (the shift's own fields) and what stays a draft (the rule of the
+    /// day), never that everything does.
+    fn assert_truthful_warning(html: &str) {
+        let warning = crate::test_support::open_tags(html, r#"data-turnos="en-uso""#);
+        assert_eq!(warning.len(), 1, "{html}");
+        assert!(
+            html.contains(
+                "Nombre, color, horarios y descripción son del turno: si los cambiás, los ven \
+                 al instante todas las personas que lo tienen asignado. Fecha, repetición y \
+                 feriados quedan en borrador hasta que publiques."
+            ),
+            "{html}"
+        );
+        assert!(
+            !html.contains(super::super::editor::IN_USE_SHIFT),
+            "the repository's line promises too much here: {html}"
+        );
+    }
+
     #[test]
     fn editing_a_pattern_day_shows_the_warning_and_the_pattern_block() {
         let mut day = DaySchedule::new(Uuid::new_v4(), date("2026-12-09"));
@@ -2504,7 +2533,7 @@ mod tests {
             let day = day.clone();
             view! { <EditBody form=state.edit name="Ana Prueba".to_owned() day/> }
         });
-        assert!(html.contains(super::super::editor::IN_USE_SHIFT), "{html}");
+        assert_truthful_warning(&html);
         assert!(html.contains(">Datos de la plantilla</h3>"), "{html}");
         assert!(
             html.contains("Estos campos valen para toda la plantilla asignada"),
@@ -2530,7 +2559,7 @@ mod tests {
             state.open_edit(&day);
             view! { <EditBody form=state.edit name="Ana Prueba".to_owned() day/> }
         });
-        assert!(html.contains(super::super::editor::IN_USE_SHIFT), "{html}");
+        assert_truthful_warning(&html);
         assert!(html.contains(r#"type="date""#), "{html}");
         // The rule started on Monday 07; the form edits that start date.
         assert!(html.contains(r#"value="2026-12-07""#), "{html}");

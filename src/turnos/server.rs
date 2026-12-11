@@ -402,9 +402,23 @@ pub mod ssr {
     ) -> Result<(), ServerFnError> {
         let valid = validate(input)?;
         let mut tx = locked(pool, tenant_id).await?;
-        let (id, _, archived) = find(&mut tx, tenant_id, raw_id).await?;
+        update_locked(&mut tx, tenant_id, raw_id, &valid).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Changes a shift on the caller's transaction, which must already hold
+    /// the catalog lock ([`locked`]): "Editar turno" of the grid writes the
+    /// shift and the rule of the day in one transaction.
+    pub(crate) async fn update_locked(
+        tx: &mut PgConnection,
+        tenant_id: Uuid,
+        raw_id: &str,
+        valid: &Valid,
+    ) -> Result<(), ServerFnError> {
+        let (id, _, archived) = find(tx, tenant_id, raw_id).await?;
         // An archived shift holds no name, so only an active one checks it.
-        if !archived && name_taken(&mut tx, tenant_id, &valid.name, Some(id)).await? {
+        if !archived && name_taken(tx, tenant_id, &valid.name, Some(id)).await? {
             return Err(ServerFnError::new(NAME_TAKEN));
         }
         let first = valid.first();
@@ -423,9 +437,7 @@ pub mod ssr {
         .execute(&mut *tx)
         .await
         .map_err(name_conflict)?;
-        write_extra_ranges(&mut tx, tenant_id, id, &valid.ranges[1..]).await?;
-        tx.commit().await?;
-        Ok(())
+        write_extra_ranges(tx, tenant_id, id, &valid.ranges[1..]).await
     }
 
     /// Removes a shift: deleted (with its ranges) when no assignment, shift

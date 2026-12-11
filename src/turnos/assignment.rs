@@ -24,8 +24,8 @@
 use leptos::prelude::*;
 
 use super::schedule::{
-    DayClearInput, PatternAssignmentDetails, PatternAssignmentInput, RestDayInput, ScheduleRange,
-    ShiftEntryDetails, ShiftEntryInput,
+    DayClearInput, PatternAssignmentDetails, PatternAssignmentInput, RestDayInput, ScheduleEdit,
+    ScheduleRange, ShiftEntryDetails, ShiftEntryInput,
 };
 
 // ---------------------------------------------------------------------------
@@ -122,6 +122,21 @@ pub async fn update_pattern_assignment(
         ssr::update_pattern_assignment(&pool, admin.tenant_id, &id, &input).await
     };
     crate::leaves::failures::logged("update_pattern_assignment", admin.tenant_id, result.await)
+}
+
+/// "Editar turno": the shift's own fields and the rule of the day, saved
+/// together in one transaction or not at all.
+#[server]
+pub async fn save_schedule_edit(input: ScheduleEdit) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let result = async {
+        let pool = pool().await?;
+        ssr::save_edit(&pool, admin.tenant_id, &input).await
+    };
+    crate::leaves::failures::logged("save_schedule_edit", admin.tenant_id, result.await)
 }
 
 /// Deletes a manual entry of the schedule. One never published simply goes
@@ -410,18 +425,26 @@ pub mod ssr {
             View::Nobody => return Ok(Vec::new()),
         };
         let sql = format!(
-            "SELECT e.id, (e.first_name || ' ' || e.last_name) AS name \
-             FROM employees e WHERE e.tenant_id = $1{scope} \
+            "SELECT e.id, (e.first_name || ' ' || e.last_name) AS name, d.id, d.name \
+             FROM employees e \
+             LEFT JOIN departments d ON d.tenant_id = e.tenant_id AND d.id = e.department_id \
+             WHERE e.tenant_id = $1{scope} \
              ORDER BY e.last_name, e.first_name"
         );
-        let mut query = sqlx::query_as::<_, (Uuid, String)>(&sql).bind(tenant_id);
+        let mut query =
+            sqlx::query_as::<_, (Uuid, String, Option<Uuid>, Option<String>)>(&sql).bind(tenant_id);
         if let Some(bind) = bind {
             query = query.bind(bind);
         }
         let rows = query.fetch_all(pool).await?;
         Ok(rows
             .into_iter()
-            .map(|(id, name)| SchedulePerson { id, name })
+            .map(|(id, name, area_id, area)| SchedulePerson {
+                id,
+                name,
+                area_id,
+                area,
+            })
             .collect())
     }
 
@@ -1249,21 +1272,34 @@ pub mod ssr {
     ) -> Result<(), ServerFnError> {
         let valid = validate_shift_details(details).map_err(ServerFnError::new)?;
         let mut tx = locked(pool, tenant_id).await?;
-        let stored = stored(&mut tx, Rules::Entries, tenant_id, raw_id).await?;
+        update_entry_locked(&mut tx, tenant_id, raw_id, &valid).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// [`update_shift_entry`] on the caller's transaction, which already
+    /// holds the catalog lock.
+    async fn update_entry_locked(
+        tx: &mut sqlx::PgConnection,
+        tenant_id: Uuid,
+        raw_id: &str,
+        valid: &super::super::schedule::ValidShiftDetails,
+    ) -> Result<(), ServerFnError> {
+        let stored = stored(tx, Rules::Entries, tenant_id, raw_id).await?;
         let (kind, current): (String, Option<Uuid>) =
             sqlx::query_as("SELECT kind, shift_id FROM shift_entry_rules WHERE id = $1")
                 .bind(stored.id)
                 .fetch_one(&mut *tx)
                 .await?;
         let shift_id = if EntryKind::parse(&kind) == Some(EntryKind::Shift) {
-            match shift_of_details(&mut tx, tenant_id, &valid, current).await? {
+            match shift_of_details(tx, tenant_id, valid, current).await? {
                 Some(shift_id) => Some(shift_id),
                 None => return Err(ServerFnError::new(SHIFT_REQUIRED)),
             }
         } else {
             None
         };
-        let draft = draft_to_edit(&mut tx, tenant_id, &stored).await?;
+        let draft = draft_to_edit(tx, tenant_id, &stored).await?;
         sqlx::query(
             "UPDATE shift_entry_rules \
              SET start_date = $3, frequency = $4, until_date = $5, include_holidays = $6, \
@@ -1280,7 +1316,6 @@ pub mod ssr {
         .bind(shift_id)
         .execute(&mut *tx)
         .await?;
-        tx.commit().await?;
         Ok(())
     }
 
@@ -1295,17 +1330,30 @@ pub mod ssr {
     ) -> Result<(), ServerFnError> {
         let valid = validate_pattern_details(details).map_err(ServerFnError::new)?;
         let mut tx = locked(pool, tenant_id).await?;
-        let stored = stored(&mut tx, Rules::Assignments, tenant_id, raw_id).await?;
+        update_assignment_locked(&mut tx, tenant_id, raw_id, &valid).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// [`update_pattern_assignment`] on the caller's transaction, which
+    /// already holds the catalog lock.
+    async fn update_assignment_locked(
+        tx: &mut sqlx::PgConnection,
+        tenant_id: Uuid,
+        raw_id: &str,
+        valid: &super::super::schedule::ValidPatternDetails,
+    ) -> Result<(), ServerFnError> {
+        let stored = stored(tx, Rules::Assignments, tenant_id, raw_id).await?;
         let current: Uuid =
             sqlx::query_scalar("SELECT pattern_id FROM shift_pattern_assignments WHERE id = $1")
                 .bind(stored.id)
                 .fetch_one(&mut *tx)
                 .await?;
-        let (pattern_id, _, archived) = find_pattern(&mut tx, tenant_id, &valid.pattern_id).await?;
+        let (pattern_id, _, archived) = find_pattern(tx, tenant_id, &valid.pattern_id).await?;
         if archived && pattern_id != current {
             return Err(ServerFnError::new(PATTERN_ARCHIVED));
         }
-        let draft = draft_to_edit(&mut tx, tenant_id, &stored).await?;
+        let draft = draft_to_edit(tx, tenant_id, &stored).await?;
         sqlx::query(
             "UPDATE shift_pattern_assignments \
              SET pattern_id = $3, start_date = $4, repeat_cycle = $5, until_date = $6, \
@@ -1321,6 +1369,47 @@ pub mod ssr {
         .bind(valid.include_holidays)
         .execute(&mut *tx)
         .await?;
+        Ok(())
+    }
+
+    /// "Editar turno": the shift's own fields and the rule of the day in one
+    /// transaction. Every field is checked before anything is written, and
+    /// a refusal of any part (an entry that is not the company's, a name
+    /// already taken) rolls the whole edit back, so the page never shows an
+    /// error over a half-saved edit.
+    pub async fn save_edit(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        edit: &super::ScheduleEdit,
+    ) -> Result<(), ServerFnError> {
+        let shift = edit
+            .shift
+            .as_ref()
+            .map(super::super::server::ssr::validate)
+            .transpose()?;
+        let entry = edit
+            .entry
+            .as_ref()
+            .map(validate_shift_details)
+            .transpose()
+            .map_err(ServerFnError::new)?;
+        let pattern = edit
+            .pattern
+            .as_ref()
+            .map(validate_pattern_details)
+            .transpose()
+            .map_err(ServerFnError::new)?;
+        let mut tx = locked(pool, tenant_id).await?;
+        if let Some(shift) = &shift {
+            super::super::server::ssr::update_locked(&mut tx, tenant_id, &edit.shift_id, shift)
+                .await?;
+        }
+        if let Some(entry) = &entry {
+            update_entry_locked(&mut tx, tenant_id, &edit.id, entry).await?;
+        }
+        if let Some(pattern) = &pattern {
+            update_assignment_locked(&mut tx, tenant_id, &edit.id, pattern).await?;
+        }
         tx.commit().await?;
         Ok(())
     }

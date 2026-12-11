@@ -767,8 +767,28 @@ pub mod ssr {
         requested: &str,
     ) -> Result<MonthHistory, ServerFnError> {
         let zone = company_clock::time_zone(pool, tenant_id).await?;
-        let (server_now, local_now) = now_in(pool, &zone).await?;
-        let today = company_clock::today_at(pool, tenant_id, server_now).await?;
+        let (server_now, _) = now_in(pool, &zone).await?;
+        history_at(pool, tenant_id, employee_id, requested, server_now).await
+    }
+
+    /// [`history`] as of the instant `now`: "today", the month in course
+    /// and the run still open are read at that instant in the company's
+    /// zone, so a caller (a test) can fix it.
+    pub async fn history_at(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        employee_id: Uuid,
+        requested: &str,
+        now: DateTime<Utc>,
+    ) -> Result<MonthHistory, ServerFnError> {
+        let zone = company_clock::time_zone(pool, tenant_id).await?;
+        let local_now: NaiveDateTime =
+            sqlx::query_scalar("SELECT ($1::timestamptz AT TIME ZONE $2)::timestamp")
+                .bind(now)
+                .bind(&zone)
+                .fetch_one(pool)
+                .await?;
+        let today = company_clock::today_at(pool, tenant_id, now).await?;
         let first = month_first_day(requested).unwrap_or_else(|| first_day_of_month(today));
         let last = month_last_day(first).unwrap_or(first);
         // The log is what already happened: the future days of the month are
