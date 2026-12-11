@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Turnos — plantillas y publicación (Nexo)</title>
+<title>Turnos — catálogo y publicación (Nexo)</title>
 <style>
 /* Tokens de Nexo (design/system.md, style/tailwind.css). Solo se usan los valores permitidos. */
 :root{
@@ -127,7 +127,7 @@ body.sin-drawer .dialog{max-width:32rem}
 .btn-text:hover{background:var(--brand-50)}
 
 /* Pestañas (Tabs del kit) */
-.tabs{display:flex;gap:.25rem;margin-top:.5rem;border-bottom:1px solid var(--line);overflow-x:auto}
+.tabs{display:flex;gap:.25rem;margin-top:.5rem;border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none}
 .tab{display:inline-flex;align-items:center;gap:.5rem;height:2.5rem;padding:0 .5rem;margin-bottom:-1px;border-bottom:2px solid transparent;border-radius:var(--radius-control) var(--radius-control) 0 0;font-size:.875rem;line-height:1.25rem;font-weight:600;color:var(--ink-muted)}
 .tab:hover{background:var(--surface-muted);color:var(--ink)}
 .tab[aria-current=page]{border-bottom-color:var(--brand-600);background:var(--brand-50);color:var(--brand-700)}
@@ -146,7 +146,7 @@ body.sin-drawer .dialog{max-width:32rem}
 .t-neutral{--tone:var(--neutral);--tone-fg:var(--neutral-fg)}
 .sw{width:.375rem;height:.375rem;flex:none;border-radius:2px;background:var(--tone)}
 
-/* ---------- Repositorio de plantillas ---------- */
+/* ---------- Catálogo de turnos ---------- */
 .tpls{margin-top:.75rem;border:1px solid var(--line);border-radius:var(--radius-card);background:var(--surface);box-shadow:var(--shadow-card)}
 .tpl{position:relative;display:flex;align-items:center;gap:.75rem;padding:.75rem 1rem;background:var(--surface)}
 .tpl+.tpl{border-top:1px solid var(--line)}
@@ -213,6 +213,23 @@ body.sin-drawer .dialog{max-width:32rem}
 .sw-tile.sel .sw-dot{box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--brand-600)}
 .sw-name{font-size:.75rem;line-height:1rem;color:var(--ink-muted);white-space:nowrap}
 .sw-tile.sel .sw-name{color:var(--brand-700);font-weight:600}
+/* Rangos del turno: uno o más (turno cortado). */
+.ranges{display:flex;flex-direction:column;gap:.5rem;margin-top:.25rem}
+.range{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 2.5rem;gap:.75rem;align-items:start}
+.range .field{gap:.25rem}
+.range-x{width:2.5rem;height:2.875rem;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-control);color:var(--ink-muted)}
+.range-x:hover{background:var(--surface-muted);color:var(--ink)}
+.range .err{grid-column:1 / -1}
+.range .nd{grid-column:1 / -1;font-size:.75rem;line-height:1rem;font-weight:600;color:var(--neutral-fg)}
+.ranges-foot{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-top:.25rem}
+.ranges-sum{font-size:.875rem;line-height:1.25rem;color:var(--ink-muted);font-variant-numeric:tabular-nums}
+.ranges-sum b{color:var(--ink);font-weight:600}
+.label-row{display:flex;align-items:baseline;justify-content:space-between;gap:.5rem}
+.opt{font-weight:400;color:var(--ink-muted)}
+.counter{font-size:.75rem;line-height:1rem;color:var(--ink-muted);font-variant-numeric:tabular-nums}
+textarea.ctl.area{height:auto;min-height:6rem;padding:.625rem .75rem;resize:vertical;font:inherit;font-size:1rem;line-height:1.5rem}
+fieldset.field{margin:0;padding:0;border:0;min-width:0}
+fieldset.field legend{padding:0;margin-bottom:.375rem}
 .dr-section{padding:1rem;border-radius:var(--radius-card);background:var(--surface-muted)}
 .dr-section h3{font-size:1rem;line-height:1.5rem;font-weight:600}
 .dr-section p{margin-top:.125rem;font-size:.875rem;line-height:1.25rem;color:var(--ink-muted)}
@@ -312,13 +329,13 @@ body.sin-drawer .dialog{max-width:32rem}
 
       <nav class="tabs" aria-label="Secciones de Turnos">
         <a class="tab tr" href="01-grilla-turnos.html">Grilla</a>
-        <a class="tab tr" href="#" aria-current="page">Plantillas</a>
+        <a class="tab tr" href="#" aria-current="page">Catálogo</a>
       </nav>
 
-      <p class="page-hint"><b>4</b> activas · <b>1</b> archivada · las semanas ya publicadas no cambian.</p>
+      <p class="page-hint"><b>7</b> activos · <b>1</b> archivado · los horarios se arman con estos turnos · las semanas ya publicadas no cambian.</p>
 
-      <!-- S10: repositorio de plantillas. Una fila por turno, con su color, horario, horas y uso. -->
-      <ul class="tpls" aria-label="Plantillas de turno">
+      <!-- S10: catálogo de turnos. Una fila por turno, con su color, su rango (o sus rangos, si es cortado), horas y uso. -->
+      <ul class="tpls" aria-label="Catálogo de turnos">
         <li class="tpl">
           <div class="tpl-main">
             <span class="tpl-sw t-brand" aria-hidden="true"></span>
@@ -328,7 +345,7 @@ body.sin-drawer .dialog{max-width:32rem}
             </div>
           </div>
           <div class="tpl-actions">
-            <button class="icon-btn sm tr" type="button" aria-label="Acciones de la plantilla Mañana" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-manana"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
+            <button class="icon-btn sm tr" type="button" aria-label="Acciones del turno Mañana" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-manana"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
             <div class="menu" id="menu-manana" role="menu" aria-label="Acciones de Mañana" hidden>
               <button class="tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-pencil"/></svg>Editar</button>
               <button class="danger tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-archive"/></svg>Archivar</button>
@@ -344,7 +361,7 @@ body.sin-drawer .dialog{max-width:32rem}
             </div>
           </div>
           <div class="tpl-actions">
-            <button class="icon-btn sm tr" type="button" aria-label="Acciones de la plantilla Tarde" aria-haspopup="menu" aria-expanded="true" aria-controls="menu-tarde"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
+            <button class="icon-btn sm tr" type="button" aria-label="Acciones del turno Tarde" aria-haspopup="menu" aria-expanded="true" aria-controls="menu-tarde"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
             <div class="menu" id="menu-tarde" role="menu" aria-label="Acciones de Tarde">
               <button class="tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-pencil"/></svg>Editar</button>
               <button class="danger tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-archive"/></svg>Archivar</button>
@@ -360,7 +377,7 @@ body.sin-drawer .dialog{max-width:32rem}
             </div>
           </div>
           <div class="tpl-actions">
-            <button class="icon-btn sm tr" type="button" aria-label="Acciones de la plantilla Noche" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-noche"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
+            <button class="icon-btn sm tr" type="button" aria-label="Acciones del turno Noche" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-noche"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
             <div class="menu" id="menu-noche" role="menu" aria-label="Acciones de Noche" hidden>
               <button class="tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-pencil"/></svg>Editar</button>
               <button class="danger tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-archive"/></svg>Archivar</button>
@@ -376,8 +393,56 @@ body.sin-drawer .dialog{max-width:32rem}
             </div>
           </div>
           <div class="tpl-actions">
-            <button class="icon-btn sm tr" type="button" aria-label="Acciones de la plantilla Sábado corto" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-sabado"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
+            <button class="icon-btn sm tr" type="button" aria-label="Acciones del turno Sábado corto" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-sabado"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
             <div class="menu" id="menu-sabado" role="menu" aria-label="Acciones de Sábado corto" hidden>
+              <button class="tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-pencil"/></svg>Editar</button>
+              <button class="danger tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-archive"/></svg>Archivar</button>
+            </div>
+          </div>
+        </li>
+        <li class="tpl">
+          <div class="tpl-main">
+            <span class="tpl-sw t-brand" aria-hidden="true"></span>
+            <div class="tpl-txt">
+              <p class="tpl-name">Oficina</p>
+              <p class="tpl-meta">08:00 – 17:00 · 9 h · <b>3</b> personas esta semana</p>
+            </div>
+          </div>
+          <div class="tpl-actions">
+            <button class="icon-btn sm tr" type="button" aria-label="Acciones del turno Oficina" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-oficina"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
+            <div class="menu" id="menu-oficina" role="menu" aria-label="Acciones de Oficina" hidden>
+              <button class="tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-pencil"/></svg>Editar</button>
+              <button class="danger tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-archive"/></svg>Archivar</button>
+            </div>
+          </div>
+        </li>
+        <li class="tpl">
+          <div class="tpl-main">
+            <span class="tpl-sw t-success" aria-hidden="true"></span>
+            <div class="tpl-txt">
+              <p class="tpl-name">Depósito</p>
+              <p class="tpl-meta">07:00 – 16:00 · 9 h · <b>2</b> personas esta semana</p>
+            </div>
+          </div>
+          <div class="tpl-actions">
+            <button class="icon-btn sm tr" type="button" aria-label="Acciones del turno Depósito" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-deposito"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
+            <div class="menu" id="menu-deposito" role="menu" aria-label="Acciones de Depósito" hidden>
+              <button class="tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-pencil"/></svg>Editar</button>
+              <button class="danger tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-archive"/></svg>Archivar</button>
+            </div>
+          </div>
+        </li>
+        <li class="tpl">
+          <div class="tpl-main">
+            <span class="tpl-sw t-done" aria-hidden="true"></span>
+            <div class="tpl-txt">
+              <p class="tpl-name">Cortado</p>
+              <p class="tpl-meta">08:00 – 12:00 y 16:00 – 20:00 · 8 h · Nadie esta semana</p>
+            </div>
+          </div>
+          <div class="tpl-actions">
+            <button class="icon-btn sm tr" type="button" aria-label="Acciones del turno Cortado" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-cortado"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
+            <div class="menu" id="menu-cortado" role="menu" aria-label="Acciones de Cortado" hidden>
               <button class="tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-pencil"/></svg>Editar</button>
               <button class="danger tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-archive"/></svg>Archivar</button>
             </div>
@@ -392,7 +457,7 @@ body.sin-drawer .dialog{max-width:32rem}
             </div>
           </div>
           <div class="tpl-actions">
-            <button class="icon-btn sm tr" type="button" aria-label="Acciones de la plantilla Refuerzo" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-refuerzo"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
+            <button class="icon-btn sm tr" type="button" aria-label="Acciones del turno Refuerzo" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-refuerzo"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
             <div class="menu" id="menu-refuerzo" role="menu" aria-label="Acciones de Refuerzo" hidden>
               <button class="tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-pencil"/></svg>Editar</button>
               <button class="tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-rotate"/></svg>Restaurar</button>
@@ -446,7 +511,7 @@ body.sin-drawer .dialog{max-width:32rem}
   </main>
 </div>
 
-<!-- Drawer abierto: alta de una plantilla de turno, con el error de horario a la vista. -->
+<!-- Drawer abierto: alta de un turno con dos rangos (turno cortado); el segundo rango muestra el error de horario. -->
 <div class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="dr-title">
   <div class="dr-head">
     <h2 class="dr-title" id="dr-title">Nuevo turno</h2>
@@ -455,8 +520,8 @@ body.sin-drawer .dialog{max-width:32rem}
   <div class="dr-body">
     <div class="field">
       <label class="label" for="nombre">Nombre</label>
-      <input class="ctl" id="nombre" type="text" value="Refuerzo" autocomplete="off">
-      <p class="help">Así lo ves en la grilla y en el listado de plantillas.</p>
+      <input class="ctl" id="nombre" type="text" value="Partido de comercio" maxlength="60" autocomplete="off">
+      <p class="help">Así lo ves en la grilla, en el catálogo y al armar un horario.</p>
     </div>
 
     <fieldset class="field">
@@ -472,31 +537,28 @@ body.sin-drawer .dialog{max-width:32rem}
       </div>
     </fieldset>
 
-    <div class="row2">
-      <div class="field">
-        <label class="label" for="ini">Hora de inicio</label>
-        <div class="time">
-          <input class="ctl" id="ini" type="text" value="09:00" inputmode="numeric" autocomplete="off">
-          <svg class="i" aria-hidden="true"><use href="#i-clock"/></svg>
-        </div>
+    <fieldset class="field">
+      <legend class="label">Horario</legend>
+      <p class="help" id="rangos-help">Si el fin es antes que el inicio, termina al día siguiente. Para un turno cortado, agregá otro rango.</p>
+      <div class="ranges" id="rangos" aria-describedby="rangos-help"></div>
+      <div class="ranges-foot">
+        <button class="btn-text tr" type="button" id="add-rango"><svg class="i i-16" aria-hidden="true"><use href="#i-plus"/></svg>Agregar otro rango</button>
+        <p class="ranges-sum" id="rangos-sum" role="status" aria-live="polite"></p>
       </div>
-      <div class="field">
-        <label class="label" for="fin">Hora de fin</label>
-        <div class="time">
-          <input class="ctl" id="fin" type="text" value="09:00" inputmode="numeric" autocomplete="off" aria-invalid="true" aria-describedby="fin-err">
-          <svg class="i" aria-hidden="true"><use href="#i-clock"/></svg>
-        </div>
-        <p class="err" id="fin-err"><svg class="i i-14" aria-hidden="true"><use href="#i-alert"/></svg>El horario de fin no puede ser igual al de inicio.</p>
-      </div>
+    </fieldset>
+
+    <div class="field">
+      <div class="label-row"><label class="label" for="desc">Descripción <span class="opt">(opcional)</span></label><span class="counter" id="c-desc" aria-live="polite"></span></div>
+      <textarea class="ctl area" id="desc" maxlength="250" rows="3">Para los locales que cierran al mediodía: abre a la mañana y vuelve para el cierre.</textarea>
     </div>
 
     <div class="dr-section">
       <h3>Qué cambia al guardar</h3>
-      <p>La plantilla queda disponible para asignar en la grilla. Las semanas ya publicadas no cambian.</p>
+      <p>El turno queda disponible para armar horarios y para cargarlo en la grilla. Las semanas ya publicadas no cambian.</p>
     </div>
   </div>
   <div class="dr-foot">
-    <p class="dr-note">La podés asignar desde la grilla cuando quieras.</p>
+    <p class="dr-note">Lo podés usar en un horario o cargarlo en la grilla.</p>
     <div class="dr-actions">
       <button class="btn btn-outline btn-md tr" type="button" id="dr-cancel">Cancelar</button>
       <button class="btn btn-primary btn-md tr" type="button" id="dr-save">Guardar</button>
@@ -617,6 +679,65 @@ body.sin-drawer .dialog{max-width:32rem}
       });
     });
   });
+
+
+  // Rangos del turno: uno o más; el total y el error de "fin igual a inicio" se calculan en vivo.
+  var rangos = [['10:00','14:00'],['18:00','18:00']];
+  var cont = document.getElementById('rangos');
+  function minutos(t){ var m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(t.trim()); return m ? +m[1] * 60 + +m[2] : null; }
+  function horasTxt(m){ var h = Math.floor(m / 60), r = m % 60; return r ? h + ' h ' + r + ' min' : h + ' h'; }
+  function pintarRangos(enfocar){
+    cont.innerHTML = '';
+    rangos.forEach(function(r, i){
+      var n = i + 1, row = document.createElement('div');
+      row.className = 'range';
+      row.setAttribute('role','group');
+      row.setAttribute('aria-label','Rango ' + n);
+      row.innerHTML =
+        '<div class="field"><label class="label" for="ini-' + n + '">' + (i ? 'Inicio del rango ' + n : 'Hora de inicio') + '</label><div class="time"><input class="ctl" id="ini-' + n + '" type="text" inputmode="numeric" maxlength="5" autocomplete="off"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg></div></div>' +
+        '<div class="field"><label class="label" for="fin-' + n + '">' + (i ? 'Fin del rango ' + n : 'Hora de fin') + '</label><div class="time"><input class="ctl" id="fin-' + n + '" type="text" inputmode="numeric" maxlength="5" autocomplete="off"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg></div></div>' +
+        (rangos.length > 1 ? '<button class="range-x tr" type="button" style="margin-top:1.5rem" aria-label="Quitar el rango ' + n + '"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>' : '<span></span>') +
+        '<p class="nd" hidden>Termina al día siguiente (+1 día)</p>' +
+        '<p class="err" id="err-' + n + '" hidden><svg class="i i-14" aria-hidden="true"><use href="#i-alert"/></svg>El horario de fin no puede ser igual al de inicio.</p>';
+      var ini = row.querySelector('#ini-' + n), fin = row.querySelector('#fin-' + n);
+      ini.value = r[0]; fin.value = r[1];
+      ini.addEventListener('input', function(){ r[0] = ini.value; calcularRangos(); });
+      fin.addEventListener('input', function(){ r[1] = fin.value; calcularRangos(); });
+      var x = row.querySelector('.range-x');
+      if (x) x.addEventListener('click', function(){ rangos.splice(i, 1); pintarRangos(Math.max(0, i - 1)); });
+      cont.appendChild(row);
+    });
+    calcularRangos();
+    if (enfocar !== undefined) document.getElementById('ini-' + (enfocar + 1)).focus();
+  }
+  function calcularRangos(){
+    var total = 0, malos = 0;
+    Array.prototype.forEach.call(cont.querySelectorAll('.range'), function(row, i){
+      var a = minutos(rangos[i][0]), b = minutos(rangos[i][1]);
+      var fin = row.querySelector('#fin-' + (i + 1)), err = row.querySelector('.err'), nd = row.querySelector('.nd');
+      var igual = a !== null && a === b;
+      err.hidden = !igual;
+      nd.hidden = igual || a === null || b === null || b > a;
+      fin.setAttribute('aria-invalid', String(igual));
+      if (igual) fin.setAttribute('aria-describedby', err.id); else fin.removeAttribute('aria-describedby');
+      if (igual) malos += 1;
+      else if (a !== null && b !== null) total += b > a ? b - a : b + 1440 - a;
+    });
+    document.getElementById('rangos-sum').innerHTML = '<b>' + horasTxt(total) + '</b> programadas' +
+      (rangos.length > 1 ? ' en ' + rangos.length + ' rangos' : '') + (malos ? ' · revisá ' + (malos === 1 ? 'un rango' : malos + ' rangos') : '');
+  }
+  document.getElementById('add-rango').addEventListener('click', function(){
+    var ult = rangos[rangos.length - 1];
+    rangos.push([ult[1], '']);
+    pintarRangos(rangos.length - 1);
+  });
+  pintarRangos();
+
+  // Contador de la descripción (máximo 250).
+  var desc = document.getElementById('desc'), cDesc = document.getElementById('c-desc');
+  function contarDesc(){ cDesc.textContent = desc.value.length + '/250'; }
+  desc.addEventListener('input', contarDesc);
+  contarDesc();
 
   document.addEventListener('keydown', function(e){
     if (e.key !== 'Escape') return;
