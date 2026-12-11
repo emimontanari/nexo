@@ -1,7 +1,16 @@
 //! Server fns of the schedule (S9, S11, S13 and S14 of
 //! `odd/tasks/asistencia.md`, T5a): assigning a shift, a rest day, an
-//! explicit "empty" and a shift pattern to people, editing them, publishing
-//! the pending changes and reading a week or a month of the grid.
+//! explicit "empty" and a shift pattern to people, editing and deleting
+//! them, publishing the pending changes (all of them or one) or discarding
+//! one, and reading a week or a month of the grid.
+//!
+//! Every change is a draft the person does not see until it is published.
+//! A published row is never changed in place: an edit is a draft that
+//! replaces it and a deletion is a draft that removes it, so the person
+//! keeps the published version until the change is published, and
+//! discarding the draft brings the published version back for RR.HH. too.
+//! Assigning what the schedule already holds is a no-op, so a double submit
+//! or a retry never stores a second rule.
 //!
 //! Only RR.HH. writes ([`crate::auth::Role::Admin`]); a leader reads their
 //! own team, drafts included, and stays read-only until the product decides
@@ -82,8 +91,8 @@ pub async fn assign_pattern(input: PatternAssignmentInput) -> Result<i64, Server
     crate::leaves::failures::logged("assign_pattern", admin.tenant_id, result.await)
 }
 
-/// Changes a manual entry of the schedule. The change goes back to draft:
-/// the person sees it again only when it is published.
+/// Changes a manual entry of the schedule. The change is a draft: the
+/// person keeps the published version until it is published.
 #[server]
 pub async fn update_shift_entry(id: String, input: ShiftEntryDetails) -> Result<(), ServerFnError> {
     use crate::auth::ssr::{pool, require_any_role};
@@ -97,8 +106,8 @@ pub async fn update_shift_entry(id: String, input: ShiftEntryDetails) -> Result<
     crate::leaves::failures::logged("update_shift_entry", admin.tenant_id, result.await)
 }
 
-/// Changes a pattern assignment. The change goes back to draft, like any
-/// other edit.
+/// Changes a pattern assignment. The change is a draft, like any other
+/// edit.
 #[server]
 pub async fn update_pattern_assignment(
     id: String,
@@ -115,6 +124,22 @@ pub async fn update_pattern_assignment(
     crate::leaves::failures::logged("update_pattern_assignment", admin.tenant_id, result.await)
 }
 
+/// Deletes a manual entry of the schedule. One never published simply goes
+/// away; deleting a published one is a draft too, and the person keeps it
+/// until the deletion is published.
+#[server]
+pub async fn delete_shift_entry(id: String) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let result = async {
+        let pool = pool().await?;
+        ssr::delete_shift_entry(&pool, admin.tenant_id, &id).await
+    };
+    crate::leaves::failures::logged("delete_shift_entry", admin.tenant_id, result.await)
+}
+
 /// Publishes every pending change of the company in one batch, which is what
 /// makes them visible to the people they are about. Returns how many changes
 /// were published.
@@ -129,6 +154,39 @@ pub async fn publish_schedule() -> Result<i64, ServerFnError> {
         ssr::publish(&pool, admin.tenant_id).await
     };
     crate::leaves::failures::logged("publish_schedule", admin.tenant_id, result.await)
+}
+
+/// Publishes the pending change of one entry or pattern assignment
+/// ("Publicar turno"): `id` is the rule a cell names. Returns how many
+/// changes were published (0 when it had none pending).
+#[server]
+pub async fn publish_schedule_change(id: String) -> Result<i64, ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let result = async {
+        let pool = pool().await?;
+        ssr::publish_change(&pool, admin.tenant_id, &id).await
+    };
+    crate::leaves::failures::logged("publish_schedule_change", admin.tenant_id, result.await)
+}
+
+/// Discards the pending change of one entry or pattern assignment: a new
+/// one disappears, an edit or a deletion falls back to the published
+/// version. Returns how many changes were discarded (0 when none was
+/// pending).
+#[server]
+pub async fn discard_schedule_change(id: String) -> Result<i64, ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let result = async {
+        let pool = pool().await?;
+        ssr::discard_change(&pool, admin.tenant_id, &id).await
+    };
+    crate::leaves::failures::logged("discard_schedule_change", admin.tenant_id, result.await)
 }
 
 // ---------------------------------------------------------------------------
@@ -181,7 +239,8 @@ pub mod ssr {
         month_bounds, resolve, validate_day_off, validate_pattern_assignment,
         validate_pattern_details, validate_rest_day, validate_shift_details, DayClearInput,
         DayFacts, DaySchedule, EntryKind, Frequency, PatternAssignment, SchedulePerson,
-        ScheduleRange, ScheduleShift, ShiftEntry, ENTRY_NOT_FOUND, SHIFT_REQUIRED,
+        ScheduleRange, ScheduleShift, ShiftEntry, ENTRY_NOT_FOUND, PATTERN_ARCHIVED,
+        SHIFT_ARCHIVED, SHIFT_REQUIRED,
     };
     use super::super::server::ssr::{
         create_locked, find, find_pattern, locked, pattern_days, ranges_expr_of_s,
@@ -274,10 +333,12 @@ pub mod ssr {
         to: NaiveDate,
     ) -> Result<ScheduleRange, ServerFnError> {
         let people = people(pool, tenant_id, view).await?;
-        // The pending changes are RR.HH.'s counter: a legajo is never told
-        // how many drafts the company holds.
-        let drafts = if view.drafts() {
-            draft_count(pool, tenant_id).await?
+        let ids: Vec<Uuid> = people.iter().map(|person| person.id).collect();
+        // The pending changes of the people the reader sees: the whole
+        // company for RR.HH., the team for a leader. A legajo is never told
+        // how many drafts there are.
+        let drafts = if view.drafts() && !ids.is_empty() {
+            draft_count(pool, tenant_id, Some(&ids)).await?
         } else {
             0
         };
@@ -292,7 +353,6 @@ pub mod ssr {
         if people.is_empty() {
             return Ok(range);
         }
-        let ids: Vec<Uuid> = people.iter().map(|person| person.id).collect();
         let loaded = load(pool, tenant_id, &ids, from, to, view.drafts()).await?;
         let dates = dates_between(from, to);
         let nothing: Vec<ShiftEntry> = Vec::new();
@@ -378,6 +438,8 @@ pub mod ssr {
     /// A stored manual entry, joined with its shift when it names one.
     #[derive(sqlx::FromRow)]
     struct EntryRow {
+        /// `None` for a legacy row.
+        id: Option<Uuid>,
         employee_id: Uuid,
         start_date: NaiveDate,
         kind: String,
@@ -385,6 +447,7 @@ pub mod ssr {
         until_date: Option<NaiveDate>,
         include_holidays: bool,
         published: bool,
+        removes: bool,
         shift_id: Option<Uuid>,
         shift_name: Option<String>,
         color: Option<String>,
@@ -408,6 +471,7 @@ pub mod ssr {
             _ => None,
         };
         Some(ShiftEntry {
+            id: row.id,
             employee_id: row.employee_id,
             start: row.start_date,
             kind,
@@ -415,6 +479,7 @@ pub mod ssr {
             until: row.until_date,
             include_holidays: row.include_holidays,
             published: row.published,
+            removes: row.removes,
             shift,
             created_at: row.created_at,
         })
@@ -423,13 +488,80 @@ pub mod ssr {
     /// A stored pattern assignment.
     #[derive(sqlx::FromRow)]
     struct AssignmentRow {
+        id: Uuid,
         employee_id: Uuid,
         pattern_id: Uuid,
+        pattern_name: String,
         start_date: NaiveDate,
         repeat_cycle: bool,
         until_date: Option<NaiveDate>,
         include_holidays: bool,
         published: bool,
+        removes: bool,
+    }
+
+    /// The two tables of the schedule: they share how drafts replace,
+    /// remove and publish their rows.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Rules {
+        /// `shift_entry_rules`: the manual entries.
+        Entries,
+        /// `shift_pattern_assignments`: the pattern assignments.
+        Assignments,
+    }
+
+    impl Rules {
+        fn table(self) -> &'static str {
+            match self {
+                Rules::Entries => "shift_entry_rules",
+                Rules::Assignments => "shift_pattern_assignments",
+            }
+        }
+
+        /// What a draft copies from the row it replaces (its decision time
+        /// included, so an edit keeps its place among the day's entries).
+        fn columns(self) -> &'static str {
+            match self {
+                Rules::Entries => {
+                    "employee_id, start_date, kind, shift_id, frequency, until_date, \
+                     include_holidays, created_at"
+                }
+                Rules::Assignments => {
+                    "employee_id, pattern_id, start_date, repeat_cycle, until_date, \
+                     include_holidays, created_at"
+                }
+            }
+        }
+
+        /// Whether the row aliased `r` has a pending draft replacing it.
+        fn replaced(self) -> String {
+            format!(
+                "EXISTS (SELECT 1 FROM {} d \
+                         WHERE d.tenant_id = r.tenant_id AND d.replaces_id = r.id)",
+                self.table()
+            )
+        }
+
+        /// The rows aliased `r` a reader sees: the person (`$5` false) only
+        /// published ones; RR.HH. and leaders the drafts and every published
+        /// row no draft replaces.
+        fn visible(self) -> String {
+            format!(
+                "(CASE WHEN $5 THEN r.published_at IS NULL OR NOT {replaced} \
+                       ELSE r.published_at IS NOT NULL END)",
+                replaced = self.replaced()
+            )
+        }
+
+        /// The rows aliased `r` that hold today's version of a rule for
+        /// RR.HH.: a draft that removes nothing, or a published row no
+        /// draft replaces. An identical assignment is checked against them.
+        fn current(self) -> String {
+            format!(
+                "(NOT r.removes AND (r.published_at IS NULL OR NOT {replaced}))",
+                replaced = self.replaced()
+            )
+        }
     }
 
     /// Loads what resolving `from`..`to` for `ids` reads. Drafts are left
@@ -448,9 +580,10 @@ pub mod ssr {
 
         // The manual entries of the company: the ones of migration 0035…
         let ranges = ranges_expr_of_s();
+        let visible = Rules::Entries.visible();
         let rows: Vec<EntryRow> = sqlx::query_as(&format!(
-            "SELECT r.employee_id, r.start_date, r.kind, r.frequency, r.until_date, \
-                    r.include_holidays, r.published_at IS NOT NULL AS published, \
+            "SELECT r.id, r.employee_id, r.start_date, r.kind, r.frequency, r.until_date, \
+                    r.include_holidays, r.published_at IS NOT NULL AS published, r.removes, \
                     r.shift_id, s.name AS shift_name, s.color, \
                     CASE WHEN r.shift_id IS NULL THEN ARRAY[]::time[] \
                          ELSE ({ranges}) END AS ranges, r.created_at \
@@ -458,7 +591,7 @@ pub mod ssr {
              LEFT JOIN shifts s ON s.tenant_id = r.tenant_id AND s.id = r.shift_id \
              WHERE r.tenant_id = $1 AND r.employee_id = ANY($2) \
                AND r.start_date <= $4 AND (r.until_date IS NULL OR r.until_date >= $3) \
-               AND ($5 OR r.published_at IS NOT NULL) \
+               AND {visible} \
              ORDER BY r.start_date, r.created_at"
         ))
         .bind(tenant_id)
@@ -476,9 +609,9 @@ pub mod ssr {
         // published manual shift entries: the old grid and the new one read
         // the same story.
         let rows: Vec<EntryRow> = sqlx::query_as(&format!(
-            "SELECT sa.employee_id, sa.date AS start_date, 'shift' AS kind, \
+            "SELECT NULL::uuid AS id, sa.employee_id, sa.date AS start_date, 'shift' AS kind, \
                     'once' AS frequency, NULL::date AS until_date, \
-                    TRUE AS include_holidays, TRUE AS published, \
+                    TRUE AS include_holidays, TRUE AS published, FALSE AS removes, \
                     sa.shift_id, s.name AS shift_name, s.color, {RANGES_OF_S}, \
                     NULL::timestamptz AS created_at \
              FROM shift_assignments sa \
@@ -499,15 +632,18 @@ pub mod ssr {
 
         // The pattern assignments covering the range, and the days of their
         // cycles.
-        let rows: Vec<AssignmentRow> = sqlx::query_as(
-            "SELECT a.employee_id, a.pattern_id, a.start_date, a.repeat_cycle, a.until_date, \
-                    a.include_holidays, a.published_at IS NOT NULL AS published \
-             FROM shift_pattern_assignments a \
-             WHERE a.tenant_id = $1 AND a.employee_id = ANY($2) \
-               AND a.start_date <= $4 AND (a.until_date IS NULL OR a.until_date >= $3) \
-               AND ($5 OR a.published_at IS NOT NULL) \
-             ORDER BY a.start_date, a.created_at",
-        )
+        let rows: Vec<AssignmentRow> = sqlx::query_as(&format!(
+            "SELECT r.id, r.employee_id, r.pattern_id, p.name AS pattern_name, r.start_date, \
+                    r.repeat_cycle, r.until_date, r.include_holidays, \
+                    r.published_at IS NOT NULL AS published, r.removes \
+             FROM shift_pattern_assignments r \
+             JOIN shift_patterns p ON p.tenant_id = r.tenant_id AND p.id = r.pattern_id \
+             WHERE r.tenant_id = $1 AND r.employee_id = ANY($2) \
+               AND r.start_date <= $4 AND (r.until_date IS NULL OR r.until_date >= $3) \
+               AND {visible} \
+             ORDER BY r.start_date, r.created_at",
+            visible = Rules::Assignments.visible()
+        ))
         .bind(tenant_id)
         .bind(&ids)
         .bind(from)
@@ -528,13 +664,17 @@ pub mod ssr {
                 .entry(row.employee_id)
                 .or_default()
                 .push(PatternAssignment {
+                    id: row.id,
                     employee_id: row.employee_id,
+                    pattern_id: row.pattern_id,
+                    pattern_name: row.pattern_name,
                     start: row.start_date,
                     cycle,
                     repeat: row.repeat_cycle,
                     until: row.until_date,
                     include_holidays: row.include_holidays,
                     published: row.published,
+                    removes: row.removes,
                 });
         }
 
@@ -580,53 +720,317 @@ pub mod ssr {
         dates
     }
 
-    /// The unpublished changes of the company: what "Publicar (n)" counts.
-    pub async fn draft_count(pool: &PgPool, tenant_id: Uuid) -> Result<i64, ServerFnError> {
+    /// The unpublished changes ("Publicar (n)") of `employees`, or of the
+    /// whole company when it is `None`: every draft is one change (a new
+    /// rule, an edit or a deletion).
+    pub async fn draft_count(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        employees: Option<&[Uuid]>,
+    ) -> Result<i64, ServerFnError> {
         let (entries, assignments): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM shift_entry_rules \
-                     WHERE tenant_id = $1 AND published_at IS NULL), \
+                     WHERE tenant_id = $1 AND published_at IS NULL \
+                       AND ($2::uuid[] IS NULL OR employee_id = ANY($2))), \
                     (SELECT COUNT(*) FROM shift_pattern_assignments \
-                     WHERE tenant_id = $1 AND published_at IS NULL)",
+                     WHERE tenant_id = $1 AND published_at IS NULL \
+                       AND ($2::uuid[] IS NULL OR employee_id = ANY($2)))",
         )
         .bind(tenant_id)
+        .bind(employees)
         .fetch_one(pool)
         .await?;
         Ok(entries + assignments)
     }
 
+    /// Publishes the drafts of `rules` (only draft `only`, when it is
+    /// given) and returns how many there were. A draft that replaces a
+    /// published row retires it; a removal goes with the row it removes.
+    async fn publish_drafts(
+        conn: &mut sqlx::PgConnection,
+        rules: Rules,
+        tenant_id: Uuid,
+        only: Option<Uuid>,
+    ) -> Result<i64, ServerFnError> {
+        let table = rules.table();
+        let drafts: Vec<(Uuid, Option<Uuid>, bool)> = sqlx::query_as(&format!(
+            "SELECT id, replaces_id, removes FROM {table} \
+             WHERE tenant_id = $1 AND published_at IS NULL AND ($2::uuid IS NULL OR id = $2)"
+        ))
+        .bind(tenant_id)
+        .bind(only)
+        .fetch_all(&mut *conn)
+        .await?;
+        let removed: Vec<Uuid> = drafts
+            .iter()
+            .filter(|(_, _, removes)| *removes)
+            .filter_map(|(_, replaces, _)| *replaces)
+            .collect();
+        let kept: Vec<Uuid> = drafts
+            .iter()
+            .filter(|(_, _, removes)| !removes)
+            .map(|(id, _, _)| *id)
+            .collect();
+        let replaced: Vec<Uuid> = drafts
+            .iter()
+            .filter(|(_, _, removes)| !removes)
+            .filter_map(|(_, replaces, _)| *replaces)
+            .collect();
+        // The rows a removal deletes (the removal goes with them, ON DELETE
+        // CASCADE)…
+        sqlx::query(&format!(
+            "DELETE FROM {table} WHERE tenant_id = $1 AND id = ANY($2)"
+        ))
+        .bind(tenant_id)
+        .bind(&removed)
+        .execute(&mut *conn)
+        .await?;
+        // …the drafts that stay, published and no longer replacing anything…
+        sqlx::query(&format!(
+            "UPDATE {table} SET published_at = now(), replaces_id = NULL \
+             WHERE tenant_id = $1 AND id = ANY($2)"
+        ))
+        .bind(tenant_id)
+        .bind(&kept)
+        .execute(&mut *conn)
+        .await?;
+        // …and the published versions they replace, retired.
+        sqlx::query(&format!(
+            "DELETE FROM {table} WHERE tenant_id = $1 AND id = ANY($2)"
+        ))
+        .bind(tenant_id)
+        .bind(&replaced)
+        .execute(&mut *conn)
+        .await?;
+        Ok(drafts.len() as i64)
+    }
+
     /// Publishes every pending change of the company in one batch and
     /// returns how many there were.
     pub async fn publish(pool: &PgPool, tenant_id: Uuid) -> Result<i64, ServerFnError> {
-        let mut tx = pool.begin().await?;
-        let entries = sqlx::query(
-            "UPDATE shift_entry_rules SET published_at = now() \
-             WHERE tenant_id = $1 AND published_at IS NULL",
-        )
-        .bind(tenant_id)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        let assignments = sqlx::query(
-            "UPDATE shift_pattern_assignments SET published_at = now() \
-             WHERE tenant_id = $1 AND published_at IS NULL",
-        )
-        .bind(tenant_id)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
+        let mut tx = locked(pool, tenant_id).await?;
+        let entries = publish_drafts(&mut tx, Rules::Entries, tenant_id, None).await?;
+        let assignments = publish_drafts(&mut tx, Rules::Assignments, tenant_id, None).await?;
         tx.commit().await?;
-        Ok((entries + assignments) as i64)
+        Ok(entries + assignments)
+    }
+
+    /// A stored rule and where it stands: a draft (that may replace a
+    /// published row) or a published row (that may have a pending draft).
+    struct Stored {
+        rules: Rules,
+        id: Uuid,
+        published: bool,
+        replaces: Option<Uuid>,
+        /// The draft replacing it, when it is published and has one.
+        pending: Option<Uuid>,
+    }
+
+    impl Stored {
+        /// The pending change of the rule: the draft itself, or the draft
+        /// replacing the published row.
+        fn change(&self) -> Option<Uuid> {
+            if self.published {
+                self.pending
+            } else {
+                Some(self.id)
+            }
+        }
+    }
+
+    /// The rule `raw_id` of `rules`, or `None` when the tenant has no such
+    /// row there.
+    async fn stored_in(
+        conn: &mut sqlx::PgConnection,
+        rules: Rules,
+        tenant_id: Uuid,
+        id: Uuid,
+    ) -> Result<Option<Stored>, ServerFnError> {
+        let table = rules.table();
+        let row: Option<(bool, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(&format!(
+            "SELECT r.published_at IS NOT NULL, r.replaces_id, \
+                    (SELECT d.id FROM {table} d \
+                     WHERE d.tenant_id = r.tenant_id AND d.replaces_id = r.id) \
+             FROM {table} r WHERE r.id = $1 AND r.tenant_id = $2"
+        ))
+        .bind(id)
+        .bind(tenant_id)
+        .fetch_optional(conn)
+        .await?;
+        Ok(row.map(|(published, replaces, pending)| Stored {
+            rules,
+            id,
+            published,
+            replaces,
+            pending,
+        }))
+    }
+
+    /// The rule `raw_id` of `rules`, or [`ENTRY_NOT_FOUND`].
+    async fn stored(
+        conn: &mut sqlx::PgConnection,
+        rules: Rules,
+        tenant_id: Uuid,
+        raw_id: &str,
+    ) -> Result<Stored, ServerFnError> {
+        let id = Uuid::parse_str(raw_id.trim()).map_err(|_| ServerFnError::new(ENTRY_NOT_FOUND))?;
+        stored_in(conn, rules, tenant_id, id)
+            .await?
+            .ok_or_else(|| ServerFnError::new(ENTRY_NOT_FOUND))
+    }
+
+    /// The entry or pattern assignment `raw_id`, or [`ENTRY_NOT_FOUND`].
+    async fn stored_any(
+        conn: &mut sqlx::PgConnection,
+        tenant_id: Uuid,
+        raw_id: &str,
+    ) -> Result<Stored, ServerFnError> {
+        let id = Uuid::parse_str(raw_id.trim()).map_err(|_| ServerFnError::new(ENTRY_NOT_FOUND))?;
+        for rules in [Rules::Entries, Rules::Assignments] {
+            if let Some(stored) = stored_in(conn, rules, tenant_id, id).await? {
+                return Ok(stored);
+            }
+        }
+        Err(ServerFnError::new(ENTRY_NOT_FOUND))
+    }
+
+    /// A draft copy of the published row `id` that replaces it (and removes
+    /// it, when `removes`); returns the copy's id.
+    async fn draft_copy(
+        conn: &mut sqlx::PgConnection,
+        rules: Rules,
+        tenant_id: Uuid,
+        id: Uuid,
+        removes: bool,
+    ) -> Result<Uuid, ServerFnError> {
+        let (table, columns) = (rules.table(), rules.columns());
+        let copy = sqlx::query_scalar(&format!(
+            "INSERT INTO {table} (tenant_id, replaces_id, removes, {columns}) \
+             SELECT tenant_id, id, $3, {columns} FROM {table} WHERE id = $1 AND tenant_id = $2 \
+             RETURNING id"
+        ))
+        .bind(id)
+        .bind(tenant_id)
+        .bind(removes)
+        .fetch_one(conn)
+        .await?;
+        Ok(copy)
+    }
+
+    /// The draft an edit of `stored` writes: a draft is edited in place, a
+    /// published row through its pending draft or a new copy replacing it,
+    /// so the person keeps the published version until it is published.
+    async fn draft_to_edit(
+        conn: &mut sqlx::PgConnection,
+        tenant_id: Uuid,
+        stored: &Stored,
+    ) -> Result<Uuid, ServerFnError> {
+        match stored.change() {
+            Some(draft) => Ok(draft),
+            None => draft_copy(conn, stored.rules, tenant_id, stored.id, false).await,
+        }
+    }
+
+    /// Publishes the pending change of one entry or pattern assignment;
+    /// returns 1, or 0 when it had nothing pending.
+    pub async fn publish_change(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        raw_id: &str,
+    ) -> Result<i64, ServerFnError> {
+        let mut tx = locked(pool, tenant_id).await?;
+        let stored = stored_any(&mut tx, tenant_id, raw_id).await?;
+        let published = match stored.change() {
+            Some(draft) => publish_drafts(&mut tx, stored.rules, tenant_id, Some(draft)).await?,
+            None => 0,
+        };
+        tx.commit().await?;
+        Ok(published)
+    }
+
+    /// Discards the pending change of one entry or pattern assignment: the
+    /// draft is deleted, so a new rule disappears and an edit or a deletion
+    /// falls back to the published version. Returns 1, or 0 when nothing
+    /// was pending.
+    pub async fn discard_change(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        raw_id: &str,
+    ) -> Result<i64, ServerFnError> {
+        let mut tx = locked(pool, tenant_id).await?;
+        let stored = stored_any(&mut tx, tenant_id, raw_id).await?;
+        let discarded = match stored.change() {
+            Some(draft) => sqlx::query(&format!(
+                "DELETE FROM {} WHERE id = $1 AND tenant_id = $2",
+                stored.rules.table()
+            ))
+            .bind(draft)
+            .bind(tenant_id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected() as i64,
+            None => 0,
+        };
+        tx.commit().await?;
+        Ok(discarded)
+    }
+
+    /// Deletes a manual entry. One never published goes away; a published
+    /// one gets a draft that removes it (replacing any pending edit), and
+    /// the person keeps it until that draft is published.
+    pub async fn delete_shift_entry(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        raw_id: &str,
+    ) -> Result<(), ServerFnError> {
+        let mut tx = locked(pool, tenant_id).await?;
+        let stored = stored(&mut tx, Rules::Entries, tenant_id, raw_id).await?;
+        let published = if stored.published {
+            Some(stored.id)
+        } else {
+            stored.replaces
+        };
+        match published {
+            None => {
+                sqlx::query("DELETE FROM shift_entry_rules WHERE id = $1 AND tenant_id = $2")
+                    .bind(stored.id)
+                    .bind(tenant_id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            Some(published) => {
+                sqlx::query(
+                    "DELETE FROM shift_entry_rules WHERE tenant_id = $1 AND replaces_id = $2",
+                )
+                .bind(tenant_id)
+                .bind(published)
+                .execute(&mut *tx)
+                .await?;
+                draft_copy(&mut tx, Rules::Entries, tenant_id, published, true).await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     /// The shift `details` names, created first when it is armed from
     /// scratch: an ad hoc shift joins the repository, as the reference does.
+    /// An archived shift is refused ([`SHIFT_ARCHIVED`]) unless it is
+    /// `current`, the one the edited entry already has.
     async fn shift_of_details(
         conn: &mut sqlx::PgConnection,
         tenant_id: Uuid,
         details: &super::super::schedule::ValidShiftDetails,
+        current: Option<Uuid>,
     ) -> Result<Option<Uuid>, ServerFnError> {
         match (&details.shift_id, &details.new_shift) {
-            (Some(raw), _) => Ok(Some(find(conn, tenant_id, raw).await?.0)),
+            (Some(raw), _) => {
+                let (id, _, archived) = find(conn, tenant_id, raw).await?;
+                if archived && current != Some(id) {
+                    return Err(ServerFnError::new(SHIFT_ARCHIVED));
+                }
+                Ok(Some(id))
+            }
             (None, Some(new_shift)) => Ok(Some(create_locked(conn, tenant_id, new_shift).await?)),
             (None, None) => Ok(None),
         }
@@ -666,19 +1070,27 @@ pub mod ssr {
         include_holidays: bool,
     }
 
-    /// Writes one entry of `values` for each of `employees`.
+    /// Writes one entry of `values` for each of `employees` who does not
+    /// hold that same rule already (a double submit or a retry is a no-op);
+    /// returns how many were written.
     async fn insert_entries(
         conn: &mut sqlx::PgConnection,
         tenant_id: Uuid,
         employees: &[Uuid],
         values: &EntryValues,
     ) -> Result<i64, ServerFnError> {
-        let written = sqlx::query(
+        let written = sqlx::query(&format!(
             "INSERT INTO shift_entry_rules \
                  (tenant_id, employee_id, start_date, kind, shift_id, frequency, until_date, \
                   include_holidays) \
-             SELECT $1, e, $3, $4, $5, $6, $7, $8 FROM UNNEST($2::uuid[]) AS e",
-        )
+             SELECT $1, e, $3, $4, $5, $6, $7, $8 FROM UNNEST($2::uuid[]) AS e \
+             WHERE NOT EXISTS (SELECT 1 FROM shift_entry_rules r \
+                 WHERE r.tenant_id = $1 AND r.employee_id = e AND r.start_date = $3 \
+                   AND r.kind = $4 AND r.shift_id IS NOT DISTINCT FROM $5 \
+                   AND r.frequency = $6 AND r.until_date IS NOT DISTINCT FROM $7 \
+                   AND r.include_holidays = $8 AND {current})",
+            current = Rules::Entries.current()
+        ))
         .bind(tenant_id)
         .bind(employees.to_vec())
         .bind(values.start)
@@ -707,7 +1119,7 @@ pub mod ssr {
         }
         let mut tx = locked(pool, tenant_id).await?;
         confirm_employees(&mut tx, tenant_id, &valid.employees).await?;
-        let shift_id = shift_of_details(&mut tx, tenant_id, details).await?;
+        let shift_id = shift_of_details(&mut tx, tenant_id, details, None).await?;
         let written = insert_entries(
             &mut tx,
             tenant_id,
@@ -791,13 +1203,24 @@ pub mod ssr {
         let details = &valid.details;
         let mut tx = locked(pool, tenant_id).await?;
         confirm_employees(&mut tx, tenant_id, &valid.employees).await?;
-        let (pattern_id, _, _) = find_pattern(&mut tx, tenant_id, &details.pattern_id).await?;
-        let written = sqlx::query(
+        let (pattern_id, _, archived) =
+            find_pattern(&mut tx, tenant_id, &details.pattern_id).await?;
+        if archived {
+            return Err(ServerFnError::new(PATTERN_ARCHIVED));
+        }
+        // Somebody who already holds this same assignment gets no second one.
+        let written = sqlx::query(&format!(
             "INSERT INTO shift_pattern_assignments \
                  (tenant_id, employee_id, pattern_id, start_date, repeat_cycle, until_date, \
                   include_holidays) \
-             SELECT $1, e, $3, $4, $5, $6, $7 FROM UNNEST($2::uuid[]) AS e",
-        )
+             SELECT $1, e, $3, $4, $5, $6, $7 FROM UNNEST($2::uuid[]) AS e \
+             WHERE NOT EXISTS (SELECT 1 FROM shift_pattern_assignments r \
+                 WHERE r.tenant_id = $1 AND r.employee_id = e AND r.pattern_id = $3 \
+                   AND r.start_date = $4 AND r.repeat_cycle = $5 \
+                   AND r.until_date IS NOT DISTINCT FROM $6 AND r.include_holidays = $7 \
+                   AND {current})",
+            current = Rules::Assignments.current()
+        ))
         .bind(tenant_id)
         .bind(valid.employees.clone())
         .bind(pattern_id)
@@ -812,27 +1235,10 @@ pub mod ssr {
         Ok(written as i64)
     }
 
-    /// The stored kind of a schedule entry, or [`ENTRY_NOT_FOUND`].
-    async fn entry_kind(
-        conn: &mut sqlx::PgConnection,
-        tenant_id: Uuid,
-        raw_id: &str,
-    ) -> Result<EntryKind, ServerFnError> {
-        let id = Uuid::parse_str(raw_id.trim()).map_err(|_| ServerFnError::new(ENTRY_NOT_FOUND))?;
-        let kind: Option<(String,)> =
-            sqlx::query_as("SELECT kind FROM shift_entry_rules WHERE id = $1 AND tenant_id = $2")
-                .bind(id)
-                .bind(tenant_id)
-                .fetch_optional(conn)
-                .await?;
-        kind.as_ref()
-            .and_then(|(kind,)| EntryKind::parse(kind))
-            .ok_or_else(|| ServerFnError::new(ENTRY_NOT_FOUND))
-    }
-
-    /// Changes a manual entry; the change goes back to draft. Only a shift
-    /// entry carries a shift, so the shift of a rest or empty entry is left
-    /// alone.
+    /// Changes a manual entry. A draft is changed in place; a published one
+    /// gets a draft that replaces it, so the person keeps seeing it until
+    /// the change is published. Only a shift entry carries a shift, so the
+    /// shift of a rest or empty entry is left alone.
     pub async fn update_shift_entry(
         pool: &PgPool,
         tenant_id: Uuid,
@@ -841,24 +1247,29 @@ pub mod ssr {
     ) -> Result<(), ServerFnError> {
         let valid = validate_shift_details(details).map_err(ServerFnError::new)?;
         let mut tx = locked(pool, tenant_id).await?;
-        let kind = entry_kind(&mut tx, tenant_id, raw_id).await?;
-        let shift_id = if kind == EntryKind::Shift {
-            match shift_of_details(&mut tx, tenant_id, &valid).await? {
+        let stored = stored(&mut tx, Rules::Entries, tenant_id, raw_id).await?;
+        let (kind, current): (String, Option<Uuid>) =
+            sqlx::query_as("SELECT kind, shift_id FROM shift_entry_rules WHERE id = $1")
+                .bind(stored.id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let shift_id = if EntryKind::parse(&kind) == Some(EntryKind::Shift) {
+            match shift_of_details(&mut tx, tenant_id, &valid, current).await? {
                 Some(shift_id) => Some(shift_id),
                 None => return Err(ServerFnError::new(SHIFT_REQUIRED)),
             }
         } else {
             None
         };
-        let id = Uuid::parse_str(raw_id.trim()).map_err(|_| ServerFnError::new(ENTRY_NOT_FOUND))?;
+        let draft = draft_to_edit(&mut tx, tenant_id, &stored).await?;
         sqlx::query(
             "UPDATE shift_entry_rules \
              SET start_date = $3, frequency = $4, until_date = $5, include_holidays = $6, \
                  shift_id = CASE WHEN kind = 'shift' THEN $7 ELSE shift_id END, \
-                 published_at = NULL \
+                 removes = false \
              WHERE id = $1 AND tenant_id = $2",
         )
-        .bind(id)
+        .bind(draft)
         .bind(tenant_id)
         .bind(valid.start)
         .bind(valid.frequency.as_str())
@@ -871,7 +1282,9 @@ pub mod ssr {
         Ok(())
     }
 
-    /// Changes a pattern assignment; the change goes back to draft.
+    /// Changes a pattern assignment, the way [`update_shift_entry`] changes
+    /// an entry. An archived pattern is refused unless it is the one the
+    /// assignment already has.
     pub async fn update_pattern_assignment(
         pool: &PgPool,
         tenant_id: Uuid,
@@ -879,26 +1292,25 @@ pub mod ssr {
         details: &super::PatternAssignmentDetails,
     ) -> Result<(), ServerFnError> {
         let valid = validate_pattern_details(details).map_err(ServerFnError::new)?;
-        let id = Uuid::parse_str(raw_id.trim()).map_err(|_| ServerFnError::new(ENTRY_NOT_FOUND))?;
         let mut tx = locked(pool, tenant_id).await?;
-        let stored: Option<(Uuid,)> = sqlx::query_as(
-            "SELECT pattern_id FROM shift_pattern_assignments WHERE id = $1 AND tenant_id = $2",
-        )
-        .bind(id)
-        .bind(tenant_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if stored.is_none() {
-            return Err(ServerFnError::new(ENTRY_NOT_FOUND));
+        let stored = stored(&mut tx, Rules::Assignments, tenant_id, raw_id).await?;
+        let current: Uuid =
+            sqlx::query_scalar("SELECT pattern_id FROM shift_pattern_assignments WHERE id = $1")
+                .bind(stored.id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let (pattern_id, _, archived) = find_pattern(&mut tx, tenant_id, &valid.pattern_id).await?;
+        if archived && pattern_id != current {
+            return Err(ServerFnError::new(PATTERN_ARCHIVED));
         }
-        let (pattern_id, _, _) = find_pattern(&mut tx, tenant_id, &valid.pattern_id).await?;
+        let draft = draft_to_edit(&mut tx, tenant_id, &stored).await?;
         sqlx::query(
             "UPDATE shift_pattern_assignments \
              SET pattern_id = $3, start_date = $4, repeat_cycle = $5, until_date = $6, \
-                 include_holidays = $7, published_at = NULL \
+                 include_holidays = $7, removes = false \
              WHERE id = $1 AND tenant_id = $2",
         )
-        .bind(id)
+        .bind(draft)
         .bind(tenant_id)
         .bind(pattern_id)
         .bind(valid.start)

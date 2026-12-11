@@ -130,18 +130,17 @@ pub async fn update_shift_pattern(id: String, input: PatternInput) -> Result<(),
 }
 
 /// Removes a shift pattern from the repository, with its days; a pattern
-/// somebody has assigned is archived instead (kept for that schedule).
+/// somebody has assigned is archived instead (kept for that schedule). The
+/// result says which of the two happened.
 #[server]
-pub async fn delete_shift_pattern(id: String) -> Result<(), ServerFnError> {
+pub async fn delete_shift_pattern(id: String) -> Result<Removal, ServerFnError> {
     use crate::auth::ssr::{pool, require_any_role};
     use crate::auth::Role;
 
     let admin = require_any_role(&[Role::Admin]).await?;
     let result = async {
         let pool = pool().await?;
-        ssr::remove_pattern(&pool, admin.tenant_id, &id)
-            .await
-            .map(|_| ())
+        ssr::remove_pattern(&pool, admin.tenant_id, &id).await
     };
     crate::leaves::failures::logged("delete_shift_pattern", admin.tenant_id, result.await)
 }
@@ -666,16 +665,19 @@ pub mod ssr {
         Ok(())
     }
 
-    /// Every pattern of the tenant with its days: active first, then
-    /// archived, each by name.
+    /// Every pattern of the tenant with its days and whether somebody has
+    /// it assigned (the same test [`remove_pattern`] deletes by): active
+    /// first, then archived, each by name.
     pub async fn list_patterns(
         pool: &PgPool,
         tenant_id: Uuid,
     ) -> Result<Vec<ShiftPattern>, ServerFnError> {
-        let rows: Vec<(Uuid, String, String, bool)> = sqlx::query_as(
-            "SELECT id, name, description, archived_at IS NOT NULL FROM shift_patterns \
-             WHERE tenant_id = $1 \
-             ORDER BY archived_at IS NOT NULL, lower(name)",
+        let rows: Vec<(Uuid, String, String, bool, bool)> = sqlx::query_as(
+            "SELECT p.id, p.name, p.description, p.archived_at IS NOT NULL, \
+                    EXISTS (SELECT 1 FROM shift_pattern_assignments a \
+                            WHERE a.tenant_id = p.tenant_id AND a.pattern_id = p.id) \
+             FROM shift_patterns p WHERE p.tenant_id = $1 \
+             ORDER BY p.archived_at IS NOT NULL, lower(p.name)",
         )
         .bind(tenant_id)
         .fetch_all(pool)
@@ -685,11 +687,12 @@ pub mod ssr {
         drop(conn);
         Ok(rows
             .into_iter()
-            .map(|(id, name, description, archived)| ShiftPattern {
+            .map(|(id, name, description, archived, in_use)| ShiftPattern {
                 id,
                 name,
                 description,
                 archived,
+                in_use,
                 days: days.remove(&id).unwrap_or_default(),
             })
             .collect())

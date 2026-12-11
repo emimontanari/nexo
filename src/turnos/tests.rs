@@ -2324,6 +2324,7 @@ fn stored_pattern(name: &str, archived: bool, days: Vec<PatternDay>) -> ShiftPat
         name: name.into(),
         description: String::new(),
         archived,
+        in_use: false,
         days,
     }
 }
@@ -2365,6 +2366,30 @@ fn the_pattern_menu_edits_and_removes_or_reactivates() {
     );
     assert_eq!(super::patterns::action_for(&archived, "eliminar"), None);
     assert_eq!(super::patterns::action_for(&active, "otra"), None);
+}
+
+/// A pattern somebody has assigned is archived, not deleted, and the
+/// confirmation says so before anything is sent.
+#[test]
+fn the_pattern_confirmation_says_an_assigned_pattern_is_archived() {
+    Owner::new().with(|| {
+        let mut pattern = stored_pattern("Lunes a viernes", false, Vec::new());
+        pattern.in_use = true;
+        let state = super::patterns::PatternsState::new();
+        state.confirm_remove.set(Some(pattern.id));
+        let html = view! { <super::patterns::RemoveConfirmation state patterns=vec![pattern]/> }
+            .into_view()
+            .to_html();
+        assert!(
+            html.contains(
+                "Tiene asignaciones, así que se archiva: deja de ofrecerse y quienes la tienen \
+                 asignada la siguen teniendo en su planificación."
+            ),
+            "{html}"
+        );
+        assert!(!html.contains("Se borra del repositorio"), "{html}");
+        assert!(!state.busy.get_untracked(), "nothing was sent");
+    });
 }
 
 /// "Eliminar plantilla" asks first, like the shift repository: the row menu

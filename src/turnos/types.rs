@@ -380,8 +380,9 @@ pub struct ShiftInput {
     pub description: String,
 }
 
-/// What removing a shift did: an unused one is deleted, one that some
-/// assignment points at is archived (kept for that assignment).
+/// What removing a shift or a shift pattern did: an unused one is deleted,
+/// one that some assignment points at is archived (kept for that
+/// assignment).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Removal {
     Deleted,
@@ -530,8 +531,8 @@ pub fn hours_label(minutes: i64) -> String {
     }
 }
 
-/// A pattern as the repository lists it: its name, its ordered days and
-/// whether it is archived.
+/// A pattern as the repository lists it: its name, its ordered days,
+/// whether it is archived and whether somebody has it assigned.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShiftPattern {
     pub id: Uuid,
@@ -539,6 +540,8 @@ pub struct ShiftPattern {
     /// Empty when it has none.
     pub description: String,
     pub archived: bool,
+    /// Somebody has it assigned: removing it archives it instead.
+    pub in_use: bool,
     /// In order, the first one is day 1.
     pub days: Vec<PatternDay>,
 }
@@ -940,6 +943,7 @@ mod tests {
             name: "Depósito · Rotativa".into(),
             description: String::new(),
             archived: false,
+            in_use: false,
             days: vec![
                 PatternDay::worked(shift("Mañana", &[("09:00", "17:00")])),
                 PatternDay::worked(shift("Partido", &[("09:00", "13:00"), ("14:00", "16:00")])),

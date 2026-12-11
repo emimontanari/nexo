@@ -697,7 +697,7 @@ async fn a_draft_reaches_the_admin_counter_but_not_the_person_until_published(po
 
     // Publishing flips the whole batch at once.
     assert_eq!(ssr::publish(&pool, DEMO_ORG_ID).await.unwrap(), 2);
-    assert_eq!(ssr::draft_count(&pool, DEMO_ORG_ID).await.unwrap(), 0);
+    assert_eq!(ssr::draft_count(&pool, DEMO_ORG_ID, None).await.unwrap(), 0);
     let (_, _, own) = week_of(&pool, View::Person(ana), "2026-12-09").await;
     let published = own.day(ana, date("2026-12-09")).unwrap();
     assert!(!published.draft);
@@ -710,7 +710,7 @@ async fn a_draft_reaches_the_admin_counter_but_not_the_person_until_published(po
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn editing_a_published_entry_sends_it_back_to_draft(pool: sqlx::PgPool) {
+async fn editing_a_published_entry_is_a_draft(pool: sqlx::PgPool) {
     let ana = employee(&pool, "ana@nexo.test", "Ana", None).await;
     let manana = shift_id(&pool, "Mañana").await;
     let tarde = shift_id(&pool, "Tarde").await;
@@ -746,14 +746,17 @@ async fn editing_a_published_entry_sends_it_back_to_draft(pool: sqlx::PgPool) {
         .await
         .unwrap();
 
-    // Back to draft: the admin sees the new shift, the person does not see
-    // the day at all.
+    // A draft: the admin sees the new shift, the person keeps the
+    // published one until the change is published.
     let admin = admin_cell(&pool, ana, "2026-12-09").await;
     assert!(admin.draft);
     assert_eq!(admin.shifts[0].name, "Tarde");
-    assert_eq!(ssr::draft_count(&pool, DEMO_ORG_ID).await.unwrap(), 1);
+    assert_eq!(ssr::draft_count(&pool, DEMO_ORG_ID, None).await.unwrap(), 1);
     let own = week_of(&pool, View::Person(ana), "2026-12-09").await.2;
-    assert!(own.day(ana, date("2026-12-09")).unwrap().is_empty());
+    assert_eq!(
+        own.day(ana, date("2026-12-09")).unwrap().shifts[0].name,
+        "Mañana"
+    );
 
     // An entry that does not exist is refused with its own message.
     assert_eq!(
@@ -770,7 +773,7 @@ async fn editing_a_published_entry_sends_it_back_to_draft(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn a_pattern_assignment_is_a_draft_too_and_its_edit_goes_back_to_draft(pool: sqlx::PgPool) {
+async fn a_pattern_assignment_is_a_draft_too_and_so_is_its_edit(pool: sqlx::PgPool) {
     let ana = employee(&pool, "ana@nexo.test", "Ana", None).await;
     let pattern_id = pattern(&pool, "Reparto").await;
     ssr::assign_pattern(
@@ -780,7 +783,7 @@ async fn a_pattern_assignment_is_a_draft_too_and_its_edit_goes_back_to_draft(poo
     )
     .await
     .unwrap();
-    assert_eq!(ssr::draft_count(&pool, DEMO_ORG_ID).await.unwrap(), 1);
+    assert_eq!(ssr::draft_count(&pool, DEMO_ORG_ID, None).await.unwrap(), 1);
     assert!(week_of(&pool, View::Person(ana), "2026-12-28")
         .await
         .2
@@ -816,6 +819,18 @@ async fn a_pattern_assignment_is_a_draft_too_and_its_edit_goes_back_to_draft(poo
     ssr::update_pattern_assignment(&pool, DEMO_ORG_ID, &id.to_string(), &details)
         .await
         .unwrap();
+    // The edit is a draft that replaces the published row, which stays.
+    let (until, published): (Option<NaiveDate>, bool) = sqlx::query_as(
+        "SELECT until_date, published_at IS NOT NULL FROM shift_pattern_assignments \
+         WHERE replaces_id = $1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(until, Some(date("2027-01-31")));
+    assert!(!published, "the edit is a draft");
+    assert_eq!(ssr::draft_count(&pool, DEMO_ORG_ID, None).await.unwrap(), 1);
     let (until, published): (Option<NaiveDate>, bool) = sqlx::query_as(
         "SELECT until_date, published_at IS NOT NULL FROM shift_pattern_assignments \
          WHERE id = $1",
@@ -824,9 +839,11 @@ async fn a_pattern_assignment_is_a_draft_too_and_its_edit_goes_back_to_draft(poo
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(until, Some(date("2027-01-31")));
-    assert!(!published, "the edit is a draft again");
-    assert_eq!(ssr::draft_count(&pool, DEMO_ORG_ID).await.unwrap(), 1);
+    assert_eq!(
+        (until, published),
+        (None, true),
+        "the published one is kept"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1252,8 +1269,8 @@ async fn another_company_rows_are_never_read_nor_written(pool: sqlx::PgPool) {
     assert!(range.day(foreign_employee, date("2026-12-09")).is_none());
     // Publishing one company leaves the other pending.
     ssr::publish(&pool, DEMO_ORG_ID).await.unwrap();
-    assert_eq!(ssr::draft_count(&pool, other).await.unwrap(), 1);
-    assert_eq!(ssr::draft_count(&pool, DEMO_ORG_ID).await.unwrap(), 0);
+    assert_eq!(ssr::draft_count(&pool, other, None).await.unwrap(), 1);
+    assert_eq!(ssr::draft_count(&pool, DEMO_ORG_ID, None).await.unwrap(), 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -1312,14 +1329,23 @@ async fn the_old_roster_and_the_clock_show_the_resolved_schedule(pool: sqlx::PgP
     let ana = user_with_legajo(&pool, "ana@nexo.test", "Ana", Role::Employee).await;
     let manana = shift_id(&pool, "Mañana").await;
     let pattern_id = pattern(&pool, "Reparto").await;
-    let today = crate::leaves::clock::today(&pool, DEMO_ORG_ID)
-        .await
-        .unwrap();
-    let today_text = today.format("%Y-%m-%d").to_string();
+    // A fixed working day (a Wednesday, no company holiday): the pattern
+    // skips holidays, so the company's own today could land on one.
+    let today_text = "2026-12-09";
+    let today = date(today_text);
+    let holidays = crate::leaves::holidays::ssr::between(
+        &mut pool.acquire().await.unwrap(),
+        DEMO_ORG_ID,
+        today,
+        today,
+    )
+    .await
+    .unwrap();
+    assert!(holidays.is_empty(), "{today} must not be a holiday");
     ssr::assign_pattern(
         &pool,
         DEMO_ORG_ID,
-        &pattern_entry(ana, pattern_id, &today_text),
+        &pattern_entry(ana, pattern_id, today_text),
     )
     .await
     .unwrap();
@@ -1356,7 +1382,7 @@ async fn the_old_roster_and_the_clock_show_the_resolved_schedule(pool: sqlx::PgP
 
     // A manual entry of the date wins there too: the same one place.
     let tarde = shift_id(&pool, "Tarde").await;
-    let mut input = shift_entry(ana, tarde, &today_text);
+    let mut input = shift_entry(ana, tarde, today_text);
     input.details.include_holidays = true;
     ssr::assign_shift(&pool, DEMO_ORG_ID, &input).await.unwrap();
     ssr::publish(&pool, DEMO_ORG_ID).await.unwrap();
@@ -1385,4 +1411,727 @@ async fn the_old_roster_and_the_clock_show_the_resolved_schedule(pool: sqlx::PgP
     let cell = range.day(ana, today).unwrap();
     assert_eq!(cell.shifts.len(), 2, "the legacy row is a manual entry too");
     assert_eq!(cell.conflicts, vec![Conflict::Overlap]);
+}
+
+// ---------------------------------------------------------------------------
+// Review findings of the schedule model (R1-001, R3-002 to R3-005)
+// ---------------------------------------------------------------------------
+
+/// The shift of `employee_id`'s published day, as the person reads it.
+async fn own_day(pool: &sqlx::PgPool, employee_id: Uuid, day: &str) -> DaySchedule {
+    let (_, _, range) = week_of(pool, View::Person(employee_id), day).await;
+    let cell = range.day(employee_id, date(day)).cloned().unwrap();
+    // The line under the Reloj reads the same day.
+    let line = ssr::day_of(pool, DEMO_ORG_ID, employee_id, date(day))
+        .await
+        .unwrap();
+    assert_eq!(line.shifts, cell.shifts, "the clock and the week agree");
+    cell
+}
+
+/// The names of the shifts of a day, in order.
+fn names(day: &DaySchedule) -> Vec<String> {
+    day.shifts.iter().map(|shift| shift.name.clone()).collect()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_leader_counts_only_the_drafts_of_their_own_team(pool: sqlx::PgPool) {
+    let manager = employee(&pool, "jefe@nexo.test", "Diego", None).await;
+    let report = employee(&pool, "ana@nexo.test", "Ana", Some(manager)).await;
+    let outsider = employee(&pool, "beto@nexo.test", "Beto", None).await;
+    let manana = shift_id(&pool, "Mañana").await;
+    ssr::assign_shift(
+        &pool,
+        DEMO_ORG_ID,
+        &shift_entry(report, manana, "2026-12-09"),
+    )
+    .await
+    .unwrap();
+    ssr::assign_shift(
+        &pool,
+        DEMO_ORG_ID,
+        &shift_entry(outsider, manana, "2026-12-09"),
+    )
+    .await
+    .unwrap();
+    ssr::assign_rest(&pool, DEMO_ORG_ID, &rest_entry(outsider, "2026-12-10"))
+        .await
+        .unwrap();
+
+    let (_, _, team) = week_of(&pool, View::Team(manager), "2026-12-09").await;
+    assert_eq!(team.drafts, 1, "only the change of their own report");
+    let (_, _, company) = week_of(&pool, View::Admin, "2026-12-09").await;
+    assert_eq!(company.drafts, 3, "RR.HH. counts the whole company");
+    let (_, _, own) = week_of(&pool, View::Person(report), "2026-12-09").await;
+    assert_eq!(own.drafts, 0, "the person is never told");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn assigning_the_same_thing_twice_stores_it_once(pool: sqlx::PgPool) {
+    let ana = employee(&pool, "ana@nexo.test", "Ana", None).await;
+    let manana = shift_id(&pool, "Mañana").await;
+    let pattern_id = pattern(&pool, "Doble envío").await;
+    let mut weekly = shift_entry(ana, manana, "2026-12-09");
+    weekly.details.frequency = "weekly".into();
+
+    // A double submit (or a retry after a timeout that did commit) writes
+    // the rule once and reports nothing new the second time.
+    assert_eq!(
+        ssr::assign_shift(&pool, DEMO_ORG_ID, &weekly)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        ssr::assign_shift(&pool, DEMO_ORG_ID, &weekly)
+            .await
+            .unwrap(),
+        0
+    );
+    let rest = rest_entry(ana, "2026-12-10");
+    assert_eq!(
+        ssr::assign_rest(&pool, DEMO_ORG_ID, &rest).await.unwrap(),
+        1
+    );
+    assert_eq!(
+        ssr::assign_rest(&pool, DEMO_ORG_ID, &rest).await.unwrap(),
+        0
+    );
+    let empty = DayClearInput {
+        employee_ids: vec![ana.to_string()],
+        date: "2026-12-11".into(),
+    };
+    assert_eq!(ssr::clear_day(&pool, DEMO_ORG_ID, &empty).await.unwrap(), 1);
+    assert_eq!(ssr::clear_day(&pool, DEMO_ORG_ID, &empty).await.unwrap(), 0);
+    let cycle = pattern_entry(ana, pattern_id, "2026-12-28");
+    assert_eq!(
+        ssr::assign_pattern(&pool, DEMO_ORG_ID, &cycle)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        ssr::assign_pattern(&pool, DEMO_ORG_ID, &cycle)
+            .await
+            .unwrap(),
+        0
+    );
+    // The same person twice in one request is one row too.
+    let mut twice = shift_entry(ana, manana, "2026-12-14");
+    twice.employee_ids = vec![ana.to_string(), ana.to_string()];
+    assert_eq!(
+        ssr::assign_shift(&pool, DEMO_ORG_ID, &twice).await.unwrap(),
+        1
+    );
+    assert_eq!(stored(&pool).await, (4, 1));
+    assert_eq!(ssr::draft_count(&pool, DEMO_ORG_ID, None).await.unwrap(), 5);
+
+    let cell = admin_cell(&pool, ana, "2026-12-09").await;
+    assert_eq!(names(&cell), ["Mañana"]);
+    assert_eq!(cell.minutes(), 480);
+    assert!(cell.conflicts.is_empty(), "{cell:?}");
+
+    // Once published, the same assignment is still not a second rule.
+    ssr::publish(&pool, DEMO_ORG_ID).await.unwrap();
+    assert_eq!(
+        ssr::assign_shift(&pool, DEMO_ORG_ID, &weekly)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        ssr::assign_pattern(&pool, DEMO_ORG_ID, &cycle)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(stored(&pool).await, (4, 1));
+    assert_eq!(ssr::draft_count(&pool, DEMO_ORG_ID, None).await.unwrap(), 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_same_shift_twice_on_a_day_is_one_shift(pool: sqlx::PgPool) {
+    let ana = employee(&pool, "ana@nexo.test", "Ana", None).await;
+    let beto = employee(&pool, "beto@nexo.test", "Beto", None).await;
+    let manana = shift_id(&pool, "Mañana").await;
+    // Ana: the legacy row of the old grid and a new entry for that shift.
+    sqlx::query(
+        "INSERT INTO shift_assignments (tenant_id, employee_id, date, shift_id) \
+         VALUES ($1, $2, '2026-12-09', $3)",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(ana)
+    .bind(manana)
+    .execute(&pool)
+    .await
+    .unwrap();
+    ssr::assign_shift(&pool, DEMO_ORG_ID, &shift_entry(ana, manana, "2026-12-09"))
+        .await
+        .unwrap();
+    // Beto: two patterns that both put that shift on the same day.
+    for name in ["Primera", "Segunda"] {
+        let id = pattern(&pool, name).await;
+        ssr::assign_pattern(&pool, DEMO_ORG_ID, &pattern_entry(beto, id, "2026-12-09"))
+            .await
+            .unwrap();
+    }
+    ssr::publish(&pool, DEMO_ORG_ID).await.unwrap();
+
+    for person in [ana, beto] {
+        for cell in [
+            admin_cell(&pool, person, "2026-12-09").await,
+            own_day(&pool, person, "2026-12-09").await,
+        ] {
+            assert_eq!(names(&cell), ["Mañana"], "{cell:?}");
+            assert_eq!(cell.minutes(), 480);
+            assert!(cell.conflicts.is_empty(), "not an overlap: {cell:?}");
+        }
+    }
+    let (_, _, range) = week_of(&pool, View::Admin, "2026-12-09").await;
+    assert_eq!(range.conflicts, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_archived_shift_or_pattern_is_not_assigned(pool: sqlx::PgPool) {
+    let ana = employee(&pool, "ana@nexo.test", "Ana", None).await;
+    let manana = shift_id(&pool, "Mañana").await;
+    let pattern_id = pattern(&pool, "Vieja").await;
+    catalog::set_archived(&pool, DEMO_ORG_ID, &manana.to_string(), true)
+        .await
+        .unwrap();
+    catalog::set_pattern_archived(&pool, DEMO_ORG_ID, &pattern_id.to_string(), true)
+        .await
+        .unwrap();
+    let before = snapshot(&pool).await;
+
+    assert_eq!(
+        said(ssr::assign_shift(&pool, DEMO_ORG_ID, &shift_entry(ana, manana, "2026-12-09")).await),
+        super::schedule::SHIFT_ARCHIVED
+    );
+    assert_eq!(
+        said(
+            ssr::assign_pattern(
+                &pool,
+                DEMO_ORG_ID,
+                &pattern_entry(ana, pattern_id, "2026-12-09")
+            )
+            .await
+        ),
+        super::schedule::PATTERN_ARCHIVED
+    );
+    assert_eq!(snapshot(&pool).await, before, "a refusal writes nothing");
+    assert!(admin_cell(&pool, ana, "2026-12-09").await.is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_edit_keeps_the_published_version_visible_until_it_is_published(pool: sqlx::PgPool) {
+    let ana = employee(&pool, "ana@nexo.test", "Ana", None).await;
+    let manana = shift_id(&pool, "Mañana").await;
+    let tarde = shift_id(&pool, "Tarde").await;
+    let pattern_id = pattern(&pool, "Reparto").await;
+    ssr::assign_shift(&pool, DEMO_ORG_ID, &shift_entry(ana, manana, "2026-12-09"))
+        .await
+        .unwrap();
+    ssr::assign_pattern(
+        &pool,
+        DEMO_ORG_ID,
+        &pattern_entry(ana, pattern_id, "2026-12-28"),
+    )
+    .await
+    .unwrap();
+    ssr::publish(&pool, DEMO_ORG_ID).await.unwrap();
+
+    let entry: Uuid = sqlx::query_scalar("SELECT id FROM shift_entry_rules WHERE tenant_id = $1")
+        .bind(DEMO_ORG_ID)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let assignment: Uuid =
+        sqlx::query_scalar("SELECT id FROM shift_pattern_assignments WHERE tenant_id = $1")
+            .bind(DEMO_ORG_ID)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let mut details = shift_entry(ana, tarde, "2026-12-09").details;
+    details.include_holidays = true;
+    ssr::update_shift_entry(&pool, DEMO_ORG_ID, &entry.to_string(), &details)
+        .await
+        .unwrap();
+    // The assignment now starts a day later: the 28th is no longer covered.
+    let moved = PatternAssignmentDetails {
+        pattern_id: pattern_id.to_string(),
+        start_date: "2026-12-29".into(),
+        repeat: true,
+        until: String::new(),
+        include_holidays: false,
+    };
+    ssr::update_pattern_assignment(&pool, DEMO_ORG_ID, &assignment.to_string(), &moved)
+        .await
+        .unwrap();
+
+    // RR.HH. sees the edits, as drafts…
+    let cell = admin_cell(&pool, ana, "2026-12-09").await;
+    assert_eq!(names(&cell), ["Tarde"]);
+    assert!(cell.draft);
+    let cell = admin_cell(&pool, ana, "2026-12-28").await;
+    assert!(cell.is_empty(), "{cell:?}");
+    assert_eq!(ssr::draft_count(&pool, DEMO_ORG_ID, None).await.unwrap(), 2);
+    // …and the person keeps what was published, never an empty day.
+    let own = own_day(&pool, ana, "2026-12-09").await;
+    assert_eq!(names(&own), ["Mañana"]);
+    assert!(!own.draft);
+    assert_eq!(names(&own_day(&pool, ana, "2026-12-28").await), ["Mañana"]);
+
+    // Publishing swaps them: the edit replaces the published version.
+    assert_eq!(ssr::publish(&pool, DEMO_ORG_ID).await.unwrap(), 2);
+    assert_eq!(names(&own_day(&pool, ana, "2026-12-09").await), ["Tarde"]);
+    assert!(own_day(&pool, ana, "2026-12-28").await.is_empty());
+    assert_eq!(names(&own_day(&pool, ana, "2026-12-29").await), ["Mañana"]);
+    assert_eq!(stored(&pool).await, (1, 1), "the old versions are gone");
+    assert_eq!(ssr::draft_count(&pool, DEMO_ORG_ID, None).await.unwrap(), 0);
+}
+
+/// R3-004, documented as it is today (a product decision is pending): the
+/// cycle of a pattern and the hours of a shift are read live, so editing
+/// them in the repository changes what a person with a PUBLISHED
+/// assignment sees, without any draft or publication.
+#[sqlx::test(migrations = "./migrations")]
+async fn today_a_repository_edit_reaches_the_person_without_publishing(pool: sqlx::PgPool) {
+    let ana = employee(&pool, "ana@nexo.test", "Ana", None).await;
+    let manana = shift_id(&pool, "Mañana").await;
+    let tarde = shift_id(&pool, "Tarde").await;
+    let pattern_id = pattern(&pool, "En vivo").await;
+    ssr::assign_pattern(
+        &pool,
+        DEMO_ORG_ID,
+        &pattern_entry(ana, pattern_id, "2026-12-28"),
+    )
+    .await
+    .unwrap();
+    ssr::publish(&pool, DEMO_ORG_ID).await.unwrap();
+    let own = own_day(&pool, ana, "2026-12-28").await;
+    assert_eq!(names(&own), ["Mañana"]);
+    assert_eq!(own.shifts[0].ranges.label(), "09:00 a 17:00");
+
+    // The pattern's first day changes in its editor: the person sees it now.
+    catalog::update_pattern(
+        &pool,
+        DEMO_ORG_ID,
+        &pattern_id.to_string(),
+        &PatternInput {
+            name: "En vivo".into(),
+            description: String::new(),
+            days: vec![
+                PatternDayInput::of(tarde),
+                PatternDayInput::rest(),
+                PatternDayInput::of(manana),
+            ],
+        },
+    )
+    .await
+    .unwrap();
+    let own = own_day(&pool, ana, "2026-12-28").await;
+    assert_eq!(names(&own), ["Tarde"]);
+    assert!(!own.draft);
+    assert_eq!(ssr::draft_count(&pool, DEMO_ORG_ID, None).await.unwrap(), 0);
+
+    // The shift's hours change in the repository: the person sees them now.
+    catalog::update(
+        &pool,
+        DEMO_ORG_ID,
+        &tarde.to_string(),
+        &super::types::ShiftInput {
+            name: "Tarde".into(),
+            color: "warning".into(),
+            ranges: vec![RangeInput::new("15:00", "23:00")],
+            description: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let own = own_day(&pool, ana, "2026-12-28").await;
+    assert_eq!(own.shifts[0].ranges.label(), "15:00 a 23:00");
+    assert_eq!(ssr::draft_count(&pool, DEMO_ORG_ID, None).await.unwrap(), 0);
+}
+
+/// The id of `employee_id`'s only stored entry.
+async fn entry_of(pool: &sqlx::PgPool, employee_id: Uuid) -> Uuid {
+    sqlx::query_scalar("SELECT id FROM shift_entry_rules WHERE employee_id = $1")
+        .bind(employee_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn every_day_names_the_rules_behind_it(pool: sqlx::PgPool) {
+    use super::schedule::{EntryKind, Frequency, RuleOrigin};
+    let ana = employee(&pool, "ana@nexo.test", "Ana", None).await;
+    let beto = employee(&pool, "beto@nexo.test", "Beto", None).await;
+    let manana = shift_id(&pool, "Mañana").await;
+    let pattern_id = pattern(&pool, "Rotativa").await;
+    let mut weekly = shift_entry(ana, manana, "2026-12-09");
+    weekly.details.frequency = "weekly".into();
+    ssr::assign_shift(&pool, DEMO_ORG_ID, &weekly)
+        .await
+        .unwrap();
+    let entry = entry_of(&pool, ana).await;
+    let mut cycle = pattern_entry(ana, pattern_id, "2026-12-14");
+    cycle.details.until = "2027-01-31".into();
+    cycle.details.include_holidays = true;
+    ssr::assign_pattern(&pool, DEMO_ORG_ID, &cycle)
+        .await
+        .unwrap();
+    let assignment: Uuid = sqlx::query_scalar("SELECT id FROM shift_pattern_assignments")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO shift_assignments (tenant_id, employee_id, date, shift_id) \
+         VALUES ($1, $2, '2026-12-09', $3)",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(beto)
+    .bind(manana)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // A manual entry: its row, its kind and repetition, and that it is a
+    // draft.
+    let cell = admin_cell(&pool, ana, "2026-12-09").await;
+    assert_eq!(cell.rules.len(), 1);
+    let rule = &cell.rules[0];
+    assert_eq!(
+        rule.origin,
+        RuleOrigin::Entry {
+            id: entry,
+            kind: EntryKind::Shift,
+            frequency: Frequency::Weekly,
+        }
+    );
+    assert_eq!(rule.id(), Some(entry));
+    assert_eq!((rule.start, rule.until), (date("2026-12-09"), None));
+    assert!(!rule.include_holidays);
+    assert!(rule.draft);
+    assert_eq!(rule.shift.as_ref().unwrap().name, "Mañana");
+    assert!(cell.removed.is_empty());
+
+    // A pattern day: which pattern, its repetition and holidays, and the
+    // day of the cycle (the 15th is day 2, a rest; the 17th starts again).
+    let cell = admin_cell(&pool, ana, "2026-12-15").await;
+    assert!(cell.rest);
+    let expected = |day: usize| RuleOrigin::Pattern {
+        id: assignment,
+        pattern_id,
+        name: "Rotativa".into(),
+        repeat: true,
+        day,
+        length: 3,
+    };
+    assert_eq!(cell.rules.len(), 1);
+    assert_eq!(cell.rules[0].origin, expected(2));
+    assert_eq!(cell.rules[0].until, Some(date("2027-01-31")));
+    assert!(cell.rules[0].include_holidays);
+    assert!(cell.rules[0].draft);
+    assert!(cell.rules[0].shift.is_none(), "a rest day has no shift");
+    let cell = admin_cell(&pool, ana, "2026-12-17").await;
+    assert_eq!(cell.rules[0].origin, expected(1));
+    assert_eq!(cell.rules[0].shift.as_ref().unwrap().name, "Mañana");
+    // The weekly entry wins its own Wednesday over the pattern.
+    let cell = admin_cell(&pool, ana, "2026-12-16").await;
+    assert_eq!(cell.rules[0].id(), Some(entry));
+
+    // A legacy row of the old grid has no row to act on, and is published.
+    let cell = admin_cell(&pool, beto, "2026-12-09").await;
+    assert_eq!(cell.rules[0].origin, RuleOrigin::Legacy);
+    assert_eq!(cell.rules[0].id(), None);
+    assert!(!cell.rules[0].draft);
+
+    // Published, the person's own day names the same rule.
+    ssr::publish(&pool, DEMO_ORG_ID).await.unwrap();
+    let own = own_day(&pool, ana, "2026-12-09").await;
+    assert_eq!(own.rules[0].id(), Some(entry));
+    assert!(!own.rules[0].draft);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_change_is_published_discarded_or_deleted_one_at_a_time(pool: sqlx::PgPool) {
+    let ana = employee(&pool, "ana@nexo.test", "Ana", None).await;
+    let beto = employee(&pool, "beto@nexo.test", "Beto", None).await;
+    let manana = shift_id(&pool, "Mañana").await;
+    let tarde = shift_id(&pool, "Tarde").await;
+    ssr::assign_shift(&pool, DEMO_ORG_ID, &shift_entry(ana, manana, "2026-12-09"))
+        .await
+        .unwrap();
+    ssr::assign_shift(&pool, DEMO_ORG_ID, &shift_entry(beto, manana, "2026-12-09"))
+        .await
+        .unwrap();
+    let (ana_entry, beto_entry) = (entry_of(&pool, ana).await, entry_of(&pool, beto).await);
+
+    // "Publicar turno": only that change goes out, and a retry is a no-op.
+    assert_eq!(
+        ssr::publish_change(&pool, DEMO_ORG_ID, &ana_entry.to_string())
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        ssr::publish_change(&pool, DEMO_ORG_ID, &ana_entry.to_string())
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(names(&own_day(&pool, ana, "2026-12-09").await), ["Mañana"]);
+    assert!(own_day(&pool, beto, "2026-12-09").await.is_empty());
+    assert_eq!(ssr::draft_count(&pool, DEMO_ORG_ID, None).await.unwrap(), 1);
+
+    // Discarding a new rule makes it disappear.
+    assert_eq!(
+        ssr::discard_change(&pool, DEMO_ORG_ID, &beto_entry.to_string())
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(admin_cell(&pool, beto, "2026-12-09").await.is_empty());
+    assert_eq!(stored(&pool).await, (1, 0));
+    assert_eq!(ssr::draft_count(&pool, DEMO_ORG_ID, None).await.unwrap(), 0);
+
+    // Discarding an edit falls back to the published version.
+    let mut details = shift_entry(ana, tarde, "2026-12-09").details;
+    details.include_holidays = true;
+    ssr::update_shift_entry(&pool, DEMO_ORG_ID, &ana_entry.to_string(), &details)
+        .await
+        .unwrap();
+    let cell = admin_cell(&pool, ana, "2026-12-09").await;
+    assert_eq!(names(&cell), ["Tarde"]);
+    let draft = cell.rules[0].id().unwrap();
+    assert_ne!(draft, ana_entry, "the edit is its own draft");
+    assert_eq!(
+        ssr::discard_change(&pool, DEMO_ORG_ID, &draft.to_string())
+            .await
+            .unwrap(),
+        1
+    );
+    let cell = admin_cell(&pool, ana, "2026-12-09").await;
+    assert_eq!(names(&cell), ["Mañana"]);
+    assert!(!cell.draft);
+    assert_eq!(cell.rules[0].id(), Some(ana_entry));
+    assert_eq!(names(&own_day(&pool, ana, "2026-12-09").await), ["Mañana"]);
+    assert_eq!(stored(&pool).await, (1, 0));
+
+    // Deleting a published entry is a draft: the person keeps it.
+    ssr::delete_shift_entry(&pool, DEMO_ORG_ID, &ana_entry.to_string())
+        .await
+        .unwrap();
+    let cell = admin_cell(&pool, ana, "2026-12-09").await;
+    assert!(cell.is_empty() && cell.rules.is_empty(), "{cell:?}");
+    assert!(cell.draft);
+    assert_eq!(cell.removed.len(), 1);
+    assert_eq!(cell.removed[0].shift.as_ref().unwrap().name, "Mañana");
+    assert_eq!(ssr::draft_count(&pool, DEMO_ORG_ID, None).await.unwrap(), 1);
+    assert_eq!(names(&own_day(&pool, ana, "2026-12-09").await), ["Mañana"]);
+    // Deleting it again changes nothing.
+    ssr::delete_shift_entry(&pool, DEMO_ORG_ID, &ana_entry.to_string())
+        .await
+        .unwrap();
+    assert_eq!(ssr::draft_count(&pool, DEMO_ORG_ID, None).await.unwrap(), 1);
+    // Discarding the deletion brings it back for RR.HH.
+    let removal = admin_cell(&pool, ana, "2026-12-09").await.removed[0]
+        .id()
+        .unwrap();
+    assert_eq!(
+        ssr::discard_change(&pool, DEMO_ORG_ID, &removal.to_string())
+            .await
+            .unwrap(),
+        1
+    );
+    let cell = admin_cell(&pool, ana, "2026-12-09").await;
+    assert_eq!(names(&cell), ["Mañana"]);
+    assert!(cell.removed.is_empty() && !cell.draft);
+    // Deleted again and published (that one change): gone for everybody.
+    ssr::delete_shift_entry(&pool, DEMO_ORG_ID, &ana_entry.to_string())
+        .await
+        .unwrap();
+    let removal = admin_cell(&pool, ana, "2026-12-09").await.removed[0]
+        .id()
+        .unwrap();
+    assert_eq!(
+        ssr::publish_change(&pool, DEMO_ORG_ID, &removal.to_string())
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(own_day(&pool, ana, "2026-12-09").await.is_empty());
+    assert!(admin_cell(&pool, ana, "2026-12-09")
+        .await
+        .removed
+        .is_empty());
+    assert_eq!(stored(&pool).await, (0, 0));
+
+    // A rule never published simply goes away when deleted.
+    ssr::assign_shift(&pool, DEMO_ORG_ID, &shift_entry(beto, tarde, "2026-12-10"))
+        .await
+        .unwrap();
+    let fresh = entry_of(&pool, beto).await;
+    ssr::delete_shift_entry(&pool, DEMO_ORG_ID, &fresh.to_string())
+        .await
+        .unwrap();
+    assert_eq!(stored(&pool).await, (0, 0));
+    assert_eq!(ssr::draft_count(&pool, DEMO_ORG_ID, None).await.unwrap(), 0);
+
+    // Deleting the pending edit of a published entry deletes the entry.
+    ssr::assign_shift(&pool, DEMO_ORG_ID, &shift_entry(ana, manana, "2026-12-11"))
+        .await
+        .unwrap();
+    ssr::publish(&pool, DEMO_ORG_ID).await.unwrap();
+    let published = entry_of(&pool, ana).await;
+    details.date = "2026-12-11".into();
+    ssr::update_shift_entry(&pool, DEMO_ORG_ID, &published.to_string(), &details)
+        .await
+        .unwrap();
+    let draft = admin_cell(&pool, ana, "2026-12-11").await.rules[0]
+        .id()
+        .unwrap();
+    ssr::delete_shift_entry(&pool, DEMO_ORG_ID, &draft.to_string())
+        .await
+        .unwrap();
+    let cell = admin_cell(&pool, ana, "2026-12-11").await;
+    assert!(cell.is_empty());
+    assert_eq!(cell.removed[0].shift.as_ref().unwrap().name, "Mañana");
+    assert_eq!(ssr::draft_count(&pool, DEMO_ORG_ID, None).await.unwrap(), 1);
+    assert_eq!(names(&own_day(&pool, ana, "2026-12-11").await), ["Mañana"]);
+    assert_eq!(ssr::publish(&pool, DEMO_ORG_ID).await.unwrap(), 1);
+    assert!(own_day(&pool, ana, "2026-12-11").await.is_empty());
+    assert_eq!(stored(&pool).await, (0, 0));
+
+    // A pattern assignment is published and discarded the same way.
+    let pattern_id = pattern(&pool, "Una vez").await;
+    ssr::assign_pattern(
+        &pool,
+        DEMO_ORG_ID,
+        &pattern_entry(ana, pattern_id, "2026-12-28"),
+    )
+    .await
+    .unwrap();
+    let assignment = admin_cell(&pool, ana, "2026-12-28").await.rules[0]
+        .id()
+        .unwrap();
+    assert_eq!(
+        ssr::discard_change(&pool, DEMO_ORG_ID, &assignment.to_string())
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(admin_cell(&pool, ana, "2026-12-28").await.is_empty());
+    assert_eq!(stored(&pool).await, (0, 0));
+
+    // Unknown ids are refused with one message and change nothing.
+    let before = snapshot(&pool).await;
+    for raw in [Uuid::new_v4().to_string(), "no-es-un-id".to_string()] {
+        assert_eq!(
+            said(ssr::delete_shift_entry(&pool, DEMO_ORG_ID, &raw).await),
+            ENTRY_NOT_FOUND
+        );
+        assert_eq!(
+            said(ssr::publish_change(&pool, DEMO_ORG_ID, &raw).await),
+            ENTRY_NOT_FOUND
+        );
+        assert_eq!(
+            said(ssr::discard_change(&pool, DEMO_ORG_ID, &raw).await),
+            ENTRY_NOT_FOUND
+        );
+    }
+    assert_eq!(snapshot(&pool).await, before);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_an_admin_deletes_publishes_or_discards_one_change(pool: sqlx::PgPool) {
+    use super::assignment::{DeleteShiftEntry, DiscardScheduleChange, PublishScheduleChange};
+    let ana = user_with_legajo(&pool, "ana@nexo.test", "Ana", Role::Employee).await;
+    user_with_legajo(&pool, "rrhh@nexo.test", "Clara", Role::Admin).await;
+    let manana = shift_id(&pool, "Mañana").await;
+    for day in ["2026-12-09", "2026-12-10"] {
+        ssr::assign_shift(&pool, DEMO_ORG_ID, &shift_entry(ana, manana, day))
+            .await
+            .unwrap();
+    }
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM shift_entry_rules ORDER BY start_date")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let app = app(pool.clone());
+
+    let employee = login(&app, "ana@nexo.test").await;
+    let before = snapshot(&pool).await;
+    for path in [
+        DeleteShiftEntry::PATH,
+        PublishScheduleChange::PATH,
+        DiscardScheduleChange::PATH,
+    ] {
+        let body = form_body(&[("id", &ids[0].to_string())]);
+        let (status, _, said) = post(&app, path, &body, Some(&employee)).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}");
+        assert!(said.contains(DENIED), "{path}: {said}");
+    }
+    assert_eq!(snapshot(&pool).await, before, "a refusal writes nothing");
+    assert!(own_day(&pool, ana, "2026-12-09").await.is_empty());
+
+    let admin = login(&app, "rrhh@nexo.test").await;
+    let body = form_body(&[("id", &ids[0].to_string())]);
+    let (status, _, said) = post(&app, PublishScheduleChange::PATH, &body, Some(&admin)).await;
+    assert_eq!((status, said.as_str()), (StatusCode::OK, "1"));
+    assert_eq!(names(&own_day(&pool, ana, "2026-12-09").await), ["Mañana"]);
+    let body = form_body(&[("id", &ids[1].to_string())]);
+    let (status, _, said) = post(&app, DiscardScheduleChange::PATH, &body, Some(&admin)).await;
+    assert_eq!((status, said.as_str()), (StatusCode::OK, "1"));
+    let body = form_body(&[("id", &ids[0].to_string())]);
+    let (status, _, said) = post(&app, DeleteShiftEntry::PATH, &body, Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    assert_eq!(names(&own_day(&pool, ana, "2026-12-09").await), ["Mañana"]);
+    assert_eq!(ssr::draft_count(&pool, DEMO_ORG_ID, None).await.unwrap(), 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn removing_an_assigned_pattern_says_it_was_archived(pool: sqlx::PgPool) {
+    use super::server::DeleteShiftPattern;
+    let ana = employee(&pool, "ana@nexo.test", "Ana", None).await;
+    user_with_legajo(&pool, "rrhh@nexo.test", "Clara", Role::Admin).await;
+    let assigned = pattern(&pool, "Asignada").await;
+    let unused = pattern(&pool, "Libre").await;
+    ssr::assign_pattern(
+        &pool,
+        DEMO_ORG_ID,
+        &pattern_entry(ana, assigned, "2026-12-28"),
+    )
+    .await
+    .unwrap();
+    let listed = |name: &'static str| {
+        let pool = pool.clone();
+        async move {
+            catalog::list_patterns(&pool, DEMO_ORG_ID)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|pattern| pattern.name == name)
+        }
+    };
+    assert!(listed("Asignada").await.unwrap().in_use);
+    assert!(!listed("Libre").await.unwrap().in_use);
+
+    let app = app(pool.clone());
+    let admin = login(&app, "rrhh@nexo.test").await;
+    let body = form_body(&[("id", &assigned.to_string())]);
+    let (status, _, said) = post(&app, DeleteShiftPattern::PATH, &body, Some(&admin)).await;
+    assert_eq!((status, said.as_str()), (StatusCode::OK, "\"Archived\""));
+    let kept = listed("Asignada").await.unwrap();
+    assert!(kept.archived && kept.in_use);
+    assert_eq!(
+        names(&admin_cell(&pool, ana, "2026-12-28").await),
+        ["Mañana"]
+    );
+    let body = form_body(&[("id", &unused.to_string())]);
+    let (status, _, said) = post(&app, DeleteShiftPattern::PATH, &body, Some(&admin)).await;
+    assert_eq!((status, said.as_str()), (StatusCode::OK, "\"Deleted\""));
+    assert!(listed("Libre").await.is_none());
 }

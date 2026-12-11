@@ -11,9 +11,10 @@
 //! pattern and `…&plantilla=<id>` opens that one. Links keep it working
 //! without JavaScript and reload-safe.
 //!
-//! Removing asks first, inside the page. A pattern is deleted with its days:
-//! nothing points at a pattern yet (T5a assigns them to people), and one a
-//! future assignment points at is archived instead, like a shift in use.
+//! Removing asks first, inside the page, and says what will happen: a
+//! pattern nobody has assigned is deleted with its days, and one somebody
+//! has assigned is archived instead, like a shift in use (no longer
+//! offered, kept for the schedules that have it).
 
 use leptos::prelude::*;
 use leptos_router::hooks::{use_navigate, use_query_map};
@@ -81,7 +82,7 @@ impl PatternsState {
         leptos::task::spawn_local(async move {
             let id = id.to_string();
             let result = match action {
-                PatternAction::Remove => delete_shift_pattern(id).await,
+                PatternAction::Remove => delete_shift_pattern(id).await.map(|_| ()),
                 PatternAction::Restore => restore_shift_pattern(id).await,
                 // Editing never reaches the server from here.
                 PatternAction::Edit => Ok(()),
@@ -398,7 +399,8 @@ fn PatternList(patterns: Vec<ShiftPattern>, state: PatternsState) -> impl IntoVi
 }
 
 /// The confirmation of a removal: it names the pattern and says what will
-/// happen (it goes away with its days).
+/// happen (it goes away with its days, or it is archived because somebody
+/// has it assigned).
 #[component]
 pub(super) fn RemoveConfirmation(
     state: PatternsState,
@@ -412,6 +414,12 @@ pub(super) fn RemoveConfirmation(
             return ().into_any();
         };
         let name = pattern.name.clone();
+        let consequence = if pattern.in_use {
+            "Tiene asignaciones, así que se archiva: deja de ofrecerse y quienes la tienen \
+             asignada la siguen teniendo en su planificación."
+        } else {
+            "Se borra del repositorio con todos sus días."
+        };
         let busy = Signal::derive(move || state.busy.get());
         view! {
             <div
@@ -426,7 +434,7 @@ pub(super) fn RemoveConfirmation(
                         {format!("¿Eliminar la plantilla «{name}»?")}
                     </p>
                     <p id="plantilla-eliminar-detalle" class="text-sm text-ink-muted">
-                        "Se borra del repositorio con todos sus días."
+                        {consequence}
                     </p>
                 </div>
                 <div class="flex flex-wrap justify-end gap-2">

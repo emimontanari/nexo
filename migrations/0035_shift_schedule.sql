@@ -28,10 +28,17 @@
 -- day with no assignment at all stays empty.
 --
 -- Publishing (S11): everything written here is a DRAFT — `published_at`
--- NULL — and becomes visible to the person only when published, which stamps
--- every pending row of the company at once. Editing a published row clears
--- the stamp, so the change goes back to draft. The drafts of a company are
--- counted for the admin ("Publicar (n)").
+-- NULL — and becomes visible to the person only when published, in one
+-- batch or one change at a time. A published row is never changed in
+-- place, so the person keeps seeing it until the change is published:
+--   * editing it writes a draft copy that `replaces_id` points at it, which
+--     RR.HH. sees instead of it;
+--   * deleting it writes a draft that `removes` it (the same copy, flagged).
+-- Publishing such a draft retires the row it replaces (and a removal goes
+-- with it); discarding a draft deletes only the draft, so the published row
+-- is what everybody sees again. A published row has at most one pending
+-- draft, and only a draft replaces anything. Every draft is one pending
+-- change ("Publicar (n)"), counted for the people the reader sees.
 --
 -- `(tenant_id, employee_id)` points at a legajo of the same company, and
 -- `(tenant_id, shift_id)` / `(tenant_id, pattern_id)` at its own shift and
@@ -57,8 +64,19 @@ CREATE TABLE shift_entry_rules (
     until_date DATE NULL,
     include_holidays BOOLEAN NOT NULL DEFAULT true,
     published_at TIMESTAMPTZ NULL,
+    replaces_id UUID NULL,
+    removes BOOLEAN NOT NULL DEFAULT false,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT shift_entry_rules_tenant_id_id_key UNIQUE (tenant_id, id),
+    -- One pending draft per published row; it goes with that row.
+    CONSTRAINT shift_entry_rules_replaces_key UNIQUE (tenant_id, replaces_id),
+    FOREIGN KEY (tenant_id, replaces_id)
+        REFERENCES shift_entry_rules (tenant_id, id) ON DELETE CASCADE,
+    -- Only a draft replaces a row, and only a replacing draft removes it.
+    CONSTRAINT shift_entry_rules_replaces_check
+        CHECK (replaces_id IS NULL OR published_at IS NULL),
+    CONSTRAINT shift_entry_rules_removes_check
+        CHECK (NOT removes OR replaces_id IS NOT NULL),
     FOREIGN KEY (tenant_id, employee_id)
         REFERENCES employees (tenant_id, id) ON DELETE CASCADE,
     FOREIGN KEY (tenant_id, shift_id)
@@ -93,8 +111,19 @@ CREATE TABLE shift_pattern_assignments (
     until_date DATE NULL,
     include_holidays BOOLEAN NOT NULL DEFAULT false,
     published_at TIMESTAMPTZ NULL,
+    replaces_id UUID NULL,
+    removes BOOLEAN NOT NULL DEFAULT false,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT shift_pattern_assignments_tenant_id_id_key UNIQUE (tenant_id, id),
+    -- One pending draft per published row; it goes with that row.
+    CONSTRAINT shift_pattern_assignments_replaces_key UNIQUE (tenant_id, replaces_id),
+    FOREIGN KEY (tenant_id, replaces_id)
+        REFERENCES shift_pattern_assignments (tenant_id, id) ON DELETE CASCADE,
+    -- Only a draft replaces a row, and only a replacing draft removes it.
+    CONSTRAINT shift_pattern_assignments_replaces_check
+        CHECK (replaces_id IS NULL OR published_at IS NULL),
+    CONSTRAINT shift_pattern_assignments_removes_check
+        CHECK (NOT removes OR replaces_id IS NOT NULL),
     FOREIGN KEY (tenant_id, employee_id)
         REFERENCES employees (tenant_id, id) ON DELETE CASCADE,
     FOREIGN KEY (tenant_id, pattern_id)

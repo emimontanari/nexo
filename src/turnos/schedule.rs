@@ -29,7 +29,13 @@
 //! Conflicts are only the two the product defined (L15): two shifts of the
 //! same person on the same date whose ranges overlap ([`Conflict::Overlap`])
 //! and a shift on a date with an approved leave request
-//! ([`Conflict::ApprovedLeave`]). Nothing else is a conflict.
+//! ([`Conflict::ApprovedLeave`]). Nothing else is a conflict. The same shift
+//! reached twice on one day (a legacy row and a new entry, two patterns) is
+//! one shift, never an overlap with itself.
+//!
+//! Every resolved day names the rules behind it ([`DayRule`]: the stored
+//! row, its kind, its pattern and whether it is a draft), which is what the
+//! grid's cell menu acts on, and the pending removals that fall on it.
 //!
 //! Everything here is pure: the database side (which loads the rules, the
 //! holidays and the leaves of a range) lives in
@@ -69,6 +75,10 @@ pub const SHIFT_REQUIRED: &str = "Elegí un turno del repositorio o armá uno nu
 pub const ENTRY_NOT_FOUND: &str = "Esa asignación no existe.";
 /// A pattern assignment without a pattern.
 pub const PATTERN_REQUIRED: &str = "Elegí una plantilla.";
+/// A shift of the repository that was archived: it is no longer offered.
+pub const SHIFT_ARCHIVED: &str = "Ese turno está archivado: reactivalo o elegí otro.";
+/// A shift pattern that was archived: it is no longer offered.
+pub const PATTERN_ARCHIVED: &str = "Esa plantilla está archivada: reactivala o elegí otra.";
 
 // ---------------------------------------------------------------------------
 // Manual entries, patterns and their repetition
@@ -181,6 +191,8 @@ impl ScheduleShift {
 /// One manual entry as stored: a rule, not a day.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShiftEntry {
+    /// The stored row; `None` for a legacy `shift_assignments` row.
+    pub id: Option<Uuid>,
     pub employee_id: Uuid,
     /// The first date it falls on.
     pub start: NaiveDate,
@@ -192,6 +204,9 @@ pub struct ShiftEntry {
     pub include_holidays: bool,
     /// `false` is a draft: the person does not see it yet.
     pub published: bool,
+    /// A draft that deletes the published entry it replaces: a pending
+    /// change of the day, never a rule of it.
+    pub removes: bool,
     /// The shift of a [`EntryKind::Shift`] entry, with its ranges.
     pub shift: Option<ScheduleShift>,
     /// When it was decided; `None` for a legacy `shift_assignments` row,
@@ -219,12 +234,36 @@ impl ShiftEntry {
     pub fn applies_on(&self, date: NaiveDate, holiday: Option<&str>) -> bool {
         self.recurs_on(date) && (self.include_holidays || holiday.is_none())
     }
+
+    /// The entry as a rule of the day it applies on.
+    pub fn rule(&self) -> DayRule {
+        DayRule {
+            origin: match self.id {
+                Some(id) => RuleOrigin::Entry {
+                    id,
+                    kind: self.kind,
+                    frequency: self.frequency,
+                },
+                None => RuleOrigin::Legacy,
+            },
+            start: self.start,
+            until: self.until,
+            include_holidays: self.include_holidays,
+            draft: !self.published,
+            shift: self.shift.clone(),
+        }
+    }
 }
 
 /// One pattern assignment as stored: somebody walks a cycle from a date.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PatternAssignment {
+    /// The stored row.
+    pub id: Uuid,
     pub employee_id: Uuid,
+    /// The pattern assigned, and its name.
+    pub pattern_id: Uuid,
+    pub pattern_name: String,
     /// The date day 1 of the cycle falls on.
     pub start: NaiveDate,
     /// The cycle's days in order: the first one is day 1.
@@ -237,6 +276,8 @@ pub struct PatternAssignment {
     pub include_holidays: bool,
     /// `false` is a draft: the person does not see it yet.
     pub published: bool,
+    /// A draft that deletes the published assignment it replaces.
+    pub removes: bool,
 }
 
 impl PatternAssignment {
@@ -261,6 +302,85 @@ impl PatternAssignment {
     /// Whether it applies on `date`, holidays aside from the flag.
     pub fn applies_on(&self, date: NaiveDate, holiday: Option<&str>) -> bool {
         self.day_on(date).is_some() && (self.include_holidays || holiday.is_none())
+    }
+
+    /// The assignment as a rule of `date`, with the day of the cycle that
+    /// falls there; `None` when it does not reach the date.
+    pub fn rule(&self, date: NaiveDate) -> Option<DayRule> {
+        let cycle_day = self.day_on(date)?;
+        let offset = (date - self.start).num_days() as usize;
+        Some(DayRule {
+            origin: RuleOrigin::Pattern {
+                id: self.id,
+                pattern_id: self.pattern_id,
+                name: self.pattern_name.clone(),
+                repeat: self.repeat,
+                day: offset % self.cycle.len() + 1,
+                length: self.cycle.len(),
+            },
+            start: self.start,
+            until: self.until,
+            include_holidays: self.include_holidays,
+            draft: !self.published,
+            shift: cycle_day.shift.as_ref().map(ScheduleShift::of),
+        })
+    }
+}
+
+/// The stored row a rule of a day comes from: what the grid's cell menu
+/// edits, publishes, discards or deletes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleOrigin {
+    /// A manual entry: a shift, a rest day or an explicit empty day, once
+    /// or repeating. `id` is what `update_shift_entry`,
+    /// `delete_shift_entry`, `publish_schedule_change` and
+    /// `discard_schedule_change` take.
+    Entry {
+        id: Uuid,
+        kind: EntryKind,
+        frequency: Frequency,
+    },
+    /// A pattern assignment: `day` of `length` is the day of the cycle that
+    /// falls on the date (1 is the first). `id` is what
+    /// `update_pattern_assignment`, `publish_schedule_change` and
+    /// `discard_schedule_change` take.
+    Pattern {
+        id: Uuid,
+        pattern_id: Uuid,
+        name: String,
+        repeat: bool,
+        day: usize,
+        length: usize,
+    },
+    /// A row of the old grid (`shift_assignments`): always published, and
+    /// not edited from the schedule.
+    Legacy,
+}
+
+/// One rule behind a resolved day.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DayRule {
+    pub origin: RuleOrigin,
+    /// The first date of the rule (day 1 of a pattern's cycle).
+    pub start: NaiveDate,
+    /// `None` never ends.
+    pub until: Option<NaiveDate>,
+    /// Whether it also lands on a company holiday.
+    pub include_holidays: bool,
+    /// Not published yet: the person does not see it.
+    pub draft: bool,
+    /// The shift it puts on the day; `None` on a rest day or an empty one.
+    pub shift: Option<ScheduleShift>,
+}
+
+impl DayRule {
+    /// The stored row's id, `None` for a legacy row.
+    pub fn id(&self) -> Option<Uuid> {
+        match self.origin {
+            RuleOrigin::Entry { id, .. } | RuleOrigin::Pattern { id, .. } => Some(id),
+            RuleOrigin::Legacy => None,
+        }
     }
 }
 
@@ -306,12 +426,18 @@ pub struct DaySchedule {
     pub employee_id: Uuid,
     pub date: NaiveDate,
     pub source: Source,
-    /// The day's shifts in the order they were found: one, or more when the
-    /// person ended up with two overlapping ones (the conflict).
+    /// The rules that decide the day, in order: what each cell names.
+    pub rules: Vec<DayRule>,
+    /// Unpublished deletions of rules that fall on the day (RR.HH. and
+    /// leaders only): the person still sees the rule until it is published.
+    pub removed: Vec<DayRule>,
+    /// The day's distinct shifts in the order they were found: one, or more
+    /// when the person ended up with two different ones (an overlap is the
+    /// conflict).
     pub shifts: Vec<ScheduleShift>,
     /// An explicit rest day, which no shift replaces.
     pub rest: bool,
-    /// Some change of this day is still a draft.
+    /// Some change of this day (a rule or a removal) is still a draft.
     pub draft: bool,
     /// The company holiday's name, when the date is one.
     pub holiday: Option<String>,
@@ -326,6 +452,8 @@ impl DaySchedule {
             employee_id,
             date,
             source: Source::None,
+            rules: Vec::new(),
+            removed: Vec::new(),
             shifts: Vec::new(),
             rest: false,
             draft: false,
@@ -431,49 +559,56 @@ fn deciding(mut entries: Vec<&ShiftEntry>) -> Vec<&ShiftEntry> {
 
 /// Resolves `employee_id`'s day (S9, S11, S13 and S14): the manual entries
 /// [`deciding`] the date win, then the patterns covering it, then nothing.
+/// A draft that removes a rule is listed apart and decides nothing.
 pub fn resolve(employee_id: Uuid, facts: &DayFacts<'_>) -> DaySchedule {
     let mut day = DaySchedule::new(employee_id, facts.date);
     day.holiday = facts.holiday.map(str::to_owned);
 
-    let entries: Vec<&ShiftEntry> = facts
+    let (removed_entries, entries): (Vec<&ShiftEntry>, Vec<&ShiftEntry>) = facts
         .entries
         .iter()
         .filter(|entry| entry.employee_id == employee_id)
         .filter(|entry| entry.applies_on(facts.date, facts.holiday))
+        .partition(|entry| entry.removes);
+    let (removed_patterns, patterns): (Vec<&PatternAssignment>, Vec<&PatternAssignment>) = facts
+        .patterns
+        .iter()
+        .filter(|assignment| assignment.employee_id == employee_id)
+        .filter(|assignment| assignment.applies_on(facts.date, facts.holiday))
+        .partition(|assignment| assignment.removes);
+    day.removed = removed_entries
+        .iter()
+        .map(|entry| entry.rule())
+        .chain(
+            removed_patterns
+                .iter()
+                .filter_map(|assignment| assignment.rule(facts.date)),
+        )
         .collect();
 
     if !entries.is_empty() {
         day.source = Source::Manual;
         day.draft = entries.iter().any(|entry| !entry.published);
         let entries = deciding(entries);
-        day.shifts = entries
-            .iter()
-            .filter_map(|entry| entry.shift.clone())
-            .collect();
+        day.rules = entries.iter().map(|entry| entry.rule()).collect();
         day.rest = entries.iter().any(|entry| entry.kind == EntryKind::Rest);
-    } else {
-        let patterns: Vec<(&PatternAssignment, &PatternDay)> = facts
-            .patterns
+    } else if !patterns.is_empty() {
+        day.source = Source::Pattern;
+        day.draft = patterns.iter().any(|assignment| !assignment.published);
+        day.rules = patterns
             .iter()
-            .filter(|assignment| assignment.employee_id == employee_id)
-            .filter(|assignment| assignment.applies_on(facts.date, facts.holiday))
-            .filter_map(|assignment| {
-                assignment
-                    .day_on(facts.date)
-                    .map(|cycle_day| (assignment, cycle_day))
-            })
+            .filter_map(|assignment| assignment.rule(facts.date))
             .collect();
-        if !patterns.is_empty() {
-            day.source = Source::Pattern;
-            day.draft = patterns.iter().any(|(assignment, _)| !assignment.published);
-            day.shifts = patterns
-                .iter()
-                .filter_map(|(_, cycle_day)| cycle_day.shift.as_ref().map(ScheduleShift::of))
-                .collect();
-            day.rest = day.shifts.is_empty() && patterns.iter().any(|(_, day)| day.is_rest());
+    }
+    for shift in day.rules.iter().filter_map(|rule| rule.shift.as_ref()) {
+        if !day.shifts.iter().any(|seen| seen.id == shift.id) {
+            day.shifts.push(shift.clone());
         }
     }
-
+    if day.source == Source::Pattern {
+        day.rest = day.shifts.is_empty() && day.rules.iter().any(|rule| rule.shift.is_none());
+    }
+    day.draft |= !day.removed.is_empty();
     day.conflicts = conflicts_of(&day.shifts, facts.on_leave);
     day
 }
@@ -602,17 +737,21 @@ pub fn validate_repetition(
     Ok((frequency, until))
 }
 
-/// The legajos of `raw` once checked: at least one
+/// The legajos of `raw` once checked, each one once: at least one
 /// ([`EMPLOYEES_REQUIRED`]) and each one a uuid ([`EMPLOYEE_NOT_FOUND`]).
 /// That they are the company's is checked against the database.
 pub fn parse_employees(raw: &[String]) -> Result<Vec<Uuid>, &'static str> {
     if raw.is_empty() {
         return Err(EMPLOYEES_REQUIRED);
     }
-    let ids = raw
-        .iter()
-        .map(|raw| Uuid::parse_str(raw.trim()).map_err(|_| EMPLOYEE_NOT_FOUND))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut ids: Vec<Uuid> = Vec::with_capacity(raw.len());
+    for raw in raw {
+        let id = Uuid::parse_str(raw.trim()).map_err(|_| EMPLOYEE_NOT_FOUND)?;
+        // The same person twice is one assignment.
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
     if ids.is_empty() {
         return Err(EMPLOYEES_REQUIRED);
     }
@@ -988,6 +1127,7 @@ mod tests {
         include_holidays: bool,
     ) -> ShiftEntry {
         ShiftEntry {
+            id: Some(Uuid::new_v4()),
             employee_id,
             start,
             kind,
@@ -995,6 +1135,7 @@ mod tests {
             until,
             include_holidays,
             published: true,
+            removes: false,
             shift: None,
             created_at: None,
         }
@@ -1091,13 +1232,17 @@ mod tests {
         until: Option<NaiveDate>,
     ) -> PatternAssignment {
         PatternAssignment {
+            id: Uuid::new_v4(),
             employee_id,
+            pattern_id: Uuid::new_v4(),
+            pattern_name: "Rotativa".into(),
             start,
             cycle: days,
             repeat,
             until,
             include_holidays: false,
             published: true,
+            removes: false,
         }
     }
 
