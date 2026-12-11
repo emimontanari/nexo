@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "chosen": "03-menus-de-celda.html",
+  "handoffs": {
+    "03-menus-de-celda.html": {
+      "status": "sent",
+      "queued": true,
+      "sentAt": "2026-12-11T13:31:18.439Z",
+      "startedAt": null,
+      "implementedAt": null,
+      "feature": "odd/tasks/asistencia.md"
+    }
+  }
+}
