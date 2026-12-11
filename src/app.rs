@@ -1,4 +1,4 @@
-use crate::attendance::{AsistenciaPage, TurnosPage};
+use crate::attendance::AsistenciaPage;
 use crate::auth::{LoginPage, WithAuth};
 use crate::comms::{MuroPage, NoticiasPage};
 use crate::culture::{CanjesPage, CelebracionesPage, ReconocimientosPage};
@@ -11,7 +11,7 @@ use crate::shell::{
     check_admin_access, AdminAccess, AdminDenied, AdminHomePage, ADMIN_USERS_ROUTE,
 };
 use crate::showcase::ComponentsPage;
-use crate::turnos::ShiftTemplatesAdminPage;
+use crate::turnos::{ShiftTemplatesAdminPage, TurnosPage};
 use crate::vacaciones::admin::LeaveTypesAdminPage;
 use leptos::prelude::*;
 use leptos_meta::{provide_meta_context, MetaTags, Stylesheet, Title};

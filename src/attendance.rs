@@ -1,15 +1,16 @@
 //! Control de asistencia + turnos: the Reloj (today's clock and the month
-//! history, [`clock`]) and weekly shift assignment from seeded templates.
+//! history, [`clock`]) and the older server fns of the shift roster (the
+//! week page itself is [`crate::turnos::grid`]).
 //!
 //! The Reloj lives in [`clock`] and reads every "today", every day of a
 //! mark and the month it shows in the company's zone
 //! ([`crate::leaves::clock`], S12 of `odd/tasks/asistencia.md`); its text
 //! is in [`format`] and its rules in [`marks`], both pure so the server
 //! renders and the browser hydrates the same strings for the same input.
-//! The week of the shifts page still asks the database clock for its day
-//! (moved to the company's zone with the rest of the roster, later task).
+//! The week of the old roster (`team_week`) reads the schedule the week
+//! grid reads, in the company's zone.
 
-use chrono::{Datelike, NaiveDate};
+use chrono::NaiveDate;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -124,28 +125,6 @@ pub async fn team_week(
     let start = NaiveDate::parse_from_str(start_date.trim(), "%Y-%m-%d").ok();
     db::week_for(&pool, &user, start).await
 }
-
-// ---------------------------------------------------------------------------
-// Shared view helpers (pure date/format logic; safe on the client too)
-// ---------------------------------------------------------------------------
-
-/// Spanish weekday name for a date.
-fn weekday_label(date: NaiveDate) -> &'static str {
-    use chrono::Weekday;
-    match date.weekday() {
-        Weekday::Mon => "Lunes",
-        Weekday::Tue => "Martes",
-        Weekday::Wed => "Miércoles",
-        Weekday::Thu => "Jueves",
-        Weekday::Fri => "Viernes",
-        Weekday::Sat => "Sábado",
-        Weekday::Sun => "Domingo",
-    }
-}
-
-/// Shared Tailwind class for form fields.
-const FIELD_CLASS: &str =
-    "w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500";
 
 // ---------------------------------------------------------------------------
 // Server-only implementation
@@ -325,233 +304,6 @@ pub mod ssr {
             (left.date, &left.employee_name).cmp(&(right.date, &right.employee_name))
         });
         Ok((range.start, range.end, rows))
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Pages
-// ---------------------------------------------------------------------------
-
-/// Shifts page for every role: the week view of the team's assignments.
-/// Admins and leaders additionally get the assign form; employees just
-/// read their own week.
-#[component]
-pub fn TurnosPage() -> impl IntoView {
-    // Bumped by the assign form: the week resource below re-fetches.
-    let refresh = RwSignal::new(0i64);
-    // "" means "the current week" until the server answers with boundaries.
-    let week = RwSignal::new(String::new());
-    // A resource, not a bare server-fn future: the server streams its value
-    // with the HTML, so the client hydrates the same content it received.
-    // `(can_assign, assignable, templates, week)`.
-    let data = Resource::new(
-        move || (refresh.get(), week.get()),
-        |(_, week_req)| async move {
-            // The assign form exists only for admins/leaders.
-            let me = crate::auth::current_user().await.ok().flatten();
-            let can_assign = me.is_some_and(|user| {
-                user.role == crate::auth::Role::Admin || user.role == crate::auth::Role::Leader
-            });
-            let (assignable, templates) = if can_assign {
-                let people = assignable_employees().await.ok().unwrap_or_default();
-                let shifts = shift_templates().await.ok().unwrap_or_default();
-                (people, shifts)
-            } else {
-                (Vec::new(), Vec::new())
-            };
-            (can_assign, assignable, templates, team_week(week_req).await)
-        },
-    );
-
-    view! {
-        <div class="max-w-4xl mx-auto space-y-8">
-            <div>
-                <h1 class="text-2xl font-bold">"Turnos"</h1>
-                <p class="mt-1 text-sm text-slate-500">
-                    "La semana del equipo: quién cubre cada turno, día por día."
-                </p>
-            </div>
-
-            <Suspense fallback=move || {
-                view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-            }>
-                {move || {
-                    Suspend::new(async move {
-                        let (can_assign, assignable, templates, week_data) = data.await;
-                        match week_data {
-                            Ok((start, end, assignments)) => view! {
-                                <div class="space-y-8">
-                                    <WeekView week start end assignments/>
-                                    {if can_assign {
-                                        view! { <AssignForm assignable templates start refresh/> }
-                                            .into_any()
-                                    } else {
-                                        ().into_any()
-                                    }}
-                                </div>
-                            }
-                            .into_any(),
-                            Err(err) => view! {
-                                <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                    {err.to_string()}
-                                </p>
-                            }
-                            .into_any(),
-                        }
-                    })
-                    .into_any()
-                }}
-            </Suspense>
-        </div>
-    }
-}
-
-/// The week's day groups plus the week picker (a date input defaulting to
-/// the shown week's Monday; the server normalizes any date to its Monday).
-#[component]
-fn WeekView(
-    week: RwSignal<String>,
-    start: NaiveDate,
-    end: NaiveDate,
-    assignments: Vec<ShiftAssignmentView>,
-) -> impl IntoView {
-    // The 7 days of the shown week; each day lists its assignments.
-    let days: Vec<NaiveDate> = (0..7)
-        .filter_map(|offset| start.checked_add_days(chrono::Days::new(offset)))
-        .collect();
-    let default_value = start.format("%Y-%m-%d").to_string();
-
-    view! {
-        <div class="rounded-xl border border-slate-200 bg-white p-5">
-            <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
-                <h2 class="text-lg font-semibold">
-                    "Semana del " {start.format("%d/%m/%Y").to_string()} " al " {end.format("%d/%m/%Y").to_string()}
-                </h2>
-                <input
-                    type="date"
-                    value=default_value
-                    on:change=move |ev| week.set(event_target_value(&ev))
-                    class="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-            </div>
-            <div class="space-y-3">
-                <For each=move || days.clone() key=|day| *day let:day>
-                    {let day_rows: Vec<ShiftAssignmentView> = assignments
-                        .iter()
-                        .filter(|assignment| assignment.date == day)
-                        .cloned()
-                        .collect();
-                     view! {
-                        <div class="rounded-lg border border-slate-100 bg-slate-50/50 px-4 py-3">
-                            <div class="text-sm font-semibold text-slate-500">
-                                {weekday_label(day)} " " {day.format("%d/%m/%Y").to_string()}
-                            </div>
-                            {if day_rows.is_empty() {
-                                view! {
-                                    <p class="mt-1 text-sm text-slate-400">"Sin asignaciones."</p>
-                                }
-                                .into_any()
-                            } else {
-                                view! {
-                                    <ul class="mt-1 space-y-1">
-                                        {day_rows.iter().map(|assignment| view! {
-                                            <li class="text-sm text-slate-700">
-                                                <span class="font-medium">{assignment.employee_name.clone()}</span>
-                                                " — " {assignment.shift_name.clone()}
-                                                " (" {assignment.ranges.label()} ")"
-                                            </li>
-                                        }).collect_view()}
-                                    </ul>
-                                }
-                                .into_any()
-                            }}
-                        </div>
-                     }}
-                </For>
-            </div>
-        </div>
-    }
-}
-
-/// The shift assignment form (admins and leaders only). The date defaults
-/// to the shown week's Monday.
-#[component]
-fn AssignForm(
-    assignable: Vec<EmployeeOption>,
-    templates: Vec<ShiftTemplateView>,
-    start: NaiveDate,
-    refresh: RwSignal<i64>,
-) -> impl IntoView {
-    let assign_action = ServerAction::<AssignShift>::new();
-    let assign_value = assign_action.value();
-
-    // A successful assignment re-fetches the week; the value is cleared so
-    // the same result does not re-trigger.
-    Effect::new(move |_| {
-        if let Some(Ok(_)) = assign_value.get() {
-            assign_value.set(None);
-            refresh.set(refresh.get_untracked() + 1);
-        }
-    });
-
-    let default_date = start.format("%Y-%m-%d").to_string();
-    let empty = assignable.is_empty() || templates.is_empty();
-
-    view! {
-        <div class="rounded-xl border border-slate-200 bg-white p-5">
-            <h2 class="text-lg font-semibold mb-4">"Asignar turno"</h2>
-            {if empty {
-                view! {
-                    <p class="text-sm text-slate-500">
-                        "No hay colaboradores o turnos para asignar."
-                    </p>
-                }
-                .into_any()
-            } else {
-                view! {
-                    <ActionForm action=assign_action>
-                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
-                            <label class="block">
-                                <span class="block text-sm font-medium text-slate-700 mb-1">"Colaborador"</span>
-                                <select name="employee_id" class=FIELD_CLASS>
-                                    {assignable.iter().map(|person| view! {
-                                        <option value=person.id.to_string()>{person.name.clone()}</option>
-                                    }).collect_view()}
-                                </select>
-                            </label>
-                            <label class="block">
-                                <span class="block text-sm font-medium text-slate-700 mb-1">"Fecha"</span>
-                                <input name="date" type="date" value=default_date.clone() required=true class=FIELD_CLASS/>
-                            </label>
-                            <label class="block">
-                                <span class="block text-sm font-medium text-slate-700 mb-1">"Turno"</span>
-                                <select name="shift_id" class=FIELD_CLASS>
-                                    {templates.iter().map(|template| view! {
-                                        <option value=template.id.to_string()>{template.name.clone()}</option>
-                                    }).collect_view()}
-                                </select>
-                            </label>
-                        </div>
-                        <div class="mt-4 flex items-center gap-3">
-                            <button
-                                type="submit"
-                                class="rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 transition-colors"
-                            >
-                                "Asignar"
-                            </button>
-                            {move || match assign_value.get() {
-                                Some(Err(ref err)) => view! {
-                                    <span class="text-sm text-red-600">{err.to_string()}</span>
-                                }
-                                .into_any(),
-                                _ => ().into_any(),
-                            }}
-                        </div>
-                    </ActionForm>
-                }
-                .into_any()
-            }}
-        </div>
     }
 }
 

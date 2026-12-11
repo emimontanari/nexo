@@ -65,8 +65,11 @@ pub struct ShiftColor {
     pub label: &'static str,
     /// Solid swatch (the dot of the colour picker).
     pub swatch: &'static str,
-    /// Outline of the shift's row in the repository.
+    /// Outline of the shift's row in the repository (and of its cells in
+    /// the week grid).
     pub border: &'static str,
+    /// Soft fill and text of the shift's cells in the week grid.
+    pub cell: &'static str,
 }
 
 /// The six colours a shift may wear, in the picker's order.
@@ -76,36 +79,42 @@ pub const COLORS: [ShiftColor; 6] = [
         label: "Azul",
         swatch: "bg-brand-600",
         border: "border-brand-600",
+        cell: "bg-brand-50 text-brand-700",
     },
     ShiftColor {
         token: "success",
         label: "Verde",
         swatch: "bg-success",
         border: "border-success",
+        cell: "bg-success-subtle text-success-fg",
     },
     ShiftColor {
         token: "warning",
         label: "Ámbar",
         swatch: "bg-warning",
         border: "border-warning",
+        cell: "bg-warning-subtle text-warning-fg",
     },
     ShiftColor {
         token: "danger",
         label: "Rojo",
         swatch: "bg-danger",
         border: "border-danger",
+        cell: "bg-danger-subtle text-danger-fg",
     },
     ShiftColor {
         token: "neutral",
         label: "Gris",
         swatch: "bg-neutral",
         border: "border-neutral",
+        cell: "bg-neutral-subtle text-neutral-fg",
     },
     ShiftColor {
         token: "done",
         label: "Turquesa",
         swatch: "bg-done",
         border: "border-done",
+        cell: "bg-done-subtle text-done-fg",
     },
 ];
 

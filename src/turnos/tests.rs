@@ -761,15 +761,19 @@ async fn removing_deletes_an_unused_shift_and_archives_one_in_use(pool: sqlx::Pg
     .unwrap();
     assert_eq!(assignments, 9, "no assignment was removed");
 
-    // The existing week roster keeps showing it, exactly as before.
+    // The week of shifts keeps showing it (the grid of T5a writes the
+    // range with a dash, as its artboard does).
     let app = app(pool.clone());
     let session = login(&app, "rita@nexo.test").await;
     let (status, body) = page(&app, "/panel/turnos", &session).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(body.contains(">Turnos</h1>"), "the roster page: {body}");
+    assert!(
+        body.contains(">Turnos laborales</h1>"),
+        "the week page: {body}"
+    );
     assert!(body.contains("Rita"), "the person: {body}");
     assert!(body.contains("Mañana"), "the archived shift: {body}");
-    assert!(body.contains("09:00 a 17:00"), "its hours: {body}");
+    assert!(body.contains("09:00 - 17:00"), "its hours: {body}");
 
     // Unused: deleted, with its extra ranges.
     let unused = catalog::create(
@@ -1074,14 +1078,15 @@ async fn the_roster_the_clock_and_the_assign_list_show_every_range(pool: sqlx::P
     .unwrap();
     assign_around_this_week(&pool, rita, partido).await;
 
-    // The week roster of `/panel/turnos`.
+    // The week of shifts of `/panel/turnos` (dashed ranges, as the grid's
+    // artboard writes them).
     let app = app(pool.clone());
     let session = login(&app, "rita@nexo.test").await;
     let (status, body) = page(&app, "/panel/turnos", &session).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("Partido"), "the shift in the roster: {body}");
     assert!(
-        body.contains("09:00 a 13:00 y 14:00 a 18:00"),
+        body.contains("09:00 - 13:00 · 14:00 - 18:00"),
         "both ranges in the roster: {body}"
     );
 

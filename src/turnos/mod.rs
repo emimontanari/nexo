@@ -22,6 +22,9 @@
 //!   holiday skipping and conflicts every reader shares.
 //! - [`assignment`]: the server fns that assign a shift, a rest day or a
 //!   pattern, publish the pending changes and read the week and the month.
+//! - [`grid`]: the week of shifts of `/panel/turnos` (T5a) for every
+//!   profile, with the menus of its cells; [`grid_panels`] holds its side
+//!   panels (assign, rest day, detail) and its confirmation.
 //!
 //! A shift some assignment uses is never deleted: removing it archives it,
 //! and the week roster of `/panel/turnos` and the Reloj keep showing it with
@@ -29,6 +32,8 @@
 
 pub mod assignment;
 pub mod editor;
+pub mod grid;
+pub mod grid_panels;
 pub mod page;
 pub mod pattern_editor;
 pub mod patterns;
@@ -36,9 +41,12 @@ pub mod schedule;
 pub mod server;
 pub mod types;
 
+pub use grid::TurnosPage;
 pub use page::ShiftTemplatesAdminPage;
 
 #[cfg(all(test, feature = "ssr"))]
 mod assignment_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod grid_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod tests;
