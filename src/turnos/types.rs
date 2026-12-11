@@ -4,6 +4,13 @@
 //! put a server error next to the field it is about (S10 and S14 of
 //! `odd/tasks/asistencia.md`).
 //!
+//! The "Plantillas de turnos" tab of the same repository lives here too
+//! (S13 and S14): a pattern is a named cycle of days, each one a shift or a
+//! rest day ([`ShiftPattern`]), with its own name rule (unique among the
+//! active patterns of the company, ignoring case),
+//! [`PATTERN_DAYS_MAX`] as the most days a cycle may have, and the totals the
+//! list and the summary card show.
+//!
 //! A shift has one or more ranges (a split shift: 09:00–13:00 and
 //! 14:00–18:00) and its scheduled time is their sum. A range ends the same
 //! day when its end is after its start, and the next day when it is before
@@ -381,6 +388,266 @@ pub enum Removal {
     Archived,
 }
 
+// ---------------------------------------------------------------------------
+// Shift patterns ("Plantillas de turnos", S13 and S14)
+// ---------------------------------------------------------------------------
+
+/// Longest name of a shift pattern, in characters.
+pub const PATTERN_NAME_MAX: usize = 60;
+
+/// Most days a shift pattern may have: one calendar month.
+pub const PATTERN_DAYS_MAX: usize = 31;
+
+/// Unknown id, malformed id or another tenant's id: one message for all.
+pub const PATTERN_NOT_FOUND: &str = "Esa plantilla no existe.";
+/// Blank pattern name.
+pub const PATTERN_NAME_REQUIRED: &str = "Escribí un nombre para la plantilla.";
+/// Pattern name over [`PATTERN_NAME_MAX`] characters.
+pub const PATTERN_NAME_TOO_LONG: &str = "El nombre puede tener hasta 60 caracteres.";
+/// Another active pattern of the organization has it, ignoring case.
+pub const PATTERN_NAME_TAKEN: &str = "Ya existe una plantilla con ese nombre.";
+/// A pattern without any day.
+pub const PATTERN_DAYS_REQUIRED: &str = "Agregá al menos un día a la plantilla.";
+/// A pattern over [`PATTERN_DAYS_MAX`] days.
+pub const PATTERN_DAYS_TOO_MANY: &str = "Una plantilla puede tener hasta 31 días.";
+/// A day that points at a shift that is not one of the company's.
+pub const PATTERN_SHIFT_NOT_FOUND: &str = "Uno de los turnos de la plantilla no existe.";
+
+/// The shift of one day of a pattern, as the repository reads it: its name,
+/// its colour and every range it has.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatternShift {
+    pub id: Uuid,
+    pub name: String,
+    /// Token of [`COLORS`].
+    pub color: String,
+    pub ranges: ShiftRanges,
+}
+
+impl PatternShift {
+    /// The shift of `template`, with the ranges it was read with.
+    pub fn of(template: &ShiftTemplate) -> Self {
+        Self {
+            id: template.id,
+            name: template.name.clone(),
+            color: template.color.clone(),
+            ranges: template.ranges.clone(),
+        }
+    }
+
+    /// Minutes of the day: the sum of the ranges.
+    pub fn minutes(&self) -> i64 {
+        self.ranges.minutes()
+    }
+}
+
+/// One day of a pattern: one of the company's shifts, or a rest day.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatternDay {
+    /// The shift of the day; `None` is a rest day.
+    pub shift: Option<PatternShift>,
+}
+
+impl PatternDay {
+    /// The rest day.
+    pub fn rest() -> Self {
+        Self { shift: None }
+    }
+
+    /// The day `shift` is worked.
+    pub fn worked(shift: PatternShift) -> Self {
+        Self { shift: Some(shift) }
+    }
+
+    /// Whether nothing is worked that day.
+    pub fn is_rest(&self) -> bool {
+        self.shift.is_none()
+    }
+
+    /// Minutes worked that day (0 for a rest day).
+    pub fn minutes(&self) -> i64 {
+        self.shift.as_ref().map_or(0, PatternShift::minutes)
+    }
+}
+
+/// What a cycle adds up to: the summary card of the editor and the hours
+/// and day counts of the list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PatternTotals {
+    /// Days with a shift.
+    pub shifts: usize,
+    /// Rest days.
+    pub rest_days: usize,
+    /// Minutes of every shift day.
+    pub minutes: i64,
+}
+
+impl PatternTotals {
+    /// Length of the cycle, in days.
+    pub fn cycle(&self) -> usize {
+        self.shifts + self.rest_days
+    }
+
+    /// "35h", "35h 30m".
+    pub fn hours(&self) -> String {
+        hours_label(self.minutes)
+    }
+
+    /// "35h totales", as the list shows them under the name.
+    pub fn total_hours(&self) -> String {
+        format!("{} totales", self.hours())
+    }
+
+    /// "7 (5 turnos, 2 descansos)", as the list shows the days.
+    pub fn days(&self) -> String {
+        format!(
+            "{} ({} {}, {} {})",
+            self.cycle(),
+            self.shifts,
+            plural(self.shifts, "turno", "turnos"),
+            self.rest_days,
+            plural(self.rest_days, "descanso", "descansos")
+        )
+    }
+}
+
+/// `n` in the singular or the plural of a counted word.
+fn plural(n: usize, one: &'static str, many: &'static str) -> &'static str {
+    if n == 1 {
+        one
+    } else {
+        many
+    }
+}
+
+/// "35h" for whole hours, "35h 30m" otherwise.
+pub fn hours_label(minutes: i64) -> String {
+    let (hours, rest) = (minutes / 60, minutes % 60);
+    if rest == 0 {
+        format!("{hours}h")
+    } else {
+        format!("{hours}h {rest:02}m")
+    }
+}
+
+/// A pattern as the repository lists it: its name, its ordered days and
+/// whether it is archived.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShiftPattern {
+    pub id: Uuid,
+    pub name: String,
+    /// Empty when it has none.
+    pub description: String,
+    pub archived: bool,
+    /// In order, the first one is day 1.
+    pub days: Vec<PatternDay>,
+}
+
+impl ShiftPattern {
+    /// What the cycle adds up to.
+    pub fn totals(&self) -> PatternTotals {
+        let mut totals = PatternTotals::default();
+        for day in &self.days {
+            match day.shift {
+                Some(ref shift) => {
+                    totals.shifts += 1;
+                    totals.minutes += shift.minutes();
+                }
+                None => totals.rest_days += 1,
+            }
+        }
+        totals
+    }
+}
+
+/// One day of a pattern as typed: the id of the shift, or nothing for a
+/// rest day.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatternDayInput {
+    /// Id of the shift worked that day; empty or absent is a rest day.
+    #[serde(default)]
+    pub shift_id: Option<String>,
+}
+
+impl PatternDayInput {
+    /// The rest day.
+    pub fn rest() -> Self {
+        Self { shift_id: None }
+    }
+
+    /// The day shift `id` is worked.
+    pub fn of(id: Uuid) -> Self {
+        Self {
+            shift_id: Some(id.to_string()),
+        }
+    }
+}
+
+/// The editor's values (create and update): the name, the optional
+/// description and the days in order.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatternInput {
+    pub name: String,
+    /// Optional, up to [`DESCRIPTION_MAX`] characters.
+    #[serde(default)]
+    pub description: String,
+    /// In order, the first one is day 1.
+    #[serde(default)]
+    pub days: Vec<PatternDayInput>,
+}
+
+/// The name of a pattern as stored: trimmed, required and at most
+/// [`PATTERN_NAME_MAX`] characters. The error is the field's message.
+pub fn normalize_pattern_name(raw: &str) -> Result<String, &'static str> {
+    let name = raw.trim();
+    if name.is_empty() {
+        Err(PATTERN_NAME_REQUIRED)
+    } else if name.chars().count() > PATTERN_NAME_MAX {
+        Err(PATTERN_NAME_TOO_LONG)
+    } else {
+        Ok(name.to_owned())
+    }
+}
+
+/// A pattern's values once checked: the stored name and description and,
+/// in order, the shift of each day (`None` is a rest day).
+pub struct ValidPattern {
+    pub name: String,
+    pub description: String,
+    pub days: Vec<Option<Uuid>>,
+}
+
+/// The name, description and days of `input`, or the field's message. A day
+/// whose shift id cannot be parsed is [`PATTERN_SHIFT_NOT_FOUND`]; that the
+/// ids are the company's is checked against the database.
+pub fn validate_pattern(input: &PatternInput) -> Result<ValidPattern, &'static str> {
+    let name = normalize_pattern_name(&input.name)?;
+    let description = normalize_description(&input.description)?;
+    if input.days.is_empty() {
+        return Err(PATTERN_DAYS_REQUIRED);
+    }
+    if input.days.len() > PATTERN_DAYS_MAX {
+        return Err(PATTERN_DAYS_TOO_MANY);
+    }
+    let days = input
+        .days
+        .iter()
+        .map(|day| {
+            day.shift_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|raw| !raw.is_empty())
+                .map(|raw| Uuid::parse_str(raw).map_err(|_| PATTERN_SHIFT_NOT_FOUND))
+                .transpose()
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ValidPattern {
+        name,
+        description,
+        days,
+    })
+}
+
 /// The server error's own message, without the transport prefix.
 pub fn error_text(err: &ServerFnError) -> String {
     match err {
@@ -572,5 +839,135 @@ mod tests {
             ShiftRanges::from(times),
             ShiftRanges(vec![range("09:00", "13:00"), range("14:00", "18:00")])
         );
+    }
+
+    fn shift(name: &str, ranges: &[(&str, &str)]) -> PatternShift {
+        PatternShift {
+            id: Uuid::from_u128(1),
+            name: name.into(),
+            color: "brand".into(),
+            ranges: ShiftRanges(
+                ranges
+                    .iter()
+                    .map(|(start, end)| range(start, end))
+                    .collect(),
+            ),
+        }
+    }
+
+    #[test]
+    fn a_pattern_name_is_trimmed_required_and_capped_at_sixty_characters() {
+        assert_eq!(
+            normalize_pattern_name("  Lunes a viernes "),
+            Ok("Lunes a viernes".into())
+        );
+        assert_eq!(normalize_pattern_name("  \t"), Err(PATTERN_NAME_REQUIRED));
+        let sixty = "á".repeat(60);
+        assert_eq!(
+            normalize_pattern_name(&format!(" {sixty} ")),
+            Ok(sixty.clone())
+        );
+        assert_eq!(
+            normalize_pattern_name(&format!("{sixty}a")),
+            Err(PATTERN_NAME_TOO_LONG)
+        );
+    }
+
+    #[test]
+    fn a_pattern_needs_days_and_at_most_a_month_of_them() {
+        let day = PatternDayInput::rest;
+        let seven = PatternInput {
+            name: "Lunes a viernes".into(),
+            description: String::new(),
+            days: vec![day(); 7],
+        };
+        assert_eq!(
+            validate_pattern(&seven).map(|valid| valid.days.len()),
+            Ok(7)
+        );
+
+        let empty = PatternInput {
+            days: Vec::new(),
+            ..seven.clone()
+        };
+        assert_eq!(validate_pattern(&empty).err(), Some(PATTERN_DAYS_REQUIRED));
+
+        let month = PatternInput {
+            days: vec![day(); PATTERN_DAYS_MAX],
+            ..seven.clone()
+        };
+        assert_eq!(
+            validate_pattern(&month).map(|valid| valid.days.len()),
+            Ok(PATTERN_DAYS_MAX)
+        );
+        let longer = PatternInput {
+            days: vec![day(); PATTERN_DAYS_MAX + 1],
+            ..seven.clone()
+        };
+        assert_eq!(validate_pattern(&longer).err(), Some(PATTERN_DAYS_TOO_MANY));
+
+        // An id that cannot be parsed can never be one of the company's.
+        let broken = PatternInput {
+            days: vec![PatternDayInput {
+                shift_id: Some("no-es-un-id".into()),
+            }],
+            ..seven.clone()
+        };
+        assert_eq!(
+            validate_pattern(&broken).err(),
+            Some(PATTERN_SHIFT_NOT_FOUND)
+        );
+        let id = Uuid::from_u128(7);
+        let named = PatternInput {
+            days: vec![
+                PatternDayInput::of(id),
+                PatternDayInput {
+                    shift_id: Some("   ".into()),
+                },
+            ],
+            ..seven
+        };
+        assert_eq!(
+            validate_pattern(&named).map(|valid| valid.days),
+            Ok(vec![Some(id), None])
+        );
+    }
+
+    #[test]
+    fn a_cycle_adds_up_its_hours_shifts_and_rest_days() {
+        let pattern = ShiftPattern {
+            id: Uuid::from_u128(2),
+            name: "Depósito · Rotativa".into(),
+            description: String::new(),
+            archived: false,
+            days: vec![
+                PatternDay::worked(shift("Mañana", &[("09:00", "17:00")])),
+                PatternDay::worked(shift("Partido", &[("09:00", "13:00"), ("14:00", "16:00")])),
+                PatternDay::rest(),
+            ],
+        };
+        let totals = pattern.totals();
+        assert_eq!(totals.cycle(), 3);
+        assert_eq!(totals.shifts, 2);
+        assert_eq!(totals.rest_days, 1);
+        assert_eq!(totals.minutes, 8 * 60 + 6 * 60);
+        assert_eq!(totals.hours(), "14h");
+        assert_eq!(totals.total_hours(), "14h totales");
+        assert_eq!(totals.days(), "3 (2 turnos, 1 descanso)");
+
+        let week = PatternTotals {
+            shifts: 5,
+            rest_days: 2,
+            minutes: 35 * 60,
+        };
+        assert_eq!(week.days(), "7 (5 turnos, 2 descansos)");
+        assert_eq!(week.total_hours(), "35h totales");
+        assert_eq!(hours_label(35 * 60 + 30), "35h 30m");
+        assert_eq!(hours_label(0), "0h");
+        assert_eq!(hours_label(59), "0h 59m");
+        assert_eq!(PatternTotals::default().days(), "0 (0 turnos, 0 descansos)");
+        assert!(PatternDay::rest().is_rest());
+        assert!(!PatternDay::worked(shift("Mañana", &[("09:00", "17:00")])).is_rest());
+        assert_eq!(PatternDay::rest().minutes(), 0);
     }
 }

@@ -8,13 +8,14 @@
 //! Removing asks first, inside the page. A shift no assignment uses is
 //! deleted; one that is in use is archived instead (no longer offered, kept
 //! for the assignments that point at it), and an archived one can be
-//! reactivated. The templates tab arrives with T4b: until then it says so
-//! and offers nothing.
+//! reactivated. The templates tab (T4b) has its own list and editor in
+//! [`super::patterns`].
 
 use leptos::prelude::*;
 use uuid::Uuid;
 
 use super::editor::{EditorState, ShiftEditor};
+use super::patterns::PatternsPanel;
 use super::server::{admin_shift_templates, delete_shift_template, restore_shift_template};
 use super::types::{color_of, ShiftTemplate};
 use crate::ui::{
@@ -143,25 +144,11 @@ pub fn ShiftTemplatesAdminPage() -> impl IntoView {
                 aria-labelledby=move || format!("{TAB_PARAM}-tab-{}", active.get())
             >
                 {move || match active.get().as_str() {
-                    TEMPLATES_TAB => view! { <TemplatesPanel/> }.into_any(),
+                    TEMPLATES_TAB => view! { <PatternsPanel/> }.into_any(),
                     _ => view! { <ShiftsPanel/> }.into_any(),
                 }}
             </section>
         </div>
-    }
-}
-
-/// "Plantillas de turnos": not built yet (T4b), and it says so.
-#[component]
-fn TemplatesPanel() -> impl IntoView {
-    view! {
-        <EmptyState
-            icon=IconName::CalendarDays
-            title="Las plantillas de turnos todavía no están disponibles"
-            description="Pronto vas a poder armar ciclos de días con turnos y descansos para \
-                         asignarlos de una vez."
-            class="mt-6"
-        />
     }
 }
 

@@ -12,13 +12,20 @@
 //!   search and removal confirmation.
 //! - [`editor`]: the create/edit panel with the colour, the time ranges
 //!   ("+" for a split shift) and the description.
+//! - [`patterns`]: the "Plantillas de turnos" tab (S13 and S14): the named
+//!   cycles of days the fixed schedule is written down with, and the switch
+//!   to their editor.
+//! - [`pattern_editor`]: the editor of one cycle: its name, description, the
+//!   numbered days of shifts and rest days, and the summary card.
 //!
 //! A shift some assignment uses is never deleted: removing it archives it,
 //! and the week roster of `/panel/turnos` and the Reloj keep showing it with
-//! every range it has.
+//! every range it has. The same holds for a shift a shift pattern uses.
 
 pub mod editor;
 pub mod page;
+pub mod pattern_editor;
+pub mod patterns;
 pub mod server;
 pub mod types;
 

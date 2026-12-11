@@ -1382,7 +1382,11 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 // 0033 (the shift's description and extra ranges, S14) too;
                 // its CHECKs and keys add no other column.
                 || x.as_str() == "shifts|description|text"
-                || x.starts_with("shift_ranges|")),
+                || x.starts_with("shift_ranges|")
+                // 0034 (the shift patterns of S13 and S14) too; its keys,
+                // indexes and CHECKs add no column beyond these two tables.
+                || x.starts_with("shift_patterns|")
+                || x.starts_with("shift_pattern_days|")),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

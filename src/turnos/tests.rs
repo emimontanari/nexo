@@ -6,6 +6,11 @@
 //! restoring, the admin guard, the tenant scope, and the readers that show a
 //! shift's hours (`/panel/turnos`, the Reloj, the assign list).
 //!
+//! The "Plantillas de turnos" of T4b (S13 and S14) have their own section at
+//! the end: a pattern's ordered days of shifts and rest days, its hours, the
+//! name only active patterns hold, the day-count cap, the days it may not
+//! point at (another company's shift), its editor and its list.
+//!
 //! No test depends on the machine's date, time of day or year: the days
 //! used come from the company's clock and every expected text is fixed.
 
@@ -22,8 +27,9 @@ use uuid::Uuid;
 
 use super::server::ssr as catalog;
 use super::server::{
-    AdminShiftTemplates, CreateShiftTemplate, DeleteShiftTemplate, RestoreShiftTemplate,
-    UpdateShiftTemplate,
+    AdminShiftPatterns, AdminShiftTemplates, CreateShiftPattern, CreateShiftTemplate,
+    DeleteShiftPattern, DeleteShiftTemplate, RestoreShiftPattern, RestoreShiftTemplate,
+    UpdateShiftPattern, UpdateShiftTemplate,
 };
 use super::types::*;
 use crate::auth::Role;
@@ -1153,16 +1159,14 @@ async fn the_repository_page_lists_the_shifts_and_its_two_tabs(pool: sqlx::PgPoo
     assert!(!own.contains("<main"), "no second main in the page");
     assert!(!own.contains("<aside"), "no aside in the page");
 
-    // The templates tab says it is not there yet and offers nothing.
+    // The templates tab (T4b) is the other list of the repository and
+    // offers its own controls, not the shifts'.
     let (status, body) = page(&app, "/admin/turnos?tab=plantillas", &session).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let main = crate::test_support::element(&body, "main");
-    assert!(
-        main.contains("Las plantillas de turnos todavía no están disponibles"),
-        "{main}"
-    );
-    assert!(!main.contains("Turnos creados"), "{main}");
-    assert!(!main.contains("Crear turno"), "{main}");
+    assert!(body.contains("Tus plantillas"), "{body}");
+    assert!(body.contains("Crear plantilla"), "{body}");
+    assert!(!body.contains("Turnos creados"), "{body}");
+    assert!(!body.contains("Crear turno</button>"), "{body}");
 }
 
 // ---------------------------------------------------------------------------
@@ -1457,5 +1461,1149 @@ fn the_panel_adds_ranges_and_refuses_equal_or_overlapping_ones() {
             .map(|draft| draft.start.get_untracked())
             .collect();
         assert_eq!(left, ["14:00"]);
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Shift patterns ("Plantillas de turnos", S13 and S14)
+// ---------------------------------------------------------------------------
+
+/// A pattern with these days, in order; `None` is a rest day.
+fn pattern(name: &str, days: &[Option<Uuid>]) -> PatternInput {
+    PatternInput {
+        name: name.into(),
+        description: String::new(),
+        days: days
+            .iter()
+            .map(|day| match day {
+                Some(id) => PatternDayInput::of(*id),
+                None => PatternDayInput::rest(),
+            })
+            .collect(),
+    }
+}
+
+/// `input` with a description.
+fn described_pattern(mut input: PatternInput, description: &str) -> PatternInput {
+    input.description = description.into();
+    input
+}
+
+/// The days stored for pattern `id`: position, shift (none is a rest day)
+/// and tenant.
+async fn stored_days(pool: &sqlx::PgPool, id: Uuid) -> Vec<(i32, Option<Uuid>, Uuid)> {
+    sqlx::query_as(
+        "SELECT position, shift_id, tenant_id FROM shift_pattern_days \
+         WHERE pattern_id = $1 ORDER BY position",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// Every stored column of every pattern and of every day, in a stable
+/// order: a write that a refusal must not leave behind changes it.
+async fn pattern_snapshot(pool: &sqlx::PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT * FROM ( \
+           SELECT concat_ws('|', 'pattern', tenant_id, id, name, description, \
+                            archived_at IS NOT NULL) AS line FROM shift_patterns \
+           UNION ALL \
+           SELECT concat_ws('|', 'day', tenant_id, pattern_id, position, shift_id) \
+           FROM shift_pattern_days \
+         ) rows ORDER BY line",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// The listed pattern named `name`.
+async fn listed_pattern(pool: &sqlx::PgPool, name: &str) -> ShiftPattern {
+    catalog::list_patterns(pool, DEMO_ORG_ID)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|pattern| pattern.name == name)
+        .unwrap_or_else(|| panic!("{name} is not listed"))
+}
+
+/// The id of the stored pattern `name`.
+async fn pattern_id(pool: &sqlx::PgPool, name: &str) -> Uuid {
+    sqlx::query_scalar("SELECT id FROM shift_patterns WHERE tenant_id = $1 AND name = $2")
+        .bind(DEMO_ORG_ID)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// The form fields of a pattern, as the browser's server-fn call sends them
+/// (`input[days][0][shift_id]`, …), with `prefix` fields first. A rest day
+/// sends the field empty.
+fn pattern_fields(prefix: &[(&str, &str)], input: &PatternInput) -> String {
+    let mut pairs: Vec<(String, String)> = prefix
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect();
+    pairs.push(("input[name]".into(), input.name.clone()));
+    pairs.push(("input[description]".into(), input.description.clone()));
+    for (index, day) in input.days.iter().enumerate() {
+        pairs.push((
+            format!("input[days][{index}][shift_id]"),
+            day.shift_id.clone().unwrap_or_default(),
+        ));
+    }
+    let borrowed: Vec<(&str, &str)> = pairs
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    form_body(&borrowed)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_pattern_stores_its_ordered_days_and_adds_up_their_hours(pool: sqlx::PgPool) {
+    let manana = template_id(&pool, "Mañana").await;
+    let partido = catalog::create(
+        &pool,
+        DEMO_ORG_ID,
+        &split(
+            "Partido",
+            "success",
+            &[("09:00", "13:00"), ("14:00", "18:00")],
+        ),
+    )
+    .await
+    .unwrap();
+    let id = catalog::create_pattern(
+        &pool,
+        DEMO_ORG_ID,
+        &described_pattern(
+            pattern(
+                "  Lunes a viernes ",
+                &[Some(manana), Some(manana), Some(partido), None, None],
+            ),
+            "  Equipo de depósito ",
+        ),
+    )
+    .await
+    .unwrap();
+
+    let row: (String, String, Uuid) =
+        sqlx::query_as("SELECT name, description, tenant_id FROM shift_patterns WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        row,
+        (
+            "Lunes a viernes".to_owned(),
+            "Equipo de depósito".to_owned(),
+            DEMO_ORG_ID
+        )
+    );
+    assert_eq!(
+        stored_days(&pool, id).await,
+        [
+            (1, Some(manana), DEMO_ORG_ID),
+            (2, Some(manana), DEMO_ORG_ID),
+            (3, Some(partido), DEMO_ORG_ID),
+            (4, None, DEMO_ORG_ID),
+            (5, None, DEMO_ORG_ID),
+        ],
+        "the days keep their order and rest days are blank"
+    );
+
+    // The list reads them back with the hours of each shift (its ranges)
+    // and the totals of the cycle.
+    let listed = listed_pattern(&pool, "Lunes a viernes").await;
+    assert_eq!(listed.id, id);
+    assert_eq!(listed.description, "Equipo de depósito");
+    assert_eq!(listed.days.len(), 5);
+    let third = listed.days[2].shift.as_ref().unwrap();
+    assert_eq!(third.name, "Partido");
+    assert_eq!(third.color, "success");
+    assert_eq!(third.ranges.dashed(), "09:00 - 13:00 · 14:00 - 18:00");
+    assert!(listed.days[3].is_rest());
+    assert!(listed.days[4].is_rest());
+    let totals = listed.totals();
+    assert_eq!(totals.minutes, 3 * 8 * 60);
+    assert_eq!(totals.shifts, 3);
+    assert_eq!(totals.rest_days, 2);
+    assert_eq!(totals.total_hours(), "24h totales");
+    assert_eq!(totals.days(), "5 (3 turnos, 2 descansos)");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_duplicate_pattern_name_is_refused_and_an_archived_one_frees_it(pool: sqlx::PgPool) {
+    let manana = template_id(&pool, "Mañana").await;
+    let days = [Some(manana), None];
+    catalog::create_pattern(&pool, DEMO_ORG_ID, &pattern("Lunes a viernes", &days))
+        .await
+        .unwrap();
+    let before = pattern_snapshot(&pool).await;
+    for name in ["  lunes A VIERNES ", "LUNES A VIERNES", "Lunes a viernes"] {
+        assert_eq!(
+            said(catalog::create_pattern(&pool, DEMO_ORG_ID, &pattern(name, &days)).await),
+            PATTERN_NAME_TAKEN,
+            "{name}"
+        );
+    }
+    assert_eq!(
+        pattern_snapshot(&pool).await,
+        before,
+        "the refusals write nothing"
+    );
+
+    // Renaming another pattern to a taken name is refused too; keeping its
+    // own name (in another case) is not a clash.
+    let segunda = catalog::create_pattern(&pool, DEMO_ORG_ID, &pattern("Rotativa", &days))
+        .await
+        .unwrap();
+    let before = pattern_snapshot(&pool).await;
+    assert_eq!(
+        said(
+            catalog::update_pattern(
+                &pool,
+                DEMO_ORG_ID,
+                &segunda.to_string(),
+                &pattern(" LUNES A VIERNES ", &days)
+            )
+            .await
+        ),
+        PATTERN_NAME_TAKEN
+    );
+    assert_eq!(pattern_snapshot(&pool).await, before, "nothing written");
+    catalog::update_pattern(
+        &pool,
+        DEMO_ORG_ID,
+        &segunda.to_string(),
+        &pattern("ROTATIVA", &days),
+    )
+    .await
+    .unwrap();
+
+    // An archived pattern holds no name: the catalog may hold it again, and
+    // the same name in another company is free all along.
+    let archived = pattern_id(&pool, "Lunes a viernes").await;
+    catalog::set_pattern_archived(&pool, DEMO_ORG_ID, &archived.to_string(), true)
+        .await
+        .unwrap();
+    let fresh = catalog::create_pattern(&pool, DEMO_ORG_ID, &pattern("lunes a viernes", &days))
+        .await
+        .unwrap();
+    assert_ne!(fresh, archived);
+    let both: Vec<(Uuid, bool)> = catalog::list_patterns(&pool, DEMO_ORG_ID)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|pattern| pattern.name.eq_ignore_ascii_case("lunes a viernes"))
+        .map(|pattern| (pattern.id, pattern.archived))
+        .collect();
+    assert_eq!(both, [(fresh, false), (archived, true)], "active first");
+
+    // Restoring the old one would duplicate an active name: refused, and
+    // nothing is written.
+    let before = pattern_snapshot(&pool).await;
+    assert_eq!(
+        said(catalog::set_pattern_archived(&pool, DEMO_ORG_ID, &archived.to_string(), false).await),
+        PATTERN_NAME_TAKEN
+    );
+    assert_eq!(pattern_snapshot(&pool).await, before, "nothing written");
+
+    let other = other_org(&pool).await;
+    let other_shift = catalog::create(&pool, other, &input("Mañana", "brand", "09:00", "17:00"))
+        .await
+        .unwrap();
+    catalog::create_pattern(
+        &pool,
+        other,
+        &pattern("Lunes a viernes", &[Some(other_shift), None]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        catalog::list_patterns(&pool, other).await.unwrap().len(),
+        1,
+        "each company lists only its own"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_pattern_needs_days_and_at_most_a_month_of_them(pool: sqlx::PgPool) {
+    let manana = template_id(&pool, "Mañana").await;
+    let before = pattern_snapshot(&pool).await;
+    assert_eq!(
+        said(catalog::create_pattern(&pool, DEMO_ORG_ID, &pattern("Vacía", &[])).await),
+        PATTERN_DAYS_REQUIRED
+    );
+    let month = vec![Some(manana); PATTERN_DAYS_MAX];
+    let longer = vec![None; PATTERN_DAYS_MAX + 1];
+    assert_eq!(
+        said(catalog::create_pattern(&pool, DEMO_ORG_ID, &pattern("Larga", &longer)).await),
+        PATTERN_DAYS_TOO_MANY
+    );
+    assert_eq!(
+        pattern_snapshot(&pool).await,
+        before,
+        "the refusals write nothing"
+    );
+
+    // A month is allowed, and so is a cycle of one single rest day.
+    let id = catalog::create_pattern(&pool, DEMO_ORG_ID, &pattern("Un mes", &month))
+        .await
+        .unwrap();
+    assert_eq!(stored_days(&pool, id).await.len(), PATTERN_DAYS_MAX);
+    let one = catalog::create_pattern(&pool, DEMO_ORG_ID, &pattern("Un día", &[None]))
+        .await
+        .unwrap();
+    let listed = catalog::list_patterns(&pool, DEMO_ORG_ID)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|pattern| pattern.id == one)
+        .unwrap();
+    assert_eq!(listed.totals().days(), "1 (0 turnos, 1 descanso)");
+    assert_eq!(listed.totals().total_hours(), "0h totales");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_pattern_only_points_at_shifts_of_its_own_company(pool: sqlx::PgPool) {
+    let manana = template_id(&pool, "Mañana").await;
+    let other = other_org(&pool).await;
+    let other_shift = catalog::create(&pool, other, &input("Mañana", "brand", "09:00", "17:00"))
+        .await
+        .unwrap();
+    let before = pattern_snapshot(&pool).await;
+    for day in [Some(other_shift), Some(Uuid::new_v4()), Some(Uuid::nil())] {
+        assert_eq!(
+            said(
+                catalog::create_pattern(
+                    &pool,
+                    DEMO_ORG_ID,
+                    &pattern("Ajena", &[Some(manana), day])
+                )
+                .await
+            ),
+            PATTERN_SHIFT_NOT_FOUND,
+            "{day:?}"
+        );
+    }
+    assert_eq!(
+        pattern_snapshot(&pool).await,
+        before,
+        "the refusals write nothing"
+    );
+
+    // The composite key refuses the crossed day even without the server.
+    let own = catalog::create_pattern(&pool, DEMO_ORG_ID, &pattern("Propia", &[Some(manana)]))
+        .await
+        .unwrap();
+    let crossed = sqlx::query(
+        "INSERT INTO shift_pattern_days (tenant_id, pattern_id, position, shift_id) \
+         VALUES ($1, $2, 2, $3)",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(own)
+    .bind(other_shift)
+    .execute(&pool)
+    .await;
+    assert!(crossed.is_err(), "the composite key refuses it");
+
+    // A shift that was archived after a pattern used it stays valid, so an
+    // old pattern can still be saved.
+    catalog::set_archived(&pool, DEMO_ORG_ID, &manana.to_string(), true)
+        .await
+        .unwrap();
+    catalog::update_pattern(
+        &pool,
+        DEMO_ORG_ID,
+        &own.to_string(),
+        &pattern("Propia", &[Some(manana), None]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        stored_days(&pool, own).await,
+        [(1, Some(manana), DEMO_ORG_ID), (2, None, DEMO_ORG_ID)]
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_pattern_description_over_250_characters_is_refused(pool: sqlx::PgPool) {
+    let manana = template_id(&pool, "Mañana").await;
+    let full = "ñ".repeat(250);
+    let id = catalog::create_pattern(
+        &pool,
+        DEMO_ORG_ID,
+        &described_pattern(pattern("Larga", &[Some(manana)]), &full),
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed_pattern(&pool, "Larga").await.description, full);
+
+    let before = pattern_snapshot(&pool).await;
+    let too_long = format!("{full}a");
+    assert_eq!(
+        said(
+            catalog::create_pattern(
+                &pool,
+                DEMO_ORG_ID,
+                &described_pattern(pattern("Otra", &[None]), &too_long)
+            )
+            .await
+        ),
+        DESCRIPTION_TOO_LONG
+    );
+    assert_eq!(
+        said(
+            catalog::update_pattern(
+                &pool,
+                DEMO_ORG_ID,
+                &id.to_string(),
+                &described_pattern(pattern("Larga", &[None]), &too_long)
+            )
+            .await
+        ),
+        DESCRIPTION_TOO_LONG
+    );
+    assert_eq!(
+        pattern_snapshot(&pool).await,
+        before,
+        "the refusals write nothing"
+    );
+
+    // The name rule is the pattern's own, with its own text.
+    assert_eq!(
+        said(catalog::create_pattern(&pool, DEMO_ORG_ID, &pattern("   ", &[None])).await),
+        PATTERN_NAME_REQUIRED
+    );
+    let sixty_one = "a".repeat(61);
+    assert_eq!(
+        said(catalog::create_pattern(&pool, DEMO_ORG_ID, &pattern(&sixty_one, &[None])).await),
+        PATTERN_NAME_TOO_LONG
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn editing_a_pattern_replaces_its_name_description_and_days(pool: sqlx::PgPool) {
+    let manana = template_id(&pool, "Mañana").await;
+    let tarde = template_id(&pool, "Tarde").await;
+    let id = catalog::create_pattern(
+        &pool,
+        DEMO_ORG_ID,
+        &described_pattern(
+            pattern("Rotativa", &[Some(manana), None, Some(manana)]),
+            "Una semana de cada turno",
+        ),
+    )
+    .await
+    .unwrap();
+
+    catalog::update_pattern(
+        &pool,
+        DEMO_ORG_ID,
+        &id.to_string(),
+        &pattern("Rotativa", &[Some(tarde), None]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        stored_days(&pool, id).await,
+        [(1, Some(tarde), DEMO_ORG_ID), (2, None, DEMO_ORG_ID)],
+        "the old days are gone"
+    );
+    let listed = listed_pattern(&pool, "Rotativa").await;
+    assert_eq!(listed.description, "", "the description was cleared");
+    assert_eq!(listed.totals().days(), "2 (1 turno, 1 descanso)");
+    assert_eq!(
+        listed.days[0].shift.as_ref().unwrap().ranges.dashed(),
+        "14:00 - 22:00"
+    );
+
+    // Unknown, malformed and other-tenant ids all read as not found and
+    // write nothing.
+    let other = other_org(&pool).await;
+    let foreign = catalog::create_pattern(&pool, other, &pattern("Ajena", &[None]))
+        .await
+        .unwrap();
+    let before = pattern_snapshot(&pool).await;
+    for raw in [
+        "".to_owned(),
+        "no-es-un-id".to_owned(),
+        Uuid::new_v4().to_string(),
+        foreign.to_string(),
+    ] {
+        assert_eq!(
+            said(
+                catalog::update_pattern(&pool, DEMO_ORG_ID, &raw, &pattern("Propia", &[None]))
+                    .await
+            ),
+            PATTERN_NOT_FOUND,
+            "update {raw}"
+        );
+        assert_eq!(
+            said(catalog::remove_pattern(&pool, DEMO_ORG_ID, &raw).await),
+            PATTERN_NOT_FOUND,
+            "remove {raw}"
+        );
+        assert_eq!(
+            said(catalog::set_pattern_archived(&pool, DEMO_ORG_ID, &raw, true).await),
+            PATTERN_NOT_FOUND,
+            "archive {raw}"
+        );
+    }
+    assert_eq!(
+        pattern_snapshot(&pool).await,
+        before,
+        "the other company's untouched"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn removing_a_pattern_deletes_it_with_its_days(pool: sqlx::PgPool) {
+    let manana = template_id(&pool, "Mañana").await;
+    let id = catalog::create_pattern(
+        &pool,
+        DEMO_ORG_ID,
+        &pattern("Para borrar", &[Some(manana), None, None]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stored_days(&pool, id).await.len(), 3);
+    catalog::remove_pattern(&pool, DEMO_ORG_ID, &id.to_string())
+        .await
+        .unwrap();
+    let patterns: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shift_patterns WHERE id = $1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(patterns, 0, "deleted");
+    assert!(stored_days(&pool, id).await.is_empty(), "its days too");
+    assert!(catalog::list_patterns(&pool, DEMO_ORG_ID)
+        .await
+        .unwrap()
+        .iter()
+        .all(|pattern| pattern.id != id));
+
+    // A day of it never kept the shift from being deleted: the shift is
+    // free once no pattern uses it.
+    assert_eq!(
+        catalog::remove(&pool, DEMO_ORG_ID, &manana.to_string())
+            .await
+            .unwrap(),
+        Removal::Deleted
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_shift_a_pattern_uses_is_archived_instead_of_deleted(pool: sqlx::PgPool) {
+    let manana = template_id(&pool, "Mañana").await;
+    let id = catalog::create_pattern(
+        &pool,
+        DEMO_ORG_ID,
+        &pattern("Lunes a viernes", &[Some(manana), None]),
+    )
+    .await
+    .unwrap();
+    assert!(listed(&pool, "Mañana").await.in_use, "a pattern uses it");
+    assert_eq!(
+        catalog::remove(&pool, DEMO_ORG_ID, &manana.to_string())
+            .await
+            .unwrap(),
+        Removal::Archived
+    );
+    let listed_shift = listed(&pool, "Mañana").await;
+    assert!(listed_shift.archived);
+    assert!(listed_shift.in_use);
+    let listed_pattern = listed_pattern(&pool, "Lunes a viernes").await;
+    assert_eq!(listed_pattern.id, id);
+    assert_eq!(
+        listed_pattern.days[0].shift.as_ref().unwrap().name,
+        "Mañana",
+        "the pattern keeps its day"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_admin_creates_a_pattern_through_the_endpoint(pool: sqlx::PgPool) {
+    user_with_legajo(&pool, "admin@nexo.test", "Ada", Role::Admin).await;
+    let manana = template_id(&pool, "Mañana").await;
+    let app = app(pool.clone());
+    let session = login(&app, "admin@nexo.test").await;
+
+    let body = pattern_fields(
+        &[],
+        &described_pattern(pattern("Lunes a viernes", &[Some(manana), None]), "Oficina"),
+    );
+    let (status, _, text) = post(&app, CreateShiftPattern::PATH, &body, Some(&session)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let id = Uuid::parse_str(text.trim_matches('"')).unwrap();
+    assert_eq!(
+        stored_days(&pool, id).await,
+        [(1, Some(manana), DEMO_ORG_ID), (2, None, DEMO_ORG_ID)]
+    );
+
+    // The list the tab reads.
+    let (status, _, text) = post(&app, AdminShiftPatterns::PATH, "", Some(&session)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("Lunes a viernes"), "{text}");
+    assert!(text.contains("Oficina"), "{text}");
+
+    // An empty pattern is refused through the endpoint with its own text.
+    let before = pattern_snapshot(&pool).await;
+    let body = pattern_fields(&[], &pattern("Vacía", &[]));
+    let (status, _, text) = post(&app, CreateShiftPattern::PATH, &body, Some(&session)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(text.contains(PATTERN_DAYS_REQUIRED), "{text}");
+    assert_eq!(
+        pattern_snapshot(&pool).await,
+        before,
+        "the refusal writes nothing"
+    );
+
+    // Editing and restoring go through their endpoints too.
+    let body = pattern_fields(
+        &[("id", &id.to_string())],
+        &pattern("Lunes a jueves", &[Some(manana)]),
+    );
+    let (status, _, text) = post(&app, UpdateShiftPattern::PATH, &body, Some(&session)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(
+        stored_days(&pool, id).await,
+        [(1, Some(manana), DEMO_ORG_ID)]
+    );
+    let body = form_body(&[("id", &id.to_string())]);
+    let (status, _, text) = post(&app, DeleteShiftPattern::PATH, &body, Some(&session)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(stored_days(&pool, id).await.is_empty());
+    let (status, _, text) = post(
+        &app,
+        RestoreShiftPattern::PATH,
+        &form_body(&[("id", &id.to_string())]),
+        Some(&session),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert!(text.contains(PATTERN_NOT_FOUND), "{text}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_non_admin_is_refused_by_every_pattern_endpoint(pool: sqlx::PgPool) {
+    user_with_legajo(&pool, "jefe@nexo.test", "Jefa", Role::Leader).await;
+    user_with_legajo(&pool, "cola@nexo.test", "Cola", Role::Employee).await;
+    let manana = template_id(&pool, "Mañana").await;
+    let id = catalog::create_pattern(
+        &pool,
+        DEMO_ORG_ID,
+        &pattern("Lunes a viernes", &[Some(manana)]),
+    )
+    .await
+    .unwrap()
+    .to_string();
+    let app = app(pool.clone());
+    let bodies = [
+        (
+            CreateShiftPattern::PATH,
+            pattern_fields(&[], &pattern("Nueva", &[None])),
+        ),
+        (AdminShiftPatterns::PATH, String::new()),
+        (
+            UpdateShiftPattern::PATH,
+            pattern_fields(&[("id", &id)], &pattern("Cambiada", &[None])),
+        ),
+        (DeleteShiftPattern::PATH, form_body(&[("id", &id)])),
+        (RestoreShiftPattern::PATH, form_body(&[("id", &id)])),
+    ];
+    let before = pattern_snapshot(&pool).await;
+    for email in ["jefe@nexo.test", "cola@nexo.test"] {
+        let session = login(&app, email).await;
+        for (path, body) in &bodies {
+            let (status, _, text) = post(&app, path, body, Some(&session)).await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{email} {path}");
+            assert!(text.contains(DENIED), "{email} {path}: {text}");
+        }
+        assert_eq!(
+            pattern_snapshot(&pool).await,
+            before,
+            "{email}: nothing written"
+        );
+
+        let (status, body) = page(&app, "/admin/turnos?tab=plantillas", &session).await;
+        assert_eq!(status, StatusCode::OK, "{email}");
+        assert!(body.contains(DENIED), "{email}: {body}");
+        assert!(!body.contains("Tus plantillas"), "{email}: no page");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The "Plantillas de turnos" tab and its editor, over HTTP
+// ---------------------------------------------------------------------------
+
+/// The seven days of a working week: five days of `shift` and two rest days.
+async fn weekday_pattern(
+    pool: &sqlx::PgPool,
+    name: &str,
+    shift: Uuid,
+) -> Result<Uuid, ServerFnError> {
+    catalog::create_pattern(
+        pool,
+        DEMO_ORG_ID,
+        &described_pattern(
+            pattern(
+                name,
+                &[
+                    Some(shift),
+                    Some(shift),
+                    Some(shift),
+                    Some(shift),
+                    Some(shift),
+                    None,
+                    None,
+                ],
+            ),
+            "Oficina de 9 a 17",
+        ),
+    )
+    .await
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_templates_tab_lists_the_patterns_with_their_hours_and_days(pool: sqlx::PgPool) {
+    user_with_legajo(&pool, "admin@nexo.test", "Ada", Role::Admin).await;
+    let manana = template_id(&pool, "Mañana").await;
+    weekday_pattern(&pool, "Lunes a viernes", manana)
+        .await
+        .unwrap();
+    let app = app(pool.clone());
+    let session = login(&app, "admin@nexo.test").await;
+
+    let (status, body) = page(&app, "/admin/turnos?tab=plantillas", &session).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // The tab streams in after the shell (its resource).
+    assert!(body.contains("Tus plantillas"), "{body}");
+    assert!(
+        body.contains(r#"placeholder="Buscar por nombre""#),
+        "{body}"
+    );
+    assert!(body.contains("Crear plantilla"), "{body}");
+    assert!(body.contains("plantilla=nueva"), "the create link: {body}");
+    for header in ["Nombre", "Descripción", "Días"] {
+        assert!(
+            body.contains(&format!(">{header}</th>")),
+            "the column {header}: {body}"
+        );
+    }
+    // The row streams in with the page's resource.
+    assert!(body.contains("Lunes a viernes"), "{body}");
+    assert!(body.contains("40h totales"), "{body}");
+    assert!(body.contains("7 (5 turnos, 2 descansos)"), "{body}");
+    assert!(body.contains("Oficina de 9 a 17"), "{body}");
+    assert!(
+        body.contains(r#"aria-label="Acciones de Lunes a viernes""#),
+        "{body}"
+    );
+    let own = &body[body.find(r#"data-turnos="page""#).unwrap()..];
+    assert!(!own.contains("<main"), "no second main in the page");
+    assert!(!own.contains("<aside"), "no aside in the page");
+
+    // An empty repository says so.
+    sqlx::query("DELETE FROM shift_patterns WHERE tenant_id = $1")
+        .bind(DEMO_ORG_ID)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, body) = page(&app, "/admin/turnos?tab=plantillas", &session).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("Todavía no hay plantillas"), "{body}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_editor_opens_new_or_on_a_pattern_and_saves_it(pool: sqlx::PgPool) {
+    user_with_legajo(&pool, "admin@nexo.test", "Ada", Role::Admin).await;
+    let manana = template_id(&pool, "Mañana").await;
+    let id = weekday_pattern(&pool, "Lunes a viernes", manana)
+        .await
+        .unwrap();
+    let app = app(pool.clone());
+    let session = login(&app, "admin@nexo.test").await;
+
+    // A new pattern: the empty editor with its counters and summary.
+    let (status, body) = page(
+        &app,
+        "/admin/turnos?tab=plantillas&plantilla=nueva",
+        &session,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("Nueva plantilla de turnos"), "{body}");
+    assert!(body.contains("Volver a Plantillas de turnos"), "{body}");
+    assert!(body.contains("Nombre de la plantilla"), "{body}");
+    assert!(body.contains(">0/60<"), "the name counter: {body}");
+    assert!(body.contains(">0/250<"), "the description counter: {body}");
+    assert!(body.contains("Días de la plantilla"), "{body}");
+    assert!(body.contains("Agregar turno"), "{body}");
+    assert!(body.contains("Agregar día de descanso"), "{body}");
+    assert!(body.contains("Resumen"), "{body}");
+    assert!(body.contains("Duración del ciclo"), "{body}");
+    assert!(body.contains("Horas de trabajo"), "{body}");
+    assert!(body.contains("Guardar plantilla"), "{body}");
+    let own = &body[body.find(r#"data-turnos="page""#).unwrap()..];
+    assert!(!own.contains("<aside"), "no aside in the editor");
+
+    // An existing one opens on its values, numbered.
+    let (status, body) = page(
+        &app,
+        &format!("/admin/turnos?tab=plantillas&plantilla={id}"),
+        &session,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("Editar plantilla de turnos"), "{body}");
+    assert!(body.contains("value=\"Lunes a viernes\""), "{body}");
+    assert!(body.contains(">15/60<"), "the name counter: {body}");
+    assert_eq!(body.matches("Día de descanso").count(), 2, "{body}");
+    assert!(body.contains("40h"), "the summary hours: {body}");
+    assert!(
+        !body.contains("40h totales"),
+        "the editor is not the list: {body}"
+    );
+
+    // An unknown id says it does not exist.
+    let (status, body) = page(
+        &app,
+        &format!("/admin/turnos?tab=plantillas&plantilla={}", Uuid::new_v4()),
+        &session,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains(PATTERN_NOT_FOUND), "{body}");
+
+    // Saving is the endpoint the editor calls; the stored days are ordered.
+    let body = pattern_fields(
+        &[],
+        &pattern("Sólo lunes", &[Some(manana), None, Some(manana)]),
+    );
+    let (status, _, text) = post(&app, CreateShiftPattern::PATH, &body, Some(&session)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let saved = Uuid::parse_str(text.trim_matches('"')).unwrap();
+    assert_eq!(
+        stored_days(&pool, saved).await,
+        [
+            (1, Some(manana), DEMO_ORG_ID),
+            (2, None, DEMO_ORG_ID),
+            (3, Some(manana), DEMO_ORG_ID)
+        ]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Pieces of the "Plantillas de turnos" tab
+// ---------------------------------------------------------------------------
+
+fn worked_day(name: &str, color: &str, ranges: &[(&str, &str)]) -> PatternDay {
+    PatternDay::worked(PatternShift {
+        id: Uuid::new_v4(),
+        name: name.into(),
+        color: color.into(),
+        ranges: ShiftRanges(
+            ranges
+                .iter()
+                .map(|(start, end)| range(start, end))
+                .collect(),
+        ),
+    })
+}
+
+fn stored_pattern(name: &str, archived: bool, days: Vec<PatternDay>) -> ShiftPattern {
+    ShiftPattern {
+        id: Uuid::new_v4(),
+        name: name.into(),
+        description: String::new(),
+        archived,
+        days,
+    }
+}
+
+#[test]
+fn the_pattern_menu_edits_and_removes_or_reactivates() {
+    let active = stored_pattern("Lunes a viernes", false, Vec::new());
+    let keys = |pattern: &ShiftPattern| -> Vec<String> {
+        super::patterns::menu_items(pattern)
+            .into_iter()
+            .map(|item| item.key)
+            .collect()
+    };
+    assert_eq!(keys(&active), ["editar", "eliminar"]);
+    let labels: Vec<String> = super::patterns::menu_items(&active)
+        .into_iter()
+        .map(|item| item.label)
+        .collect();
+    assert_eq!(labels, ["Editar plantilla", "Eliminar plantilla"]);
+    assert_eq!(
+        super::patterns::action_for(&active, "editar"),
+        Some(super::patterns::PatternAction::Edit)
+    );
+    assert_eq!(
+        super::patterns::action_for(&active, "eliminar"),
+        Some(super::patterns::PatternAction::Remove)
+    );
+    assert_eq!(super::patterns::action_for(&active, "reactivar"), None);
+    assert_eq!(
+        super::patterns::editor_href(&active),
+        format!("/admin/turnos?tab=plantillas&plantilla={}", active.id)
+    );
+
+    let archived = stored_pattern("Vieja", true, Vec::new());
+    assert_eq!(keys(&archived), ["editar", "reactivar"]);
+    assert_eq!(
+        super::patterns::action_for(&archived, "reactivar"),
+        Some(super::patterns::PatternAction::Restore)
+    );
+    assert_eq!(super::patterns::action_for(&archived, "eliminar"), None);
+    assert_eq!(super::patterns::action_for(&active, "otra"), None);
+}
+
+/// "Eliminar plantilla" asks first, like the shift repository: the row menu
+/// only opens the confirmation and the dialog's "Sí, eliminar" is what
+/// deletes (nothing is on its way while the dialog is open).
+#[test]
+fn the_pattern_row_menu_asks_before_removing() {
+    Owner::new().with(|| {
+        let pattern = stored_pattern("Lunes a viernes", false, Vec::new());
+        let state = super::patterns::PatternsState::new();
+
+        // Editing still opens the editor straight away.
+        assert_eq!(
+            super::patterns::on_menu(state, &pattern, "editar"),
+            Some(super::patterns::editor_href(&pattern))
+        );
+        // Removing only asks: the request waits for the confirmation.
+        assert_eq!(super::patterns::on_menu(state, &pattern, "eliminar"), None);
+        assert_eq!(state.confirm_remove.get_untracked(), Some(pattern.id));
+        assert!(
+            !state.busy.get_untracked(),
+            "the menu must not send the removal"
+        );
+        assert_eq!(super::patterns::on_menu(state, &pattern, "otra"), None);
+
+        // The confirmation names the pattern and offers the confirm.
+        let html =
+            view! { <super::patterns::RemoveConfirmation state patterns=vec![pattern.clone()]/> }
+                .into_view()
+                .to_html();
+        assert!(
+            html.contains(r#"data-turnos="confirmar-eliminar"#),
+            "{html}"
+        );
+        assert!(
+            html.contains("¿Eliminar la plantilla «Lunes a viernes»?"),
+            "{html}"
+        );
+        assert!(
+            html.contains("Se borra del repositorio con todos sus días."),
+            "{html}"
+        );
+        assert!(html.contains("Sí, eliminar"), "{html}");
+        assert!(html.contains("Volver"), "{html}");
+
+        // "Volver" closes it and still nothing was sent.
+        state.confirm_remove.set(None);
+        let html = view! { <super::patterns::RemoveConfirmation state patterns=vec![pattern]/> }
+            .into_view()
+            .to_html();
+        assert!(!html.contains("confirmar-eliminar"), "{html}");
+        assert!(
+            !state.busy.get_untracked(),
+            "backing out sends nothing either"
+        );
+    });
+}
+
+#[test]
+fn the_pattern_search_matches_the_name_ignoring_case() {
+    let pattern = stored_pattern("Lunes a viernes", false, Vec::new());
+    assert!(super::patterns::matches(&pattern, "  VIERNES "));
+    assert!(super::patterns::matches(&pattern, ""));
+    assert!(super::patterns::matches(&pattern, "   "));
+    assert!(!super::patterns::matches(&pattern, "rotativa"));
+}
+
+#[test]
+fn the_editor_adds_moves_and_removes_days_and_sums_the_cycle() {
+    Owner::new().with(|| {
+        let state = super::pattern_editor::PatternEditorState::new(None);
+        // An empty pattern: the name is the first thing missing, then a day.
+        assert_eq!(state.problem(), Some(PATTERN_NAME_REQUIRED));
+        state.name.set("Lunes a viernes".into());
+        assert_eq!(state.problem(), Some(PATTERN_DAYS_REQUIRED));
+
+        state.add_rest_day();
+        state.add_shift(template("Mañana", "brand", &[("09:00", "17:00")], false));
+        state.add_shift(template(
+            "Partido",
+            "success",
+            &[("09:00", "13:00"), ("14:00", "18:00")],
+            false,
+        ));
+        assert_eq!(state.problem(), None);
+        let days = state.days.get_untracked();
+        assert_eq!(days.len(), 3);
+        assert!(days[0].shift.is_none(), "the rest day stays first");
+        assert_eq!(days[1].shift.as_ref().unwrap().name, "Mañana");
+        assert_eq!(days[2].shift.as_ref().unwrap().name, "Partido");
+
+        let totals = state.totals();
+        assert_eq!(totals.cycle(), 3);
+        assert_eq!(totals.shifts, 2);
+        assert_eq!(totals.rest_days, 1);
+        assert_eq!(totals.minutes, 16 * 60);
+        assert_eq!(totals.total_hours(), "16h totales");
+
+        // Moving the last one up and back, and removing the rest day.
+        let partido = days[2].key;
+        state.move_day(partido, -1);
+        let names: Vec<String> = state
+            .days
+            .get_untracked()
+            .iter()
+            .map(|day| {
+                day.shift
+                    .as_ref()
+                    .map_or("descanso".to_owned(), |s| s.name.clone())
+            })
+            .collect();
+        assert_eq!(names, ["descanso", "Partido", "Mañana"]);
+        state.move_day(partido, 1);
+        state.move_day(partido, 1);
+        let names: Vec<String> = state
+            .days
+            .get_untracked()
+            .iter()
+            .map(|day| {
+                day.shift
+                    .as_ref()
+                    .map_or("descanso".to_owned(), |s| s.name.clone())
+            })
+            .collect();
+        assert_eq!(names, ["descanso", "Mañana", "Partido"], "the end stays");
+        state.remove_day(days[0].key);
+        assert_eq!(state.days.get_untracked().len(), 2);
+        assert_eq!(state.totals().rest_days, 0);
+
+        // The days as typed, in order.
+        let inputs = state.day_inputs();
+        assert_eq!(inputs.len(), 2);
+        assert_eq!(
+            inputs[0].shift_id.as_deref(),
+            Some(days[1].shift.as_ref().unwrap().id.to_string().as_str())
+        );
+        assert!(inputs[1].shift_id.is_some());
+    });
+}
+
+#[test]
+fn the_editor_opens_on_the_values_of_the_pattern() {
+    Owner::new().with(|| {
+        let pattern = stored_pattern(
+            "Rotativa",
+            false,
+            vec![
+                worked_day("Mañana", "brand", &[("09:00", "17:00")]),
+                PatternDay::rest(),
+            ],
+        );
+        let state = super::pattern_editor::PatternEditorState::new(Some(&pattern));
+        assert_eq!(state.name.get_untracked(), "Rotativa");
+        let days = state.days.get_untracked();
+        assert_eq!(days.len(), 2);
+        assert_eq!(days[0].shift.as_ref().unwrap().name, "Mañana");
+        assert!(days[1].shift.is_none());
+        assert_eq!(state.totals().total_hours(), "8h totales");
+    });
+}
+
+#[test]
+fn the_picker_offers_only_the_active_shifts() {
+    Owner::new().with(|| {
+        let state = super::pattern_editor::PatternEditorState::new(None);
+        state.picker_open.set(true);
+        let shifts = vec![
+            template("Mañana", "brand", &[("09:00", "17:00")], false),
+            template("Noche", "done", &[("22:00", "06:00")], false),
+            template("Vieja", "warning", &[("14:00", "22:00")], true),
+        ];
+        let html = view! { <super::pattern_editor::ShiftPicker state shifts/> }
+            .into_view()
+            .to_html();
+        assert!(html.contains("Agregar turno</h2>"), "{html}");
+        assert_eq!(
+            crate::test_support::open_tags(&html, r#"data-turnos="turno-disponible""#).len(),
+            2,
+            "{html}"
+        );
+        assert!(html.contains("09:00 - 17:00"), "{html}");
+        assert!(html.contains(">8h<"), "the hours of the shift: {html}");
+        assert!(
+            !html.contains("Vieja"),
+            "an archived shift is no option: {html}"
+        );
+        assert!(
+            html.contains(r#"href="/admin/turnos?tab=turnos""#),
+            "{html}"
+        );
+    });
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn pattern_writes_on_another_tenants_pattern_are_refused_over_http(pool: sqlx::PgPool) {
+    user_with_legajo(&pool, "admin@nexo.test", "Ada", Role::Admin).await;
+    let manana = template_id(&pool, "Mañana").await;
+    let other = other_org(&pool).await;
+    let foreign = catalog::create_pattern(&pool, other, &pattern("Ajena", &[None]))
+        .await
+        .unwrap()
+        .to_string();
+    let app = app(pool.clone());
+    let session = login(&app, "admin@nexo.test").await;
+    let before = pattern_snapshot(&pool).await;
+    for (path, body) in [
+        (
+            UpdateShiftPattern::PATH,
+            pattern_fields(&[("id", &foreign)], &pattern("Propia", &[Some(manana)])),
+        ),
+        (DeleteShiftPattern::PATH, form_body(&[("id", &foreign)])),
+        (RestoreShiftPattern::PATH, form_body(&[("id", &foreign)])),
+    ] {
+        let (status, _, text) = post(&app, path, &body, Some(&session)).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}: {text}");
+        assert!(text.contains(PATTERN_NOT_FOUND), "{path}: {text}");
+    }
+    assert_eq!(pattern_snapshot(&pool).await, before, "nothing written");
+}
+
+/// The picker of pattern days offers the shifts a user may really add as a
+/// shift day, so the seeded rest-day marker (00:00–00:00, never editable
+/// since T4a) is not one of them: a day that pointed at it would be a 0h
+/// "turno", which is a rest day.
+#[test]
+fn the_pattern_picker_skips_the_legacy_rest_marker() {
+    Owner::new().with(|| {
+        let state = super::pattern_editor::PatternEditorState::new(None);
+        state.picker_open.set(true);
+        let shifts = vec![
+            template("Mañana", "brand", &[("09:00", "17:00")], false),
+            template("Descanso", "neutral", &[("00:00", "00:00")], false),
+        ];
+        let html = view! { <super::pattern_editor::ShiftPicker state shifts/> }
+            .into_view()
+            .to_html();
+        assert!(
+            !html.contains("00:00 - 00:00"),
+            "the legacy rest marker is no option: {html}"
+        );
     });
 }
