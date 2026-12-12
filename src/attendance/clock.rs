@@ -558,32 +558,49 @@ pub mod ssr {
         last: NaiveDate,
         zone: &str,
     ) -> Result<Vec<Mark>, ServerFnError> {
-        let rows: Vec<(NaiveDateTime, String, Option<String>)> = sqlx::query_as(
-            "SELECT (ae.event_time AT TIME ZONE $4)::timestamp AS at, ae.kind, ae.workplace \
+        let mut marks = local_marks_of(conn, tenant_id, &[employee_id], first, last, zone).await?;
+        Ok(marks.remove(&employee_id).unwrap_or_default())
+    }
+
+    /// [`local_marks`] of several legajos in one query, by legajo (the time
+    /// control reads a whole team's range at once). A legajo without marks
+    /// has no entry.
+    pub async fn local_marks_of(
+        conn: &mut PgConnection,
+        tenant_id: Uuid,
+        employees: &[Uuid],
+        first: NaiveDate,
+        last: NaiveDate,
+        zone: &str,
+    ) -> Result<std::collections::HashMap<Uuid, Vec<Mark>>, ServerFnError> {
+        let rows: Vec<(Uuid, NaiveDateTime, String, Option<String>)> = sqlx::query_as(
+            "SELECT ae.employee_id, (ae.event_time AT TIME ZONE $4)::timestamp AS at, ae.kind, \
+                    ae.workplace \
              FROM attendance_events ae \
              JOIN employees e ON e.id = ae.employee_id AND e.tenant_id = ae.tenant_id \
-             WHERE ae.tenant_id = $1 AND ae.employee_id = $2 \
+             WHERE ae.tenant_id = $1 AND ae.employee_id = ANY($2) \
                AND ae.event_time >= ($3::date::timestamp AT TIME ZONE $4) \
                AND ae.event_time <  (($5::date + 1)::timestamp AT TIME ZONE $4) \
              ORDER BY ae.event_time",
         )
         .bind(tenant_id)
-        .bind(employee_id)
+        .bind(employees)
         .bind(first)
         .bind(zone)
         .bind(last)
         .fetch_all(&mut *conn)
         .await?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|(at, kind, workplace)| {
-                Some(Mark {
+        let mut marks: std::collections::HashMap<Uuid, Vec<Mark>> = Default::default();
+        for (employee_id, at, kind, workplace) in rows {
+            if let Some(kind) = MarkKind::parse(&kind) {
+                marks.entry(employee_id).or_default().push(Mark {
                     at,
-                    kind: MarkKind::parse(&kind)?,
+                    kind,
                     workplace: workplace.as_deref().and_then(Workplace::parse),
-                })
-            })
-            .collect())
+                });
+            }
+        }
+        Ok(marks)
     }
 
     /// The marks of the shift in course: everything after the person's
