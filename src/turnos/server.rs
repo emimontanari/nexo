@@ -10,6 +10,7 @@
 //! reader of the shifts, so nothing of those rules is written twice.
 
 use leptos::prelude::*;
+use leptos::server_fn::codec::Json;
 use uuid::Uuid;
 
 use super::types::{PatternInput, Removal, ShiftInput};
@@ -26,7 +27,7 @@ pub async fn admin_shift_templates() -> Result<Vec<super::types::ShiftTemplate>,
         let pool = pool().await?;
         ssr::list(&pool, admin.tenant_id).await
     };
-    crate::leaves::failures::logged("admin_shift_templates", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("admin_shift_templates", admin.tenant_id, result.await)
 }
 
 /// Creates a shift template.
@@ -40,7 +41,7 @@ pub async fn create_shift_template(input: ShiftInput) -> Result<Uuid, ServerFnEr
         let pool = pool().await?;
         ssr::create(&pool, admin.tenant_id, &input).await
     };
-    crate::leaves::failures::logged("create_shift_template", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("create_shift_template", admin.tenant_id, result.await)
 }
 
 /// Changes the name, colour, ranges and description of a shift.
@@ -54,7 +55,7 @@ pub async fn update_shift_template(id: String, input: ShiftInput) -> Result<(), 
         let pool = pool().await?;
         ssr::update(&pool, admin.tenant_id, &id, &input).await
     };
-    crate::leaves::failures::logged("update_shift_template", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("update_shift_template", admin.tenant_id, result.await)
 }
 
 /// Removes a shift from the repository: deleted when no assignment uses
@@ -69,7 +70,7 @@ pub async fn delete_shift_template(id: String) -> Result<Removal, ServerFnError>
         let pool = pool().await?;
         ssr::remove(&pool, admin.tenant_id, &id).await
     };
-    crate::leaves::failures::logged("delete_shift_template", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("delete_shift_template", admin.tenant_id, result.await)
 }
 
 /// Offers an archived shift template again.
@@ -83,7 +84,7 @@ pub async fn restore_shift_template(id: String) -> Result<(), ServerFnError> {
         let pool = pool().await?;
         ssr::set_archived(&pool, admin.tenant_id, &id, false).await
     };
-    crate::leaves::failures::logged("restore_shift_template", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("restore_shift_template", admin.tenant_id, result.await)
 }
 
 /// Every shift pattern of the organization (archived ones too) with its
@@ -98,11 +99,14 @@ pub async fn admin_shift_patterns() -> Result<Vec<super::types::ShiftPattern>, S
         let pool = pool().await?;
         ssr::list_patterns(&pool, admin.tenant_id).await
     };
-    crate::leaves::failures::logged("admin_shift_patterns", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("admin_shift_patterns", admin.tenant_id, result.await)
 }
 
-/// Creates a shift pattern.
-#[server]
+/// Creates a shift pattern. The days travel as JSON: the URL encoding
+/// drops a list element whose only field is empty, so every rest day
+/// (`shift_id: None`) would vanish on the way and the cycle come out
+/// shorter.
+#[server(input = Json)]
 pub async fn create_shift_pattern(input: PatternInput) -> Result<Uuid, ServerFnError> {
     use crate::auth::ssr::{pool, require_any_role};
     use crate::auth::Role;
@@ -112,11 +116,12 @@ pub async fn create_shift_pattern(input: PatternInput) -> Result<Uuid, ServerFnE
         let pool = pool().await?;
         ssr::create_pattern(&pool, admin.tenant_id, &input).await
     };
-    crate::leaves::failures::logged("create_shift_pattern", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("create_shift_pattern", admin.tenant_id, result.await)
 }
 
-/// Changes the name, description and days of a shift pattern.
-#[server]
+/// Changes the name, description and days of a shift pattern (JSON, like
+/// [`create_shift_pattern`]).
+#[server(input = Json)]
 pub async fn update_shift_pattern(id: String, input: PatternInput) -> Result<(), ServerFnError> {
     use crate::auth::ssr::{pool, require_any_role};
     use crate::auth::Role;
@@ -126,7 +131,7 @@ pub async fn update_shift_pattern(id: String, input: PatternInput) -> Result<(),
         let pool = pool().await?;
         ssr::update_pattern(&pool, admin.tenant_id, &id, &input).await
     };
-    crate::leaves::failures::logged("update_shift_pattern", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("update_shift_pattern", admin.tenant_id, result.await)
 }
 
 /// Removes a shift pattern from the repository, with its days; a pattern
@@ -142,7 +147,7 @@ pub async fn delete_shift_pattern(id: String) -> Result<Removal, ServerFnError> 
         let pool = pool().await?;
         ssr::remove_pattern(&pool, admin.tenant_id, &id).await
     };
-    crate::leaves::failures::logged("delete_shift_pattern", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("delete_shift_pattern", admin.tenant_id, result.await)
 }
 
 /// Offers an archived shift pattern again.
@@ -156,7 +161,7 @@ pub async fn restore_shift_pattern(id: String) -> Result<(), ServerFnError> {
         let pool = pool().await?;
         ssr::set_pattern_archived(&pool, admin.tenant_id, &id, false).await
     };
-    crate::leaves::failures::logged("restore_shift_pattern", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("restore_shift_pattern", admin.tenant_id, result.await)
 }
 
 /// The database side of these server fns (also used by the tests).

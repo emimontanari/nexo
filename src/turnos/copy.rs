@@ -78,7 +78,7 @@ pub async fn paste_schedule(input: PasteInput) -> Result<i64, ServerFnError> {
         let pool = pool().await?;
         ssr::paste(&pool, admin.tenant_id, &input).await
     };
-    crate::leaves::failures::logged("paste_schedule", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("paste_schedule", admin.tenant_id, result.await)
 }
 
 /// How many days "Duplicar planificación" would change, without changing
@@ -93,7 +93,7 @@ pub async fn preview_duplicate(input: DuplicateInput) -> Result<i64, ServerFnErr
         let pool = pool().await?;
         ssr::duplicate(&pool, admin.tenant_id, &input, false).await
     };
-    crate::leaves::failures::logged("preview_duplicate", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("preview_duplicate", admin.tenant_id, result.await)
 }
 
 /// Copies the period onto another one as drafts. Returns how many days
@@ -108,7 +108,7 @@ pub async fn duplicate_schedule(input: DuplicateInput) -> Result<i64, ServerFnEr
         let pool = pool().await?;
         ssr::duplicate(&pool, admin.tenant_id, &input, true).await
     };
-    crate::leaves::failures::logged("duplicate_schedule", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("duplicate_schedule", admin.tenant_id, result.await)
 }
 
 /// The database side of these server fns (also used by the tests).

@@ -842,3 +842,111 @@ async fn the_counter_snapshot_is_the_servers_instant(pool: sqlx::PgPool) {
         "the snapshot is taken now"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Failures through the endpoints
+// ---------------------------------------------------------------------------
+
+/// What the Reloj's endpoint answers when the database fails: the failure
+/// is logged on the server and the person reads a sentence, never the
+/// database's text. The constraint is the one an out-of-date database had
+/// (migration 0004: only `in` and `out`), so a pause fails exactly as it
+/// did on `/panel/asistencia`.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_database_failure_on_the_clock_reaches_the_person_as_a_sentence(pool: sqlx::PgPool) {
+    use axum::body::{to_bytes, Body};
+    use axum::http::header::{CONTENT_TYPE, COOKIE, SET_COOKIE};
+    use axum::http::{Request, StatusCode};
+    use leptos::server_fn::ServerFn;
+    use tower::ServiceExt;
+
+    const PASSWORD: &str = "reloj-pass-123";
+    let ana = employee(&pool, "ana@nexo.test").await;
+    sqlx::query(
+        "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
+         VALUES ($1, 'ana@nexo.test', $2, 'employee', $3)",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(crate::auth::ssr::hash_password(PASSWORD).unwrap())
+    .bind(ana)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = crate::router::build_router(
+        pool.clone(),
+        leptos::config::get_configuration(None)
+            .unwrap()
+            .leptos_options,
+    );
+    let post = |path: &'static str, body: String, cookie: Option<String>| {
+        let app = app.clone();
+        async move {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri(path)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded");
+            if let Some(cookie) = cookie {
+                request = request.header(COOKIE, cookie);
+            }
+            let response = app
+                .oneshot(request.body(Body::from(body)).unwrap())
+                .await
+                .unwrap();
+            let status = response.status();
+            let cookie = response
+                .headers()
+                .get(SET_COOKIE)
+                .and_then(|value| value.to_str().unwrap().split(';').next())
+                .map(str::to_owned);
+            let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            (status, cookie, String::from_utf8(bytes.to_vec()).unwrap())
+        }
+    };
+    let (status, session, text) = post(
+        crate::auth::Login::PATH,
+        format!("email=ana%40nexo.test&password={PASSWORD}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let session = session.expect("login sets the session cookie");
+
+    let (status, _, text) = post(
+        clock::StartShift::PATH,
+        String::new(),
+        Some(session.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    sqlx::query(
+        "ALTER TABLE attendance_events DROP CONSTRAINT attendance_events_kind_check, \
+         ADD CONSTRAINT attendance_events_kind_check CHECK (kind IN ('in', 'out'))",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (status, _, text) = post(
+        clock::PauseShift::PATH,
+        String::new(),
+        Some(session.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert!(
+        text.contains(crate::leaves::failures::UNEXPECTED_FAILURE),
+        "{text}"
+    );
+    assert!(!text.contains("error returned from database"), "{text}");
+    assert!(!text.contains("attendance_events_kind_check"), "{text}");
+    assert_eq!(
+        kinds(&pool, ana).await,
+        vec!["in".to_string()],
+        "nothing written"
+    );
+
+    // A refusal of the Reloj still reads as it is.
+    let (status, _, text) = post(clock::StartShift::PATH, String::new(), Some(session)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert!(text.contains(clock::ALREADY_OPEN), "{text}");
+}

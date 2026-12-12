@@ -46,7 +46,7 @@ pub async fn assign_shift_entries(input: ShiftEntryInput) -> Result<i64, ServerF
         let pool = pool().await?;
         ssr::assign_shift(&pool, admin.tenant_id, &input).await
     };
-    crate::leaves::failures::logged("assign_shift_entries", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("assign_shift_entries", admin.tenant_id, result.await)
 }
 
 /// Assigns a rest day to people on a date, repeating it when asked.
@@ -60,7 +60,7 @@ pub async fn assign_rest_day(input: RestDayInput) -> Result<i64, ServerFnError> 
         let pool = pool().await?;
         ssr::assign_rest(&pool, admin.tenant_id, &input).await
     };
-    crate::leaves::failures::logged("assign_rest_day", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("assign_rest_day", admin.tenant_id, result.await)
 }
 
 /// Marks a date as explicitly empty for people, which takes back the day a
@@ -75,7 +75,7 @@ pub async fn clear_scheduled_day(input: DayClearInput) -> Result<i64, ServerFnEr
         let pool = pool().await?;
         ssr::clear_day(&pool, admin.tenant_id, &input).await
     };
-    crate::leaves::failures::logged("clear_scheduled_day", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("clear_scheduled_day", admin.tenant_id, result.await)
 }
 
 /// Assigns a shift pattern to people from a date: one cycle, or cycle after
@@ -90,7 +90,7 @@ pub async fn assign_pattern(input: PatternAssignmentInput) -> Result<i64, Server
         let pool = pool().await?;
         ssr::assign_pattern(&pool, admin.tenant_id, &input).await
     };
-    crate::leaves::failures::logged("assign_pattern", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("assign_pattern", admin.tenant_id, result.await)
 }
 
 /// Changes a manual entry of the schedule. The change is a draft: the
@@ -105,7 +105,7 @@ pub async fn update_shift_entry(id: String, input: ShiftEntryDetails) -> Result<
         let pool = pool().await?;
         ssr::update_shift_entry(&pool, admin.tenant_id, &id, &input).await
     };
-    crate::leaves::failures::logged("update_shift_entry", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("update_shift_entry", admin.tenant_id, result.await)
 }
 
 /// Changes a pattern assignment. The change is a draft, like any other
@@ -123,7 +123,7 @@ pub async fn update_pattern_assignment(
         let pool = pool().await?;
         ssr::update_pattern_assignment(&pool, admin.tenant_id, &id, &input).await
     };
-    crate::leaves::failures::logged("update_pattern_assignment", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("update_pattern_assignment", admin.tenant_id, result.await)
 }
 
 /// "Editar turno": the shift's own fields and the rule of the day, saved
@@ -138,7 +138,7 @@ pub async fn save_schedule_edit(input: ScheduleEdit) -> Result<(), ServerFnError
         let pool = pool().await?;
         ssr::save_edit(&pool, admin.tenant_id, &input).await
     };
-    crate::leaves::failures::logged("save_schedule_edit", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("save_schedule_edit", admin.tenant_id, result.await)
 }
 
 /// Deletes a manual entry of the schedule. One never published simply goes
@@ -154,7 +154,7 @@ pub async fn delete_shift_entry(id: String) -> Result<(), ServerFnError> {
         let pool = pool().await?;
         ssr::delete_shift_entry(&pool, admin.tenant_id, &id).await
     };
-    crate::leaves::failures::logged("delete_shift_entry", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("delete_shift_entry", admin.tenant_id, result.await)
 }
 
 /// Publishes every pending change of the company in one batch, which is what
@@ -170,7 +170,7 @@ pub async fn publish_schedule() -> Result<i64, ServerFnError> {
         let pool = pool().await?;
         ssr::publish(&pool, admin.tenant_id).await
     };
-    crate::leaves::failures::logged("publish_schedule", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("publish_schedule", admin.tenant_id, result.await)
 }
 
 /// Publishes the pending change of one entry or pattern assignment
@@ -186,7 +186,7 @@ pub async fn publish_schedule_change(id: String) -> Result<i64, ServerFnError> {
         let pool = pool().await?;
         ssr::publish_change(&pool, admin.tenant_id, &id).await
     };
-    crate::leaves::failures::logged("publish_schedule_change", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("publish_schedule_change", admin.tenant_id, result.await)
 }
 
 /// Discards the pending change of one entry or pattern assignment: a new
@@ -203,7 +203,7 @@ pub async fn discard_schedule_change(id: String) -> Result<i64, ServerFnError> {
         let pool = pool().await?;
         ssr::discard_change(&pool, admin.tenant_id, &id).await
     };
-    crate::leaves::failures::logged("discard_schedule_change", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("discard_schedule_change", admin.tenant_id, result.await)
 }
 
 // ---------------------------------------------------------------------------
@@ -226,7 +226,7 @@ pub async fn schedule_week(start_date: String) -> Result<ScheduleRange, ServerFn
         let pool = pool().await?;
         ssr::week(&pool, &user, start).await
     };
-    crate::leaves::failures::logged("schedule_week", user.tenant_id, result.await)
+    crate::leaves::failures::masked("schedule_week", user.tenant_id, result.await)
 }
 
 /// The month `month` (`AAAA-MM`; empty = the company's current month), for
@@ -245,7 +245,7 @@ pub async fn schedule_month(month: String) -> Result<ScheduleRange, ServerFnErro
         let pool = pool().await?;
         ssr::month(&pool, &user, bounds).await
     };
-    crate::leaves::failures::logged("schedule_month", user.tenant_id, result.await)
+    crate::leaves::failures::masked("schedule_month", user.tenant_id, result.await)
 }
 
 /// The database side of these server fns (also used by the tests, by the old
