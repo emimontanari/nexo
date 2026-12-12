@@ -3,11 +3,11 @@
 //! acciones" menu of artboard `03-menus-de-celda.html` (pegar, seleccionar
 //! todo, duplicar planificación).
 //!
-//! What is copied is what a day holds for RR.HH. — its shifts, or a rest
-//! day — read on the server when it is pasted, never what the browser
+//! What is copied is what a day holds with its drafts — its shifts, or a
+//! rest day — read on the server when it is pasted, never what the browser
 //! remembers. Pasting it on a day makes that day hold exactly the same, as
 //! one-off drafts ([`ssr::replace_day`](super::assignment::ssr::replace_day)):
-//! the person keeps the published version until RR.HH. publishes. A day
+//! the person keeps the published version until it is published. A day
 //! that already holds the same is left alone, so pasting or duplicating
 //! twice writes nothing the second time.
 //!
@@ -18,8 +18,10 @@
 //! preview runs the same writes in a transaction it rolls back, so the
 //! number the confirmation shows is exactly what "Duplicar" will do.
 //!
-//! Only RR.HH. writes, and every legajo must be the company's: another
-//! company's is refused like a missing one.
+//! RR.HH. writes any legajo of the company (another company's is refused
+//! like a missing one); a leader only their direct reports, the copied day
+//! included ([`View::confirm_writes`](super::assignment::ssr::View::confirm_writes)).
+//! A paste or a duplicate that reaches anybody else is refused whole.
 
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -73,12 +75,13 @@ pub async fn paste_schedule(input: PasteInput) -> Result<i64, ServerFnError> {
     use crate::auth::ssr::{pool, require_any_role};
     use crate::auth::Role;
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let user = require_any_role(&[Role::Leader]).await?;
+    let view = crate::turnos::assignment::ssr::View::of(&user);
     let result = async {
         let pool = pool().await?;
-        ssr::paste(&pool, admin.tenant_id, &input).await
+        ssr::paste(&pool, user.tenant_id, view, &input).await
     };
-    crate::leaves::failures::masked("paste_schedule", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("paste_schedule", user.tenant_id, result.await)
 }
 
 /// How many days "Duplicar planificación" would change, without changing
@@ -88,12 +91,13 @@ pub async fn preview_duplicate(input: DuplicateInput) -> Result<i64, ServerFnErr
     use crate::auth::ssr::{pool, require_any_role};
     use crate::auth::Role;
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let user = require_any_role(&[Role::Leader]).await?;
+    let view = crate::turnos::assignment::ssr::View::of(&user);
     let result = async {
         let pool = pool().await?;
-        ssr::duplicate(&pool, admin.tenant_id, &input, false).await
+        ssr::duplicate(&pool, user.tenant_id, view, &input, false).await
     };
-    crate::leaves::failures::masked("preview_duplicate", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("preview_duplicate", user.tenant_id, result.await)
 }
 
 /// Copies the period onto another one as drafts. Returns how many days
@@ -103,12 +107,13 @@ pub async fn duplicate_schedule(input: DuplicateInput) -> Result<i64, ServerFnEr
     use crate::auth::ssr::{pool, require_any_role};
     use crate::auth::Role;
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let user = require_any_role(&[Role::Leader]).await?;
+    let view = crate::turnos::assignment::ssr::View::of(&user);
     let result = async {
         let pool = pool().await?;
-        ssr::duplicate(&pool, admin.tenant_id, &input, true).await
+        ssr::duplicate(&pool, user.tenant_id, view, &input, true).await
     };
-    crate::leaves::failures::masked("duplicate_schedule", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("duplicate_schedule", user.tenant_id, result.await)
 }
 
 /// The database side of these server fns (also used by the tests).
@@ -118,7 +123,7 @@ pub mod ssr {
         DuplicateInput, PasteInput, MONTH, NOTHING_TO_PASTE, PERIOD_INVALID, SAME_PERIOD,
         TARGETS_REQUIRED, WEEK,
     };
-    use crate::turnos::assignment::ssr::{admin_days, confirm_employees, replace_day};
+    use crate::turnos::assignment::ssr::{admin_days, replace_day, View};
     use crate::turnos::schedule::{
         month_bounds, parse_date, parse_employees, week_of, DaySchedule, EMPLOYEE_NOT_FOUND,
     };
@@ -208,6 +213,7 @@ pub mod ssr {
     pub async fn paste(
         pool: &PgPool,
         tenant_id: Uuid,
+        view: View,
         input: &PasteInput,
     ) -> Result<i64, ServerFnError> {
         let source = cell(&input.source)?;
@@ -237,7 +243,7 @@ pub mod ssr {
             .unwrap_or(source.1);
 
         let mut tx = locked(pool, tenant_id).await?;
-        confirm_employees(&mut tx, tenant_id, &people).await?;
+        view.confirm_writes(&mut tx, tenant_id, &people).await?;
         let copied = admin_days(&mut tx, tenant_id, &[source.0], source.1, source.1).await?;
         let content = copied
             .get(&source)
@@ -259,6 +265,7 @@ pub mod ssr {
     pub async fn duplicate(
         pool: &PgPool,
         tenant_id: Uuid,
+        view: View,
         input: &DuplicateInput,
         apply: bool,
     ) -> Result<i64, ServerFnError> {
@@ -272,7 +279,7 @@ pub mod ssr {
         }
 
         let mut tx = locked(pool, tenant_id).await?;
-        confirm_employees(&mut tx, tenant_id, &people).await?;
+        view.confirm_writes(&mut tx, tenant_id, &people).await?;
         let sources = admin_days(&mut tx, tenant_id, &people, from_start, from_end).await?;
         let current = admin_days(&mut tx, tenant_id, &people, to_start, to_end).await?;
         let mut writes: Vec<((Uuid, NaiveDate), Content)> = Vec::new();

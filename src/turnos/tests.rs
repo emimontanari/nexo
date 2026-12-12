@@ -1022,7 +1022,7 @@ async fn create_and_update_validate_and_stay_in_the_tenant(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn a_non_admin_is_refused_and_nothing_is_written(pool: sqlx::PgPool) {
+async fn a_non_admin_writes_nothing_and_only_a_leader_reads_the_list(pool: sqlx::PgPool) {
     user_with_legajo(&pool, "jefe@nexo.test", "Jefa", Role::Leader).await;
     user_with_legajo(&pool, "cola@nexo.test", "Cola", Role::Employee).await;
     let app = app(pool.clone());
@@ -1052,6 +1052,13 @@ async fn a_non_admin_is_refused_and_nothing_is_written(pool: sqlx::PgPool) {
         let session = login(&app, email).await;
         for (path, body) in &bodies {
             let (status, _, text) = post(&app, path, body, Some(&session)).await;
+            // A leader reads the list to assign its shifts to their team
+            // (S15); every write stays RR.HH.'s.
+            if email == "jefe@nexo.test" && *path == AdminShiftTemplates::PATH {
+                assert_eq!(status, StatusCode::OK, "{email} {path}: {text}");
+                assert!(text.contains("Mañana"), "{email} {path}: {text}");
+                continue;
+            }
             assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{email} {path}");
             assert!(text.contains(DENIED), "{email} {path}: {text}");
         }
@@ -2185,7 +2192,9 @@ async fn a_database_failure_reaches_the_user_as_a_sentence(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn a_non_admin_is_refused_by_every_pattern_endpoint(pool: sqlx::PgPool) {
+async fn a_non_admin_is_refused_every_pattern_write_and_only_a_leader_reads_them(
+    pool: sqlx::PgPool,
+) {
     user_with_legajo(&pool, "jefe@nexo.test", "Jefa", Role::Leader).await;
     user_with_legajo(&pool, "cola@nexo.test", "Cola", Role::Employee).await;
     let manana = template_id(&pool, "Mañana").await;
@@ -2216,6 +2225,13 @@ async fn a_non_admin_is_refused_by_every_pattern_endpoint(pool: sqlx::PgPool) {
         let session = login(&app, email).await;
         for (path, body) in &bodies {
             let (status, _, text) = post(&app, path, body, Some(&session)).await;
+            // A leader reads the list to assign its patterns to their team
+            // (S15); every write stays RR.HH.'s.
+            if email == "jefe@nexo.test" && *path == AdminShiftPatterns::PATH {
+                assert_eq!(status, StatusCode::OK, "{email} {path}: {text}");
+                assert!(text.contains("Lunes a viernes"), "{email} {path}: {text}");
+                continue;
+            }
             assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{email} {path}");
             assert!(text.contains(DENIED), "{email} {path}: {text}");
         }
