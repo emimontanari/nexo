@@ -1,21 +1,17 @@
 {
-  "title": "Turnos — grilla y plantillas",
-  "brief": "Dos pantallas del módulo de turnos: la grilla semanal persona × día con turnos en borrador y publicación en lote, y el repositorio de plantillas con su alta y la confirmación de publicación.",
+  "title": "Turnos laborales: réplica de la referencia",
+  "brief": "El módulo de turnos de la referencia, pantalla por pantalla, con la identidad de Nexo: grilla semanal y mensual con borrador, conflictos y publicar; menús de celda, de asignación y en lote; detalle y edición de un turno; asignar turno (del repositorio, desde cero, con repetición), día de descanso y plantilla; filtros y sedes; el Repositorio de turnos con Turnos individuales y Plantillas de turnos; y el editor de plantillas de N días. Cada artboard abre en su estado principal, y los estados relacionados se abren con el ancla indicada (por ejemplo #editar) o haciendo clic.",
   "feature": "odd/tasks/asistencia.md",
   "artboards": [
-    {
-      "file": "01-grilla-turnos.html",
-      "title": "Grilla de turnos",
-      "tradeoff": "La semana entera se lee de un vistazo —una persona por fila, un día por columna y el color propio de cada turno en la celda— con las celdas como botones y la franja de borrador que solo aparece cuando hay cambios; a cambio, la grilla necesita los siete días juntos y el menú de una celda tapa las celdas vecinas mientras está abierto.",
-      "width": 1440,
-      "height": 900
-    },
-    {
-      "file": "02-plantillas-turno.html",
-      "title": "Plantillas y publicación",
-      "tradeoff": "Las plantillas se ordenan como lista con swatch, horario, horas y uso semanal, y el alta vive en un drawer lateral con el error de horario a la vista, mientras la confirmación de publicación muestra cada cambio antes de aplicarlo; a cambio, el artboard muestra el drawer abierto y el diálogo de publicación a la vez, sin el velo del overlay, para que las dos piezas se lean en el mismo cuadro.",
-      "width": 1440,
-      "height": 900
-    }
+    { "file": "01-grilla-semanal.html", "title": "Grilla semanal", "tradeoff": "Igual a la referencia: chip de borrador, Conflictos y Publicar con contador, barra con sedes, filtro, vista, rango de fechas, asignar, más acciones, repositorio y pantalla completa, buscador, columna de persona con horas programadas y celdas de turno, feriado y vacías; a cambio, en 1440 px entran seis días y el domingo queda cortado detrás de la flecha, igual que en la referencia.", "width": 1440, "height": 900 },
+    { "file": "02-grilla-mensual.html", "title": "Grilla mensual", "tradeoff": "El mes en columnas angostas con solo los horarios, el día de descanso como ícono y las columnas de feriado en gris, sin borrador pendiente (Publicar (0) apagado); a cambio, se ven trece días por pantalla y el nombre del turno solo se reconoce por el color.", "width": 1440, "height": 900 },
+    { "file": "03-menus-de-celda.html", "title": "Menús de la grilla", "tradeoff": "Abre con el menú de una celda con turno (ver detalle, editar, publicar turno, copiar, eliminar); #celda-vacia muestra el panel Asignar de una celda vacía, #agregar el menú del botón + y #lote el de más acciones (pegar, seleccionar todo, duplicar planificación); a cambio, cada menú se ve en su propio estado porque en la referencia se tapan entre sí.", "width": 1440, "height": 900 },
+    { "file": "04-detalle-y-edicion.html", "title": "Detalle y edición de un turno", "tradeoff": "El detalle en tarjetas de solo lectura con el aviso de la plantilla de origen y sus datos de repetición; #editar abre el formulario (nombre, color, colaboradores, fecha, rangos, ubicación, descripción) y #editar-abajo lo baja hasta la recurrencia y los feriados; a cambio, el bloque de recurrencia de la edición se armó con la misma forma que el de asignar turno, porque la captura de la referencia corta antes.", "width": 1440, "height": 900 },
+    { "file": "05-asignar-turno.html", "title": "Asignar turno", "tradeoff": "Abre en el repositorio (armar desde cero arriba y la lista de turnos guardados abajo); #desde-cero muestra el formulario vacío y #repetir el mismo formulario con la repetición prendida (frecuencia, fin y la frase de resumen) y los feriados; a cambio, el botón de asignar queda apagado hasta completar los datos, como en la referencia.", "width": 1440, "height": 900 },
+    { "file": "06-asignar-descanso-y-plantilla.html", "title": "Asignar descanso y plantilla", "tradeoff": "El día de descanso en tres bloques (colaboradores, fecha, repetir) con Limpiar y Asignar; #plantilla abre la asignación de una plantilla (colaboradores, fecha de inicio, ubicación opcional y la lista con buscador) y #plantilla-abajo la baja hasta crear plantilla, repetir y feriados; a cambio, la lista de plantillas scrollea dentro de su bloque y muestra unas tres a la vez.", "width": 1440, "height": 900 },
+    { "file": "07-filtros.html", "title": "Filtros y sedes", "tradeoff": "El panel Filtrar por (colaboradores, plantilla, estado de los turnos, conflictos y las segmentaciones área, jerarquía, ubicación y unidad de negocio); #sedes abre el desplegable de sedes agrupadas con buscador y Limpiar; a cambio, Nexo todavía no tiene sedes, jerarquías ni unidades de negocio, así que esos controles muestran datos de ejemplo hasta que se decidan.", "width": 1440, "height": 900 },
+    { "file": "08-repositorio-turnos.html", "title": "Repositorio: turnos individuales", "tradeoff": "Página propia con volver, las dos pestañas, buscador y Crear turno, y una fila por turno con su borde de color, horario, horas programadas y menú; #menu abre editar y eliminar en una fila y #crear el panel Crear turno con la lista de colores abierta, rangos con + y descripción de 250; a cambio, los seis colores son los de Nexo (Azul, Verde, Ámbar, Rojo, Gris, Turquesa) y no los de la referencia.", "width": 1440, "height": 900 },
+    { "file": "09-repositorio-plantillas.html", "title": "Repositorio: plantillas de turnos", "tradeoff": "Tabla con nombre y horas totales, descripción cortada y días del ciclo (turnos y descansos), con el menú de fila; #menu abre editar y eliminar; a cambio, la columna de nombre es un poco más ancha que en la referencia para que los nombres largos no se corten en dos líneas.", "width": 1440, "height": 900 },
+    { "file": "10-editor-de-plantilla.html", "title": "Editor de plantilla", "tradeoff": "Nombre (60), descripción (250) y la lista numerada de días con turno o descanso para reordenar, junto al resumen con la vista del ciclo, duración, turnos, descansos y horas; #agregar-turno baja hasta el final de la lista y abre el selector de turnos con crear turno; a cambio, en un ciclo largo la lista se hace extensa y el resumen queda fijo al costado.", "width": 1440, "height": 900 }
   ]
 }

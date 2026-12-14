@@ -9,10 +9,12 @@
 //! The week of the shifts page still asks the database clock for its day
 //! (moved to the company's zone with the rest of the roster, later task).
 
-use chrono::{Datelike, NaiveDate, NaiveTime};
+use chrono::{Datelike, NaiveDate};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+use crate::turnos::types::ShiftRanges;
 
 pub mod clock;
 pub mod format;
@@ -24,14 +26,15 @@ pub use page::AsistenciaPage;
 #[cfg(all(test, feature = "ssr"))]
 mod clock_tests;
 
-/// A shift template (seeded by migration 0006).
+/// A shift template (seeded by migration 0006) with every time range it
+/// has (a split shift has more than one, migration 0033).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
 pub struct ShiftTemplateView {
     pub id: Uuid,
     pub name: String,
-    pub start_time: NaiveTime,
-    pub end_time: NaiveTime,
+    #[cfg_attr(feature = "ssr", sqlx(try_from = "Vec<chrono::NaiveTime>"))]
+    pub ranges: ShiftRanges,
 }
 
 /// One employee's assigned shift on one date, as shown in the week view.
@@ -43,8 +46,9 @@ pub struct ShiftAssignmentView {
     pub date: NaiveDate,
     pub shift_id: Uuid,
     pub shift_name: String,
-    pub start_time: NaiveTime,
-    pub end_time: NaiveTime,
+    /// Every range of the shift, in order.
+    #[cfg_attr(feature = "ssr", sqlx(try_from = "Vec<chrono::NaiveTime>"))]
+    pub ranges: ShiftRanges,
 }
 
 /// An employee option for the assign form's `<select>`.
@@ -151,6 +155,7 @@ const FIELD_CLASS: &str =
 pub mod ssr {
     use super::{EmployeeOption, ShiftAssignmentView, ShiftTemplateView};
     use crate::auth::{AuthUser, Role};
+    use crate::turnos::server::ssr::RANGES_OF_S;
     use chrono::{Datelike, Days, NaiveDate};
     use leptos::prelude::*;
     use sqlx::PgPool;
@@ -170,11 +175,11 @@ pub mod ssr {
         pool: &PgPool,
         tenant_id: Uuid,
     ) -> Result<Vec<ShiftTemplateView>, ServerFnError> {
-        let rows = sqlx::query_as::<_, ShiftTemplateView>(
-            "SELECT id, name, start_time, end_time FROM shifts \
-             WHERE tenant_id = $1 \
-             ORDER BY start_time, name",
-        )
+        let rows = sqlx::query_as::<_, ShiftTemplateView>(&format!(
+            "SELECT s.id, s.name, {RANGES_OF_S} FROM shifts s \
+             WHERE s.tenant_id = $1 \
+             ORDER BY s.start_time, s.name"
+        ))
         .bind(tenant_id)
         .fetch_all(pool)
         .await?;
@@ -305,7 +310,7 @@ pub mod ssr {
             "SELECT sa.employee_id, \
                     (e.first_name || ' ' || e.last_name) AS employee_name, \
                     sa.date, sa.shift_id, s.name AS shift_name, \
-                    s.start_time, s.end_time \
+                    {RANGES_OF_S} \
              FROM shift_assignments sa \
              JOIN employees e ON e.id = sa.employee_id AND e.tenant_id = sa.tenant_id \
              JOIN shifts s ON s.id = sa.shift_id AND s.tenant_id = sa.tenant_id \
@@ -463,8 +468,7 @@ fn WeekView(
                                             <li class="text-sm text-slate-700">
                                                 <span class="font-medium">{assignment.employee_name.clone()}</span>
                                                 " — " {assignment.shift_name.clone()}
-                                                " (" {assignment.start_time.format("%H:%M").to_string()}
-                                                " a " {assignment.end_time.format("%H:%M").to_string()} ")"
+                                                " (" {assignment.ranges.label()} ")"
                                             </li>
                                         }).collect_view()}
                                     </ul>

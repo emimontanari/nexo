@@ -53,6 +53,10 @@ mod tests {
         "redemptions",
     ];
 
+    /// Every data table created after 0010, which therefore holds no
+    /// legacy row.
+    const LATER_DATA_TABLES: [&str; 2] = ["shift_patterns", "shift_pattern_days"];
+
     /// Rows written the pre-0010 way (no tenant_id), one or more per data
     /// table, using the catalogs migrations 0005/0006/0009 seed.
     const LEGACY_ROWS: &str = "
@@ -107,8 +111,8 @@ mod tests {
 
     /// Asserts the schema contract on every data table: `tenant_id` exists,
     /// is NOT NULL and references `organizations`.
-    async fn assert_tenant_columns(pool: &sqlx::PgPool) {
-        for table in DATA_TABLES {
+    async fn assert_tenant_columns(pool: &sqlx::PgPool, tables: &[&str]) {
+        for table in tables {
             let nullable: Option<String> = sqlx::query_scalar(
                 "SELECT is_nullable FROM information_schema.columns \
                  WHERE table_schema = 'public' AND table_name = $1 \
@@ -176,7 +180,7 @@ mod tests {
                 .expect("the organizations table must exist");
         assert_eq!(slug.as_deref(), Some("nexo-demo"), "the demo org exists");
 
-        assert_tenant_columns(&pool).await;
+        assert_tenant_columns(&pool, &DATA_TABLES).await;
 
         // Every pre-existing row now belongs to the demo organization.
         for table in DATA_TABLES {
@@ -216,6 +220,10 @@ mod tests {
         // `annulment_reason`, empty for every row (below). 0026 adds `hours`
         // and 0030 `bank_minutes_consumed`, empty for a days request. 0031
         // adds the mark's `workplace`, unknown (empty) for every legacy mark.
+        // 0032 adds the template's `color` (defaulted) and `archived_at`
+        // (empty: every seeded template stays active). 0033 adds its
+        // `description` (empty for every row, below) and the table of extra
+        // ranges (empty: every row keeps its one range where it was).
         let fingerprint = |table: &'static str| {
             let pool = pool.clone();
             let row = match table {
@@ -229,6 +237,9 @@ mod tests {
                 }
                 "departments" => "(to_jsonb(t) - 'max_absent')",
                 "attendance_events" => "(to_jsonb(t) - 'workplace')",
+                // 0032 adds the template's colour and archive trail, 0033
+                // its description; the seeded rows keep every other column.
+                "shifts" => "(to_jsonb(t) - 'color' - 'archived_at' - 'description')",
                 _ => "t",
             };
             async move {
@@ -289,6 +300,26 @@ mod tests {
             ],
             "0013 gives the seeded types their icon; 0026 adds the reference catalog and archives permiso"
         );
+        let (described, extra_ranges, patterns, pattern_days): (i64, i64, i64, i64) =
+            sqlx::query_as(
+                "SELECT (SELECT COUNT(*) FROM shifts WHERE description <> ''), \
+                        (SELECT COUNT(*) FROM shift_ranges), \
+                        (SELECT COUNT(*) FROM shift_patterns), \
+                        (SELECT COUNT(*) FROM shift_pattern_days)",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            (described, extra_ranges),
+            (0, 0),
+            "0033 makes up no description and moves no range out of its row"
+        );
+        assert_eq!(
+            (patterns, pattern_days),
+            (0, 0),
+            "0034 makes up no shift pattern and no day of one"
+        );
         let (openings, cancellations): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM employees WHERE opening_leave_days <> 0), \
                     (SELECT COUNT(*) FROM leave_requests \
@@ -311,7 +342,8 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn fresh_database_has_demo_org_owning_the_seeded_catalogs(pool: sqlx::PgPool) {
-        assert_tenant_columns(&pool).await;
+        assert_tenant_columns(&pool, &DATA_TABLES).await;
+        assert_tenant_columns(&pool, &LATER_DATA_TABLES).await;
 
         let demo = Uuid::parse_str(DEMO).unwrap();
         for (table, expected) in [("leave_types", 9), ("shifts", 4), ("company_values", 4)] {

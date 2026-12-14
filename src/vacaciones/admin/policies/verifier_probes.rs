@@ -1374,7 +1374,19 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 || x.as_str() == "leave_requests|bank_minutes_consumed|integer"
                 // 0031 (the attendance mark's workplace, S1 of `asistencia`)
                 // too; its widened kind CHECK and its index add no column.
-                || x.as_str() == "attendance_events|workplace|text"),
+                || x.as_str() == "attendance_events|workplace|text"
+                // 0032 (the shift template's colour and archive trail, S10)
+                // too; its CHECK, UNIQUE and partial index add no column.
+                || x.as_str() == "shifts|color|text"
+                || x.as_str() == "shifts|archived_at|timestamp with time zone"
+                // 0033 (the shift's description and extra ranges, S14) too;
+                // its CHECKs and keys add no other column.
+                || x.as_str() == "shifts|description|text"
+                || x.starts_with("shift_ranges|")
+                // 0034 (the shift patterns of S13 and S14) too; its keys,
+                // indexes and CHECKs add no column beyond these two tables.
+                || x.starts_with("shift_patterns|")
+                || x.starts_with("shift_pattern_days|")),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

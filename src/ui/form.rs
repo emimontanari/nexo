@@ -9,7 +9,8 @@
 //!   `hide_label` keeps the label for screen readers only, when the
 //!   question is shown elsewhere (a drawer section heading).
 //! - [`TextAreaField`] with `max_length` shows a "n/max" counter (counted
-//!   like the browser's `maxlength`: UTF-16 units).
+//!   like the browser's `maxlength`: UTF-16 units); [`TextField`] shows the
+//!   same counter when it is also given `with_counter`.
 //! - [`Toggle`]: a `role="switch"` button with title and description at its
 //!   left (README §2.6).
 //! - [`RadioCardGroup`]: radio inputs styled as cards inside a
@@ -71,6 +72,8 @@ pub enum InputKind {
     Number,
     /// `search`.
     Search,
+    /// `time` (an hour of the day, `HH:MM`).
+    Time,
 }
 
 impl InputKind {
@@ -84,6 +87,7 @@ impl InputKind {
             InputKind::Url => "url",
             InputKind::Number => "number",
             InputKind::Search => "search",
+            InputKind::Time => "time",
         }
     }
 }
@@ -290,9 +294,16 @@ pub fn TextField(
     /// `maxlength`.
     #[prop(optional)]
     max_length: Option<usize>,
+    /// Shows the "n/max" counter of `max_length` under the input.
+    #[prop(optional)]
+    with_counter: bool,
 ) -> impl IntoView {
     let frame = Frame::new(id, label, help, error, optional, required).hidden_label(hide_label);
     let invalid = frame.invalid();
+    let count_id = (with_counter && max_length.is_some()).then(|| frame.count_id());
+    let counter = max_length
+        .zip(count_id.clone())
+        .map(|(max, count_id)| counter_view(count_id, value, max));
     let control = view! {
         <input
             type=kind.as_str()
@@ -306,11 +317,11 @@ pub fn TextField(
             required=required
             disabled=move || disabled.get()
             aria-invalid=move || invalid().then_some("true")
-            aria-describedby=frame.described_by(None)
+            aria-describedby=frame.described_by(count_id)
             class=move || control_class("h-11.5", invalid())
         />
     };
-    frame.render(control, None)
+    frame.render(control, counter)
 }
 
 /// Native date input (`type="date"`); its display format (dd/mm/aaaa) is
@@ -432,6 +443,10 @@ pub fn SelectField(
     /// Disables the select.
     #[prop(optional, into)]
     disabled: Signal<bool>,
+    /// Drawn inside the control, at its left (a colour dot); the select
+    /// leaves room for it.
+    #[prop(optional, into)]
+    leading: Option<ViewFn>,
 ) -> impl IntoView {
     let frame = Frame::new(id, label, help, error, optional, required).hidden_label(hide_label);
     let invalid = frame.invalid();
@@ -449,8 +464,14 @@ pub fn SelectField(
             }
         })
         .collect_view();
+    let shape = if leading.is_some() {
+        "h-11.5 appearance-none pr-11 pl-10"
+    } else {
+        "h-11.5 appearance-none pr-11"
+    };
     let control = view! {
         <div class="relative">
+            {leading.map(|leading| leading.run())}
             <select
                 id=frame.id.clone()
                 name=name
@@ -460,7 +481,7 @@ pub fn SelectField(
                 disabled=move || disabled.get()
                 aria-invalid=move || invalid().then_some("true")
                 aria-describedby=frame.described_by(None)
-                class=move || control_class("h-11.5 appearance-none pr-11", invalid())
+                class=move || control_class(shape, invalid())
             >
                 {placeholder}
                 {options}
@@ -521,14 +542,9 @@ pub fn TextAreaField(
     let frame = Frame::new(id, label, help, error, optional, required).hidden_label(hide_label);
     let invalid = frame.invalid();
     let count_id = max_length.map(|_| frame.count_id());
-    let counter = max_length.zip(count_id.clone()).map(|(max, count_id)| {
-        view! {
-            <p id=count_id class="ml-auto shrink-0 text-xs tabular-nums text-ink-muted">
-                {move || format!("{}/{max}", value.with(|v| utf16_len(v)))}
-            </p>
-        }
-        .into_any()
-    });
+    let counter = max_length
+        .zip(count_id.clone())
+        .map(|(max, count_id)| counter_view(count_id, value, max));
     let control = view! {
         <textarea
             id=frame.id.clone()
@@ -552,6 +568,16 @@ pub fn TextAreaField(
 /// Length as the browser's `maxlength` counts it (UTF-16 code units).
 fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
+}
+
+/// The "n/max" line of a control that counts its characters.
+fn counter_view(id: String, value: RwSignal<String>, max: usize) -> AnyView {
+    view! {
+        <p id=id class="ml-auto shrink-0 text-xs tabular-nums text-ink-muted">
+            {move || format!("{}/{max}", value.with(|v| utf16_len(v)))}
+        </p>
+    }
+    .into_any()
 }
 
 /// On/off switch with its title (and description) at the left.
@@ -1037,6 +1063,35 @@ mod tests {
     }
 
     #[test]
+    fn text_field_counts_characters_only_when_asked() {
+        let html = render(|| {
+            view! {
+                <TextField label="Nombre" value=RwSignal::new("Lunes a viernes".to_owned())
+                    max_length=60 with_counter=true/>
+            }
+        });
+        let input = tag_of(&html, "<input");
+        let id = attr(input, "id").unwrap();
+        assert_eq!(attr(input, "maxlength"), Some("60"), "{input}");
+        assert_eq!(text_of_id(&html, &format!("{id}-count")), "15/60");
+        assert_eq!(
+            attr(input, "aria-describedby"),
+            Some(format!("{id}-count").as_str())
+        );
+
+        // A maximum without `with_counter` stays silent.
+        let html = render(|| {
+            view! { <TextField label="Nombre" value=RwSignal::new(String::new()) max_length=60/> }
+        });
+        assert!(
+            !html.contains("-count"),
+            "no counter unless it is asked for: {html}"
+        );
+        let input = tag_of(&html, "<input");
+        assert_eq!(attr(input, "aria-describedby"), None, "{input}");
+    }
+
+    #[test]
     fn select_marks_the_bound_option_as_selected() {
         let html = render(|| {
             view! {
@@ -1067,6 +1122,38 @@ mod tests {
         ));
         assert!(html.contains(">Día de estudio</option>"), "{html}");
         assert!(html.contains(r#"data-icon="chevron-down""#), "{html}");
+    }
+
+    #[test]
+    fn select_draws_a_leading_adornment_inside_the_control() {
+        let html = render(|| {
+            view! {
+                <SelectField label="Color" value=RwSignal::new("brand".to_owned())
+                    leading=ViewFn::from(|| view! { <span data-adorno=""></span> })
+                    options=vec![SelectOption::new("brand", "Azul")]/>
+            }
+        });
+        let adornment = html.find("data-adorno").expect("the adornment");
+        let select = html.find("<select").unwrap();
+        // Inside the control's wrapper, before the select, and the select
+        // leaves room for it.
+        assert!(adornment < select, "{html}");
+        assert!(
+            html[..adornment].rfind(r#"<div class="relative">"#)
+                > html[..adornment].rfind("<label"),
+            "{html}"
+        );
+        assert_has_classes(attr(tag_of(&html, "<select"), "class").unwrap(), "pl-10");
+
+        // Without one, the select keeps its own padding.
+        let plain = render(|| {
+            view! {
+                <SelectField label="Color" value=RwSignal::new(String::new())
+                    options=vec![SelectOption::new("brand", "Azul")]/>
+            }
+        });
+        let class = attr(tag_of(&plain, "<select"), "class").unwrap();
+        assert!(!class.split_whitespace().any(|c| c == "pl-10"), "{class}");
     }
 
     #[test]
