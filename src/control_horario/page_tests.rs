@@ -9,6 +9,9 @@
 //! explicit daily URL ending in `&buscar=Ana` (or `?buscar=Ana`), the two
 //! unique search terms, and an incident slug both demo people have that day.
 //! For example: `control_back demo 'http://127.0.0.1:3050/panel/control-horario?fecha=2026-12-11&buscar=Ana' Ana Beto tardanza`.
+//! The second part goes Back right after typing, before the 300 ms
+//! debounce: both history entries say the first name, so the input and the
+//! rows must return to it, and the pending write must not touch the URL.
 //!
 //! ```bash
 //! control_back() (
@@ -35,6 +38,18 @@
 //!   expect_person "$second"
 //!   ab back
 //!   ab wait --fn "!new URLSearchParams(location.search).has('incidencias')"
+//!   [ "$(ab get url)" = "$original" ]
+//!   expect_person "$first"
+//!   ab click '#control-incidencias-boton'
+//!   ab check "#control-incidencias-$incident"
+//!   ab find role button click --name Aplicar
+//!   ab wait --fn "new URLSearchParams(location.search).has('incidencias')"
+//!   ab find role searchbox fill "$second" --name "Buscar colaborador"
+//!   ab back
+//!   ab wait --fn "!new URLSearchParams(location.search).has('incidencias')"
+//!   [ "$(ab get url)" = "$original" ]
+//!   expect_person "$first"
+//!   ab wait 1000
 //!   [ "$(ab get url)" = "$original" ]
 //!   expect_person "$first"
 //! )

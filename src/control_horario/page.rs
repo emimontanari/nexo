@@ -139,12 +139,23 @@ pub fn Board(report: ControlReport, url: Memo<Query>, ui: Ui) -> impl IntoView {
     let period = report.period;
     let today_view = period == Period::Daily && report.start == report.today;
     let report = StoredValue::new(report);
-    // Filters push history entries; Back restores the search in that URL.
+    // The input follows the URL's search when it changes, and on every Back
+    // or Forward even when it did not: text typed before the debounce is
+    // in no history entry. The router updates the URL in its own popstate
+    // listener, registered before this one.
     let url_search = Memo::new(move |_| url.with(|query| query.search.clone()));
     Effect::new(move |_| ui.search.set(url_search.get()));
+    Effect::new(move |_| {
+        let restore = window_event_listener(leptos::ev::popstate, move |_| {
+            ui.search
+                .set(url.with_untracked(|query| query.search.clone()));
+        });
+        on_cleanup(move || restore.remove());
+    });
     // The rows follow typing immediately; the URL follows after debounce.
     let navigate = use_navigate();
     let on_search = Callback::new(move |text: String| {
+        // Typed over or restored by Back/Forward: this write is stale.
         if ui.search.with_untracked(|current| *current != text) {
             return;
         }
