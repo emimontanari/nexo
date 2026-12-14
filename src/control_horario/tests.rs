@@ -468,6 +468,38 @@ async fn night_and_split_shifts_are_worked_on_their_own_day(pool: sqlx::PgPool) 
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn friday_run_closed_on_monday_is_complete_in_both_periods(pool: sqlx::PgPool) {
+    let (fri, sun, mon) = ("2026-12-11", "2026-12-13", "2026-12-14");
+    let team = company(&pool).await;
+    for person in [team.ana, team.dani] {
+        mark(&pool, person, fri, "09:00", "in").await;
+        mark(&pool, person, fri, "17:00", "pause").await;
+        mark(&pool, person, mon, "08:00", "resume").await;
+        mark(&pool, person, mon, "09:00", "out").await;
+    }
+    let leader = as_user(Role::Leader, Some(team.lead));
+    let range = ControlInput {
+        period: super::Period::Custom.slug().into(),
+        from: fri.into(),
+        to: sun.into(),
+        ..ControlInput::default()
+    };
+    let daily = report(&pool, &leader, &daily(fri), mon, "12:00").await;
+    let totals = report(&pool, &leader, &range, mon, "12:00").await;
+    for result in [&daily, &totals] {
+        assert_eq!(names(result), ["Ana Prueba", "Beto Prueba", "Caro Prueba"]);
+        assert_eq!(row(result, team.ana).worked_minutes, 9 * 60);
+        assert!(!incidents(result, team.ana).contains(&Incident::Forgotten));
+    }
+    let day = row(&daily, team.ana).day.as_ref().unwrap();
+    assert_eq!(
+        super::filters::punches(day),
+        "09:00 - 17:00 - 08:00 - 09:00"
+    );
+    assert!(!day.runs[0].open);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn the_open_row_names_the_pattern_of_the_shift(pool: sqlx::PgPool) {
     let mora = employee(&pool, "Mora", None, None).await;
     let manana = shift_id(&pool, "Mañana").await;

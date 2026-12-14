@@ -326,6 +326,7 @@ pub mod ssr {
         ids_of, resolve_period, ControlInput, ControlReport, DayLine, IncidentCount, Period,
         PersonLine, RunLine, ScheduledShift, DENIED,
     };
+    use crate::attendance::clock::ssr::{complete_local_runs, local_marks_of};
     use crate::attendance::marks::Mark;
     use crate::auth::{AuthUser, Role};
     use crate::turnos::assignment::ssr::{people, published, View};
@@ -350,9 +351,9 @@ pub mod ssr {
     /// the published schedule of the range (manual entries, old roster rows,
     /// pattern assignments, the days of those patterns when there are any,
     /// holidays and approved leaves: five or six) and the marks of the range
-    /// (one). A 30-day range of the demo company (no pattern assigned) runs
-    /// nine, ten on a cold zone cache, whatever its people; when the filters
-    /// leave nobody, only the zone, the clock and the people are read.
+    /// (one, plus at most one for still-open runs that reach beyond the
+    /// window). When filters leave nobody, only the zone, clock and people
+    /// are read.
     pub async fn report_at(
         pool: &PgPool,
         user: &AuthUser,
@@ -394,10 +395,10 @@ pub mod ssr {
                 end.succ_opt().unwrap_or(end),
             );
             let mut conn = pool.acquire().await?;
-            let marks = crate::attendance::clock::ssr::local_marks_of(
-                &mut conn, tenant_id, &ids, from, to, &zone,
-            )
-            .await?;
+            let mut marks = local_marks_of(&mut conn, tenant_id, &ids, from, to, &zone).await?;
+            if to < today {
+                complete_local_runs(&mut conn, tenant_id, &mut marks, to, &zone, now).await?;
+            }
             drop(conn);
             let mut days: BTreeMap<Uuid, Vec<&DaySchedule>> = BTreeMap::new();
             for day in &schedule.days {

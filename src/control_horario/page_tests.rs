@@ -3,6 +3,42 @@
 //! the daily table and its open row, each period, the dropdowns and "Filtrar
 //! por", and the controls of T7 and T8 left out. What each profile is sent
 //! is proven through HTTP in [`super::tests`].
+//!
+//! Browser regression (R3-002): run this Bash function in an `agent-browser`
+//! session already signed in to a hydrated local app. Pass the session, an
+//! explicit daily URL ending in `&buscar=Ana` (or `?buscar=Ana`), the two
+//! unique search terms, and an incident slug both demo people have that day.
+//! For example: `control_back demo 'http://127.0.0.1:3050/panel/control-horario?fecha=2026-12-11&buscar=Ana' Ana Beto tardanza`.
+//!
+//! ```bash
+//! control_back() (
+//!   set -eu
+//!   session=$1 url=$2 first=$3 second=$4 incident=$5
+//!   ab() { agent-browser --session "$session" "$@"; }
+//!   search='[role="searchbox"][aria-label="Buscar colaborador"]'
+//!   rows='[data-control="fila"]'
+//!   expect_person() {
+//!     [ "$(ab get value "$search")" = "$1" ] || { echo "Wrong search: expected $1" >&2; return 1; }
+//!     [ "$(ab get count "$rows")" = 1 ] && [[ $(ab get text "$rows") == *"$1"* ]]
+//!   }
+//!   ab open "$url"
+//!   ab wait "$rows"
+//!   original=$(ab get url)
+//!   expect_person "$first"
+//!   ab click '#control-incidencias-boton'
+//!   ab check "#control-incidencias-$incident"
+//!   ab find role button click --name Aplicar
+//!   ab wait --fn "new URLSearchParams(location.search).has('incidencias')"
+//!   expect_person "$first"
+//!   ab fill "$search" "$second"
+//!   ab wait --fn "new URLSearchParams(location.search).get('buscar') === document.querySelector('[role=searchbox]').value"
+//!   expect_person "$second"
+//!   ab back
+//!   ab wait --fn "!new URLSearchParams(location.search).has('incidencias')"
+//!   [ "$(ab get url)" = "$original" ]
+//!   expect_person "$first"
+//! )
+//! ```
 
 use chrono::{NaiveDate, NaiveDateTime};
 use leptos::prelude::*;

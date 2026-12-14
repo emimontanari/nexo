@@ -139,10 +139,15 @@ pub fn Board(report: ControlReport, url: Memo<Query>, ui: Ui) -> impl IntoView {
     let period = report.period;
     let today_view = period == Period::Daily && report.start == report.today;
     let report = StoredValue::new(report);
-    // The search reaches the URL once typing stops; the rows follow it as
-    // it is typed.
+    // Filters push history entries; Back restores the search in that URL.
+    let url_search = Memo::new(move |_| url.with(|query| query.search.clone()));
+    Effect::new(move |_| ui.search.set(url_search.get()));
+    // The rows follow typing immediately; the URL follows after debounce.
     let navigate = use_navigate();
     let on_search = Callback::new(move |text: String| {
+        if ui.search.with_untracked(|current| *current != text) {
+            return;
+        }
         let query = Query {
             search: text,
             ..url.get_untracked()

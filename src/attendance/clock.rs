@@ -562,6 +562,9 @@ pub mod ssr {
         Ok(marks.remove(&employee_id).unwrap_or_default())
     }
 
+    type LocalMark = (Uuid, NaiveDateTime, String, Option<String>);
+    type MarksByEmployee = std::collections::HashMap<Uuid, Vec<Mark>>;
+
     /// [`local_marks`] of several legajos in one query, by legajo (the time
     /// control reads a whole team's range at once). A legajo without marks
     /// has no entry.
@@ -572,8 +575,8 @@ pub mod ssr {
         first: NaiveDate,
         last: NaiveDate,
         zone: &str,
-    ) -> Result<std::collections::HashMap<Uuid, Vec<Mark>>, ServerFnError> {
-        let rows: Vec<(Uuid, NaiveDateTime, String, Option<String>)> = sqlx::query_as(
+    ) -> Result<MarksByEmployee, ServerFnError> {
+        let rows = sqlx::query_as(
             "SELECT ae.employee_id, (ae.event_time AT TIME ZONE $4)::timestamp AS at, ae.kind, \
                     ae.workplace \
              FROM attendance_events ae \
@@ -590,7 +593,62 @@ pub mod ssr {
         .bind(last)
         .fetch_all(&mut *conn)
         .await?;
-        let mut marks: std::collections::HashMap<Uuid, Vec<Mark>> = Default::default();
+        let mut marks = MarksByEmployee::new();
+        append_local_marks(&mut marks, rows);
+        Ok(marks)
+    }
+
+    /// Append only the tail of each run left open at the range boundary, up
+    /// to its first checkout or the report instant, in one scoped query.
+    pub(crate) async fn complete_local_runs(
+        conn: &mut PgConnection,
+        tenant_id: Uuid,
+        marks: &mut MarksByEmployee,
+        last: NaiveDate,
+        zone: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), ServerFnError> {
+        let employees: Vec<_> = marks
+            .iter()
+            .filter(|(_, marks)| {
+                marks
+                    .iter()
+                    .rev()
+                    .take_while(|mark| mark.kind != MarkKind::Out)
+                    .any(|mark| mark.kind == MarkKind::In)
+            })
+            .map(|(&employee, _)| employee)
+            .collect();
+        if employees.is_empty() {
+            return Ok(());
+        }
+        let rows = sqlx::query_as(
+            "SELECT ae.employee_id, (ae.event_time AT TIME ZONE $4)::timestamp, ae.kind, ae.workplace \
+             FROM unnest($2::uuid[]) AS person(id) \
+             LEFT JOIN LATERAL ( \
+                 SELECT event_time FROM attendance_events \
+                 WHERE tenant_id = $1 AND employee_id = person.id AND kind = 'out' \
+                   AND event_time >= (($3::date + 1)::timestamp AT TIME ZONE $4) \
+                   AND event_time <= $5 \
+                 ORDER BY event_time LIMIT 1 \
+             ) closed ON true \
+             JOIN attendance_events ae ON ae.tenant_id = $1 AND ae.employee_id = person.id \
+               AND ae.event_time >= (($3::date + 1)::timestamp AT TIME ZONE $4) \
+               AND ae.event_time <= COALESCE(closed.event_time, $5) \
+             ORDER BY ae.event_time",
+        )
+        .bind(tenant_id)
+        .bind(employees)
+        .bind(last)
+        .bind(zone)
+        .bind(now)
+        .fetch_all(conn)
+        .await?;
+        append_local_marks(marks, rows);
+        Ok(())
+    }
+
+    fn append_local_marks(marks: &mut MarksByEmployee, rows: Vec<LocalMark>) {
         for (employee_id, at, kind, workplace) in rows {
             if let Some(kind) = MarkKind::parse(&kind) {
                 marks.entry(employee_id).or_default().push(Mark {
@@ -600,7 +658,6 @@ pub mod ssr {
                 });
             }
         }
-        Ok(marks)
     }
 
     /// The marks of the shift in course: everything after the person's
