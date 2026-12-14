@@ -55,13 +55,15 @@ mod tests {
 
     /// Every data table created after 0010, which therefore holds no
     /// legacy row.
-    const LATER_DATA_TABLES: [&str; 4] = [
+    const LATER_DATA_TABLES: [&str; 5] = [
         "shift_patterns",
         "shift_pattern_days",
         // 0035: the schedule of a person (manual entries and pattern
         // assignments), one row per rule.
         "shift_entry_rules",
         "shift_pattern_assignments",
+        // 0036: the record of the corrections of punches by authority.
+        "attendance_corrections",
     ];
 
     /// Rows written the pre-0010 way (no tenant_id), one or more per data
@@ -226,7 +228,8 @@ mod tests {
         // adds `rejection_reason` and the annulment trail `annulled_*`,
         // `annulment_reason`, empty for every row (below). 0026 adds `hours`
         // and 0030 `bank_minutes_consumed`, empty for a days request. 0031
-        // adds the mark's `workplace`, unknown (empty) for every legacy mark.
+        // adds the mark's `workplace`, unknown (empty) for every legacy mark,
+        // and 0036 its `voided_at`, empty: every legacy mark stays effective.
         // 0032 adds the template's `color` (defaulted) and `archived_at`
         // (empty: every seeded template stays active). 0033 adds its
         // `description` (empty for every row, below) and the table of extra
@@ -243,7 +246,7 @@ mod tests {
                       - 'bank_minutes_consumed')"
                 }
                 "departments" => "(to_jsonb(t) - 'max_absent')",
-                "attendance_events" => "(to_jsonb(t) - 'workplace')",
+                "attendance_events" => "(to_jsonb(t) - 'workplace' - 'voided_at')",
                 // 0032 adds the template's colour and archive trail, 0033
                 // its description; the seeded rows keep every other column.
                 "shifts" => "(to_jsonb(t) - 'color' - 'archived_at' - 'description')",
@@ -326,6 +329,18 @@ mod tests {
             (patterns, pattern_days),
             (0, 0),
             "0034 makes up no shift pattern and no day of one"
+        );
+        let (voided, corrections): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM attendance_events WHERE voided_at IS NOT NULL), \
+                    (SELECT COUNT(*) FROM attendance_corrections)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (voided, corrections),
+            (0, 0),
+            "0036 voids no mark and makes up no correction"
         );
         let (openings, cancellations): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM employees WHERE opening_leave_days <> 0), \

@@ -68,7 +68,6 @@ use super::{
     ControlReport, DayLine, Incident, IncidentCount, Period, PersonLine, Presence, RunLine,
     ScheduledShift,
 };
-use crate::attendance::marks::{Mark, MarkKind};
 use crate::turnos::schedule::SchedulePerson;
 
 fn date(text: &str) -> NaiveDate {
@@ -114,10 +113,7 @@ fn ana(period: Period) -> PersonLine {
             holiday: None,
             leave: false,
             runs: vec![RunLine {
-                marks: vec![
-                    Mark::new(at("2026-12-09", "09:01"), MarkKind::In),
-                    Mark::new(at("2026-12-09", "16:59"), MarkKind::Out),
-                ],
+                times: vec![at("2026-12-09", "09:01"), at("2026-12-09", "16:59")],
                 open: false,
             }],
         }),
