@@ -15,7 +15,7 @@
 //! the browser decides, and that state lives in the page, above the
 //! suspense that a refresh rebuilds.
 
-use chrono::{Datelike, NaiveDate, NaiveDateTime};
+use chrono::{Datelike, NaiveDate};
 use leptos::prelude::*;
 
 use super::clock::{
@@ -25,6 +25,7 @@ use super::clock::{
 use super::format;
 use super::marks::{ClockPhase, Mark};
 use super::requests::CorrectionRequests;
+use crate::control_horario::editor::time_on;
 use crate::ui::{
     Button, ButtonSize, ButtonVariant, Icon, IconButton, IconName, PageHeader, Skeleton,
     SkeletonKind, StatusPill, StatusTone, ToastRegion, Toasts,
@@ -397,8 +398,8 @@ fn DaySection(row: DayRow, today: NaiveDate, open: RwSignal<OpenDay>) -> impl In
         "text-xs font-semibold uppercase tracking-wide text-ink-muted"
     };
     let holiday = row.holiday.clone();
-    let phase = row.phase();
-    let in_course = is_today && phase.is_open();
+    // The run in course shows on the row of its entry, also yesterday's.
+    let in_course = row.phase().is_open();
     let total = row.total();
     let marks = row.marks.clone();
 
@@ -447,7 +448,7 @@ fn DaySection(row: DayRow, today: NaiveDate, open: RwSignal<OpenDay>) -> impl In
                         view! {
                             <div class="px-6 pb-6 sm:pl-24" id=panel.clone()>
                                 <h3 class="text-base font-semibold text-ink">"Marcajes"</h3>
-                                <Marks marks=marks.clone()/>
+                                <Marks marks=marks.clone() date/>
                             </div>
                         }
                     })
@@ -456,10 +457,10 @@ fn DaySection(row: DayRow, today: NaiveDate, open: RwSignal<OpenDay>) -> impl In
     }
 }
 
-/// The "Marcajes" subsection: each mark as its own card, or the empty state
-/// when the day has none.
+/// The "Marcajes" subsection of the day `date`: each mark as its own card,
+/// or the empty state when the day has none.
 #[component]
-fn Marks(marks: Vec<Mark>) -> impl IntoView {
+fn Marks(marks: Vec<Mark>, date: NaiveDate) -> impl IntoView {
     if marks.is_empty() {
         return view! {
             <div class="mt-3 flex flex-col items-center gap-0.5 rounded-card border border-line bg-surface px-4 py-6 text-center">
@@ -479,15 +480,17 @@ fn Marks(marks: Vec<Mark>) -> impl IntoView {
     }
     view! {
         <ul class="mt-3 flex flex-col gap-2">
-            {marks.into_iter().map(mark_row).collect_view()}
+            {marks.into_iter().map(|mark| mark_row(mark, date)).collect_view()}
         </ul>
     }
     .into_any()
 }
 
-/// One mark: its time, its kind and, when known, where it was made.
-fn mark_row(mark: Mark) -> impl IntoView {
-    let at: NaiveDateTime = mark.at;
+/// One mark of the day `date`: its time (with the day it fell on when it is
+/// a later one, as the exit of a night run: "06:00 (día siguiente)"), its
+/// kind and, when known, where it was made.
+fn mark_row(mark: Mark, date: NaiveDate) -> impl IntoView {
+    let time = time_on(mark.at, date);
     let kind = mark.kind;
     let workplace = mark.workplace;
     view! {
@@ -500,7 +503,7 @@ fn mark_row(mark: Mark) -> impl IntoView {
             </span>
             <span class="min-w-0">
                 <span class="block text-lg font-semibold tabular-nums text-ink">
-                    {format::time(at)}
+                    {time}
                 </span>
                 <span class="flex flex-wrap items-center gap-1 text-sm text-ink-muted">
                     {kind.label()}
@@ -660,5 +663,60 @@ mod tests {
         assert!(html.contains(r#"data-icon="pause""#), "{html}");
         // A mark without a place shows none.
         assert_eq!(html.matches(">Presencial<").count(), 1, "{html}");
+    }
+
+    #[test]
+    fn a_night_row_lists_its_exit_with_the_day_it_fell_on() {
+        let next = day().succ_opt().unwrap();
+        let row = DayRow {
+            date: day(),
+            worked_secs: 8 * 3600,
+            marks: vec![
+                Mark::new(day().and_hms_opt(22, 0, 0).unwrap(), MarkKind::In),
+                Mark::new(next.and_hms_opt(6, 0, 0).unwrap(), MarkKind::Out),
+            ],
+            in_course: false,
+            holiday: None,
+        };
+        let html = render(move || {
+            view! {
+                <DaySection
+                    row=row.clone()
+                    today=next
+                    open=RwSignal::new(OpenDay(Some(Some(day()))))
+                />
+            }
+        });
+
+        assert!(html.contains(">08h 00m<"), "{html}");
+        assert!(html.contains(">22:00<"), "{html}");
+        assert!(html.contains(">06:00 (día siguiente)<"), "{html}");
+        assert!(!html.contains(">En curso<"), "{html}");
+    }
+
+    #[test]
+    fn the_row_of_a_run_still_open_since_yesterday_is_in_course() {
+        let row = DayRow {
+            date: day(),
+            worked_secs: 5 * 3600,
+            marks: vec![Mark::new(
+                day().and_hms_opt(22, 0, 0).unwrap(),
+                MarkKind::In,
+            )],
+            in_course: true,
+            holiday: None,
+        };
+        let html = render(move || {
+            view! {
+                <DaySection
+                    row=row.clone()
+                    today=day().succ_opt().unwrap()
+                    open=RwSignal::new(OpenDay::default())
+                />
+            }
+        });
+
+        assert!(html.contains(">05h 00m<"), "{html}");
+        assert!(html.contains(">En curso<"), "{html}");
     }
 }

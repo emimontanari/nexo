@@ -7,6 +7,15 @@
 //! pauses inside it. The worked time is every open stretch of that run; a
 //! pause is an open stretch that is subtracted from it, and a run that is
 //! still open counts up to "now".
+//!
+//! **Which day a run belongs to** ([`runs_by_day`]): the day of its entry,
+//! whole, with every punch and every worked second of it. A night shift
+//! from 22:00 to 06:00 is that first day's, and the two runs of a split
+//! shift are both their day's (decision of the user, L42). The Reloj and
+//! the time control ([`crate::control_horario::rules`]) both read a day
+//! through these functions, so their totals and punches are the same.
+
+use std::collections::BTreeMap;
 
 use chrono::{NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
@@ -189,14 +198,6 @@ impl Span {
     pub fn secs(&self, now: NaiveDateTime) -> i64 {
         span_secs(self.start, self.end.unwrap_or(now))
     }
-
-    /// Seconds of the stretch inside the day `date`, an open one up to `now`.
-    pub fn secs_on(&self, date: NaiveDate, now: NaiveDateTime) -> i64 {
-        let first = date.and_hms_opt(0, 0, 0).unwrap_or(now);
-        let last = date.succ_opt().and_then(|day| day.and_hms_opt(0, 0, 0));
-        let end = self.end.unwrap_or(now).min(last.unwrap_or(now));
-        span_secs(self.start.max(first), end)
-    }
 }
 
 /// The worked stretches of a run of marks, oldest first; the last one is
@@ -221,9 +222,49 @@ pub fn spans(marks: &[Mark]) -> Vec<Span> {
     spans
 }
 
-/// Seconds the stretches add up to on the day `date`, an open one up to `now`.
-pub fn worked_secs_on(spans: &[Span], date: NaiveDate, now: NaiveDateTime) -> i64 {
-    spans.iter().map(|span| span.secs_on(date, now)).sum()
+/// The runs of the clock in `marks` (oldest first): each one from an entry
+/// to its exit, both included, or to the last mark while it is still open.
+/// Marks outside a run (an exit, a pause or a regreso before any entry: the
+/// tail of a run that began earlier) belong to no run.
+pub fn runs(marks: &[Mark]) -> Vec<&[Mark]> {
+    let mut runs = Vec::new();
+    let mut start: Option<usize> = None;
+    for (index, mark) in marks.iter().enumerate() {
+        match (start, mark.kind) {
+            (None, MarkKind::In) => start = Some(index),
+            (Some(first), MarkKind::Out) => {
+                runs.push(&marks[first..=index]);
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(first) = start {
+        runs.push(&marks[first..]);
+    }
+    runs
+}
+
+/// Whether a run is still open: running or paused.
+pub fn is_open(run: &[Mark]) -> bool {
+    phase(run).is_open()
+}
+
+/// The runs of `marks` by the day they belong to: the day of their entry.
+pub fn runs_by_day(marks: &[Mark]) -> BTreeMap<NaiveDate, Vec<&[Mark]>> {
+    let mut by_day: BTreeMap<NaiveDate, Vec<&[Mark]>> = BTreeMap::new();
+    for run in runs(marks) {
+        if let Some(entry) = run.first() {
+            by_day.entry(entry.at.date()).or_default().push(run);
+        }
+    }
+    by_day
+}
+
+/// Seconds the runs of a day add up to at `now`: each one's
+/// [`worked_secs`], whole, wherever its stretches fall.
+pub fn runs_worked_secs(runs: &[&[Mark]], now: NaiveDateTime) -> i64 {
+    runs.iter().map(|run| worked_secs(run, now)).sum()
 }
 
 /// Seconds spent paused at `now`: the closed pauses of the marks plus the
@@ -371,6 +412,32 @@ mod tests {
         ];
 
         assert_eq!(worked_secs(&marks, at(12, 0, 0)), 3600);
+    }
+
+    #[test]
+    fn a_run_belongs_whole_to_the_day_of_its_entry() {
+        let next = |hour: u32, minute: u32, kind: MarkKind| {
+            Mark::new(at(hour, minute, 0) + chrono::TimeDelta::days(1), kind)
+        };
+        let marks = [
+            mark(9, 0, MarkKind::In),
+            mark(13, 0, MarkKind::Out),
+            mark(14, 0, MarkKind::In),
+            mark(18, 0, MarkKind::Out),
+            mark(22, 0, MarkKind::In),
+            mark(23, 30, MarkKind::Pause),
+            next(0, 30, MarkKind::Resume),
+            next(6, 0, MarkKind::Out),
+        ];
+        let by_day = runs_by_day(&marks);
+        let day = at(0, 0, 0).date();
+        assert_eq!(by_day.keys().copied().collect::<Vec<_>>(), vec![day]);
+        let runs = &by_day[&day];
+        assert_eq!(runs.len(), 3, "the split shift and the night");
+        assert_eq!(runs[2], &marks[4..]);
+        // 4 h + 4 h + (1 h 30 m + 5 h 30 m), the hour of pause excluded.
+        let later = at(23, 0, 0) + chrono::TimeDelta::days(1);
+        assert_eq!(runs_worked_secs(runs, later), 15 * 3600);
     }
 
     #[test]

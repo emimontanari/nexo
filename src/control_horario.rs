@@ -416,8 +416,8 @@ pub mod ssr {
         Period, PersonLine, RunLine, ScheduledShift, DENIED, MAX_FILTER_AREAS, MAX_FILTER_PEOPLE,
         TOO_MANY_AREAS, TOO_MANY_PEOPLE,
     };
-    use crate::attendance::clock::ssr::{complete_local_runs, local_marks_of};
-    use crate::attendance::marks::Mark;
+    use crate::attendance::clock::ssr::run_marks_of;
+    use crate::attendance::marks::{runs_by_day, Mark};
     use crate::auth::{AuthUser, Role};
     use crate::turnos::assignment::ssr::{people, published, View};
     use crate::turnos::schedule::{DaySchedule, RuleOrigin, SchedulePerson};
@@ -500,18 +500,9 @@ pub mod ssr {
         let mut all_days = BTreeMap::new();
         if !ids.is_empty() {
             let schedule = published(pool, tenant_id, &ids, start, end).await?;
-            // The day before brings the runs that began then (a night in
-            // course today); the day after, the exits of the last day's
-            // night runs.
-            let (from, to) = (
-                start.pred_opt().unwrap_or(start),
-                end.succ_opt().unwrap_or(end),
-            );
             let mut conn = pool.acquire().await?;
-            let mut marks = local_marks_of(&mut conn, tenant_id, &ids, from, to, &zone).await?;
-            if to < today {
-                complete_local_runs(&mut conn, tenant_id, &mut marks, to, &zone, now).await?;
-            }
+            let marks =
+                run_marks_of(&mut conn, tenant_id, &ids, (start, end), today, &zone, now).await?;
             drop(conn);
             let mut days: BTreeMap<Uuid, Vec<&DaySchedule>> = BTreeMap::new();
             for day in &schedule.days {
@@ -563,14 +554,10 @@ pub mod ssr {
         leaves: &HashSet<(Uuid, NaiveDate)>,
         judging: Judging,
     ) -> (PersonLine, Vec<DayTotal>) {
-        let runs = rules::runs(marks);
-        let latest_open = runs.last().is_some_and(|run| rules::is_open(run));
-        let mut by_day: BTreeMap<NaiveDate, Vec<&[Mark]>> = BTreeMap::new();
-        for run in &runs {
-            if let Some(entry) = run.first() {
-                by_day.entry(entry.at.date()).or_default().push(run);
-            }
-        }
+        let latest_open = rules::runs(marks)
+            .last()
+            .is_some_and(|run| rules::is_open(run));
+        let by_day = runs_by_day(marks);
         let mut row = PersonLine {
             person: person.clone(),
             scheduled_minutes: 0,
