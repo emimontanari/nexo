@@ -18,7 +18,10 @@
 //! `baby`, `graduation-cap`, `cake`, `heart`, `plane`) were copied from the
 //! icon nodes of `lucide-react` 1.24.0 (same Lucide set and ISC license),
 //! the copy available offline; they may differ in minor path details from
-//! `lucide-static` 1.87.0.
+//! `lucide-static` 1.87.0. The glyphs of the shift grid (`layout-list`,
+//! `repeat`, `calendar-check`, `circle-plus`, `maximize`) were copied from
+//! the Lucide sprite of the approved artboards in `design/turnos/`, with
+//! the same caveat.
 
 use leptos::prelude::*;
 
@@ -178,6 +181,16 @@ lucide_icons! {
     Heart => "heart", r#"<path d="M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5"/>"#;
     /// Tipo de licencia: viaje.
     Plane => "plane", r#"<path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/>"#;
+    /// Turno de la grilla: su nombre.
+    LayoutList => "layout-list", r#"<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/><path d="M14 4h7"/><path d="M14 9h7"/><path d="M14 15h7"/><path d="M14 20h7"/>"#;
+    /// Turno que se repite.
+    Repeat => "repeat", r#"<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>"#;
+    /// Publicar un turno.
+    CalendarCheck => "calendar-check", r#"<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/><path d="m9 16 2 2 4-4"/>"#;
+    /// Asignar (menú de la grilla de turnos).
+    CirclePlus => "circle-plus", r#"<circle cx="12" cy="12" r="10"/><path d="M8 12h8"/><path d="M12 8v8"/>"#;
+    /// Pantalla completa.
+    Maximize => "maximize", r#"<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>"#;
 }
 
 /// Inline SVG icon.
@@ -300,7 +313,7 @@ mod tests {
 
     #[test]
     fn every_icon_renders_non_empty_shapes() {
-        assert_eq!(IconName::ALL.len(), 62);
+        assert_eq!(IconName::ALL.len(), 67);
         assert!(IconName::ALL.contains(&IconName::ArrowRight));
         assert_eq!(IconName::ArrowRight.slug(), "arrow-right");
         let mut slugs = std::collections::HashSet::new();

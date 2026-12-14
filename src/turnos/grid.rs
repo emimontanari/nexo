@@ -1,0 +1,1197 @@
+//! The week of shifts of `/panel/turnos` (S9, S11, S13 and S14 of
+//! `odd/tasks/asistencia.md`, T5a): artboard `01-grilla-semanal.html` with
+//! the menus of `03-menus-de-celda.html` and the detail of
+//! `04-detalle-y-edicion.html`.
+//!
+//! One row per person with the hours scheduled that week and one column per
+//! day; a cell is a shift (in the shift's colour, with its name and every
+//! range), a rest day, a holiday, a pending removal or nothing. What a day
+//! holds is resolved on the server ([`super::schedule`]); this page only
+//! draws it and calls the server fns of [`super::assignment`].
+//!
+//! What each profile gets:
+//! - RR.HH. (admin) sees every person, the drafts (dashed cells), the draft
+//!   chip and the counters "Conflictos (n)" and "Publicar (n)", and every
+//!   control that writes: the menu of a filled cell (ver detalle, publicar
+//!   turno, eliminar), the panel of an empty cell and the "+" menu.
+//! - A leader sees their own team, drafts and counters included, and no
+//!   control that writes (L15).
+//! - A collaborator sees only their own published week: the server never
+//!   sends them a draft, and the page has no counters and no menus.
+//!
+//! The week lives in the URL (`?semana=AAAA-MM-DD`, any day of it); without
+//! it the server answers the company's current week, so "today" and the
+//! week's bounds never come from the browser. Every action re-reads the
+//! week through the page's resource (no navigation) and reports itself in
+//! a toast; an answer that arrives after the page is gone, or after a newer
+//! action, is ignored.
+//!
+//! Left for the next units, and therefore not offered (no dead controls):
+//! the monthly view, assigning a shift or a pattern, editing, copy and
+//! paste, select all, duplicating a period, filters and sedes.
+
+use chrono::{Datelike, Days, NaiveDate, Weekday};
+use leptos::prelude::*;
+use leptos_router::hooks::use_query_map;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::assignment::{
+    assign_rest_day, clear_scheduled_day, delete_shift_entry, discard_schedule_change,
+    publish_schedule, publish_schedule_change, schedule_week,
+};
+use super::grid_panels::{AssignPanel, Confirmation, DetailPanel, RestForm, RestPanel};
+use super::schedule::{
+    DayClearInput, DayRule, DaySchedule, Frequency, RestDayInput, RuleOrigin, SchedulePerson,
+    ScheduleRange,
+};
+use super::types::{color_of, error_text};
+use crate::shell::ADMIN_SHIFTS_ROUTE;
+use crate::ui::{
+    Avatar, AvatarSize, Button, ButtonVariant, Icon, IconButton, IconName, MenuButton, MenuItem,
+    PageActions, PageHeader, SearchInput, Skeleton, SkeletonKind, ToastRegion, Toasts,
+};
+
+/// Title of the page.
+const TITLE: &str = "Turnos laborales";
+/// The page.
+const PAGE_HREF: &str = "/panel/turnos";
+/// Query parameter of the week shown (any day of it, `AAAA-MM-DD`).
+pub const WEEK_PARAM: &str = "semana";
+
+// ---------------------------------------------------------------------------
+// Who is looking
+// ---------------------------------------------------------------------------
+
+/// What the signed-in user may see and do here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Viewer {
+    /// RR.HH.: everybody, drafts included, and every control that writes.
+    Admin,
+    /// A leader: their team, drafts included, read-only (L15).
+    Leader,
+    /// A collaborator (or anybody else): their own published week.
+    Person,
+}
+
+impl Viewer {
+    /// The viewer `user` is; signed out reads as [`Viewer::Person`] (the
+    /// server answers nobody's week anyway).
+    pub fn of(user: Option<&crate::auth::AuthUser>) -> Self {
+        match user.map(|user| user.role) {
+            Some(crate::auth::Role::Admin) => Viewer::Admin,
+            Some(crate::auth::Role::Leader) => Viewer::Leader,
+            _ => Viewer::Person,
+        }
+    }
+
+    /// Whether the controls that write are offered.
+    pub fn writes(self) -> bool {
+        self == Viewer::Admin
+    }
+
+    /// Whether the drafts and the counters are shown.
+    pub fn drafts(self) -> bool {
+        self != Viewer::Person
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Text of the grid (pure: the server and the browser render the same)
+// ---------------------------------------------------------------------------
+
+/// The page showing the week of `day`.
+pub fn week_href(day: NaiveDate) -> String {
+    format!("{PAGE_HREF}?{WEEK_PARAM}={}", day.format("%Y-%m-%d"))
+}
+
+/// "07/12/2026 al 13/12/2026".
+pub fn range_label(start: NaiveDate, end: NaiveDate) -> String {
+    format!("{} al {}", start.format("%d/%m/%Y"), end.format("%d/%m/%Y"))
+}
+
+/// "Lun", "Mar", … for a column header.
+fn weekday_short(day: NaiveDate) -> &'static str {
+    match day.weekday() {
+        Weekday::Mon => "Lun",
+        Weekday::Tue => "Mar",
+        Weekday::Wed => "Mié",
+        Weekday::Thu => "Jue",
+        Weekday::Fri => "Vie",
+        Weekday::Sat => "Sáb",
+        Weekday::Sun => "Dom",
+    }
+}
+
+/// "lunes", "martes", … inside a sentence.
+fn weekday_long(day: NaiveDate) -> &'static str {
+    match day.weekday() {
+        Weekday::Mon => "lunes",
+        Weekday::Tue => "martes",
+        Weekday::Wed => "miércoles",
+        Weekday::Thu => "jueves",
+        Weekday::Fri => "viernes",
+        Weekday::Sat => "sábado",
+        Weekday::Sun => "domingo",
+    }
+}
+
+/// "Lun, 07": the header of a day's column.
+pub fn day_header(day: NaiveDate) -> String {
+    format!("{}, {:02}", weekday_short(day), day.day())
+}
+
+/// "lunes 7": a day inside a sentence.
+pub fn day_long(day: NaiveDate) -> String {
+    format!("{} {}", weekday_long(day), day.day())
+}
+
+/// "24h", "00h", "07h 30m": the hours under a person's name.
+pub fn hours_label(minutes: i64) -> String {
+    let (hours, rest) = (minutes / 60, minutes % 60);
+    if rest == 0 {
+        format!("{hours:02}h")
+    } else {
+        format!("{hours:02}h {rest:02}m")
+    }
+}
+
+/// The days from `start` to `end`, both included.
+fn days_between(start: NaiveDate, end: NaiveDate) -> Vec<NaiveDate> {
+    start.iter_days().take_while(|day| *day <= end).collect()
+}
+
+/// What a cell shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellKind {
+    /// One shift or more.
+    Shift,
+    /// A rest day.
+    Rest,
+    /// Nothing left but a deletion waiting to be published (RR.HH. and
+    /// leaders only).
+    Removing,
+    /// A company holiday with nothing scheduled.
+    Holiday,
+    /// Nothing.
+    Empty,
+}
+
+impl CellKind {
+    /// What `day` shows.
+    pub fn of(day: &DaySchedule) -> Self {
+        if !day.shifts.is_empty() {
+            CellKind::Shift
+        } else if day.rest {
+            CellKind::Rest
+        } else if !day.removed.is_empty() {
+            CellKind::Removing
+        } else if day.holiday.is_some() {
+            CellKind::Holiday
+        } else {
+            CellKind::Empty
+        }
+    }
+
+    /// Value of `data-kind`.
+    pub fn slug(self) -> &'static str {
+        match self {
+            CellKind::Shift => "shift",
+            CellKind::Rest => "rest",
+            CellKind::Removing => "removing",
+            CellKind::Holiday => "holiday",
+            CellKind::Empty => "empty",
+        }
+    }
+}
+
+/// "Mañana + Tarde": the names of a day's shifts.
+pub fn shift_names(day: &DaySchedule) -> String {
+    day.shifts
+        .iter()
+        .map(|shift| shift.name.as_str())
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
+/// "09:00 - 13:00 · 14:00 - 18:00": every range of a day's shifts.
+fn shift_times(day: &DaySchedule) -> String {
+    day.shifts
+        .iter()
+        .map(|shift| shift.ranges.dashed())
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
+/// The conflicts of a day, as one line.
+pub fn conflict_text(day: &DaySchedule) -> String {
+    day.conflicts
+        .iter()
+        .map(|conflict| conflict.label())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The accessible name of `person`'s cell: who, which day and what it
+/// holds ("Ana Prueba, lunes 7: Mañana, 09:00 - 17:00").
+pub fn cell_label(person: &str, day: &DaySchedule, drafts: bool) -> String {
+    let what = match CellKind::of(day) {
+        CellKind::Shift => day
+            .shifts
+            .iter()
+            .map(|shift| format!("{}, {}", shift.name, shift.ranges.dashed()))
+            .collect::<Vec<_>>()
+            .join(" y "),
+        CellKind::Rest => "día de descanso".to_owned(),
+        CellKind::Removing => "se quita al publicar".to_owned(),
+        CellKind::Holiday => format!("feriado ({})", day.holiday.as_deref().unwrap_or_default()),
+        CellKind::Empty => "sin turno".to_owned(),
+    };
+    let mut label = format!("{person}, {}: {what}", day_long(day.date));
+    if drafts && day.draft {
+        label.push_str(", borrador");
+    }
+    if day.conflicts() {
+        label.push_str(&format!(". Conflicto: {}", conflict_text(day)));
+    }
+    if CellKind::of(day) == CellKind::Empty {
+        label.push_str(". Asignar");
+    }
+    label
+}
+
+/// Whether `person` matches the search `query`: their name or the name of a
+/// shift of their week, ignoring case and the spaces around the query.
+pub fn matches(person: &SchedulePerson, days: &[DaySchedule], query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    query.is_empty()
+        || person.name.to_lowercase().contains(&query)
+        || days
+            .iter()
+            .filter(|day| day.employee_id == person.id)
+            .flat_map(|day| day.shifts.iter())
+            .any(|shift| shift.name.to_lowercase().contains(&query))
+}
+
+/// The pending changes of a day ("Publicar turno", "Descartar"): every
+/// draft rule and every pending removal, by the stored row's id.
+pub fn pending_ids(day: &DaySchedule) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for id in day
+        .rules
+        .iter()
+        .chain(day.removed.iter())
+        .filter(|rule| rule.draft)
+        .filter_map(DayRule::id)
+    {
+        let id = id.to_string();
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+/// Whether `rule` is a manual entry of that one date.
+fn single_entry(rule: &DayRule) -> Option<String> {
+    match rule.origin {
+        RuleOrigin::Entry {
+            id,
+            frequency: Frequency::Once,
+            ..
+        } => Some(id.to_string()),
+        _ => None,
+    }
+}
+
+/// What "Eliminar" does to a day: the manual entries of that date are
+/// deleted (`delete_shift_entry`); a day that comes from a repetition, a
+/// pattern or a row of the old grid is cleared instead
+/// (`clear_scheduled_day`), so only that date goes and the rest of the rule
+/// stays.
+pub fn removal(day: &DaySchedule) -> Act {
+    let single: Vec<String> = day.rules.iter().filter_map(single_entry).collect();
+    if !single.is_empty() && single.len() == day.rules.len() {
+        Act::Remove {
+            deletes: single,
+            clear: None,
+        }
+    } else {
+        Act::Remove {
+            deletes: Vec::new(),
+            clear: Some(DayClearInput {
+                employee_ids: vec![day.employee_id.to_string()],
+                date: day.date.format("%Y-%m-%d").to_string(),
+            }),
+        }
+    }
+}
+
+/// Whether a day's rule repeats (the cell shows the repeat icon).
+fn repeats(day: &DaySchedule) -> bool {
+    day.rules.iter().any(|rule| match rule.origin {
+        RuleOrigin::Entry { frequency, .. } => frequency != Frequency::Once,
+        RuleOrigin::Pattern { repeat, .. } => repeat,
+        RuleOrigin::Legacy => false,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// The page's state and its actions
+// ---------------------------------------------------------------------------
+
+/// One person's day: what a cell, its menu and its panels act on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellKey {
+    pub employee: Uuid,
+    pub date: NaiveDate,
+}
+
+/// The side panel that is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    Closed,
+    /// "Asignar" of an empty cell.
+    Assign(CellKey),
+    /// "Asignar día de descanso".
+    Rest,
+    /// "Detalle del turno" of a filled cell.
+    Detail(CellKey),
+}
+
+/// What the inline confirmation is about to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Confirm {
+    /// "Publicar (n)".
+    PublishAll,
+    /// "Eliminar" of a cell.
+    Remove(CellKey),
+}
+
+/// A write the page sends to the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Act {
+    /// Every pending change of the company.
+    PublishAll,
+    /// The pending changes of one day ("Publicar turno").
+    Publish(Vec<String>),
+    /// The pending changes of one day, thrown away.
+    Discard(Vec<String>),
+    /// "Eliminar": the entries of that date, or the day cleared.
+    Remove {
+        deletes: Vec<String>,
+        clear: Option<DayClearInput>,
+    },
+    /// "Asignar día de descanso".
+    Rest(RestDayInput),
+}
+
+impl Act {
+    /// The toast of a success: its title and help line.
+    pub fn done(&self) -> (&'static str, Option<&'static str>) {
+        match self {
+            Act::PublishAll => (
+                "Publicaste los cambios",
+                Some("Cada colaborador ya ve sus turnos."),
+            ),
+            Act::Publish(_) => ("Publicaste el turno", Some("El colaborador ya lo ve.")),
+            Act::Discard(_) => ("Descartaste el cambio", None),
+            Act::Remove { .. } => ("Quitaste el turno del día", None),
+            Act::Rest(_) => (
+                "Asignaste el día de descanso",
+                Some("Queda en borrador hasta que publiques."),
+            ),
+        }
+    }
+
+    /// Sends it, one server fn after the other.
+    async fn send(self) -> Result<(), ServerFnError> {
+        match self {
+            Act::PublishAll => publish_schedule().await.map(|_| ()),
+            Act::Publish(ids) => {
+                for id in ids {
+                    publish_schedule_change(id).await?;
+                }
+                Ok(())
+            }
+            Act::Discard(ids) => {
+                for id in ids {
+                    discard_schedule_change(id).await?;
+                }
+                Ok(())
+            }
+            Act::Remove { deletes, clear } => {
+                for id in deletes {
+                    delete_shift_entry(id).await?;
+                }
+                if let Some(clear) = clear {
+                    clear_scheduled_day(clear).await?;
+                }
+                Ok(())
+            }
+            Act::Rest(input) => assign_rest_day(input).await.map(|_| ()),
+        }
+    }
+}
+
+/// The page's state: it lives above the resource, so a refresh keeps it.
+#[derive(Clone, Copy)]
+pub struct GridState {
+    /// Bumped after every change: the week is read again.
+    pub refresh: RwSignal<u64>,
+    /// The search by person or shift.
+    pub query: RwSignal<String>,
+    pub panel: RwSignal<Panel>,
+    pub confirm: RwSignal<Option<Confirm>>,
+    /// An action is on its way.
+    pub busy: RwSignal<bool>,
+    /// The error of the last action.
+    pub notice: RwSignal<Option<String>>,
+    /// Bumped by every action: only the latest one's answer is used.
+    pub generation: RwSignal<u64>,
+    /// The grid fills the screen.
+    pub fullscreen: RwSignal<bool>,
+    pub toasts: Toasts,
+    /// The fields of "Asignar día de descanso".
+    pub rest: RestForm,
+}
+
+impl GridState {
+    pub fn new() -> Self {
+        Self {
+            refresh: RwSignal::new(0),
+            query: RwSignal::new(String::new()),
+            panel: RwSignal::new(Panel::Closed),
+            confirm: RwSignal::new(None),
+            busy: RwSignal::new(false),
+            notice: RwSignal::new(None),
+            generation: RwSignal::new(0),
+            fullscreen: RwSignal::new(false),
+            toasts: Toasts::new(),
+            rest: RestForm::new(),
+        }
+    }
+
+    /// Opens `panel`, with no error from before.
+    pub fn open(self, panel: Panel) {
+        self.notice.set(None);
+        self.confirm.set(None);
+        self.panel.set(panel);
+    }
+
+    /// Closes the side panel.
+    pub fn close(self) {
+        self.notice.set(None);
+        self.panel.set(Panel::Closed);
+    }
+
+    /// Opens "Asignar día de descanso" for `people` on `date`.
+    pub fn open_rest(self, people: Vec<Uuid>, date: NaiveDate) {
+        self.rest.reset(people, date);
+        self.open(Panel::Rest);
+    }
+
+    /// Sends `act`. Success closes the panel and the confirmation, reads
+    /// the week again and says what happened; a failure shows its message.
+    /// The answer is dropped when the page is gone or a newer action
+    /// started.
+    pub fn run(self, act: Act) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.generation.update(|n| *n += 1);
+        let generation = self.generation.get_untracked();
+        self.notice.set(None);
+        self.busy.set(true);
+        leptos::task::spawn_local(async move {
+            let (title, help) = act.done();
+            let result = act.send().await;
+            // Disposed (another page) or replaced by a newer action: the
+            // state is not this answer's any more.
+            if self.generation.try_get_untracked() != Some(generation) {
+                return;
+            }
+            self.busy.set(false);
+            match result {
+                Ok(()) => {
+                    self.panel.set(Panel::Closed);
+                    self.confirm.set(None);
+                    self.refresh.update(|n| *n += 1);
+                    self.toasts.push(title, help.map(str::to_owned));
+                }
+                Err(err) => self.notice.set(Some(error_text(&err))),
+            }
+        });
+    }
+}
+
+impl Default for GridState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The page
+// ---------------------------------------------------------------------------
+
+/// `/panel/turnos`: the week of shifts for every profile.
+#[component]
+pub fn TurnosPage() -> impl IntoView {
+    let query = use_query_map();
+    let week = Memo::new(move |_| {
+        query.with(|query| query.get_str(WEEK_PARAM).unwrap_or_default().to_owned())
+    });
+    let state = GridState::new();
+    // A resource: the server streams the week with the HTML, so the browser
+    // hydrates what it received.
+    let data = Resource::new(
+        move || (state.refresh.get(), week.get()),
+        |(_, week)| async move {
+            let user = crate::auth::current_user().await.ok().flatten();
+            (Viewer::of(user.as_ref()), schedule_week(week).await)
+        },
+    );
+    view! {
+        <div data-turnos="pagina" class="pb-6">
+            <Transition fallback=|| view! {
+                <PageHeader title=TITLE/>
+                <Skeleton kind=SkeletonKind::Table rows=6/>
+            }>
+                {move || Suspend::new(async move {
+                    let (viewer, range) = data.await;
+                    match range {
+                        Ok(range) => view! { <WeekGrid viewer range state/> }.into_any(),
+                        Err(err) => view! {
+                            <PageHeader title=TITLE/>
+                            <p role="alert" class="rounded-card bg-danger-subtle px-4 py-3 text-sm text-danger-fg">
+                                {error_text(&err)}
+                            </p>
+                        }
+                        .into_any(),
+                    }
+                })}
+            </Transition>
+            <ToastRegion toasts=state.toasts/>
+        </div>
+    }
+}
+
+/// The header, the toolbar, the grid and the side panels of one week.
+#[component]
+fn WeekGrid(viewer: Viewer, range: ScheduleRange, state: GridState) -> impl IntoView {
+    let dates = days_between(range.start, range.end);
+    let (start, end) = (range.start, range.end);
+    let (drafts, conflicts) = (range.drafts, range.conflicts);
+    let range = StoredValue::new(range);
+    let section_class = move || {
+        if state.fullscreen.get() {
+            "fixed inset-0 z-40 overflow-auto bg-canvas p-6"
+        } else {
+            "block"
+        }
+    };
+    let header = view! {
+        <PageHeader title=TITLE>
+            <PageActions slot>
+                {(viewer.drafts() && drafts > 0).then(|| view! {
+                    <span
+                        data-turnos="borrador"
+                        title="Lo que asignes o edites queda en borrador hasta que lo publiques."
+                        class="inline-flex h-8 items-center gap-1.5 rounded-pill border border-line-strong bg-surface px-3 text-sm font-medium text-ink-muted"
+                    >
+                        <Icon name=IconName::Pencil size=16/>
+                        "Borrador"
+                    </span>
+                })}
+                {viewer.drafts().then(|| view! {
+                    <span
+                        data-turnos="conflictos"
+                        class="inline-flex h-10 items-center rounded-control border border-line-strong bg-surface px-4 text-sm font-semibold text-ink"
+                    >
+                        {format!("Conflictos ({conflicts})")}
+                    </span>
+                })}
+                {viewer.writes().then(|| view! {
+                    <Button
+                        attr:data-turnos="publicar"
+                        disabled=drafts == 0
+                        on:click=move |_| state.confirm.set(Some(Confirm::PublishAll))
+                    >
+                        {format!("Publicar ({drafts})")}
+                    </Button>
+                })}
+            </PageActions>
+        </PageHeader>
+    };
+    let rows = move || {
+        let query = state.query.get();
+        range.with_value(|range| {
+            let shown: Vec<&SchedulePerson> = range
+                .people
+                .iter()
+                .filter(|person| matches(person, &range.days, &query))
+                .collect();
+            if shown.is_empty() {
+                let text = if range.people.is_empty() {
+                    "No hay colaboradores para mostrar.".to_owned()
+                } else {
+                    format!("Nadie coincide con «{}».", query.trim())
+                };
+                return view! {
+                    <tr>
+                        <td colspan="8" class="px-6 py-8 text-center text-sm text-ink-muted">{text}</td>
+                    </tr>
+                }
+                .into_any();
+            }
+            shown
+                .into_iter()
+                .map(|person| {
+                    let days: Vec<DaySchedule> = range
+                        .days
+                        .iter()
+                        .filter(|day| day.employee_id == person.id)
+                        .cloned()
+                        .collect();
+                    let minutes = range.minutes_of(person.id);
+                    view! { <PersonRow viewer person=person.clone() days minutes state/> }
+                })
+                .collect_view()
+                .into_any()
+        })
+    };
+    let people_count = move || {
+        let query = state.query.get();
+        range.with_value(|range| {
+            let shown = range
+                .people
+                .iter()
+                .filter(|person| matches(person, &range.days, &query))
+                .count();
+            format!("Colaborador ({shown}/{})", range.people.len())
+        })
+    };
+    view! {
+        <section data-turnos="grilla" aria-label="Planificación" class=section_class>
+            {header}
+            {move || (state.panel.get() == Panel::Closed)
+                .then(|| state.notice.get())
+                .flatten()
+                .map(|text| view! {
+                    <p role="alert" class="mb-4 rounded-card bg-danger-subtle px-4 py-3 text-sm text-danger-fg">
+                        {text}
+                    </p>
+                })}
+            <Confirmation range state/>
+            <div class="rounded-card border border-line bg-surface shadow-card">
+                <Toolbar viewer start end state/>
+                <div class="px-6 pb-4">
+                    <SearchInput
+                        value=state.query
+                        label="Buscar colaborador o turno"
+                        placeholder="Buscar colaborador o turno…"
+                    />
+                </div>
+                <div class="overflow-x-auto border-t border-line xl:overflow-visible">
+                    <table class="w-full min-w-200 table-fixed border-collapse text-left">
+                        <colgroup>
+                            <col class="w-60"/>
+                            {dates.iter().map(|_| view! { <col/> }).collect_view()}
+                        </colgroup>
+                        <thead>
+                            <tr class="bg-surface-muted">
+                                <th
+                                    scope="col"
+                                    class="sticky left-0 z-10 h-18 border-r-3 border-line-strong bg-surface-muted px-6 text-base font-semibold text-ink"
+                                >
+                                    {people_count}
+                                </th>
+                                {dates.iter().map(|date| view! {
+                                    <th scope="col" class="h-18 px-1 text-center text-base font-semibold whitespace-nowrap text-ink">
+                                        {day_header(*date)}
+                                    </th>
+                                }).collect_view()}
+                            </tr>
+                        </thead>
+                        <tbody>{rows}</tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+        <AssignPanel range state/>
+        <RestPanel range state/>
+        <DetailPanel viewer range state/>
+    }
+}
+
+/// The view, the week with its arrows, the "+" menu, the repository and
+/// full screen.
+#[component]
+fn Toolbar(viewer: Viewer, start: NaiveDate, end: NaiveDate, state: GridState) -> impl IntoView {
+    let previous = start.checked_sub_days(Days::new(7)).unwrap_or(start);
+    let next = start.checked_add_days(Days::new(7)).unwrap_or(start);
+    let assign = viewer.writes().then(|| {
+        let items = vec![MenuItem::new("descanso", "Asignar descanso").with_icon(IconName::Bed)];
+        let on_select = Callback::new(move |key: String| {
+            if key == "descanso" {
+                state.open_rest(Vec::new(), start);
+            }
+        });
+        view! {
+            <MenuButton
+                items
+                on_select
+                label="Asignar"
+                id="turnos-asignar"
+                class="inline-flex size-10 items-center justify-center rounded-control border border-line-strong bg-surface text-ink transition-colors hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
+            >
+                <Icon name=IconName::CirclePlus size=20/>
+            </MenuButton>
+        }
+    });
+    let repository = viewer.writes().then(|| {
+        view! {
+            <Button variant=ButtonVariant::Outline icon=IconName::Calendar href=ADMIN_SHIFTS_ROUTE>
+                "Repositorio de turnos"
+            </Button>
+        }
+    });
+    view! {
+        <div class="flex flex-wrap items-center gap-2 px-6 pt-6 pb-4">
+            <span
+                data-turnos="vista"
+                class="inline-flex h-10 items-center rounded-control border border-line-strong bg-surface px-4 text-sm font-semibold text-ink"
+            >
+                "Semanal"
+            </span>
+            <div
+                role="group"
+                aria-label="Cambiar de semana"
+                class="flex h-10 items-center gap-2 rounded-control border border-line-strong bg-surface md:ml-4"
+            >
+                <IconButton
+                    icon=IconName::ChevronLeft
+                    label="Semana anterior"
+                    variant=ButtonVariant::Text
+                    href=week_href(previous)
+                />
+                <span data-turnos="rango" aria-live="polite" class="text-base tabular-nums text-ink">
+                    {range_label(start, end)}
+                </span>
+                <IconButton
+                    icon=IconName::ChevronRight
+                    label="Semana siguiente"
+                    variant=ButtonVariant::Text
+                    href=week_href(next)
+                />
+            </div>
+            <span class="flex-1"></span>
+            {assign}
+            {repository}
+            <IconButton
+                icon=IconName::Maximize
+                label="Pantalla completa"
+                variant=ButtonVariant::Text
+                attr:aria-pressed=move || if state.fullscreen.get() { "true" } else { "false" }
+                on:click=move |_| state.fullscreen.update(|on| *on = !*on)
+            />
+        </div>
+    }
+}
+
+/// One person: their name and hours, and a cell per day.
+#[component]
+fn PersonRow(
+    viewer: Viewer,
+    person: SchedulePerson,
+    days: Vec<DaySchedule>,
+    minutes: i64,
+    state: GridState,
+) -> impl IntoView {
+    let cells = days
+        .into_iter()
+        .map(|day| view! { <DayCell viewer name=person.name.clone() day state/> })
+        .collect_view();
+    view! {
+        <tr>
+            <th
+                scope="row"
+                data-person=person.id.to_string()
+                class="sticky left-0 z-10 h-19 border-r-3 border-b border-line border-r-line-strong bg-surface px-6 text-left font-normal"
+            >
+                <div class="flex items-center gap-3">
+                    <Avatar name=person.name.clone() size=AvatarSize::Sm decorative=true/>
+                    <span class="flex min-w-0 flex-col">
+                        <span class="truncate text-sm font-semibold text-ink">{person.name.clone()}</span>
+                        <span class="text-xs text-ink-muted">
+                            {format!("Horas programadas: {}", hours_label(minutes))}
+                        </span>
+                    </span>
+                </div>
+            </th>
+            {cells}
+        </tr>
+    }
+}
+
+/// Classes of a filled cell's face: the shift's colour, dashed while it is
+/// a draft.
+fn face_class(kind: CellKind, day: &DaySchedule, draft: bool) -> String {
+    let line = if draft {
+        "border-dashed"
+    } else {
+        "border-solid"
+    };
+    match kind {
+        CellKind::Shift => {
+            let color = day
+                .shifts
+                .first()
+                .map(|shift| color_of(&shift.color))
+                .unwrap_or_else(|| color_of(""));
+            format!(
+                "flex h-13 w-full min-w-0 flex-col justify-center gap-0.5 rounded-control border {line} px-2 text-left text-xs font-semibold {} {}",
+                color.border, color.cell
+            )
+        }
+        CellKind::Rest => format!(
+            "flex h-13 w-full items-center justify-center rounded-control border {line} border-line-strong bg-surface text-ink"
+        ),
+        _ => "flex h-13 w-full items-center justify-center rounded-control border border-dashed border-line-strong bg-surface px-2 text-center text-xs text-ink-muted".to_owned(),
+    }
+}
+
+/// What a filled cell shows inside its face.
+fn face(kind: CellKind, day: &DaySchedule) -> AnyView {
+    match kind {
+        CellKind::Shift => {
+            let conflict = day.conflicts().then(|| {
+                let text = conflict_text(day);
+                view! {
+                    <Icon name=IconName::TriangleAlert size=14 class="shrink-0 text-danger-fg"/>
+                    <span class="sr-only">{text}</span>
+                }
+            });
+            let time_icon = if repeats(day) {
+                IconName::Repeat
+            } else {
+                IconName::Clock
+            };
+            view! {
+                <span class="flex min-w-0 items-center gap-1">
+                    <Icon name=IconName::LayoutList size=14 class="shrink-0"/>
+                    <span class="truncate">{shift_names(day)}</span>
+                    {conflict}
+                </span>
+                <span class="flex min-w-0 items-center gap-1 font-medium">
+                    <Icon name=time_icon size=14 class="shrink-0"/>
+                    <span class="truncate tabular-nums">{shift_times(day)}</span>
+                </span>
+            }
+            .into_any()
+        }
+        CellKind::Rest => view! { <Icon name=IconName::Bed size=20/> }.into_any(),
+        _ => view! { <span>"Se quita al publicar"</span> }.into_any(),
+    }
+}
+
+/// The menu of a filled cell (RR.HH.): ver detalle, publicar turno while
+/// something is pending, and eliminar while something is scheduled.
+fn cell_menu(day: &DaySchedule) -> Vec<MenuItem> {
+    let mut items = vec![MenuItem::new("detalle", "Ver detalle").with_icon(IconName::Eye)];
+    if !pending_ids(day).is_empty() {
+        items.push(MenuItem::new("publicar", "Publicar turno").with_icon(IconName::CalendarCheck));
+    }
+    if !day.rules.is_empty() {
+        items.push(
+            MenuItem::new("eliminar", "Eliminar")
+                .with_icon(IconName::Trash)
+                .danger(),
+        );
+    }
+    items
+}
+
+/// One person's day.
+#[component]
+fn DayCell(viewer: Viewer, name: String, day: DaySchedule, state: GridState) -> impl IntoView {
+    let kind = CellKind::of(&day);
+    let key = CellKey {
+        employee: day.employee_id,
+        date: day.date,
+    };
+    let draft = viewer.drafts() && day.draft;
+    let label = cell_label(&name, &day, viewer.drafts());
+    let cell = format!("{}:{}", day.employee_id, day.date);
+    let conflict = day.conflicts();
+    let holiday = day.holiday.clone().filter(|_| kind == CellKind::Holiday);
+    let content = match kind {
+        CellKind::Holiday => "Feriado".into_any(),
+        CellKind::Empty if viewer.writes() => view! {
+            <button
+                type="button"
+                aria-haspopup="dialog"
+                aria-label=label
+                class="block h-13 w-full rounded-control transition-colors hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-brand-600"
+                on:click=move |_| state.open(Panel::Assign(key))
+            ></button>
+        }
+        .into_any(),
+        CellKind::Empty => ().into_any(),
+        _ if viewer.writes() => {
+            let pending = pending_ids(&day);
+            let on_select = Callback::new(move |item: String| match item.as_str() {
+                "detalle" => state.open(Panel::Detail(key)),
+                "publicar" => state.run(Act::Publish(pending.clone())),
+                "eliminar" => {
+                    state.notice.set(None);
+                    state.confirm.set(Some(Confirm::Remove(key)));
+                }
+                _ => {}
+            });
+            view! {
+                <MenuButton
+                    items=cell_menu(&day)
+                    on_select
+                    label=label
+                    id=format!("celda-{}-{}", day.employee_id, day.date)
+                    wrapper_class="flex w-full"
+                    class=face_class(kind, &day, draft)
+                >
+                    {face(kind, &day)}
+                </MenuButton>
+            }
+            .into_any()
+        }
+        _ => view! {
+            <div title=label class=face_class(kind, &day, draft)>{face(kind, &day)}</div>
+        }
+        .into_any(),
+    };
+    let class = if kind == CellKind::Holiday {
+        "h-19 border-b border-line bg-surface-muted px-1.5 text-center text-xs font-semibold text-ink"
+    } else {
+        "h-19 border-b border-line px-1.5"
+    };
+    view! {
+        <td
+            data-cell=cell
+            data-kind=kind.slug()
+            data-draft=draft.then_some("true")
+            data-conflict=conflict.then_some("true")
+            title=holiday
+            class=class
+        >
+            {content}
+        </td>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::turnos::schedule::{Conflict, EntryKind, ScheduleShift, Source};
+    use crate::turnos::types::{ShiftRange, ShiftRanges};
+    use chrono::NaiveTime;
+
+    fn date(text: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+    }
+
+    fn shift(name: &str, ranges: &[(&str, &str)]) -> ScheduleShift {
+        ScheduleShift {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            color: "brand".into(),
+            ranges: ShiftRanges(
+                ranges
+                    .iter()
+                    .map(|(start, end)| ShiftRange {
+                        start: NaiveTime::parse_from_str(start, "%H:%M").unwrap(),
+                        end: NaiveTime::parse_from_str(end, "%H:%M").unwrap(),
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    fn rule(origin: RuleOrigin, draft: bool) -> DayRule {
+        DayRule {
+            origin,
+            start: date("2026-12-07"),
+            until: None,
+            include_holidays: false,
+            draft,
+            shift: None,
+        }
+    }
+
+    fn entry(frequency: Frequency) -> RuleOrigin {
+        RuleOrigin::Entry {
+            id: Uuid::new_v4(),
+            kind: EntryKind::Shift,
+            frequency,
+        }
+    }
+
+    fn day(on: &str) -> DaySchedule {
+        DaySchedule::new(Uuid::new_v4(), date(on))
+    }
+
+    #[test]
+    fn the_week_reads_as_the_artboard() {
+        assert_eq!(
+            range_label(date("2026-12-07"), date("2026-12-13")),
+            "07/12/2026 al 13/12/2026"
+        );
+        assert_eq!(day_header(date("2026-12-07")), "Lun, 07");
+        assert_eq!(day_header(date("2026-12-09")), "Mié, 09");
+        assert_eq!(day_header(date("2026-12-13")), "Dom, 13");
+        assert_eq!(day_long(date("2026-12-09")), "miércoles 9");
+        assert_eq!(
+            week_href(date("2026-11-30")),
+            "/panel/turnos?semana=2026-11-30"
+        );
+        assert_eq!(
+            days_between(date("2026-12-28"), date("2027-01-03")).len(),
+            7
+        );
+    }
+
+    #[test]
+    fn the_hours_of_a_person_have_two_digits() {
+        assert_eq!(hours_label(0), "00h");
+        assert_eq!(hours_label(8 * 60), "08h");
+        assert_eq!(hours_label(40 * 60), "40h");
+        assert_eq!(hours_label(7 * 60 + 30), "07h 30m");
+        assert_eq!(hours_label(181 * 60), "181h");
+    }
+
+    #[test]
+    fn a_cell_kind_follows_what_the_day_holds() {
+        let mut worked = day("2026-12-08");
+        worked.holiday = Some("Feriado de prueba".into());
+        assert_eq!(CellKind::of(&worked), CellKind::Holiday);
+        worked.shifts.push(shift("Mañana", &[("09:00", "17:00")]));
+        assert_eq!(CellKind::of(&worked), CellKind::Shift, "a shift wins");
+
+        let mut rest = day("2026-12-12");
+        rest.rest = true;
+        assert_eq!(CellKind::of(&rest), CellKind::Rest);
+
+        let mut removing = day("2026-12-07");
+        removing.removed.push(rule(entry(Frequency::Once), true));
+        assert_eq!(CellKind::of(&removing), CellKind::Removing);
+
+        assert_eq!(CellKind::of(&day("2026-12-11")), CellKind::Empty);
+    }
+
+    #[test]
+    fn a_cell_names_who_when_and_what() {
+        let mut monday = day("2026-12-07");
+        monday.shifts.push(shift("Mañana", &[("09:00", "17:00")]));
+        assert_eq!(
+            cell_label("Ana Prueba", &monday, true),
+            "Ana Prueba, lunes 7: Mañana, 09:00 - 17:00"
+        );
+        monday.draft = true;
+        assert_eq!(
+            cell_label("Ana Prueba", &monday, true),
+            "Ana Prueba, lunes 7: Mañana, 09:00 - 17:00, borrador"
+        );
+        monday.shifts.push(shift("Tarde", &[("14:00", "22:00")]));
+        monday.conflicts.push(Conflict::Overlap);
+        assert_eq!(
+            cell_label("Ana Prueba", &monday, false),
+            "Ana Prueba, lunes 7: Mañana, 09:00 - 17:00 y Tarde, 14:00 - 22:00. \
+             Conflicto: Turnos superpuestos."
+        );
+        assert_eq!(
+            cell_label("Ana Prueba", &day("2026-12-11"), true),
+            "Ana Prueba, viernes 11: sin turno. Asignar"
+        );
+    }
+
+    #[test]
+    fn the_search_finds_a_person_or_a_shift_of_their_week() {
+        let mut monday = day("2026-12-07");
+        monday
+            .shifts
+            .push(shift("Depósito noche", &[("22:00", "06:00")]));
+        let person = SchedulePerson {
+            id: monday.employee_id,
+            name: "Ana Ríos".into(),
+        };
+        let days = vec![monday];
+        assert!(matches(&person, &days, ""));
+        assert!(matches(&person, &days, "  ríos "));
+        assert!(matches(&person, &days, "DEPÓSITO"));
+        assert!(!matches(&person, &days, "Tarde"));
+    }
+
+    #[test]
+    fn removing_deletes_the_entries_of_the_date_or_clears_the_day() {
+        let mut once = day("2026-12-07");
+        once.source = Source::Manual;
+        let single = rule(entry(Frequency::Once), false);
+        let id = single.id().unwrap().to_string();
+        once.rules.push(single);
+        assert_eq!(
+            removal(&once),
+            Act::Remove {
+                deletes: vec![id],
+                clear: None
+            }
+        );
+
+        let clears = |origin: RuleOrigin| {
+            let mut repeated = day("2026-12-09");
+            repeated.rules.push(rule(origin, false));
+            let expected = Act::Remove {
+                deletes: Vec::new(),
+                clear: Some(DayClearInput {
+                    employee_ids: vec![repeated.employee_id.to_string()],
+                    date: "2026-12-09".into(),
+                }),
+            };
+            assert_eq!(removal(&repeated), expected);
+        };
+        clears(entry(Frequency::Weekly));
+        clears(RuleOrigin::Legacy);
+        clears(RuleOrigin::Pattern {
+            id: Uuid::new_v4(),
+            pattern_id: Uuid::new_v4(),
+            name: "Rotativa".into(),
+            repeat: true,
+            day: 1,
+            length: 3,
+        });
+    }
+
+    #[test]
+    fn the_pending_changes_of_a_day_are_its_drafts_and_removals() {
+        let mut monday = day("2026-12-07");
+        let published = rule(entry(Frequency::Once), false);
+        let draft = rule(entry(Frequency::Once), true);
+        let removal = rule(entry(Frequency::Weekly), true);
+        monday.rules = vec![published, draft.clone()];
+        monday.removed = vec![removal.clone(), rule(RuleOrigin::Legacy, true)];
+        assert_eq!(
+            pending_ids(&monday),
+            vec![
+                draft.id().unwrap().to_string(),
+                removal.id().unwrap().to_string()
+            ]
+        );
+        assert!(pending_ids(&day("2026-12-08")).is_empty());
+    }
+
+    #[test]
+    fn only_rrhh_writes_and_only_the_person_misses_the_drafts() {
+        assert!(Viewer::Admin.writes() && Viewer::Admin.drafts());
+        assert!(!Viewer::Leader.writes() && Viewer::Leader.drafts());
+        assert!(!Viewer::Person.writes() && !Viewer::Person.drafts());
+        assert_eq!(Viewer::of(None), Viewer::Person);
+    }
+}

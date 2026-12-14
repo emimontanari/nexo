@@ -1,0 +1,1325 @@
+//! Server fns of the schedule (S9, S11, S13 and S14 of
+//! `odd/tasks/asistencia.md`, T5a): assigning a shift, a rest day, an
+//! explicit "empty" and a shift pattern to people, editing and deleting
+//! them, publishing the pending changes (all of them or one) or discarding
+//! one, and reading a week or a month of the grid.
+//!
+//! Every change is a draft the person does not see until it is published.
+//! A published row is never changed in place: an edit is a draft that
+//! replaces it and a deletion is a draft that removes it, so the person
+//! keeps the published version until the change is published, and
+//! discarding the draft brings the published version back for RR.HH. too.
+//! Assigning what the schedule already holds is a no-op, so a double submit
+//! or a retry never stores a second rule.
+//!
+//! Only RR.HH. writes ([`crate::auth::Role::Admin`]); a leader reads their
+//! own team, drafts included, and stays read-only until the product decides
+//! who else may assign (L15). A legajo sees only themselves and only what is
+//! published, so a draft never reaches the person it is about.
+//!
+//! The rules — precedence, repetition, holidays and conflicts — are pure and
+//! live in [`super::schedule`]; this module only loads what they need,
+//! writes what they store and scopes what each reader may see.
+
+use leptos::prelude::*;
+
+use super::schedule::{
+    DayClearInput, PatternAssignmentDetails, PatternAssignmentInput, RestDayInput, ScheduleRange,
+    ShiftEntryDetails, ShiftEntryInput,
+};
+
+// ---------------------------------------------------------------------------
+// Writes (RR.HH. only)
+// ---------------------------------------------------------------------------
+
+/// Assigns one shift to people on a date, from the repository or armed from
+/// scratch, repeating it when asked. Returns how many entries were created.
+#[server]
+pub async fn assign_shift_entries(input: ShiftEntryInput) -> Result<i64, ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let result = async {
+        let pool = pool().await?;
+        ssr::assign_shift(&pool, admin.tenant_id, &input).await
+    };
+    crate::leaves::failures::logged("assign_shift_entries", admin.tenant_id, result.await)
+}
+
+/// Assigns a rest day to people on a date, repeating it when asked.
+#[server]
+pub async fn assign_rest_day(input: RestDayInput) -> Result<i64, ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let result = async {
+        let pool = pool().await?;
+        ssr::assign_rest(&pool, admin.tenant_id, &input).await
+    };
+    crate::leaves::failures::logged("assign_rest_day", admin.tenant_id, result.await)
+}
+
+/// Marks a date as explicitly empty for people, which takes back the day a
+/// shift pattern would fill.
+#[server]
+pub async fn clear_scheduled_day(input: DayClearInput) -> Result<i64, ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let result = async {
+        let pool = pool().await?;
+        ssr::clear_day(&pool, admin.tenant_id, &input).await
+    };
+    crate::leaves::failures::logged("clear_scheduled_day", admin.tenant_id, result.await)
+}
+
+/// Assigns a shift pattern to people from a date: one cycle, or cycle after
+/// cycle when it repeats.
+#[server]
+pub async fn assign_pattern(input: PatternAssignmentInput) -> Result<i64, ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let result = async {
+        let pool = pool().await?;
+        ssr::assign_pattern(&pool, admin.tenant_id, &input).await
+    };
+    crate::leaves::failures::logged("assign_pattern", admin.tenant_id, result.await)
+}
+
+/// Changes a manual entry of the schedule. The change is a draft: the
+/// person keeps the published version until it is published.
+#[server]
+pub async fn update_shift_entry(id: String, input: ShiftEntryDetails) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let result = async {
+        let pool = pool().await?;
+        ssr::update_shift_entry(&pool, admin.tenant_id, &id, &input).await
+    };
+    crate::leaves::failures::logged("update_shift_entry", admin.tenant_id, result.await)
+}
+
+/// Changes a pattern assignment. The change is a draft, like any other
+/// edit.
+#[server]
+pub async fn update_pattern_assignment(
+    id: String,
+    input: PatternAssignmentDetails,
+) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let result = async {
+        let pool = pool().await?;
+        ssr::update_pattern_assignment(&pool, admin.tenant_id, &id, &input).await
+    };
+    crate::leaves::failures::logged("update_pattern_assignment", admin.tenant_id, result.await)
+}
+
+/// Deletes a manual entry of the schedule. One never published simply goes
+/// away; deleting a published one is a draft too, and the person keeps it
+/// until the deletion is published.
+#[server]
+pub async fn delete_shift_entry(id: String) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let result = async {
+        let pool = pool().await?;
+        ssr::delete_shift_entry(&pool, admin.tenant_id, &id).await
+    };
+    crate::leaves::failures::logged("delete_shift_entry", admin.tenant_id, result.await)
+}
+
+/// Publishes every pending change of the company in one batch, which is what
+/// makes them visible to the people they are about. Returns how many changes
+/// were published.
+#[server]
+pub async fn publish_schedule() -> Result<i64, ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let result = async {
+        let pool = pool().await?;
+        ssr::publish(&pool, admin.tenant_id).await
+    };
+    crate::leaves::failures::logged("publish_schedule", admin.tenant_id, result.await)
+}
+
+/// Publishes the pending change of one entry or pattern assignment
+/// ("Publicar turno"): `id` is the rule a cell names. Returns how many
+/// changes were published (0 when it had none pending).
+#[server]
+pub async fn publish_schedule_change(id: String) -> Result<i64, ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let result = async {
+        let pool = pool().await?;
+        ssr::publish_change(&pool, admin.tenant_id, &id).await
+    };
+    crate::leaves::failures::logged("publish_schedule_change", admin.tenant_id, result.await)
+}
+
+/// Discards the pending change of one entry or pattern assignment: a new
+/// one disappears, an edit or a deletion falls back to the published
+/// version. Returns how many changes were discarded (0 when none was
+/// pending).
+#[server]
+pub async fn discard_schedule_change(id: String) -> Result<i64, ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let result = async {
+        let pool = pool().await?;
+        ssr::discard_change(&pool, admin.tenant_id, &id).await
+    };
+    crate::leaves::failures::logged("discard_schedule_change", admin.tenant_id, result.await)
+}
+
+// ---------------------------------------------------------------------------
+// Reads (every role, scoped by it)
+// ---------------------------------------------------------------------------
+
+/// The week `start_date` falls in (empty = the company's current week), for
+/// the people the caller may see.
+#[server]
+pub async fn schedule_week(start_date: String) -> Result<ScheduleRange, ServerFnError> {
+    use crate::auth::ssr::{pool, require_user};
+    use crate::turnos::schedule::{parse_date, DATE_INVALID};
+
+    let user = require_user().await?;
+    let start = match start_date.trim() {
+        "" => None,
+        raw => Some(parse_date(raw).map_err(|_| ServerFnError::new(DATE_INVALID))?),
+    };
+    let result = async {
+        let pool = pool().await?;
+        ssr::week(&pool, &user, start).await
+    };
+    crate::leaves::failures::logged("schedule_week", user.tenant_id, result.await)
+}
+
+/// The month `month` (`AAAA-MM`; empty = the company's current month), for
+/// the people the caller may see.
+#[server]
+pub async fn schedule_month(month: String) -> Result<ScheduleRange, ServerFnError> {
+    use crate::auth::ssr::{pool, require_user};
+    use crate::turnos::schedule::parse_month;
+
+    let user = require_user().await?;
+    let bounds = match month.trim() {
+        "" => None,
+        raw => Some(parse_month(raw).map_err(ServerFnError::new)?),
+    };
+    let result = async {
+        let pool = pool().await?;
+        ssr::month(&pool, &user, bounds).await
+    };
+    crate::leaves::failures::logged("schedule_month", user.tenant_id, result.await)
+}
+
+/// The database side of these server fns (also used by the tests, by the old
+/// roster of `/panel/turnos` and by the line under the Reloj).
+#[cfg(feature = "ssr")]
+pub mod ssr {
+    use super::super::schedule::{
+        month_bounds, resolve, validate_day_off, validate_pattern_assignment,
+        validate_pattern_details, validate_rest_day, validate_shift_details, DayClearInput,
+        DayFacts, DaySchedule, EntryKind, Frequency, PatternAssignment, SchedulePerson,
+        ScheduleRange, ScheduleShift, ShiftEntry, ENTRY_NOT_FOUND, PATTERN_ARCHIVED,
+        SHIFT_ARCHIVED, SHIFT_REQUIRED,
+    };
+    use super::super::server::ssr::{
+        create_locked, find, find_pattern, locked, pattern_days, ranges_expr_of_s,
+    };
+    use super::super::types::{PatternDay, ShiftRanges};
+    use crate::auth::{AuthUser, Role};
+    use crate::turnos::server::ssr::RANGES_OF_S;
+    use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+    use leptos::prelude::*;
+    use sqlx::PgPool;
+    use std::collections::{HashMap, HashSet};
+    use uuid::Uuid;
+
+    /// Which people a reader sees, and whether the drafts reach them.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum View {
+        /// RR.HH.: every legajo of the company, drafts included.
+        Admin,
+        /// A leader's own reports, drafts included (read-only, L15).
+        Team(Uuid),
+        /// One legajo's own schedule: published entries only.
+        Person(Uuid),
+        /// A signed-in user without a legajo sees nobody.
+        Nobody,
+    }
+
+    impl View {
+        /// The view of `user`: RR.HH. sees everybody, a leader their reports
+        /// and everybody else only themselves.
+        pub fn of(user: &AuthUser) -> Self {
+            match user.role {
+                Role::Admin => View::Admin,
+                Role::Leader => user.employee_id.map_or(View::Nobody, View::Team),
+                Role::Employee => user.employee_id.map_or(View::Nobody, View::Person),
+            }
+        }
+
+        /// Whether an unpublished change is visible to this reader.
+        pub fn drafts(&self) -> bool {
+            matches!(self, View::Admin | View::Team(_))
+        }
+    }
+
+    /// The week `start` falls in: Monday to Sunday, from the company's clock
+    /// when it is `None` (never the server's date).
+    pub async fn week(
+        pool: &PgPool,
+        user: &AuthUser,
+        start: Option<NaiveDate>,
+    ) -> Result<ScheduleRange, ServerFnError> {
+        let today = crate::leaves::clock::today(pool, user.tenant_id).await?;
+        let (from, to) = super::super::schedule::week_of(start.unwrap_or(today));
+        range(pool, user, from, to).await
+    }
+
+    /// The month `bounds`: its first and last day, from the company's clock
+    /// when they are `None`.
+    pub async fn month(
+        pool: &PgPool,
+        user: &AuthUser,
+        bounds: Option<(NaiveDate, NaiveDate)>,
+    ) -> Result<ScheduleRange, ServerFnError> {
+        let (from, to) = match bounds {
+            Some(bounds) => bounds,
+            None => {
+                use chrono::Datelike;
+                let today = crate::leaves::clock::today(pool, user.tenant_id).await?;
+                month_bounds(today.year(), today.month()).unwrap_or((today, today))
+            }
+        };
+        range(pool, user, from, to).await
+    }
+
+    /// The schedule of `from`..`to` for the people `user` may see.
+    pub async fn range(
+        pool: &PgPool,
+        user: &AuthUser,
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Result<ScheduleRange, ServerFnError> {
+        range_for(pool, user.tenant_id, View::of(user), from, to).await
+    }
+
+    /// The schedule of `from`..`to` for the people `view` reaches.
+    pub async fn range_for(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        view: View,
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Result<ScheduleRange, ServerFnError> {
+        let people = people(pool, tenant_id, view).await?;
+        let ids: Vec<Uuid> = people.iter().map(|person| person.id).collect();
+        // The pending changes of the people the reader sees: the whole
+        // company for RR.HH., the team for a leader. A legajo is never told
+        // how many drafts there are.
+        let drafts = if view.drafts() && !ids.is_empty() {
+            draft_count(pool, tenant_id, Some(&ids)).await?
+        } else {
+            0
+        };
+        let mut range = ScheduleRange {
+            start: from,
+            end: to,
+            people: Vec::new(),
+            days: Vec::new(),
+            drafts,
+            conflicts: 0,
+        };
+        if people.is_empty() {
+            return Ok(range);
+        }
+        let loaded = load(pool, tenant_id, &ids, from, to, view.drafts()).await?;
+        let dates = dates_between(from, to);
+        let nothing: Vec<ShiftEntry> = Vec::new();
+        let no_patterns: Vec<PatternAssignment> = Vec::new();
+        for person in &people {
+            let entries = loaded.entries.get(&person.id).unwrap_or(&nothing);
+            let patterns = loaded.patterns.get(&person.id).unwrap_or(&no_patterns);
+            for date in &dates {
+                let facts = DayFacts {
+                    date: *date,
+                    holiday: loaded.holidays.get(date).map(String::as_str),
+                    on_leave: loaded.leaves.contains(&(person.id, *date)),
+                    entries,
+                    patterns,
+                };
+                range.days.push(resolve(person.id, &facts));
+            }
+        }
+        range.conflicts = range.days.iter().filter(|day| day.conflicts()).count() as i64;
+        range.people = people;
+        Ok(range)
+    }
+
+    /// One legajo's day, as the line under the Reloj reads it: published
+    /// entries only, since it is the person's own view.
+    pub async fn day_of(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        employee_id: Uuid,
+        date: NaiveDate,
+    ) -> Result<DaySchedule, ServerFnError> {
+        let loaded = load(pool, tenant_id, &[employee_id], date, date, false).await?;
+        let nothing: Vec<ShiftEntry> = Vec::new();
+        let no_patterns: Vec<PatternAssignment> = Vec::new();
+        let facts = DayFacts {
+            date,
+            holiday: loaded.holidays.get(&date).map(String::as_str),
+            on_leave: loaded.leaves.contains(&(employee_id, date)),
+            entries: loaded.entries.get(&employee_id).unwrap_or(&nothing),
+            patterns: loaded.patterns.get(&employee_id).unwrap_or(&no_patterns),
+        };
+        Ok(resolve(employee_id, &facts))
+    }
+
+    /// The people `view` reaches, in display order.
+    async fn people(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        view: View,
+    ) -> Result<Vec<SchedulePerson>, ServerFnError> {
+        let (scope, bind): (&str, Option<Uuid>) = match view {
+            View::Admin => ("", None),
+            View::Team(manager) => (" AND e.manager_id = $2", Some(manager)),
+            View::Person(id) => (" AND e.id = $2", Some(id)),
+            View::Nobody => return Ok(Vec::new()),
+        };
+        let sql = format!(
+            "SELECT e.id, (e.first_name || ' ' || e.last_name) AS name \
+             FROM employees e WHERE e.tenant_id = $1{scope} \
+             ORDER BY e.last_name, e.first_name"
+        );
+        let mut query = sqlx::query_as::<_, (Uuid, String)>(&sql).bind(tenant_id);
+        if let Some(bind) = bind {
+            query = query.bind(bind);
+        }
+        let rows = query.fetch_all(pool).await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, name)| SchedulePerson { id, name })
+            .collect())
+    }
+
+    /// Everything the resolution of a range reads: the manual entries and
+    /// patterns of its people, the company holidays and the approved leaves.
+    #[derive(Default)]
+    struct Loaded {
+        entries: HashMap<Uuid, Vec<ShiftEntry>>,
+        patterns: HashMap<Uuid, Vec<PatternAssignment>>,
+        holidays: HashMap<NaiveDate, String>,
+        leaves: HashSet<(Uuid, NaiveDate)>,
+    }
+
+    /// A stored manual entry, joined with its shift when it names one.
+    #[derive(sqlx::FromRow)]
+    struct EntryRow {
+        /// `None` for a legacy row.
+        id: Option<Uuid>,
+        employee_id: Uuid,
+        start_date: NaiveDate,
+        kind: String,
+        frequency: String,
+        until_date: Option<NaiveDate>,
+        include_holidays: bool,
+        published: bool,
+        removes: bool,
+        shift_id: Option<Uuid>,
+        shift_name: Option<String>,
+        color: Option<String>,
+        #[sqlx(try_from = "Vec<NaiveTime>")]
+        ranges: ShiftRanges,
+        created_at: Option<DateTime<Utc>>,
+    }
+
+    /// The entry of `row`, or `None` for a row the CHECKs make impossible.
+    fn entry_of(row: EntryRow) -> Option<ShiftEntry> {
+        let kind = EntryKind::parse(&row.kind)?;
+        let frequency = Frequency::parse(&row.frequency)?;
+        let shift = match (kind, row.shift_id, row.shift_name) {
+            (EntryKind::Shift, Some(id), Some(name)) => Some(ScheduleShift {
+                id,
+                name,
+                color: row.color.unwrap_or_default(),
+                ranges: row.ranges,
+            }),
+            (EntryKind::Shift, _, _) => return None,
+            _ => None,
+        };
+        Some(ShiftEntry {
+            id: row.id,
+            employee_id: row.employee_id,
+            start: row.start_date,
+            kind,
+            frequency,
+            until: row.until_date,
+            include_holidays: row.include_holidays,
+            published: row.published,
+            removes: row.removes,
+            shift,
+            created_at: row.created_at,
+        })
+    }
+
+    /// A stored pattern assignment.
+    #[derive(sqlx::FromRow)]
+    struct AssignmentRow {
+        id: Uuid,
+        employee_id: Uuid,
+        pattern_id: Uuid,
+        pattern_name: String,
+        start_date: NaiveDate,
+        repeat_cycle: bool,
+        until_date: Option<NaiveDate>,
+        include_holidays: bool,
+        published: bool,
+        removes: bool,
+    }
+
+    /// The two tables of the schedule: they share how drafts replace,
+    /// remove and publish their rows.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Rules {
+        /// `shift_entry_rules`: the manual entries.
+        Entries,
+        /// `shift_pattern_assignments`: the pattern assignments.
+        Assignments,
+    }
+
+    impl Rules {
+        fn table(self) -> &'static str {
+            match self {
+                Rules::Entries => "shift_entry_rules",
+                Rules::Assignments => "shift_pattern_assignments",
+            }
+        }
+
+        /// What a draft copies from the row it replaces (its decision time
+        /// included, so an edit keeps its place among the day's entries).
+        fn columns(self) -> &'static str {
+            match self {
+                Rules::Entries => {
+                    "employee_id, start_date, kind, shift_id, frequency, until_date, \
+                     include_holidays, created_at"
+                }
+                Rules::Assignments => {
+                    "employee_id, pattern_id, start_date, repeat_cycle, until_date, \
+                     include_holidays, created_at"
+                }
+            }
+        }
+
+        /// Whether the row aliased `r` has a pending draft replacing it.
+        fn replaced(self) -> String {
+            format!(
+                "EXISTS (SELECT 1 FROM {} d \
+                         WHERE d.tenant_id = r.tenant_id AND d.replaces_id = r.id)",
+                self.table()
+            )
+        }
+
+        /// The rows aliased `r` a reader sees: the person (`$5` false) only
+        /// published ones; RR.HH. and leaders the drafts and every published
+        /// row no draft replaces.
+        fn visible(self) -> String {
+            format!(
+                "(CASE WHEN $5 THEN r.published_at IS NULL OR NOT {replaced} \
+                       ELSE r.published_at IS NOT NULL END)",
+                replaced = self.replaced()
+            )
+        }
+
+        /// The rows aliased `r` that hold today's version of a rule for
+        /// RR.HH.: a draft that removes nothing, or a published row no
+        /// draft replaces. An identical assignment is checked against them.
+        fn current(self) -> String {
+            format!(
+                "(NOT r.removes AND (r.published_at IS NULL OR NOT {replaced}))",
+                replaced = self.replaced()
+            )
+        }
+    }
+
+    /// Loads what resolving `from`..`to` for `ids` reads. Drafts are left
+    /// out when the reader is the person.
+    async fn load(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        ids: &[Uuid],
+        from: NaiveDate,
+        to: NaiveDate,
+        drafts: bool,
+    ) -> Result<Loaded, ServerFnError> {
+        let mut loaded = Loaded::default();
+        let mut conn = pool.acquire().await?;
+        let ids: Vec<Uuid> = ids.to_vec();
+
+        // The manual entries of the company: the ones of migration 0035…
+        let ranges = ranges_expr_of_s();
+        let visible = Rules::Entries.visible();
+        let rows: Vec<EntryRow> = sqlx::query_as(&format!(
+            "SELECT r.id, r.employee_id, r.start_date, r.kind, r.frequency, r.until_date, \
+                    r.include_holidays, r.published_at IS NOT NULL AS published, r.removes, \
+                    r.shift_id, s.name AS shift_name, s.color, \
+                    CASE WHEN r.shift_id IS NULL THEN ARRAY[]::time[] \
+                         ELSE ({ranges}) END AS ranges, r.created_at \
+             FROM shift_entry_rules r \
+             LEFT JOIN shifts s ON s.tenant_id = r.tenant_id AND s.id = r.shift_id \
+             WHERE r.tenant_id = $1 AND r.employee_id = ANY($2) \
+               AND r.start_date <= $4 AND (r.until_date IS NULL OR r.until_date >= $3) \
+               AND {visible} \
+             ORDER BY r.start_date, r.created_at"
+        ))
+        .bind(tenant_id)
+        .bind(&ids)
+        .bind(from)
+        .bind(to)
+        .bind(drafts)
+        .fetch_all(&mut *conn)
+        .await?;
+        for row in rows.into_iter().filter_map(entry_of) {
+            loaded.entries.entry(row.employee_id).or_default().push(row);
+        }
+
+        // …and the legacy `shift_assignments` of migration 0004, which are
+        // published manual shift entries: the old grid and the new one read
+        // the same story.
+        let rows: Vec<EntryRow> = sqlx::query_as(&format!(
+            "SELECT NULL::uuid AS id, sa.employee_id, sa.date AS start_date, 'shift' AS kind, \
+                    'once' AS frequency, NULL::date AS until_date, \
+                    TRUE AS include_holidays, TRUE AS published, FALSE AS removes, \
+                    sa.shift_id, s.name AS shift_name, s.color, {RANGES_OF_S}, \
+                    NULL::timestamptz AS created_at \
+             FROM shift_assignments sa \
+             JOIN shifts s ON s.id = sa.shift_id AND s.tenant_id = sa.tenant_id \
+             WHERE sa.tenant_id = $1 AND sa.employee_id = ANY($2) \
+               AND sa.date BETWEEN $3 AND $4 \
+             ORDER BY sa.date"
+        ))
+        .bind(tenant_id)
+        .bind(&ids)
+        .bind(from)
+        .bind(to)
+        .fetch_all(&mut *conn)
+        .await?;
+        for row in rows.into_iter().filter_map(entry_of) {
+            loaded.entries.entry(row.employee_id).or_default().push(row);
+        }
+
+        // The pattern assignments covering the range, and the days of their
+        // cycles.
+        let rows: Vec<AssignmentRow> = sqlx::query_as(&format!(
+            "SELECT r.id, r.employee_id, r.pattern_id, p.name AS pattern_name, r.start_date, \
+                    r.repeat_cycle, r.until_date, r.include_holidays, \
+                    r.published_at IS NOT NULL AS published, r.removes \
+             FROM shift_pattern_assignments r \
+             JOIN shift_patterns p ON p.tenant_id = r.tenant_id AND p.id = r.pattern_id \
+             WHERE r.tenant_id = $1 AND r.employee_id = ANY($2) \
+               AND r.start_date <= $4 AND (r.until_date IS NULL OR r.until_date >= $3) \
+               AND {visible} \
+             ORDER BY r.start_date, r.created_at",
+            visible = Rules::Assignments.visible()
+        ))
+        .bind(tenant_id)
+        .bind(&ids)
+        .bind(from)
+        .bind(to)
+        .bind(drafts)
+        .fetch_all(&mut *conn)
+        .await?;
+        let pattern_ids: Vec<Uuid> = rows.iter().map(|row| row.pattern_id).collect();
+        let mut days: HashMap<Uuid, Vec<PatternDay>> = HashMap::new();
+        if !pattern_ids.is_empty() {
+            days = pattern_days(&mut conn, tenant_id, Some(&pattern_ids)).await?;
+        }
+        let nothing: Vec<PatternDay> = Vec::new();
+        for row in rows {
+            let cycle = days.get(&row.pattern_id).unwrap_or(&nothing).clone();
+            loaded
+                .patterns
+                .entry(row.employee_id)
+                .or_default()
+                .push(PatternAssignment {
+                    id: row.id,
+                    employee_id: row.employee_id,
+                    pattern_id: row.pattern_id,
+                    pattern_name: row.pattern_name,
+                    start: row.start_date,
+                    cycle,
+                    repeat: row.repeat_cycle,
+                    until: row.until_date,
+                    include_holidays: row.include_holidays,
+                    published: row.published,
+                    removes: row.removes,
+                });
+        }
+
+        // The company's holidays of the range.
+        let holidays =
+            crate::leaves::holidays::ssr::between(&mut conn, tenant_id, from, to).await?;
+        for holiday in holidays {
+            loaded.holidays.insert(holiday.day, holiday.name);
+        }
+
+        // The approved leaves of those people, day by day.
+        let rows: Vec<(Uuid, NaiveDate, NaiveDate)> = sqlx::query_as(
+            "SELECT employee_id, start_date, end_date FROM leave_requests \
+             WHERE tenant_id = $1 AND status = 'approved' AND employee_id = ANY($2) \
+               AND start_date <= $4 AND end_date >= $3",
+        )
+        .bind(tenant_id)
+        .bind(&ids)
+        .bind(from)
+        .bind(to)
+        .fetch_all(&mut *conn)
+        .await?;
+        for (employee_id, start, end) in rows {
+            for date in dates_between(start.max(from), end.min(to)) {
+                loaded.leaves.insert((employee_id, date));
+            }
+        }
+
+        Ok(loaded)
+    }
+
+    /// Every date from `from` to `to`, both included.
+    fn dates_between(from: NaiveDate, to: NaiveDate) -> Vec<NaiveDate> {
+        let mut dates = Vec::new();
+        let mut date = from;
+        while date <= to {
+            dates.push(date);
+            let Some(next) = date.succ_opt() else {
+                break;
+            };
+            date = next;
+        }
+        dates
+    }
+
+    /// The unpublished changes ("Publicar (n)") of `employees`, or of the
+    /// whole company when it is `None`: every draft is one change (a new
+    /// rule, an edit or a deletion).
+    pub async fn draft_count(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        employees: Option<&[Uuid]>,
+    ) -> Result<i64, ServerFnError> {
+        let (entries, assignments): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM shift_entry_rules \
+                     WHERE tenant_id = $1 AND published_at IS NULL \
+                       AND ($2::uuid[] IS NULL OR employee_id = ANY($2))), \
+                    (SELECT COUNT(*) FROM shift_pattern_assignments \
+                     WHERE tenant_id = $1 AND published_at IS NULL \
+                       AND ($2::uuid[] IS NULL OR employee_id = ANY($2)))",
+        )
+        .bind(tenant_id)
+        .bind(employees)
+        .fetch_one(pool)
+        .await?;
+        Ok(entries + assignments)
+    }
+
+    /// Publishes the drafts of `rules` (only draft `only`, when it is
+    /// given) and returns how many there were. A draft that replaces a
+    /// published row retires it; a removal goes with the row it removes.
+    async fn publish_drafts(
+        conn: &mut sqlx::PgConnection,
+        rules: Rules,
+        tenant_id: Uuid,
+        only: Option<Uuid>,
+    ) -> Result<i64, ServerFnError> {
+        let table = rules.table();
+        let drafts: Vec<(Uuid, Option<Uuid>, bool)> = sqlx::query_as(&format!(
+            "SELECT id, replaces_id, removes FROM {table} \
+             WHERE tenant_id = $1 AND published_at IS NULL AND ($2::uuid IS NULL OR id = $2)"
+        ))
+        .bind(tenant_id)
+        .bind(only)
+        .fetch_all(&mut *conn)
+        .await?;
+        let removed: Vec<Uuid> = drafts
+            .iter()
+            .filter(|(_, _, removes)| *removes)
+            .filter_map(|(_, replaces, _)| *replaces)
+            .collect();
+        let kept: Vec<Uuid> = drafts
+            .iter()
+            .filter(|(_, _, removes)| !removes)
+            .map(|(id, _, _)| *id)
+            .collect();
+        let replaced: Vec<Uuid> = drafts
+            .iter()
+            .filter(|(_, _, removes)| !removes)
+            .filter_map(|(_, replaces, _)| *replaces)
+            .collect();
+        // The rows a removal deletes (the removal goes with them, ON DELETE
+        // CASCADE)…
+        sqlx::query(&format!(
+            "DELETE FROM {table} WHERE tenant_id = $1 AND id = ANY($2)"
+        ))
+        .bind(tenant_id)
+        .bind(&removed)
+        .execute(&mut *conn)
+        .await?;
+        // …the drafts that stay, published and no longer replacing anything…
+        sqlx::query(&format!(
+            "UPDATE {table} SET published_at = now(), replaces_id = NULL \
+             WHERE tenant_id = $1 AND id = ANY($2)"
+        ))
+        .bind(tenant_id)
+        .bind(&kept)
+        .execute(&mut *conn)
+        .await?;
+        // …and the published versions they replace, retired.
+        sqlx::query(&format!(
+            "DELETE FROM {table} WHERE tenant_id = $1 AND id = ANY($2)"
+        ))
+        .bind(tenant_id)
+        .bind(&replaced)
+        .execute(&mut *conn)
+        .await?;
+        Ok(drafts.len() as i64)
+    }
+
+    /// Publishes every pending change of the company in one batch and
+    /// returns how many there were.
+    pub async fn publish(pool: &PgPool, tenant_id: Uuid) -> Result<i64, ServerFnError> {
+        let mut tx = locked(pool, tenant_id).await?;
+        let entries = publish_drafts(&mut tx, Rules::Entries, tenant_id, None).await?;
+        let assignments = publish_drafts(&mut tx, Rules::Assignments, tenant_id, None).await?;
+        tx.commit().await?;
+        Ok(entries + assignments)
+    }
+
+    /// A stored rule and where it stands: a draft (that may replace a
+    /// published row) or a published row (that may have a pending draft).
+    struct Stored {
+        rules: Rules,
+        id: Uuid,
+        published: bool,
+        replaces: Option<Uuid>,
+        /// The draft replacing it, when it is published and has one.
+        pending: Option<Uuid>,
+    }
+
+    impl Stored {
+        /// The pending change of the rule: the draft itself, or the draft
+        /// replacing the published row.
+        fn change(&self) -> Option<Uuid> {
+            if self.published {
+                self.pending
+            } else {
+                Some(self.id)
+            }
+        }
+    }
+
+    /// The rule `raw_id` of `rules`, or `None` when the tenant has no such
+    /// row there.
+    async fn stored_in(
+        conn: &mut sqlx::PgConnection,
+        rules: Rules,
+        tenant_id: Uuid,
+        id: Uuid,
+    ) -> Result<Option<Stored>, ServerFnError> {
+        let table = rules.table();
+        let row: Option<(bool, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(&format!(
+            "SELECT r.published_at IS NOT NULL, r.replaces_id, \
+                    (SELECT d.id FROM {table} d \
+                     WHERE d.tenant_id = r.tenant_id AND d.replaces_id = r.id) \
+             FROM {table} r WHERE r.id = $1 AND r.tenant_id = $2"
+        ))
+        .bind(id)
+        .bind(tenant_id)
+        .fetch_optional(conn)
+        .await?;
+        Ok(row.map(|(published, replaces, pending)| Stored {
+            rules,
+            id,
+            published,
+            replaces,
+            pending,
+        }))
+    }
+
+    /// The rule `raw_id` of `rules`, or [`ENTRY_NOT_FOUND`].
+    async fn stored(
+        conn: &mut sqlx::PgConnection,
+        rules: Rules,
+        tenant_id: Uuid,
+        raw_id: &str,
+    ) -> Result<Stored, ServerFnError> {
+        let id = Uuid::parse_str(raw_id.trim()).map_err(|_| ServerFnError::new(ENTRY_NOT_FOUND))?;
+        stored_in(conn, rules, tenant_id, id)
+            .await?
+            .ok_or_else(|| ServerFnError::new(ENTRY_NOT_FOUND))
+    }
+
+    /// The entry or pattern assignment `raw_id`, or [`ENTRY_NOT_FOUND`].
+    async fn stored_any(
+        conn: &mut sqlx::PgConnection,
+        tenant_id: Uuid,
+        raw_id: &str,
+    ) -> Result<Stored, ServerFnError> {
+        let id = Uuid::parse_str(raw_id.trim()).map_err(|_| ServerFnError::new(ENTRY_NOT_FOUND))?;
+        for rules in [Rules::Entries, Rules::Assignments] {
+            if let Some(stored) = stored_in(conn, rules, tenant_id, id).await? {
+                return Ok(stored);
+            }
+        }
+        Err(ServerFnError::new(ENTRY_NOT_FOUND))
+    }
+
+    /// A draft copy of the published row `id` that replaces it (and removes
+    /// it, when `removes`); returns the copy's id.
+    async fn draft_copy(
+        conn: &mut sqlx::PgConnection,
+        rules: Rules,
+        tenant_id: Uuid,
+        id: Uuid,
+        removes: bool,
+    ) -> Result<Uuid, ServerFnError> {
+        let (table, columns) = (rules.table(), rules.columns());
+        let copy = sqlx::query_scalar(&format!(
+            "INSERT INTO {table} (tenant_id, replaces_id, removes, {columns}) \
+             SELECT tenant_id, id, $3, {columns} FROM {table} WHERE id = $1 AND tenant_id = $2 \
+             RETURNING id"
+        ))
+        .bind(id)
+        .bind(tenant_id)
+        .bind(removes)
+        .fetch_one(conn)
+        .await?;
+        Ok(copy)
+    }
+
+    /// The draft an edit of `stored` writes: a draft is edited in place, a
+    /// published row through its pending draft or a new copy replacing it,
+    /// so the person keeps the published version until it is published.
+    async fn draft_to_edit(
+        conn: &mut sqlx::PgConnection,
+        tenant_id: Uuid,
+        stored: &Stored,
+    ) -> Result<Uuid, ServerFnError> {
+        match stored.change() {
+            Some(draft) => Ok(draft),
+            None => draft_copy(conn, stored.rules, tenant_id, stored.id, false).await,
+        }
+    }
+
+    /// Publishes the pending change of one entry or pattern assignment;
+    /// returns 1, or 0 when it had nothing pending.
+    pub async fn publish_change(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        raw_id: &str,
+    ) -> Result<i64, ServerFnError> {
+        let mut tx = locked(pool, tenant_id).await?;
+        let stored = stored_any(&mut tx, tenant_id, raw_id).await?;
+        let published = match stored.change() {
+            Some(draft) => publish_drafts(&mut tx, stored.rules, tenant_id, Some(draft)).await?,
+            None => 0,
+        };
+        tx.commit().await?;
+        Ok(published)
+    }
+
+    /// Discards the pending change of one entry or pattern assignment: the
+    /// draft is deleted, so a new rule disappears and an edit or a deletion
+    /// falls back to the published version. Returns 1, or 0 when nothing
+    /// was pending.
+    pub async fn discard_change(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        raw_id: &str,
+    ) -> Result<i64, ServerFnError> {
+        let mut tx = locked(pool, tenant_id).await?;
+        let stored = stored_any(&mut tx, tenant_id, raw_id).await?;
+        let discarded = match stored.change() {
+            Some(draft) => sqlx::query(&format!(
+                "DELETE FROM {} WHERE id = $1 AND tenant_id = $2",
+                stored.rules.table()
+            ))
+            .bind(draft)
+            .bind(tenant_id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected() as i64,
+            None => 0,
+        };
+        tx.commit().await?;
+        Ok(discarded)
+    }
+
+    /// Deletes a manual entry. One never published goes away; a published
+    /// one gets a draft that removes it (replacing any pending edit), and
+    /// the person keeps it until that draft is published.
+    pub async fn delete_shift_entry(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        raw_id: &str,
+    ) -> Result<(), ServerFnError> {
+        let mut tx = locked(pool, tenant_id).await?;
+        let stored = stored(&mut tx, Rules::Entries, tenant_id, raw_id).await?;
+        let published = if stored.published {
+            Some(stored.id)
+        } else {
+            stored.replaces
+        };
+        match published {
+            None => {
+                sqlx::query("DELETE FROM shift_entry_rules WHERE id = $1 AND tenant_id = $2")
+                    .bind(stored.id)
+                    .bind(tenant_id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            Some(published) => {
+                sqlx::query(
+                    "DELETE FROM shift_entry_rules WHERE tenant_id = $1 AND replaces_id = $2",
+                )
+                .bind(tenant_id)
+                .bind(published)
+                .execute(&mut *tx)
+                .await?;
+                draft_copy(&mut tx, Rules::Entries, tenant_id, published, true).await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The shift `details` names, created first when it is armed from
+    /// scratch: an ad hoc shift joins the repository, as the reference does.
+    /// An archived shift is refused ([`SHIFT_ARCHIVED`]) unless it is
+    /// `current`, the one the edited entry already has.
+    async fn shift_of_details(
+        conn: &mut sqlx::PgConnection,
+        tenant_id: Uuid,
+        details: &super::super::schedule::ValidShiftDetails,
+        current: Option<Uuid>,
+    ) -> Result<Option<Uuid>, ServerFnError> {
+        match (&details.shift_id, &details.new_shift) {
+            (Some(raw), _) => {
+                let (id, _, archived) = find(conn, tenant_id, raw).await?;
+                if archived && current != Some(id) {
+                    return Err(ServerFnError::new(SHIFT_ARCHIVED));
+                }
+                Ok(Some(id))
+            }
+            (None, Some(new_shift)) => Ok(Some(create_locked(conn, tenant_id, new_shift).await?)),
+            (None, None) => Ok(None),
+        }
+    }
+
+    /// Every legajo of `employees` must be one of the company's.
+    async fn confirm_employees(
+        conn: &mut sqlx::PgConnection,
+        tenant_id: Uuid,
+        employees: &[Uuid],
+    ) -> Result<(), ServerFnError> {
+        let wanted: HashSet<Uuid> = employees.iter().copied().collect();
+        let wanted: Vec<Uuid> = wanted.into_iter().collect();
+        let found: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM employees WHERE tenant_id = $1 AND id = ANY($2)",
+        )
+        .bind(tenant_id)
+        .bind(&wanted)
+        .fetch_one(conn)
+        .await?;
+        if found as usize != wanted.len() {
+            return Err(ServerFnError::new(
+                super::super::schedule::EMPLOYEE_NOT_FOUND,
+            ));
+        }
+        Ok(())
+    }
+
+    /// What a manual entry of the schedule says, once checked.
+    struct EntryValues {
+        start: NaiveDate,
+        kind: EntryKind,
+        /// The shift of a [`EntryKind::Shift`] entry.
+        shift_id: Option<Uuid>,
+        frequency: Frequency,
+        until: Option<NaiveDate>,
+        include_holidays: bool,
+    }
+
+    /// Writes one entry of `values` for each of `employees` who does not
+    /// hold that same rule already (a double submit or a retry is a no-op);
+    /// returns how many were written.
+    async fn insert_entries(
+        conn: &mut sqlx::PgConnection,
+        tenant_id: Uuid,
+        employees: &[Uuid],
+        values: &EntryValues,
+    ) -> Result<i64, ServerFnError> {
+        let written = sqlx::query(&format!(
+            "INSERT INTO shift_entry_rules \
+                 (tenant_id, employee_id, start_date, kind, shift_id, frequency, until_date, \
+                  include_holidays) \
+             SELECT $1, e, $3, $4, $5, $6, $7, $8 FROM UNNEST($2::uuid[]) AS e \
+             WHERE NOT EXISTS (SELECT 1 FROM shift_entry_rules r \
+                 WHERE r.tenant_id = $1 AND r.employee_id = e AND r.start_date = $3 \
+                   AND r.kind = $4 AND r.shift_id IS NOT DISTINCT FROM $5 \
+                   AND r.frequency = $6 AND r.until_date IS NOT DISTINCT FROM $7 \
+                   AND r.include_holidays = $8 AND {current})",
+            current = Rules::Entries.current()
+        ))
+        .bind(tenant_id)
+        .bind(employees.to_vec())
+        .bind(values.start)
+        .bind(values.kind.as_str())
+        .bind(values.shift_id)
+        .bind(values.frequency.as_str())
+        .bind(values.until)
+        .bind(values.include_holidays)
+        .execute(conn)
+        .await?
+        .rows_affected();
+        Ok(written as i64)
+    }
+
+    /// Assigns a shift to people, from the repository or armed from scratch.
+    pub async fn assign_shift(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        input: &super::ShiftEntryInput,
+    ) -> Result<i64, ServerFnError> {
+        let valid =
+            super::super::schedule::validate_shift_entry(input).map_err(ServerFnError::new)?;
+        let details = &valid.details;
+        if details.shift_id.is_none() && details.new_shift.is_none() {
+            return Err(ServerFnError::new(SHIFT_REQUIRED));
+        }
+        let mut tx = locked(pool, tenant_id).await?;
+        confirm_employees(&mut tx, tenant_id, &valid.employees).await?;
+        let shift_id = shift_of_details(&mut tx, tenant_id, details, None).await?;
+        let written = insert_entries(
+            &mut tx,
+            tenant_id,
+            &valid.employees,
+            &EntryValues {
+                start: details.start,
+                kind: EntryKind::Shift,
+                shift_id,
+                frequency: details.frequency,
+                until: details.until,
+                include_holidays: details.include_holidays,
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(written)
+    }
+
+    /// Assigns a rest day to people.
+    pub async fn assign_rest(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        input: &super::RestDayInput,
+    ) -> Result<i64, ServerFnError> {
+        let valid = validate_rest_day(input).map_err(ServerFnError::new)?;
+        let mut tx = locked(pool, tenant_id).await?;
+        confirm_employees(&mut tx, tenant_id, &valid.employees).await?;
+        let written = insert_entries(
+            &mut tx,
+            tenant_id,
+            &valid.employees,
+            &EntryValues {
+                start: valid.start,
+                kind: EntryKind::Rest,
+                shift_id: None,
+                frequency: valid.frequency,
+                until: valid.until,
+                include_holidays: true,
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(written)
+    }
+
+    /// Marks a date as explicitly empty for people.
+    pub async fn clear_day(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        input: &DayClearInput,
+    ) -> Result<i64, ServerFnError> {
+        let valid = validate_day_off(&input.employee_ids, &input.date, "", "")
+            .map_err(ServerFnError::new)?;
+        let mut tx = locked(pool, tenant_id).await?;
+        confirm_employees(&mut tx, tenant_id, &valid.employees).await?;
+        let written = insert_entries(
+            &mut tx,
+            tenant_id,
+            &valid.employees,
+            &EntryValues {
+                start: valid.start,
+                kind: EntryKind::Empty,
+                shift_id: None,
+                frequency: valid.frequency,
+                until: valid.until,
+                include_holidays: true,
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(written)
+    }
+
+    /// Assigns a pattern to people from a date.
+    pub async fn assign_pattern(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        input: &super::PatternAssignmentInput,
+    ) -> Result<i64, ServerFnError> {
+        let valid = validate_pattern_assignment(input).map_err(ServerFnError::new)?;
+        let details = &valid.details;
+        let mut tx = locked(pool, tenant_id).await?;
+        confirm_employees(&mut tx, tenant_id, &valid.employees).await?;
+        let (pattern_id, _, archived) =
+            find_pattern(&mut tx, tenant_id, &details.pattern_id).await?;
+        if archived {
+            return Err(ServerFnError::new(PATTERN_ARCHIVED));
+        }
+        // Somebody who already holds this same assignment gets no second one.
+        let written = sqlx::query(&format!(
+            "INSERT INTO shift_pattern_assignments \
+                 (tenant_id, employee_id, pattern_id, start_date, repeat_cycle, until_date, \
+                  include_holidays) \
+             SELECT $1, e, $3, $4, $5, $6, $7 FROM UNNEST($2::uuid[]) AS e \
+             WHERE NOT EXISTS (SELECT 1 FROM shift_pattern_assignments r \
+                 WHERE r.tenant_id = $1 AND r.employee_id = e AND r.pattern_id = $3 \
+                   AND r.start_date = $4 AND r.repeat_cycle = $5 \
+                   AND r.until_date IS NOT DISTINCT FROM $6 AND r.include_holidays = $7 \
+                   AND {current})",
+            current = Rules::Assignments.current()
+        ))
+        .bind(tenant_id)
+        .bind(valid.employees.clone())
+        .bind(pattern_id)
+        .bind(details.start)
+        .bind(details.repeat)
+        .bind(details.until)
+        .bind(details.include_holidays)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        tx.commit().await?;
+        Ok(written as i64)
+    }
+
+    /// Changes a manual entry. A draft is changed in place; a published one
+    /// gets a draft that replaces it, so the person keeps seeing it until
+    /// the change is published. Only a shift entry carries a shift, so the
+    /// shift of a rest or empty entry is left alone.
+    pub async fn update_shift_entry(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        raw_id: &str,
+        details: &super::ShiftEntryDetails,
+    ) -> Result<(), ServerFnError> {
+        let valid = validate_shift_details(details).map_err(ServerFnError::new)?;
+        let mut tx = locked(pool, tenant_id).await?;
+        let stored = stored(&mut tx, Rules::Entries, tenant_id, raw_id).await?;
+        let (kind, current): (String, Option<Uuid>) =
+            sqlx::query_as("SELECT kind, shift_id FROM shift_entry_rules WHERE id = $1")
+                .bind(stored.id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let shift_id = if EntryKind::parse(&kind) == Some(EntryKind::Shift) {
+            match shift_of_details(&mut tx, tenant_id, &valid, current).await? {
+                Some(shift_id) => Some(shift_id),
+                None => return Err(ServerFnError::new(SHIFT_REQUIRED)),
+            }
+        } else {
+            None
+        };
+        let draft = draft_to_edit(&mut tx, tenant_id, &stored).await?;
+        sqlx::query(
+            "UPDATE shift_entry_rules \
+             SET start_date = $3, frequency = $4, until_date = $5, include_holidays = $6, \
+                 shift_id = CASE WHEN kind = 'shift' THEN $7 ELSE shift_id END, \
+                 removes = false \
+             WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(draft)
+        .bind(tenant_id)
+        .bind(valid.start)
+        .bind(valid.frequency.as_str())
+        .bind(valid.until)
+        .bind(valid.include_holidays)
+        .bind(shift_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Changes a pattern assignment, the way [`update_shift_entry`] changes
+    /// an entry. An archived pattern is refused unless it is the one the
+    /// assignment already has.
+    pub async fn update_pattern_assignment(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        raw_id: &str,
+        details: &super::PatternAssignmentDetails,
+    ) -> Result<(), ServerFnError> {
+        let valid = validate_pattern_details(details).map_err(ServerFnError::new)?;
+        let mut tx = locked(pool, tenant_id).await?;
+        let stored = stored(&mut tx, Rules::Assignments, tenant_id, raw_id).await?;
+        let current: Uuid =
+            sqlx::query_scalar("SELECT pattern_id FROM shift_pattern_assignments WHERE id = $1")
+                .bind(stored.id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let (pattern_id, _, archived) = find_pattern(&mut tx, tenant_id, &valid.pattern_id).await?;
+        if archived && pattern_id != current {
+            return Err(ServerFnError::new(PATTERN_ARCHIVED));
+        }
+        let draft = draft_to_edit(&mut tx, tenant_id, &stored).await?;
+        sqlx::query(
+            "UPDATE shift_pattern_assignments \
+             SET pattern_id = $3, start_date = $4, repeat_cycle = $5, until_date = $6, \
+                 include_holidays = $7, removes = false \
+             WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(draft)
+        .bind(tenant_id)
+        .bind(pattern_id)
+        .bind(valid.start)
+        .bind(valid.repeat)
+        .bind(valid.until)
+        .bind(valid.include_holidays)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}
