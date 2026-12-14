@@ -58,7 +58,8 @@ pub struct TodayClock {
     /// The day it is in the company's zone.
     pub today: NaiveDate,
     pub phase: ClockPhase,
-    /// Worked seconds: the open shift's, or today's when none is open.
+    /// Worked seconds: the open shift's, whole, or the runs whose entry is
+    /// today when none is open.
     pub worked_secs: i64,
     /// Paused seconds of the same run.
     pub paused_secs: i64,
@@ -102,18 +103,19 @@ impl TodayClock {
 pub struct DayRow {
     pub date: NaiveDate,
     pub worked_secs: i64,
-    /// The day's marks, oldest first.
+    /// The punches of the runs whose entry is this day, oldest first: a
+    /// night run's exit of the next morning is listed here.
     pub marks: Vec<Mark>,
-    /// Whether the shift in course reaches this day: today's row shows
-    /// "En curso" even before its first mark of the day.
+    /// Whether the run in course is this day's: the row of its entry shows
+    /// "En curso", also when that was yesterday.
     pub in_course: bool,
     /// Name of the company holiday, when the day is one.
     pub holiday: Option<String>,
 }
 
 impl DayRow {
-    /// Phase of the day's last mark: today's row shows "En curso" while
-    /// the shift is open, also when it started the day before.
+    /// Phase of the day's last mark: the row of the run in course shows
+    /// "En curso" while it is open.
     pub fn phase(&self) -> ClockPhase {
         match marks::phase(&self.marks) {
             ClockPhase::Idle if self.in_course => ClockPhase::Running,
@@ -551,28 +553,14 @@ pub mod ssr {
         marks::worked_secs(marks, now)
     }
 
-    /// The marks of `employee_id` between two local days of `zone`, oldest
-    /// first, with their instant converted to the wall clock of the zone.
-    /// Another tenant's rows never count, and an employee of another
-    /// tenant yields nothing, exactly like a nonexistent one.
-    pub async fn local_marks(
-        conn: &mut PgConnection,
-        tenant_id: Uuid,
-        employee_id: Uuid,
-        first: NaiveDate,
-        last: NaiveDate,
-        zone: &str,
-    ) -> Result<Vec<Mark>, ServerFnError> {
-        let mut marks = local_marks_of(conn, tenant_id, &[employee_id], first, last, zone).await?;
-        Ok(marks.remove(&employee_id).unwrap_or_default())
-    }
-
     type LocalMark = (Uuid, NaiveDateTime, String, Option<String>);
     type MarksByEmployee = std::collections::HashMap<Uuid, Vec<Mark>>;
 
-    /// [`local_marks`] of several legajos in one query, by legajo (the time
-    /// control reads a whole team's range at once). A legajo without marks
-    /// has no entry.
+    /// The marks of several legajos between two local days of `zone`, by
+    /// legajo, oldest first, with their instant converted to the wall clock
+    /// of the zone, in one query. Another tenant's rows never count, and an
+    /// employee of another tenant yields nothing, exactly like a nonexistent
+    /// one. A legajo without marks has no entry.
     pub async fn local_marks_of(
         conn: &mut PgConnection,
         tenant_id: Uuid,
@@ -655,6 +643,34 @@ pub mod ssr {
         Ok(())
     }
 
+    /// The marks of every run that starts between `first` and `last` (local
+    /// days of `zone`), by legajo, oldest first: what the Reloj and the time
+    /// control read a range of days from, before grouping the runs by the
+    /// day of their entry ([`marks::runs_by_day`]). The day before comes too,
+    /// so a run that began then is never read as a run of the range; the day
+    /// after brings the exits of the last day's night runs, and when that day
+    /// is over before `today` a run still open is read up to its exit or
+    /// `now` ([`complete_local_runs`]).
+    pub(crate) async fn run_marks_of(
+        conn: &mut PgConnection,
+        tenant_id: Uuid,
+        employees: &[Uuid],
+        (first, last): (NaiveDate, NaiveDate),
+        today: NaiveDate,
+        zone: &str,
+        now: DateTime<Utc>,
+    ) -> Result<MarksByEmployee, ServerFnError> {
+        let (from, to) = (
+            first.pred_opt().unwrap_or(first),
+            last.succ_opt().unwrap_or(last),
+        );
+        let mut marks = local_marks_of(conn, tenant_id, employees, from, to, zone).await?;
+        if to < today {
+            complete_local_runs(conn, tenant_id, &mut marks, to, zone, now).await?;
+        }
+        Ok(marks)
+    }
+
     fn append_local_marks(marks: &mut MarksByEmployee, rows: Vec<LocalMark>) {
         for (employee_id, at, kind, workplace) in rows {
             if let Some(kind) = MarkKind::parse(&kind) {
@@ -730,22 +746,36 @@ pub mod ssr {
         employee_id: Uuid,
     ) -> Result<TodayClock, ServerFnError> {
         let zone = company_clock::time_zone(pool, tenant_id).await?;
-        let (server_now, local_now) = now_in(pool, &zone).await?;
+        let (server_now, _) = now_in(pool, &zone).await?;
+        today_clock_at(pool, tenant_id, employee_id, server_now).await
+    }
+
+    /// [`today_clock`] as of the instant `now`: "today" and the wall clock
+    /// the counter reads are `now` in the company's zone, so a caller (a
+    /// test) can fix it.
+    pub async fn today_clock_at(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        employee_id: Uuid,
+        server_now: DateTime<Utc>,
+    ) -> Result<TodayClock, ServerFnError> {
+        let zone = company_clock::time_zone(pool, tenant_id).await?;
+        let local_now: NaiveDateTime =
+            sqlx::query_scalar("SELECT ($1::timestamptz AT TIME ZONE $2)::timestamp")
+                .bind(server_now)
+                .bind(&zone)
+                .fetch_one(pool)
+                .await?;
         let today = company_clock::today_at(pool, tenant_id, server_now).await?;
         let shift = shift_of(pool, tenant_id, employee_id, today).await?;
         let mut conn = pool.acquire().await?;
-        // The day before comes too: a run that crossed midnight began there.
-        let yesterday = today.pred_opt().unwrap_or(today);
-        let run = local_marks(&mut conn, tenant_id, employee_id, yesterday, today, &zone).await?;
-        let of_today = run.iter().filter(|mark| mark.at.date() == today);
-        let today_marks: Vec<Mark> = of_today.cloned().collect();
         let open = open_marks(&mut conn, tenant_id, employee_id, &zone).await?;
-        drop(conn);
         let phase = marks::phase(&open);
         let (worked_secs, paused_secs, entry, exit, paused_since) = if phase.is_open() {
             (
-                // Today's part of the run: the card and today's row agree.
-                marks::worked_secs_on(&marks::spans(&open), today, local_now),
+                // The run in course, whole: it counts on the day of its
+                // entry, also when that was yesterday (its row agrees).
+                marks::worked_secs(&open, local_now),
                 marks::paused_secs(&open, local_now),
                 open.first().map(|mark| mark.at),
                 None,
@@ -754,22 +784,34 @@ pub mod ssr {
                     .map(|mark| mark.at),
             )
         } else {
+            // Today's runs: the ones whose entry is today, as today's row.
+            let mut punches = run_marks_of(
+                &mut conn,
+                tenant_id,
+                &[employee_id],
+                (today, today),
+                today,
+                &zone,
+                server_now,
+            )
+            .await?;
+            let punches = punches.remove(&employee_id).unwrap_or_default();
+            let by_day = marks::runs_by_day(&punches);
+            let runs = by_day.get(&today).map(Vec::as_slice).unwrap_or_default();
             (
-                // The exit day keeps its part of a run that crossed midnight.
-                marks::worked_secs_on(&marks::spans(&run), today, local_now),
-                marks::paused_secs(&today_marks, local_now),
-                today_marks
-                    .iter()
-                    .find(|mark| mark.kind == MarkKind::In)
-                    .map(|mark| mark.at),
-                today_marks
-                    .iter()
-                    .rev()
-                    .find(|mark| mark.kind == MarkKind::Out)
+                marks::runs_worked_secs(runs, local_now),
+                runs.iter()
+                    .map(|run| marks::paused_secs(run, local_now))
+                    .sum(),
+                runs.first().and_then(|run| run.first()).map(|mark| mark.at),
+                runs.last()
+                    .and_then(|run| run.last())
+                    .filter(|mark| mark.kind == MarkKind::Out)
                     .map(|mark| mark.at),
                 None,
             )
         };
+        drop(conn);
         Ok(TodayClock {
             today,
             phase,
@@ -907,37 +949,38 @@ pub mod ssr {
         // not rows of it (they were, from the 31st backwards).
         let last = last.min(today);
         let mut conn = pool.acquire().await?;
-        // The day before comes too: a cross-midnight shift began there.
-        let from = first.pred_opt().unwrap_or(first);
-        let (marks, holidays) = if last < first {
+        let (punches, holidays) = if last < first {
             (Vec::new(), std::collections::BTreeMap::new())
         } else {
+            let mut punches = run_marks_of(
+                &mut conn,
+                tenant_id,
+                &[employee_id],
+                (first, last),
+                today,
+                &zone,
+                now,
+            )
+            .await?;
             (
-                local_marks(&mut conn, tenant_id, employee_id, from, last, &zone).await?,
+                punches.remove(&employee_id).unwrap_or_default(),
                 holidays(&mut conn, tenant_id, first, last).await?,
             )
         };
         drop(conn);
 
-        // The stretches of work, and whether the shift is still open.
-        let spans = marks::spans(&marks);
-        let in_course = spans.last().is_some_and(|span| span.end.is_none());
-        let mut grouped: std::collections::BTreeMap<NaiveDate, Vec<Mark>> = Default::default();
-        for mark in marks {
-            if mark.at.date() >= first {
-                grouped.entry(mark.at.date()).or_default().push(mark);
-            }
-        }
+        // Each run is its entry day's, whole: its punches and its time, as
+        // in the time control.
+        let by_day = marks::runs_by_day(&punches);
         let mut days = Vec::new();
         let mut date = first;
         while date <= last {
-            let day_marks = grouped.remove(&date).unwrap_or_default();
+            let runs = by_day.get(&date).map(Vec::as_slice).unwrap_or_default();
             days.push(DayRow {
                 date,
-                // The day's own share of the stretches, not just its marks.
-                worked_secs: marks::worked_secs_on(&spans, date, local_now),
-                marks: day_marks,
-                in_course: date == today && in_course,
+                worked_secs: marks::runs_worked_secs(runs, local_now),
+                marks: runs.iter().flat_map(|run| run.iter().cloned()).collect(),
+                in_course: runs.iter().any(|run| marks::is_open(run)),
                 holiday: holidays.get(&date).cloned(),
             });
             let Some(next) = date.succ_opt() else {

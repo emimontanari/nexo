@@ -1395,7 +1395,13 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 // punch's voiding and the record; its keys, CHECKs, index
                 // and triggers add no other column.
                 || x.as_str() == "attendance_events|voided_at|timestamp with time zone"
-                || x.starts_with("attendance_corrections|")),
+                || x.starts_with("attendance_corrections|")
+                // 0037 (corrections a person asks for, T7) too: the requests,
+                // their changes and the record's `request_id` (under the
+                // prefix above); its keys, CHECKs, indexes and triggers add
+                // no other column.
+                || x.starts_with("attendance_requests|")
+                || x.starts_with("attendance_request_changes|")),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

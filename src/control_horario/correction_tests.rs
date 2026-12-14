@@ -46,7 +46,7 @@ use crate::tenant::DEMO_ORG_ID;
 
 /// The signed-in user `email` as the server functions see them (a real row:
 /// the record points at it).
-async fn signed(pool: &sqlx::PgPool, email: &str) -> AuthUser {
+pub(super) async fn signed(pool: &sqlx::PgPool, email: &str) -> AuthUser {
     let (id, tenant_id, role, employee_id): (Uuid, Uuid, String, Option<Uuid>) =
         sqlx::query_as("SELECT id, tenant_id, role, employee_id FROM users WHERE email = $1")
             .bind(email)
@@ -65,7 +65,7 @@ async fn signed(pool: &sqlx::PgPool, email: &str) -> AuthUser {
 
 /// The company of [`company`], plus a leader user for Otto (Dani's leader)
 /// and an RR.HH. user of the other company.
-async fn people(pool: &sqlx::PgPool) -> Company {
+pub(super) async fn people(pool: &sqlx::PgPool) -> Company {
     let c = company(pool).await;
     super::tests::user(pool, "otto@control.test", Role::Leader, Some(c.other_lead)).await;
     let other: Uuid = sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'control-b'")
@@ -86,7 +86,13 @@ async fn people(pool: &sqlx::PgPool) -> Company {
 }
 
 /// The id of `employee`'s punch of `kind` at `time` of `day`.
-async fn punch(pool: &sqlx::PgPool, employee: Uuid, day: &str, time: &str, kind: &str) -> Uuid {
+pub(super) async fn punch(
+    pool: &sqlx::PgPool,
+    employee: Uuid,
+    day: &str,
+    time: &str,
+    kind: &str,
+) -> Uuid {
     sqlx::query_scalar(
         "SELECT id FROM attendance_events \
          WHERE employee_id = $1 AND kind = $5 \
@@ -119,7 +125,7 @@ async fn stored(pool: &sqlx::PgPool) -> (Vec<String>, i64) {
     (punches, record)
 }
 
-fn add(kind: MarkKind, time: &str) -> PunchChange {
+pub(super) fn add(kind: MarkKind, time: &str) -> PunchChange {
     PunchChange::Add {
         kind,
         time: time.into(),
@@ -127,7 +133,7 @@ fn add(kind: MarkKind, time: &str) -> PunchChange {
     }
 }
 
-fn retime(punch: Uuid, time: &str) -> PunchChange {
+pub(super) fn retime(punch: Uuid, time: &str) -> PunchChange {
     PunchChange::Retime {
         punch: punch.to_string(),
         time: time.into(),
@@ -135,13 +141,18 @@ fn retime(punch: Uuid, time: &str) -> PunchChange {
     }
 }
 
-fn void(punch: Uuid) -> PunchChange {
+pub(super) fn void(punch: Uuid) -> PunchChange {
     PunchChange::Void {
         punch: punch.to_string(),
     }
 }
 
-fn request(employee: Uuid, day: &str, reason: &str, changes: Vec<PunchChange>) -> CorrectionInput {
+pub(super) fn request(
+    employee: Uuid,
+    day: &str,
+    reason: &str,
+    changes: Vec<PunchChange>,
+) -> CorrectionInput {
     CorrectionInput {
         day: DayRef {
             employee: employee.to_string(),
@@ -208,7 +219,7 @@ type ShownChange<'a> = (
     Option<NaiveDateTime>,
 );
 
-fn at(day: &str, time: &str) -> NaiveDateTime {
+pub(super) fn at(day: &str, time: &str) -> NaiveDateTime {
     date(day).and_time(chrono::NaiveTime::parse_from_str(time, "%H:%M").unwrap())
 }
 
@@ -954,11 +965,112 @@ async fn a_punch_is_never_deleted_nor_rewritten_and_the_record_never_changes(poo
     assert_eq!(stored(&pool).await.1, 1);
 }
 
+/// How many backends of this test's database are waiting on a lock.
+async fn waiting(pool: &sqlx::PgPool) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pg_stat_activity \
+         WHERE datname = current_database() AND wait_event_type = 'Lock'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Waits until `count` backends of this test's database wait on a lock
+/// (fails after 10 s).
+pub(super) async fn until_waiting(pool: &sqlx::PgPool, count: i64) {
+    for _ in 0..500 {
+        if waiting(pool).await >= count {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("nobody waited on the lock");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_clock_action_and_a_correction_never_interleave(pool: sqlx::PgPool) {
+    use crate::attendance::clock::ssr::{act, lock_clock, Action};
+    use crate::attendance::clock::ALREADY_OPEN;
+
+    let c = people(&pool).await;
+    let rrhh = signed(&pool, "admin@control.test").await;
+
+    // A correction arriving while the clock of the person is held waits
+    // for it, and then checks the day with what the clock wrote: an entry
+    // that leaves its own entry without an exit.
+    let mut clock = pool.begin().await.unwrap();
+    lock_clock(&mut clock, DEMO_ORG_ID, c.ana).await.unwrap();
+    let correction = {
+        let (pool, rrhh) = (pool.clone(), rrhh.clone());
+        let input = request(
+            c.ana,
+            D,
+            "Olvidó marcar",
+            vec![add(MarkKind::In, "09:00"), add(MarkKind::Out, "17:00")],
+        );
+        tokio::spawn(async move { correct(&pool, &rrhh, &input, NEXT, "12:00").await })
+    };
+    until_waiting(&pool, 1).await;
+    sqlx::query(
+        "INSERT INTO attendance_events (tenant_id, employee_id, event_time, kind) \
+         VALUES ($1, $2, (($3::date + '10:00'::time)::timestamp AT TIME ZONE $4), 'in')",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(c.ana)
+    .bind(super::tests::date(D))
+    .bind(ZONE)
+    .execute(&mut *clock)
+    .await
+    .unwrap();
+    clock.commit().await.unwrap();
+    assert_eq!(correction.await.unwrap(), Err(TWO_ENTRIES.to_owned()));
+    assert_eq!(
+        stored(&pool).await.1,
+        0,
+        "nothing of the correction was written"
+    );
+
+    // A clock action arriving while a correction holds the person's clock
+    // waits for it, and then reads the entry the correction left open.
+    let mut correcting = pool.begin().await.unwrap();
+    lock_clock(&mut correcting, DEMO_ORG_ID, c.beto)
+        .await
+        .unwrap();
+    let start = {
+        let pool = pool.clone();
+        tokio::spawn(async move { act(&pool, DEMO_ORG_ID, c.beto, Action::Start).await })
+    };
+    until_waiting(&pool, 1).await;
+    sqlx::query(
+        "INSERT INTO attendance_events (tenant_id, employee_id, event_time, kind) \
+         VALUES ($1, $2, now() - interval '1 hour', 'in')",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(c.beto)
+    .execute(&mut *correcting)
+    .await
+    .unwrap();
+    correcting.commit().await.unwrap();
+    let started = start.await.unwrap();
+    assert_eq!(
+        started.map_err(|err| crate::attendance::clock::refusal_text(&err)),
+        Err(ALREADY_OPEN.to_owned())
+    );
+    let beto_punches: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM attendance_events WHERE employee_id = $1")
+            .bind(c.beto)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(beto_punches, 1, "one open run, not two");
+}
+
 // ---------------------------------------------------------------------------
 // Through HTTP
 // ---------------------------------------------------------------------------
 
-async fn post<T: serde::Serialize>(
+pub(super) async fn post<T: serde::Serialize>(
     app: &axum::Router,
     path: &str,
     session: &str,

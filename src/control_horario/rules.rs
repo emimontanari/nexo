@@ -8,9 +8,11 @@
 //! run belongs to the day its entry falls on, whole: a night shift that
 //! starts at 22:00 and ends at 06:00 the next morning is worked on the day
 //! it was scheduled, and the two runs of a split shift are both that day's.
-//! The time a run adds up to is the Reloj's own math
-//! ([`crate::attendance::marks::worked_secs`]: its stretches, pauses
-//! excluded, an open run counting up to "now"), never a second copy of it.
+//! Both rules, and the time a day's runs add up to, are the Reloj's own
+//! ([`crate::attendance::marks::runs_by_day`] and
+//! [`crate::attendance::marks::runs_worked_secs`]: its stretches, pauses
+//! excluded, an open run counting up to "now"), never a second copy: the
+//! person's Reloj shows the same day.
 //!
 //! **What is scheduled.** The published day of the schedule
 //! ([`crate::turnos::schedule::DaySchedule`], resolved by
@@ -57,7 +59,10 @@
 use chrono::{Days, NaiveDate, NaiveDateTime, TimeDelta};
 use serde::{Deserialize, Serialize};
 
-use crate::attendance::marks::{self, Mark, MarkKind};
+#[cfg(test)]
+use crate::attendance::marks::MarkKind;
+use crate::attendance::marks::{self, Mark};
+pub use crate::attendance::marks::{is_open, runs};
 use crate::turnos::schedule::DaySchedule;
 use crate::ui::StatusTone;
 
@@ -186,34 +191,6 @@ impl Presence {
     }
 }
 
-/// The runs of the clock in `marks` (oldest first): each one from an entry
-/// to its exit, both included, or to the last mark while it is still open.
-/// Marks outside a run (an exit, a pause or a regreso before any entry: the
-/// tail of a run that began earlier) belong to no run.
-pub fn runs(marks: &[Mark]) -> Vec<&[Mark]> {
-    let mut runs = Vec::new();
-    let mut start: Option<usize> = None;
-    for (index, mark) in marks.iter().enumerate() {
-        match (start, mark.kind) {
-            (None, MarkKind::In) => start = Some(index),
-            (Some(first), MarkKind::Out) => {
-                runs.push(&marks[first..=index]);
-                start = None;
-            }
-            _ => {}
-        }
-    }
-    if let Some(first) = start {
-        runs.push(&marks[first..]);
-    }
-    runs
-}
-
-/// Whether a run is still open: running or paused.
-pub fn is_open(run: &[Mark]) -> bool {
-    marks::phase(run).is_open()
-}
-
 /// The scheduled ranges of a day, as instants of the zone: each one from
 /// its start on that date and lasting its minutes (into the next day when
 /// it crosses midnight).
@@ -272,12 +249,7 @@ impl Day<'_> {
 
     /// Whole minutes worked at `now`: the Reloj's total of every run.
     pub fn worked_minutes(&self, now: NaiveDateTime) -> i64 {
-        let secs: i64 = self
-            .runs
-            .iter()
-            .map(|run| marks::worked_secs(run, now))
-            .sum();
-        secs / 60
+        marks::runs_worked_secs(self.runs, now) / 60
     }
 }
 

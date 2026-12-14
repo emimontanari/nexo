@@ -31,9 +31,13 @@
 //! ([`timesheet`], [`sheet_page`]), a day per row computed by the same
 //! [`ssr::evaluate_at`] as the table.
 //!
+//! A person asks for a correction of their own punches and RR.HH. or their
+//! direct leader decides it ([`requests`]), in the "Aprobaciones" tab of
+//! `06-aprobaciones.html` (`approvals`).
+//!
 //! Not here yet (the next units, and their controls are not shown until
-//! then): the "Aprobaciones" tab, a collaborator asking for a correction of
-//! their own punches, overtime requests, the download of a report and
+//! then): overtime requests (S7 names them without saying what one asks
+//! for nor what approving one does), the download of a report and
 //! "Generar reportes".
 
 use std::collections::HashSet;
@@ -46,24 +50,31 @@ use uuid::Uuid;
 
 use crate::turnos::schedule::SchedulePerson;
 
+pub mod approvals;
 pub mod corrections;
 pub mod editor;
 pub mod filters;
 pub mod page;
+pub mod requests;
 pub mod rules;
 pub mod sheet_page;
 pub mod timesheet;
 
+pub use approvals::ApprovalsPage;
 pub use page::ControlHorarioPage;
 pub use rules::{Incident, Presence};
 pub use sheet_page::TimesheetPage;
 
+#[cfg(all(test, feature = "ssr"))]
+mod approval_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod correction_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod editor_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod page_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod request_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod tests;
 
@@ -405,8 +416,8 @@ pub mod ssr {
         Period, PersonLine, RunLine, ScheduledShift, DENIED, MAX_FILTER_AREAS, MAX_FILTER_PEOPLE,
         TOO_MANY_AREAS, TOO_MANY_PEOPLE,
     };
-    use crate::attendance::clock::ssr::{complete_local_runs, local_marks_of};
-    use crate::attendance::marks::Mark;
+    use crate::attendance::clock::ssr::run_marks_of;
+    use crate::attendance::marks::{runs_by_day, Mark};
     use crate::auth::{AuthUser, Role};
     use crate::turnos::assignment::ssr::{people, published, View};
     use crate::turnos::schedule::{DaySchedule, RuleOrigin, SchedulePerson};
@@ -489,18 +500,9 @@ pub mod ssr {
         let mut all_days = BTreeMap::new();
         if !ids.is_empty() {
             let schedule = published(pool, tenant_id, &ids, start, end).await?;
-            // The day before brings the runs that began then (a night in
-            // course today); the day after, the exits of the last day's
-            // night runs.
-            let (from, to) = (
-                start.pred_opt().unwrap_or(start),
-                end.succ_opt().unwrap_or(end),
-            );
             let mut conn = pool.acquire().await?;
-            let mut marks = local_marks_of(&mut conn, tenant_id, &ids, from, to, &zone).await?;
-            if to < today {
-                complete_local_runs(&mut conn, tenant_id, &mut marks, to, &zone, now).await?;
-            }
+            let marks =
+                run_marks_of(&mut conn, tenant_id, &ids, (start, end), today, &zone, now).await?;
             drop(conn);
             let mut days: BTreeMap<Uuid, Vec<&DaySchedule>> = BTreeMap::new();
             for day in &schedule.days {
@@ -552,14 +554,10 @@ pub mod ssr {
         leaves: &HashSet<(Uuid, NaiveDate)>,
         judging: Judging,
     ) -> (PersonLine, Vec<DayTotal>) {
-        let runs = rules::runs(marks);
-        let latest_open = runs.last().is_some_and(|run| rules::is_open(run));
-        let mut by_day: BTreeMap<NaiveDate, Vec<&[Mark]>> = BTreeMap::new();
-        for run in &runs {
-            if let Some(entry) = run.first() {
-                by_day.entry(entry.at.date()).or_default().push(run);
-            }
-        }
+        let latest_open = rules::runs(marks)
+            .last()
+            .is_some_and(|run| rules::is_open(run));
+        let by_day = runs_by_day(marks);
         let mut row = PersonLine {
             person: person.clone(),
             scheduled_minutes: 0,

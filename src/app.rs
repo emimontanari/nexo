@@ -1,7 +1,7 @@
 use crate::attendance::AsistenciaPage;
 use crate::auth::{LoginPage, WithAuth};
 use crate::comms::{MuroPage, NoticiasPage};
-use crate::control_horario::{ControlHorarioPage, TimesheetPage};
+use crate::control_horario::{ApprovalsPage, ControlHorarioPage, TimesheetPage};
 use crate::culture::{CanjesPage, CelebracionesPage, ReconocimientosPage};
 use crate::employees::{LegajosPage, MiLegajoPage};
 use crate::landing::LandingPage;
@@ -67,6 +67,10 @@ pub fn App() -> impl IntoView {
                         <Route
                             path=(StaticSegment("control-horario"), StaticSegment("hoja"))
                             view=TimesheetPage
+                        />
+                        <Route
+                            path=(StaticSegment("control-horario"), StaticSegment("aprobaciones"))
+                            view=ApprovalsPage
                         />
                         <Route path=StaticSegment("organigrama") view=OrgChartPage/>
                         <Route path=StaticSegment("vacaciones") view=VacacionesPage/>

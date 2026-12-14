@@ -260,10 +260,14 @@ fn in_order(html: &str, texts: &[&str]) {
     }
 }
 
-/// Nothing of the next units is on screen: approvals, reports, downloads.
+/// Nothing of the next units is on screen: reports, downloads, overtime.
+/// The "Aprobaciones" tab is a link to its own page ([`super::approvals`]).
 fn no_later_controls(html: &str) {
+    assert!(
+        html.contains(r#"href="/panel/control-horario/aprobaciones""#),
+        "{html}"
+    );
     for absent in [
-        "Aprobaciones",
         "Generar reportes",
         "Descargar",
         "Solicitar",
@@ -288,7 +292,7 @@ fn the_daily_view_of_today_reads_as_the_artboard() {
         &html,
         &[
             r#"aria-current="page""#,
-            ">Colaboradores</a>",
+            ">Colaboradores<",
             ">Estados<",
             ">Incidencias<",
             r#"aria-label="Filtrar""#,
