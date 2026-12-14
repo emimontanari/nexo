@@ -17,8 +17,12 @@
 //!   publicar turno, eliminar), the panel of an empty cell (asignar turno,
 //!   día de descanso or plantilla), the detail's "Editar turno" and the "+"
 //!   menu.
-//! - A leader sees their own team, drafts and counters included, and no
-//!   control that writes (L15).
+//! - A leader sees their direct reports (never their own row), drafts and
+//!   counters included, and every control that writes their schedule (S15:
+//!   "El líder también, en su equipo"); "Publicar (n)" counts and publishes
+//!   their team's changes. The repository stays RR.HH.'s: no link to it, no
+//!   shift from scratch, no "Crear plantilla", and "Editar turno" shows the
+//!   shift's own fields read-only.
 //! - A collaborator sees only their own published week: the server never
 //!   sends them a draft, and the page has no counters and no menus.
 //!
@@ -33,7 +37,7 @@
 //! resource (no navigation) and reports itself in a toast; an answer that
 //! arrives after the page is gone, or after a newer action, is ignored.
 //!
-//! RR.HH. also copies a day ("Copiar" of a filled cell) and pastes it on
+//! Whoever writes also copies a day ("Copiar" of a filled cell) and pastes it on
 //! another cell (its menu, or the panel of an empty one) or on every cell
 //! chosen with "Seleccionar todo"; "Duplicar planificación" copies the
 //! period on screen for the people on screen onto another period after a
@@ -90,7 +94,8 @@ pub const WEEK_PARAM: &str = "semana";
 pub enum Viewer {
     /// RR.HH.: everybody, drafts included, and every control that writes.
     Admin,
-    /// A leader: their team, drafts included, read-only (L15).
+    /// A leader: their team, drafts included, and the controls that write
+    /// its schedule (S15), not the repository.
     Leader,
     /// A collaborator (or anybody else): their own published week.
     Person,
@@ -107,8 +112,15 @@ impl Viewer {
         }
     }
 
-    /// Whether the controls that write are offered.
+    /// Whether the controls that write the schedule are offered (the
+    /// server checks whose: [`super::assignment::ssr::View::confirm_writes`]).
     pub fn writes(self) -> bool {
+        matches!(self, Viewer::Admin | Viewer::Leader)
+    }
+
+    /// Whether the repository is written from here: a shift from scratch,
+    /// a shift's own fields, "Crear plantilla" and the repository's link.
+    pub fn repository(self) -> bool {
         self == Viewer::Admin
     }
 
@@ -922,8 +934,8 @@ fn ScheduleGrid(
         </PageHeader>
     };
     // The repository the assign panels offer: the company's shifts and
-    // patterns, read only while one of those panels is open and only for
-    // RR.HH. (the server refuses them for anybody else).
+    // patterns, read only while one of those panels is open and only by
+    // who assigns (the server refuses them to a collaborator).
     let writes = viewer.writes();
     let catalog = Resource::new(
         move || {
@@ -1133,12 +1145,12 @@ fn ScheduleGrid(
                 </div>
             </div>
         </section>
-        <AssignPanel range state/>
-        <ShiftPanel range state catalog/>
-        <PatternPanel range state catalog/>
+        <AssignPanel viewer range state/>
+        <ShiftPanel viewer range state catalog/>
+        <PatternPanel viewer range state catalog/>
         <RestPanel range state/>
         <DetailPanel viewer range state/>
-        <EditPanel range state/>
+        <EditPanel viewer range state/>
         {viewer.drafts().then(|| view! { <FilterPanel range state period anchor=start/> })}
         {viewer.writes().then(|| view! { <DuplicatePanel state/> })}
     }
@@ -1292,7 +1304,7 @@ fn Toolbar(
             }
         }
     });
-    let repository = viewer.writes().then(|| {
+    let repository = viewer.repository().then(|| {
         view! {
             <Button variant=ButtonVariant::Outline icon=IconName::Calendar href=ADMIN_SHIFTS_ROUTE>
                 "Repositorio de turnos"
@@ -1498,7 +1510,7 @@ fn face(kind: CellKind, day: &DaySchedule, compact: bool) -> AnyView {
     }
 }
 
-/// The menu of a filled cell (RR.HH.): ver detalle, editar its one shift,
+/// The menu of a filled cell (who writes): ver detalle, editar its one shift,
 /// publicar turno while something is pending, and eliminar while something
 /// is scheduled.
 fn cell_menu(day: &DaySchedule, can_paste: bool) -> Vec<MenuItem> {
@@ -1525,7 +1537,7 @@ fn cell_menu(day: &DaySchedule, can_paste: bool) -> Vec<MenuItem> {
     items
 }
 
-/// The "Más acciones" menu of the toolbar (RR.HH.): "Pegar" only with a
+/// The "Más acciones" menu of the toolbar (who writes): "Pegar" only with a
 /// day copied and cells chosen.
 fn batch_menu(copied: bool, chosen: usize) -> Vec<MenuItem> {
     let paste = MenuItem::new("pegar", "Pegar").with_icon(IconName::Clipboard);
@@ -2065,18 +2077,18 @@ mod tests {
                     date: wednesday.date,
                 })
             );
-            assert!(!state.edit.changed(), "nothing changed yet");
+            assert!(!state.edit.changed(true), "nothing changed yet");
             assert!(state.edit.valid());
 
             // A new name is a change of the shift itself; a repetition and
             // its end are a change of the rule.
             state.edit.fields.name.set("Mañana larga".into());
-            assert!(state.edit.changed());
+            assert!(state.edit.changed(true));
             state.edit.frequency.set("weekly".into());
             state.edit.ends.set("date".into());
             state.edit.until.set("2027-01-31".into());
             state.edit.holidays.set(true);
-            let act = state.edit.act().expect("the form writes");
+            let act = state.edit.act(true).expect("the form writes");
             match act {
                 Act::Edit { id, shift, details } => {
                     assert_eq!(id, saved.id().unwrap().to_string());
@@ -2112,7 +2124,11 @@ mod tests {
             state.open_edit(&wednesday);
 
             state.edit.fields.name.set("Mañana larga".into());
-            let Act::Edit { shift, details, .. } = state.edit.act().expect("the shift changed")
+            // A leader's editor never writes the shift's own fields (S15):
+            // with only the name changed it has nothing to save.
+            assert!(!state.edit.changed(false));
+            assert!(state.edit.act(false).is_none());
+            let Act::Edit { shift, details, .. } = state.edit.act(true).expect("the shift changed")
             else {
                 panic!("not an edit");
             };
@@ -2147,11 +2163,11 @@ mod tests {
             wednesday.shifts.push(cycle.shift.clone().unwrap());
 
             state.open_edit(&wednesday);
-            assert!(!state.edit.changed(), "nothing changed yet");
+            assert!(!state.edit.changed(true), "nothing changed yet");
             state.edit.repeat.set(false);
             state.edit.holidays.set(true);
-            assert!(state.edit.changed());
-            let act = state.edit.act().expect("the form writes");
+            assert!(state.edit.changed(true));
+            let act = state.edit.act(true).expect("the form writes");
             match act {
                 Act::Edit { id, shift, details } => {
                     assert_eq!(id, cycle.id().unwrap().to_string());
@@ -2181,7 +2197,7 @@ mod tests {
             rest.rules.push(rule(entry(Frequency::Once), false));
             state.open_edit(&rest);
             assert!(!state.edit.valid(), "there is nothing to edit");
-            assert!(state.edit.act().is_none());
+            assert!(state.edit.act(true).is_none());
         });
     }
 
@@ -2312,10 +2328,12 @@ mod tests {
     }
 
     #[test]
-    fn only_rrhh_writes_and_only_the_person_misses_the_drafts() {
-        assert!(Viewer::Admin.writes() && Viewer::Admin.drafts());
-        assert!(!Viewer::Leader.writes() && Viewer::Leader.drafts());
+    fn a_leader_writes_the_schedule_but_only_rrhh_the_repository() {
+        assert!(Viewer::Admin.writes() && Viewer::Admin.drafts() && Viewer::Admin.repository());
+        assert!(Viewer::Leader.writes() && Viewer::Leader.drafts());
+        assert!(!Viewer::Leader.repository());
         assert!(!Viewer::Person.writes() && !Viewer::Person.drafts());
+        assert!(!Viewer::Person.repository());
         assert_eq!(Viewer::of(None), Viewer::Person);
     }
 }

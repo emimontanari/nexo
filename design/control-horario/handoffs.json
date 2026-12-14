@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "chosen": "02-filtros.html",
+  "handoffs": {
+    "01-colaboradores-diario.html": {
+      "status": "in_progress",
+      "queued": true,
+      "sentAt": "2026-12-12T14:25:48.361Z",
+      "startedAt": "2026-12-12T14:28:39.524Z",
+      "implementedAt": null,
+      "feature": "odd/tasks/asistencia.md",
+      "note": "Es la tarea T6: tabla del equipo con programado, trabajado, marcajes e incidencias."
+    },
+    "02-filtros.html": {
+      "status": "in_progress",
+      "queued": true,
+      "sentAt": "2026-12-12T14:25:52.250Z",
+      "startedAt": "2026-12-12T14:28:51.722Z",
+      "implementedAt": null,
+      "feature": "odd/tasks/asistencia.md",
+      "note": "Entra con la tarea T6, junto con la pantalla principal del control horario."
+    }
+  }
+}
