@@ -14,8 +14,9 @@
 //!
 //! The artboard's selection checkboxes, filter button and sortable header
 //! are not here: no bulk action, no second type of request and no other
-//! order exist yet, so they would do nothing. "Generar reportes" is the
-//! next unit's.
+//! order exist yet, so they would do nothing. There is no report action on
+//! this tab either: reports use the period and filters of Control horario,
+//! and this tab carries neither.
 //!
 //! The URL holds the list and the search ([`ApprovalQuery`]), so a reload
 //! shows the same one.
@@ -35,9 +36,9 @@ use super::requests::{
 };
 use crate::attendance::clock::refusal_text;
 use crate::ui::{
-    Button, ButtonSize, ButtonVariant, Drawer, DrawerFooter, Icon, IconName, PageActions,
-    PageHeader, PersonCell, SearchInput, Skeleton, SkeletonKind, StatusPill, StatusTone,
-    TextAreaField, ToastRegion, Toasts,
+    Button, ButtonSize, ButtonVariant, Drawer, DrawerFooter, Icon, IconName, PageHeader,
+    PersonCell, SearchInput, Skeleton, SkeletonKind, StatusPill, StatusTone, TextAreaField,
+    ToastRegion, Toasts,
 };
 
 /// The tab's page.
@@ -348,30 +349,9 @@ pub fn ApprovalsPage() -> impl IntoView {
     let ui = ApprovalUi::new(url.with_untracked(|url| url.search.clone()));
     super::page::follow_search(move || url.with(|url| url.search.clone()), ui.search);
     let data = Resource::new(move || ui.refresh.get(), |_| approvals());
-    let header_data = data;
     view! {
         <div data-control="aprobaciones" class="pb-6">
-            <PageHeader title="Control horario">
-                <PageActions slot>
-                    <Transition fallback=|| ().into_view()>
-                        {move || Suspend::new(async move {
-                            match header_data.await {
-                                Ok(_) => view! {
-                                    <Button
-                                        variant=ButtonVariant::Outline
-                                        icon=IconName::FileText
-                                        href=super::export::reports_href(&super::filters::Query::default())
-                                    >
-                                        "Generar reportes"
-                                    </Button>
-                                }
-                                .into_any(),
-                                Err(_) => ().into_any(),
-                            }
-                        })}
-                    </Transition>
-                </PageActions>
-            </PageHeader>
+            <PageHeader title="Control horario"/>
             <Transition fallback=|| view! { <Skeleton kind=SkeletonKind::Table rows=6/> }>
                 {move || Suspend::new(async move {
                     match data.await {

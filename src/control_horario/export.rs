@@ -47,6 +47,10 @@ pub const DOWNLOAD_PARAM: &str = "descargar";
 pub const KIND_PARAM: &str = "tipo";
 /// Id of the GET form of the download drawer.
 const FORM_ID: &str = "control-reporte-form";
+/// A report kind that is not one of [`ReportKind::ALL`].
+pub const UNKNOWN_KIND: &str = "El tipo de reporte no existe.";
+/// A filter key repeated in the CSV route's URL.
+pub const REPEATED_FILTER: &str = "No podés repetir un filtro en la URL.";
 
 /// Which of the two reports is downloaded.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -102,11 +106,20 @@ impl ReportKind {
         }
     }
 
-    /// The query value, or the default consolidated report.
-    pub fn parse(raw: &str) -> Self {
-        match raw.trim() {
-            "detallado" => ReportKind::Detailed,
-            _ => ReportKind::Consolidated,
+    /// The kind of a canonical slug, if it is one of [`ReportKind::ALL`].
+    pub fn from_slug(raw: &str) -> Option<Self> {
+        let raw = raw.trim();
+        Self::ALL.into_iter().find(|kind| kind.slug() == raw)
+    }
+
+    /// The query value: the default consolidated report when absent, or
+    /// `None` when a value was given that is not one of [`ReportKind::ALL`].
+    pub fn parse(raw: &str) -> Option<Self> {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            Some(Self::default())
+        } else {
+            Self::from_slug(raw)
         }
     }
 }
@@ -120,6 +133,9 @@ fn query_string(query: &Query, extra: &[(&str, &str)]) -> String {
         .map(|(key, value)| (key.to_owned(), value))
         .collect();
     for (key, value) in extra {
+        // Replace an existing key instead of appending a duplicate (for
+        // example, `tipo` already present in the query).
+        pairs.retain(|(seen, _)| seen != key);
         pairs.push(((*key).to_owned(), (*value).to_owned()));
     }
     if pairs.is_empty() {
@@ -321,6 +337,46 @@ const TD: &str = "h-17 border-t border-line px-4 py-2 align-middle text-ink";
 pub fn ReportesPage() -> impl IntoView {
     let query = use_query_map();
     let url = Memo::new(move |_| query.with(Query::from_params));
+    let input = Memo::new(move |_| url.with(Query::input));
+    // The same data call as the listing decides whether the reader may see
+    // the reports at all.
+    let data = Resource::new(move || input.get(), super::time_control);
+    view! {
+        <div data-control="reportes" class="pb-6">
+            <header class="mb-6 flex items-center gap-2">
+                {move || {
+                    let href = url.get().href();
+                    view! {
+                        <IconButton
+                            icon=IconName::X
+                            label="Cerrar"
+                            variant=ButtonVariant::Text
+                            href=href
+                        />
+                    }
+                }}
+                <h1 class="text-lg font-semibold text-ink">"Reportes"</h1>
+            </header>
+            <Transition fallback=|| ().into_view()>
+                {move || Suspend::new(async move {
+                    match data.await {
+                        Ok(_) => view! { <ReportsBody url/> }.into_any(),
+                        Err(err) => view! {
+                            <p role="alert" class="mx-auto mt-4 w-full max-w-250 rounded-card bg-danger-subtle px-4 py-3 text-sm text-danger-fg">
+                                {crate::attendance::clock::refusal_text(&err)}
+                            </p>
+                        }
+                        .into_any(),
+                    }
+                })}
+            </Transition>
+        </div>
+    }
+}
+
+/// The reports table, once the reader was allowed in.
+#[component]
+fn ReportsBody(url: Memo<Query>) -> impl IntoView {
     let rows = ReportKind::ALL.into_iter().map(|kind| {
         view! {
             <tr data-control="reporte" data-tipo=kind.slug() class="border-t border-line">
@@ -340,45 +396,37 @@ pub fn ReportesPage() -> impl IntoView {
         }
     });
     view! {
-        <div data-control="reportes" class="pb-6">
-            <header class="mb-6 flex items-center gap-2">
+        <section class="mx-auto w-full max-w-250">
+            <div class="mb-4">
+                <h2 class="text-xl font-semibold text-ink">"Reportes de horas"</h2>
+                <p class="mt-1 text-sm text-ink-muted">
+                    "El reporte usa el período y los filtros elegidos en Control horario."
+                </p>
                 {move || {
                     let href = url.get().href();
                     view! {
-                        <IconButton
-                            icon=IconName::X
-                            label="Cerrar"
-                            variant=ButtonVariant::Text
-                            href=href
-                        />
+                        <Button variant=ButtonVariant::Text href=href class="mt-2">
+                            "Volver a Control horario"
+                        </Button>
                     }
                 }}
-                <h1 class="text-lg font-semibold text-ink">"Reportes"</h1>
-            </header>
-            <section class="mx-auto w-full max-w-250">
-                <div class="mb-4">
-                    <h2 class="text-xl font-semibold text-ink">"Reportes de horas"</h2>
-                    <p class="mt-1 text-sm text-ink-muted">
-                        "Elegí el período y los colaboradores, y descargalo en CSV."
-                    </p>
-                </div>
-                <div class="overflow-hidden rounded-card border border-line bg-surface shadow-card">
-                    <table class="w-full border-collapse text-base">
-                        <colgroup>
-                            <col/>
-                            <col class="w-36"/>
-                        </colgroup>
-                        <thead>
-                            <tr>
-                                <th scope="col" class=TH>"Reporte"</th>
-                                <th scope="col" class=TH><span class="sr-only">"Acción"</span></th>
-                            </tr>
-                        </thead>
-                        <tbody>{rows.collect_view()}</tbody>
-                    </table>
-                </div>
-            </section>
-        </div>
+            </div>
+            <div class="overflow-hidden rounded-card border border-line bg-surface shadow-card">
+                <table class="w-full border-collapse text-base">
+                    <colgroup>
+                        <col/>
+                        <col class="w-36"/>
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th scope="col" class=TH>"Reporte"</th>
+                            <th scope="col" class=TH><span class="sr-only">"Acción"</span></th>
+                        </tr>
+                    </thead>
+                    <tbody>{rows.collect_view()}</tbody>
+                </table>
+            </div>
+        </section>
     }
 }
 
@@ -483,10 +531,11 @@ pub mod ssr {
     use axum_extra::extract::CookieJar;
     use chrono::{DateTime, Utc};
     use leptos::prelude::*;
+    use leptos_router::location::Url;
     use leptos_router::params::ParamsMap;
     use sqlx::PgPool;
 
-    use super::{csv, filename, ReportKind, KIND_PARAM};
+    use super::{csv, filename, ReportKind, KIND_PARAM, REPEATED_FILTER, UNKNOWN_KIND};
     use crate::attendance::clock::refusal_text;
     use crate::auth::ssr::{session_user_by_token, SESSION_COOKIE};
     use crate::auth::AuthUser;
@@ -560,13 +609,34 @@ pub mod ssr {
         }
     }
 
+    /// The query parameters of a raw query string, decoded once each; a
+    /// key repeated in the URL is refused instead of silently keeping the
+    /// last value.
+    fn query_params(raw: Option<&str>) -> Result<HashMap<String, String>, &'static str> {
+        let mut params = HashMap::new();
+        for pair in raw
+            .unwrap_or_default()
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+        {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let key = Url::unescape(&key.replace('+', " "));
+            let value = Url::unescape(&value.replace('+', " "));
+            if params.contains_key(&key) {
+                return Err(REPEATED_FILTER);
+            }
+            params.insert(key, value);
+        }
+        Ok(params)
+    }
+
     /// The HTTP handler of the CSV route: a plain GET with the session
     /// cookie, the listing's filters and the report kind.
     pub async fn download(
         pool: PgPool,
         headers: HeaderMap,
         jar: CookieJar,
-        params: HashMap<String, String>,
+        raw_query: Option<String>,
     ) -> Response {
         let Some(token) = jar
             .get(SESSION_COOKIE)
@@ -581,12 +651,19 @@ pub mod ssr {
             }
             Err(_) => return text_response(StatusCode::INTERNAL_SERVER_ERROR, UNEXPECTED_FAILURE),
         };
-        let kind = ReportKind::parse(
+        let params = match query_params(raw_query.as_deref()) {
+            Ok(params) => params,
+            Err(message) => return text_response(StatusCode::BAD_REQUEST, message),
+        };
+        let kind = match ReportKind::parse(
             params
                 .get(KIND_PARAM)
                 .map(String::as_str)
                 .unwrap_or_default(),
-        );
+        ) {
+            Some(kind) => kind,
+            None => return text_response(StatusCode::BAD_REQUEST, UNKNOWN_KIND),
+        };
         let params_map = ParamsMap::from_iter(params);
         let query = Query::from_params(&params_map);
         let now = request_now(&headers);
@@ -619,11 +696,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kind_parses_and_describes_both_reports() {
-        assert_eq!(ReportKind::parse("detallado"), ReportKind::Detailed);
-        assert_eq!(ReportKind::parse(""), ReportKind::Consolidated);
-        assert_eq!(ReportKind::parse("otro"), ReportKind::Consolidated);
+    fn every_kind_parses_from_its_canonical_slug() {
+        for kind in ReportKind::ALL {
+            assert_eq!(ReportKind::from_slug(kind.slug()), Some(kind));
+        }
+        assert_eq!(ReportKind::parse(""), Some(ReportKind::Consolidated));
+        assert_eq!(
+            ReportKind::parse("consolidado"),
+            Some(ReportKind::Consolidated)
+        );
+        assert_eq!(ReportKind::parse("detallado"), Some(ReportKind::Detailed));
+        assert_eq!(ReportKind::parse("otro"), None);
+        assert_eq!(ReportKind::parse("DETALLADO"), None);
         assert_eq!(ReportKind::Consolidated.slug(), "consolidado");
         assert_eq!(ReportKind::Detailed.label(), "Reporte detallado");
+    }
+
+    #[test]
+    fn the_kind_link_replaces_an_existing_tipo() {
+        let query = Query::default();
+        assert_eq!(
+            export_href(&query, ReportKind::Detailed),
+            format!("{EXPORT_PATH}?tipo=detallado")
+        );
+        let href = query_string(
+            &query,
+            &[(KIND_PARAM, "consolidado"), (KIND_PARAM, "detallado")],
+        );
+        assert_eq!(href.matches("tipo=").count(), 1, "{href}");
+        assert_eq!(href, "?tipo=detallado");
     }
 }

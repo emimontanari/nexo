@@ -366,6 +366,75 @@ async fn the_export_scopes_every_profile_and_refuses_a_collaborator(pool: sqlx::
 // ---------------------------------------------------------------------------
 
 #[sqlx::test(migrations = "./migrations")]
+async fn the_export_refuses_an_unknown_kind(pool: sqlx::PgPool) {
+    company(&pool).await;
+    let app = app(pool.clone());
+    let admin = login(&app, "admin@control.test").await;
+    let now = instant(&pool, NEXT, "12:00").await;
+    for kind in ["otro", "consolidados", "DETALLADO"] {
+        let path = format!(
+            "{EXPORT}?periodo=diario&fecha={D}&tipo={kind}",
+            EXPORT = export::EXPORT_PATH
+        );
+        let (status, headers, body) = export(&app, &path, &admin, now).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{kind}: {body}");
+        assert_eq!(body, export::UNKNOWN_KIND, "{kind}");
+        assert!(
+            headers.get(CONTENT_DISPOSITION).is_none(),
+            "{kind}: no attachment"
+        );
+        assert!(!body.starts_with('\u{FEFF}'), "{kind}: {body:?}");
+    }
+    // No kind at all is still the consolidated report.
+    let path = format!(
+        "{EXPORT}?periodo=diario&fecha={D}",
+        EXPORT = export::EXPORT_PATH
+    );
+    let (status, _, body) = export(&app, &path, &admin, now).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.starts_with('\u{FEFF}'));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_route_refuses_a_repeated_key_and_keeps_a_multi_person_filter(pool: sqlx::PgPool) {
+    let c = company(&pool).await;
+    let manana = shift_id(&pool, "Mañana").await;
+    assign(&pool, &[c.ana, c.beto], manana, D, false).await;
+    publish(&pool).await;
+    let app = app(pool.clone());
+    let admin = login(&app, "admin@control.test").await;
+    let now = instant(&pool, NEXT, "12:00").await;
+
+    // Two people in one filter survive the round trip through the route.
+    let query = Query {
+        period: Period::Daily,
+        date: D.into(),
+        people: vec![c.ana, c.beto],
+        ..Query::default()
+    };
+    let path = export::export_href(&query, ReportKind::Consolidated);
+    assert_eq!(path.matches("tipo=").count(), 1, "{path}");
+    let (status, _, body) = export(&app, &path, &admin, now).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rows = parse_csv(&body);
+    let names: Vec<&str> = rows.iter().skip(1).map(|row| row[0].as_str()).collect();
+    assert_eq!(names, ["Ana Prueba", "Beto Prueba"], "{body}");
+
+    // A repeated filter key is refused, not silently narrowed to one value.
+    let duplicated = format!(
+        "{}?periodo=diario&fecha={D}&personas={}&personas={}&tipo=consolidado",
+        export::EXPORT_PATH,
+        c.ana,
+        c.beto
+    );
+    let (status, headers, body) = export(&app, &duplicated, &admin, now).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body, export::REPEATED_FILTER);
+    assert!(headers.get(CONTENT_DISPOSITION).is_none());
+    assert!(!body.starts_with('\u{FEFF}'), "{body:?}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn the_export_refuses_an_over_cap_or_backwards_range(pool: sqlx::PgPool) {
     company(&pool).await;
     let app = app(pool.clone());
@@ -643,17 +712,24 @@ async fn the_controls_show_for_admin_and_leader_and_never_for_a_collaborator(poo
     );
     assert!(!body.contains("reportes.csv"), "{body}");
 
-    // The Approvals tab's header offers the same action to a reader who
-    // may see it, and nothing to a collaborator.
+    // The Approvals tab carries no period or filter for a report, so it
+    // offers no report action that would silently use the defaults.
     let body = page(&app, "/panel/control-horario/aprobaciones", &admin).await;
     assert_eq!(body.matches("<h1").count(), 1, "one title");
-    assert!(body.contains(">Generar reportes<"));
+    assert!(!body.contains("Generar reportes"), "{body}");
+    assert!(!body.contains("/panel/control-horario/reportes"), "{body}");
     let body = page(&app, "/panel/control-horario/aprobaciones", &collaborator).await;
     assert!(body.contains(DENIED), "{body}");
     assert!(!body.contains("Generar reportes"), "{body}");
 
     // The download button opens the "Descargar reporte" drawer, whose form
-    // is a plain GET to the route with the listing's filters.
+    // is a plain GET to the route with the listing's filters. Without the
+    // parameter the drawer is closed; with it, a reload opens it.
+    let closed = page(&app, "/panel/control-horario", &admin).await;
+    assert!(
+        !closed.contains(r#"id="control-reporte-descargar""#),
+        "{closed}"
+    );
     let drawer_path = format!(
         "/panel/control-horario?periodo=semanal&fecha=2026-12-07&personas={}&descargar=1",
         c.ana
@@ -681,6 +757,19 @@ async fn the_controls_show_for_admin_and_leader_and_never_for_a_collaborator(poo
     assert!(drawer.contains(r#"value="semanal""#), "{drawer}");
     assert!(drawer.contains(r#"name="personas""#), "{drawer}");
 
+    // A refused reader gets the module's denial, not the drawer.
+    let refused = page(&app, &drawer_path, &collaborator).await;
+    assert!(refused.contains(DENIED), "{refused}");
+    for absent in [
+        r#"role="dialog""#,
+        r#"id="control-reporte-descargar""#,
+        "Descargar CSV",
+        "Configurar reporte",
+        "reportes.csv",
+    ] {
+        assert!(!refused.contains(absent), "{absent}: {refused}");
+    }
+
     // "Generar reportes" opens the reports page with the same filters and a
     // plain link per report kind.
     let reports_path = format!(
@@ -692,12 +781,18 @@ async fn the_controls_show_for_admin_and_leader_and_never_for_a_collaborator(poo
     for text in [
         ">Reportes</h1>",
         "Reportes de horas",
+        "El reporte usa el período y los filtros elegidos en Control horario.",
+        "Volver a Control horario",
         "Reporte consolidado",
         "Reporte detallado",
         ">Generar<",
     ] {
         assert!(body.contains(text), "{text}: {body}");
     }
+    assert!(
+        !body.contains("Elegí el período y los colaboradores, y descargalo en CSV."),
+        "{body}"
+    );
     for kind in ReportKind::ALL {
         let query = Query {
             period: Period::Weekly,
@@ -716,4 +811,19 @@ async fn the_controls_show_for_admin_and_leader_and_never_for_a_collaborator(poo
         )),
         "{body}"
     );
+
+    // A refused reader gets the module's denial on the reports page too,
+    // with no report links.
+    let refused = page(&app, &reports_path, &collaborator).await;
+    assert!(refused.contains(DENIED), "{refused}");
+    assert_eq!(refused.matches("<h1").count(), 1, "one title");
+    for absent in [
+        ">Generar<",
+        "Reportes de horas",
+        "Reporte consolidado",
+        "Reporte detallado",
+        "reportes.csv",
+    ] {
+        assert!(!refused.contains(absent), "{absent}: {refused}");
+    }
 }

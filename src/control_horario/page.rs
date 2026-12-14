@@ -14,6 +14,7 @@
 
 use leptos::prelude::*;
 use leptos_router::hooks::{use_navigate, use_query_map};
+use leptos_router::params::ParamsMap;
 use leptos_router::NavigateOptions;
 use uuid::Uuid;
 
@@ -113,9 +114,10 @@ pub fn ControlHorarioPage() -> impl IntoView {
     // The server reads the period and the scope filters; the rest narrows
     // what it sent, so it is not part of the key.
     let input = Memo::new(move |_| url.with(Query::input));
-    let download_open = query.with_untracked(|query| query.get_str(DOWNLOAD_PARAM) == Some("1"));
+    let download_open = query.with_untracked(download_in_url);
     let ui = Ui::new(url.with_untracked(|url| url.search.clone())).with_download(download_open);
     follow_url_search(url, ui);
+    follow_url_download(query, ui.download);
     // A correction reads the table again.
     let data = Resource::new(
         move || (input.get(), ui.refresh.get()),
@@ -173,17 +175,20 @@ pub fn ControlHorarioPage() -> impl IntoView {
             <Transition fallback=|| view! { <Skeleton kind=SkeletonKind::Table rows=6/> }>
                 {move || Suspend::new(async move {
                     match data.await {
-                        Ok(report) => view! { <Board report url ui pending/> }.into_any(),
+                        Ok(report) => view! {
+                            <Board report url ui pending/>
+                            <DownloadDrawer
+                                url=url
+                                open=Signal::derive(move || ui.download.get())
+                                on_close=close_download
+                            />
+                        }
+                        .into_any(),
                         Err(err) => view! { <Refused url message=crate::attendance::clock::refusal_text(&err)/> }
                             .into_any(),
                     }
                 })}
             </Transition>
-            <DownloadDrawer
-                url=url
-                open=Signal::derive(move || ui.download.get())
-                on_close=close_download
-            />
             <DayEditorPanel editing=ui.editing refresh=ui.refresh toasts=ui.toasts/>
             <ToastRegion toasts=ui.toasts/>
         </div>
@@ -201,6 +206,46 @@ pub fn search_to_restore(current: &str, wanted: &str) -> Option<String> {
 /// The search input follows the URL's search ([`follow_search`]).
 fn follow_url_search(url: Memo<Query>, ui: Ui) {
     follow_search(move || url.with(|query| query.search.clone()), ui.search);
+}
+
+/// Whether the URL asks for the download drawer (`descargar=1`).
+pub(super) fn download_in_url(query: &ParamsMap) -> bool {
+    query.get_str(DOWNLOAD_PARAM) == Some("1")
+}
+
+/// The download drawer follows the URL's `descargar=1` ([`follow_download`]).
+fn follow_url_download(query: Memo<ParamsMap>, download: RwSignal<bool>) {
+    follow_download(move || query.with(download_in_url), download);
+}
+
+/// The download drawer `download` follows `wanted` when it changes, and on
+/// every Back or Forward: it lives in the page, created once, outside the
+/// table a refetch rebuilds. The router updates the URL in its own popstate
+/// listener, registered before this one.
+pub(super) fn follow_download(
+    wanted: impl Fn() -> bool + Copy + Send + Sync + 'static,
+    download: RwSignal<bool>,
+) {
+    let restore = move |open: bool| {
+        if download.with_untracked(|current| *current != open) {
+            download.set(open);
+        }
+    };
+    let url_open = Memo::new(move |_| wanted());
+    Effect::new(move |_| restore(url_open.get()));
+    Effect::new(move |_| {
+        let listener = window_event_listener(leptos::ev::popstate, move |_| {
+            restore(untrack(wanted));
+        });
+        on_cleanup(move || listener.remove());
+    });
+}
+
+/// Opens the drawer's signal and returns the URL of the listing that
+/// carries `descargar=1`.
+pub(super) fn open_download(download: RwSignal<bool>, query: &Query) -> String {
+    download.set(true);
+    download_drawer_href(query)
 }
 
 /// The search input `search` follows the URL's search (`wanted`) when it
@@ -362,6 +407,7 @@ fn Toolbar(
     /// The daily view of the company's today: the only one with a state.
     today_view: bool,
 ) -> impl IntoView {
+    let navigate = use_navigate();
     let funnel_label = move || match url.with(Query::panel_count) {
         0 => "Filtrar".to_owned(),
         1 => "Filtrar, 1 filtro activo".to_owned(),
@@ -423,11 +469,31 @@ fn Toolbar(
             <PeriodControls window=report.with_value(ControlReport::window) url/>
             {move || {
                 let href = download_drawer_href(&url.get());
+                let navigate = navigate.clone();
                 view! {
                     <IconButton
                         icon=IconName::Download
                         label="Descargar reporte"
                         href=href
+                        on:click=move |ev: leptos::ev::MouseEvent| {
+                            if ev.meta_key()
+                                || ev.ctrl_key()
+                                || ev.shift_key()
+                                || ev.alt_key()
+                                || ev.button() != 0
+                            {
+                                return;
+                            }
+                            ev.prevent_default();
+                            let target = open_download(ui.download, &url.get_untracked());
+                            navigate(
+                                &target,
+                                NavigateOptions {
+                                    scroll: false,
+                                    ..Default::default()
+                                },
+                            );
+                        }
                     />
                 }
             }}

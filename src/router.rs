@@ -52,11 +52,9 @@ pub fn build_router_with(
     let export_pool = pool.clone();
     let export = move |headers: axum::http::HeaderMap,
                        jar: axum_extra::extract::CookieJar,
-                       axum::extract::Query(params): axum::extract::Query<
-        std::collections::HashMap<String, String>,
-    >| {
+                       axum::extract::RawQuery(query): axum::extract::RawQuery| {
         let pool = export_pool.clone();
-        async move { crate::control_horario::export::ssr::download(pool, headers, jar, params).await }
+        async move { crate::control_horario::export::ssr::download(pool, headers, jar, query).await }
     };
     axum::Router::new()
         .route(
