@@ -19,13 +19,14 @@ use uuid::Uuid;
 
 use super::approvals::{Section, SectionNav};
 use super::editor::{DayEditorPanel, EditTarget};
+use super::export::{download_drawer_href, reports_href, DownloadDrawer, DOWNLOAD_PARAM};
 use super::filters::{difference, hours, incident_text, punches, step_noun, window_label, Query};
 use super::requests::pending_requests;
 use super::{time_control, ControlReport, DayLine, Incident, Period, PersonLine, Presence, Window};
 use crate::ui::{
     Button, ButtonSize, ButtonVariant, DateField, Drawer, DrawerFooter, DrawerSection, Icon,
-    IconButton, IconName, KebabMenu, MenuButton, MenuItem, PageHeader, PersonCell, SearchInput,
-    Skeleton, SkeletonKind, StatusPill, ToastRegion, Toasts,
+    IconButton, IconName, KebabMenu, MenuButton, MenuItem, PageActions, PageHeader, PersonCell,
+    SearchInput, Skeleton, SkeletonKind, StatusPill, ToastRegion, Toasts,
 };
 
 /// Title of the page.
@@ -53,6 +54,8 @@ pub struct Ui {
     pub areas: RwSignal<Vec<Uuid>>,
     /// The day the editor has open.
     pub editing: RwSignal<Option<EditTarget>>,
+    /// Whether the "Descargar reporte" drawer is open.
+    pub download: RwSignal<bool>,
     /// Bumped after a correction: the data is read again.
     pub refresh: RwSignal<u64>,
     /// The page's transient messages.
@@ -68,9 +71,16 @@ impl Ui {
             people: RwSignal::new(Vec::new()),
             areas: RwSignal::new(Vec::new()),
             editing: RwSignal::new(None),
+            download: RwSignal::new(false),
             refresh: RwSignal::new(0),
             toasts: Toasts::new(),
         }
+    }
+
+    /// Starts with the download drawer open (the `descargar=1` link).
+    pub fn with_download(mut self, open: bool) -> Self {
+        self.download = RwSignal::new(open);
+        self
     }
 
     /// Opens "Filtrar por" with the filters of `query`.
@@ -103,7 +113,8 @@ pub fn ControlHorarioPage() -> impl IntoView {
     // The server reads the period and the scope filters; the rest narrows
     // what it sent, so it is not part of the key.
     let input = Memo::new(move |_| url.with(Query::input));
-    let ui = Ui::new(url.with_untracked(|url| url.search.clone()));
+    let download_open = query.with_untracked(|query| query.get_str(DOWNLOAD_PARAM) == Some("1"));
+    let ui = Ui::new(url.with_untracked(|url| url.search.clone())).with_download(download_open);
     follow_url_search(url, ui);
     // A correction reads the table again.
     let data = Resource::new(
@@ -113,12 +124,52 @@ pub fn ControlHorarioPage() -> impl IntoView {
     // The count of the "Aprobaciones" tab: read once, outside the table a
     // refetch rebuilds.
     let pending = Resource::new(|| (), |_| pending_requests());
-    // The title stays out of the transition: the page has one <h1>, also
-    // while the stream still carries the fallback. The editor and the
+    let navigate = use_navigate();
+    let close_download = Callback::new(move |_| {
+        ui.download.set(false);
+        let target = url.get_untracked().href();
+        navigate(
+            &target,
+            NavigateOptions {
+                scroll: false,
+                ..Default::default()
+            },
+        );
+    });
+    // The title stays out of the table's transition: the page has one
+    // <h1>, also while the stream still carries the fallback. Its "Generar
+    // reportes" action only appears when the server let the reader in (the
+    // same data, awaited in its own small transition). The editor and the
     // messages too: a refresh rebuilds the table, not them.
+    let header_data = data;
     view! {
         <div data-control="pagina" class="pb-6">
-            <PageHeader title=TITLE/>
+            <PageHeader title=TITLE>
+                <PageActions slot>
+                    <Transition fallback=|| ().into_view()>
+                        {move || Suspend::new(async move {
+                            match header_data.await {
+                                Ok(_) => view! {
+                                    {move || {
+                                        let href = reports_href(&url.get());
+                                        view! {
+                                            <Button
+                                                variant=ButtonVariant::Outline
+                                                icon=IconName::FileText
+                                                href=href
+                                            >
+                                                "Generar reportes"
+                                            </Button>
+                                        }
+                                    }}
+                                }
+                                .into_any(),
+                                Err(_) => ().into_any(),
+                            }
+                        })}
+                    </Transition>
+                </PageActions>
+            </PageHeader>
             <Transition fallback=|| view! { <Skeleton kind=SkeletonKind::Table rows=6/> }>
                 {move || Suspend::new(async move {
                     match data.await {
@@ -128,6 +179,11 @@ pub fn ControlHorarioPage() -> impl IntoView {
                     }
                 })}
             </Transition>
+            <DownloadDrawer
+                url=url
+                open=Signal::derive(move || ui.download.get())
+                on_close=close_download
+            />
             <DayEditorPanel editing=ui.editing refresh=ui.refresh toasts=ui.toasts/>
             <ToastRegion toasts=ui.toasts/>
         </div>
@@ -365,6 +421,16 @@ fn Toolbar(
             </span>
             <span class="flex-1"></span>
             <PeriodControls window=report.with_value(ControlReport::window) url/>
+            {move || {
+                let href = download_drawer_href(&url.get());
+                view! {
+                    <IconButton
+                        icon=IconName::Download
+                        label="Descargar reporte"
+                        href=href
+                    />
+                }
+            }}
         </div>
     }
 }

@@ -289,6 +289,13 @@ fn the_decision_panel_shows_the_request_and_asks_a_reason_to_reject() {
             ">Aprobar<",
         ],
     );
+    assert_eq!(
+        panel.matches("(opcional)").count(),
+        1,
+        "the optional marker appears once: {panel}"
+    );
+    assert!(!panel.contains("(opcional)(opcional)"), "{panel}");
+    assert!(panel.contains("Nota (opcional)"), "{panel}");
     let html = render(list(), APPROVALS_HREF, Vec::new(), Some((ana, false)));
     let panel = &html[html.find(r#"role="dialog""#).expect("the panel")..];
     in_order(

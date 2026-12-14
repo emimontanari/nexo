@@ -35,9 +35,9 @@ use super::requests::{
 };
 use crate::attendance::clock::refusal_text;
 use crate::ui::{
-    Button, ButtonSize, ButtonVariant, Drawer, DrawerFooter, Icon, IconName, PageHeader,
-    PersonCell, SearchInput, Skeleton, SkeletonKind, StatusPill, StatusTone, TextAreaField,
-    ToastRegion, Toasts,
+    Button, ButtonSize, ButtonVariant, Drawer, DrawerFooter, Icon, IconName, PageActions,
+    PageHeader, PersonCell, SearchInput, Skeleton, SkeletonKind, StatusPill, StatusTone,
+    TextAreaField, ToastRegion, Toasts,
 };
 
 /// The tab's page.
@@ -348,9 +348,30 @@ pub fn ApprovalsPage() -> impl IntoView {
     let ui = ApprovalUi::new(url.with_untracked(|url| url.search.clone()));
     super::page::follow_search(move || url.with(|url| url.search.clone()), ui.search);
     let data = Resource::new(move || ui.refresh.get(), |_| approvals());
+    let header_data = data;
     view! {
         <div data-control="aprobaciones" class="pb-6">
-            <PageHeader title="Control horario"/>
+            <PageHeader title="Control horario">
+                <PageActions slot>
+                    <Transition fallback=|| ().into_view()>
+                        {move || Suspend::new(async move {
+                            match header_data.await {
+                                Ok(_) => view! {
+                                    <Button
+                                        variant=ButtonVariant::Outline
+                                        icon=IconName::FileText
+                                        href=super::export::reports_href(&super::filters::Query::default())
+                                    >
+                                        "Generar reportes"
+                                    </Button>
+                                }
+                                .into_any(),
+                                Err(_) => ().into_any(),
+                            }
+                        })}
+                    </Transition>
+                </PageActions>
+            </PageHeader>
             <Transition fallback=|| view! { <Skeleton kind=SkeletonKind::Table rows=6/> }>
                 {move || Suspend::new(async move {
                     match data.await {
@@ -772,7 +793,6 @@ fn DecisionBody(deciding: Deciding, ui: ApprovalUi) -> impl IntoView {
                 max_length=REASON_MAX
                 rows=3
                 required=!deciding.approve
-                optional=deciding.approve
                 help=help
                 id="aprobaciones-nota"
             />

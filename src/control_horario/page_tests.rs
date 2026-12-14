@@ -260,22 +260,16 @@ fn in_order(html: &str, texts: &[&str]) {
     }
 }
 
-/// Nothing of the next units is on screen: reports, downloads, overtime.
-/// The "Aprobaciones" tab is a link to its own page ([`super::approvals`]).
+/// Nothing of the next unit is on screen: overtime and the artboard's dead
+/// filters. The "Aprobaciones" tab is a link to its own page
+/// ([`super::approvals`]) and the download button opens the report drawer.
 fn no_later_controls(html: &str) {
     assert!(
         html.contains(r#"href="/panel/control-horario/aprobaciones""#),
         "{html}"
     );
-    for absent in [
-        "Generar reportes",
-        "Descargar",
-        "Solicitar",
-        "Horas extra",
-        "Ubicación",
-        "Sedes",
-        "Festivo",
-    ] {
+    assert!(html.contains(r#"aria-label="Descargar reporte""#), "{html}");
+    for absent in ["Solicitar", "Horas extra", "Ubicación", "Sedes", "Festivo"] {
         assert!(!html.contains(absent), "{absent}: {html}");
     }
 }
