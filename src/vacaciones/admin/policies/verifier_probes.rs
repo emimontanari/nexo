@@ -1390,7 +1390,12 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 // 0035 (the schedule of a person, T5a) too; its keys,
                 // indexes and CHECKs add no column beyond these two tables.
                 || x.starts_with("shift_entry_rules|")
-                || x.starts_with("shift_pattern_assignments|")),
+                || x.starts_with("shift_pattern_assignments|")
+                // 0036 (corrections of punches by authority, T7) too: the
+                // punch's voiding and the record; its keys, CHECKs, index
+                // and triggers add no other column.
+                || x.as_str() == "attendance_events|voided_at|timestamp with time zone"
+                || x.starts_with("attendance_corrections|")),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

@@ -23,26 +23,45 @@
 //! the reader's scope on the server (they can never widen it); the state,
 //! incident and search filters narrow the rows the server sent.
 //!
-//! Not here yet (T7 and T8, and their controls are not shown until then):
-//! the "Aprobaciones" tab, a row's "Editar" and "Ver hoja de marcaje", the
-//! download of a report and "Generar reportes".
+//! A row's "Editar" opens the day editor of
+//! `04-editar-dia.html` ([`editor`]), where RR.HH. or the person's leader
+//! corrects the day's punches with a reason that is recorded
+//! ([`corrections`]); "Ver hoja de marcaje" and the arrow of the longer
+//! periods open the person's timesheet of `05-hoja-de-marcaje.html`
+//! ([`timesheet`], [`sheet_page`]), a day per row computed by the same
+//! [`ssr::evaluate_at`] as the table.
+//!
+//! Not here yet (the next units, and their controls are not shown until
+//! then): the "Aprobaciones" tab, a collaborator asking for a correction of
+//! their own punches, overtime requests, the download of a report and
+//! "Generar reportes".
 
-use chrono::{Datelike, Days, NaiveDate};
+use std::collections::HashSet;
+
+use chrono::{Datelike, Days, NaiveDate, NaiveDateTime};
 use leptos::prelude::*;
 use leptos::server_fn::codec::Json;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::attendance::marks::Mark;
 use crate::turnos::schedule::SchedulePerson;
 
+pub mod corrections;
+pub mod editor;
 pub mod filters;
 pub mod page;
 pub mod rules;
+pub mod sheet_page;
+pub mod timesheet;
 
 pub use page::ControlHorarioPage;
 pub use rules::{Incident, Presence};
+pub use sheet_page::TimesheetPage;
 
+#[cfg(all(test, feature = "ssr"))]
+mod correction_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod editor_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod page_tests;
 #[cfg(all(test, feature = "ssr"))]
@@ -58,6 +77,16 @@ pub const RANGE_TOO_LONG: &str = "El período personalizado puede tener hasta 31
 /// any 30-day stretch of payroll) fits in one range, and what the server
 /// computes for a request stays bounded by the monthly view.
 pub const MAX_CUSTOM_DAYS: i64 = 31;
+/// The most ids the collaborator filter of one request may carry: more than
+/// anybody ticks by hand in "Filtrar por", and what the server parses and
+/// compares for a request stays bounded.
+pub const MAX_FILTER_PEOPLE: usize = 200;
+/// The most ids the área filter of one request may carry.
+pub const MAX_FILTER_AREAS: usize = 100;
+/// A collaborator filter longer than [`MAX_FILTER_PEOPLE`].
+pub const TOO_MANY_PEOPLE: &str = "Podés filtrar hasta 200 colaboradores a la vez.";
+/// An área filter longer than [`MAX_FILTER_AREAS`].
+pub const TOO_MANY_AREAS: &str = "Podés filtrar hasta 100 áreas a la vez.";
 
 /// The span of days the table shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,11 +203,13 @@ pub struct ScheduledShift {
     pub pattern: Option<String>,
 }
 
-/// One run of the clock on the day: its marks in order, and whether it is
-/// still open.
+/// One run of the clock on the day: the times of its punches in order (the
+/// wall clock of the company's zone), and whether it is still open. Only
+/// what the table shows reaches the browser: not the kind of each punch nor
+/// where it was made.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunLine {
-    pub marks: Vec<Mark>,
+    pub times: Vec<NaiveDateTime>,
     pub open: bool,
 }
 
@@ -196,6 +227,34 @@ pub struct DayLine {
     pub leave: bool,
     /// The runs that start on the day, in order.
     pub runs: Vec<RunLine>,
+}
+
+/// One day of one person, judged: what the time control adds up for it
+/// (the timesheet's row and the day editor's total).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DayTotal {
+    pub scheduled_minutes: i64,
+    pub worked_minutes: i64,
+    /// In display order.
+    pub incidents: Vec<Incident>,
+    pub day: DayLine,
+}
+
+impl DayTotal {
+    /// Worked minus scheduled, in minutes.
+    pub fn difference(&self) -> i64 {
+        self.worked_minutes - self.scheduled_minutes
+    }
+}
+
+/// The period on screen: what the selector, the arrows and the label read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Window {
+    pub period: Period,
+    pub start: NaiveDate,
+    pub end: NaiveDate,
+    /// The company's today.
+    pub today: NaiveDate,
 }
 
 /// How many days of the period carry an incident.
@@ -250,7 +309,24 @@ pub struct ControlReport {
 }
 
 impl ControlReport {
+    /// The period of the report.
+    pub fn window(&self) -> Window {
+        Window {
+            period: self.period,
+            start: self.start,
+            end: self.end,
+            today: self.today,
+        }
+    }
+
     /// The day before the period, and the one after, by one period.
+    pub fn neighbours(&self) -> (NaiveDate, NaiveDate) {
+        self.window().neighbours()
+    }
+}
+
+impl Window {
+    /// The first day of the period before, and of the one after.
     pub fn neighbours(&self) -> (NaiveDate, NaiveDate) {
         let length = (self.end - self.start).num_days() + 1;
         let step = |forward: bool| match self.period {
@@ -278,18 +354,20 @@ impl ControlReport {
     }
 }
 
-/// The ids of `raw` that are ids, each one once.
-pub fn ids_of(raw: &[String]) -> Vec<Uuid> {
-    let mut ids: Vec<Uuid> = Vec::new();
-    for id in raw
+/// The ids of `raw` that are ids, each one once; `refusal` when `raw` has
+/// more than `max` entries (counted before anything is parsed).
+pub fn ids_of(
+    raw: &[String],
+    max: usize,
+    refusal: &'static str,
+) -> Result<HashSet<Uuid>, &'static str> {
+    if raw.len() > max {
+        return Err(refusal);
+    }
+    Ok(raw
         .iter()
         .filter_map(|raw| Uuid::parse_str(raw.trim()).ok())
-    {
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
-    ids
+        .collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -323,8 +401,9 @@ pub mod ssr {
 
     use super::rules::{self, Day, Incident};
     use super::{
-        ids_of, resolve_period, ControlInput, ControlReport, DayLine, IncidentCount, Period,
-        PersonLine, RunLine, ScheduledShift, DENIED,
+        ids_of, resolve_period, ControlInput, ControlReport, DayLine, DayTotal, IncidentCount,
+        Period, PersonLine, RunLine, ScheduledShift, DENIED, MAX_FILTER_AREAS, MAX_FILTER_PEOPLE,
+        TOO_MANY_AREAS, TOO_MANY_PEOPLE,
     };
     use crate::attendance::clock::ssr::{complete_local_runs, local_marks_of};
     use crate::attendance::marks::Mark;
@@ -343,7 +422,26 @@ pub mod ssr {
 
     /// The table of `input` for `user` as of the instant `now` (a test fixes
     /// it): "today" and the wall clock the rules read are `now` in the
-    /// company's zone.
+    /// company's zone. It is [`evaluate_at`] without the days.
+    pub async fn report_at(
+        pool: &PgPool,
+        user: &AuthUser,
+        input: &ControlInput,
+        now: DateTime<Utc>,
+    ) -> Result<ControlReport, ServerFnError> {
+        Ok(evaluate_at(pool, user, input, now).await?.report)
+    }
+
+    /// The table of a period and every day of every row.
+    pub struct Evaluated {
+        pub report: ControlReport,
+        /// By person: each day of the period, in date order.
+        pub days: BTreeMap<Uuid, Vec<DayTotal>>,
+    }
+
+    /// The one computation of the time control: the table of `input` for
+    /// `user` as of `now`, with each person's days, which is what the
+    /// table, the timesheet and the day editor show.
     ///
     /// Queries, whatever the number of people and days: the company's zone
     /// (one, plus one to check the zone's name the first time a process
@@ -354,16 +452,20 @@ pub mod ssr {
     /// (one, plus at most one for still-open runs that reach beyond the
     /// window). When filters leave nobody, only the zone, clock and people
     /// are read.
-    pub async fn report_at(
+    pub async fn evaluate_at(
         pool: &PgPool,
         user: &AuthUser,
         input: &ControlInput,
         now: DateTime<Utc>,
-    ) -> Result<ControlReport, ServerFnError> {
+    ) -> Result<Evaluated, ServerFnError> {
         let view = match user.role {
             Role::Employee => return Err(ServerFnError::new(DENIED)),
             Role::Admin | Role::Leader => View::of(user),
         };
+        let wanted = ids_of(&input.people, MAX_FILTER_PEOPLE, TOO_MANY_PEOPLE)
+            .map_err(ServerFnError::new)?;
+        let areas =
+            ids_of(&input.areas, MAX_FILTER_AREAS, TOO_MANY_AREAS).map_err(ServerFnError::new)?;
         let tenant_id = user.tenant_id;
         let zone = crate::leaves::clock::time_zone(pool, tenant_id).await?;
         let local_now: NaiveDateTime =
@@ -375,7 +477,6 @@ pub mod ssr {
         let today = local_now.date();
         let (period, start, end) = resolve_period(input, today).map_err(ServerFnError::new)?;
         let scope = people(pool, tenant_id, view).await?;
-        let (wanted, areas) = (ids_of(&input.people), ids_of(&input.areas));
         let kept: Vec<&SchedulePerson> = scope
             .iter()
             .filter(|person| wanted.is_empty() || wanted.contains(&person.id))
@@ -385,6 +486,7 @@ pub mod ssr {
             .collect();
         let ids: Vec<Uuid> = kept.iter().map(|person| person.id).collect();
         let mut rows = Vec::with_capacity(ids.len());
+        let mut all_days = BTreeMap::new();
         if !ids.is_empty() {
             let schedule = published(pool, tenant_id, &ids, start, end).await?;
             // The day before brings the runs that began then (a night in
@@ -405,7 +507,7 @@ pub mod ssr {
                 days.entry(day.employee_id).or_default().push(day);
             }
             for person in kept {
-                rows.push(line(
+                let (row, person_days) = line(
                     person,
                     days.get(&person.id).map(Vec::as_slice).unwrap_or_default(),
                     marks.get(&person.id).map(Vec::as_slice).unwrap_or_default(),
@@ -415,16 +517,21 @@ pub mod ssr {
                         today,
                         now: local_now,
                     },
-                ));
+                );
+                rows.push(row);
+                all_days.insert(person.id, person_days);
             }
         }
-        Ok(ControlReport {
-            period,
-            start,
-            end,
-            today,
-            scope,
-            rows,
+        Ok(Evaluated {
+            report: ControlReport {
+                period,
+                start,
+                end,
+                today,
+                scope,
+                rows,
+            },
+            days: all_days,
         })
     }
 
@@ -437,14 +544,14 @@ pub mod ssr {
     }
 
     /// One person's row from their published days, their marks (oldest
-    /// first) and the approved leaves.
+    /// first) and the approved leaves, and each of those days judged.
     fn line(
         person: &SchedulePerson,
         days: &[&DaySchedule],
         marks: &[Mark],
         leaves: &HashSet<(Uuid, NaiveDate)>,
         judging: Judging,
-    ) -> PersonLine {
+    ) -> (PersonLine, Vec<DayTotal>) {
         let runs = rules::runs(marks);
         let latest_open = runs.last().is_some_and(|run| rules::is_open(run));
         let mut by_day: BTreeMap<NaiveDate, Vec<&[Mark]>> = BTreeMap::new();
@@ -461,6 +568,7 @@ pub mod ssr {
             state: None,
             day: None,
         };
+        let mut totals = Vec::with_capacity(days.len());
         let mut counts: BTreeMap<Incident, u32> = BTreeMap::new();
         for schedule in days {
             let day_runs = by_day
@@ -475,23 +583,30 @@ pub mod ssr {
             let outcome = rules::evaluate(&day, judging.today, judging.now);
             row.scheduled_minutes += outcome.scheduled_minutes;
             row.worked_minutes += outcome.worked_minutes;
-            for incident in outcome.incidents {
-                *counts.entry(incident).or_default() += 1;
+            for incident in &outcome.incidents {
+                *counts.entry(*incident).or_default() += 1;
             }
+            let shown = day_line(&day);
             if judging.period == Period::Daily {
                 row.state =
                     (schedule.date == judging.today).then(|| rules::presence(&day, latest_open));
-                row.day = Some(day_line(&day));
+                row.day = Some(shown.clone());
             }
+            totals.push(DayTotal {
+                scheduled_minutes: outcome.scheduled_minutes,
+                worked_minutes: outcome.worked_minutes,
+                incidents: outcome.incidents,
+                day: shown,
+            });
         }
         row.incidents = counts
             .into_iter()
             .map(|(incident, days)| IncidentCount { incident, days })
             .collect();
-        row
+        (row, totals)
     }
 
-    /// The day of the daily view.
+    /// The day as the table, the timesheet and the editor show it.
     fn day_line(day: &Day<'_>) -> DayLine {
         let schedule = day.schedule;
         let shifts = schedule
@@ -521,7 +636,7 @@ pub mod ssr {
                 .runs
                 .iter()
                 .map(|run| RunLine {
-                    marks: run.to_vec(),
+                    times: run.iter().map(|mark| mark.at).collect(),
                     open: rules::is_open(run),
                 })
                 .collect(),

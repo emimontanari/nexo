@@ -16,6 +16,11 @@
 //! instants are converted with `AT TIME ZONE` in the same queries that
 //! filter them, so no day boundary is the server's.
 //!
+//! Every reader here sees only the effective punches: a punch voided by a
+//! correction of RR.HH. or the leader (migration 0036,
+//! [`crate::control_horario::corrections`]) is never read, and the punch
+//! that replaced it is read like any other.
+//!
 //! The counter every clock on screen ticks from ([`live_secs`]), the four
 //! actions with their messages ([`ClockAction`]) and the one revision they
 //! share ([`ClockRevision`]) live here too: the Reloj card and the chip of
@@ -581,7 +586,7 @@ pub mod ssr {
                     ae.workplace \
              FROM attendance_events ae \
              JOIN employees e ON e.id = ae.employee_id AND e.tenant_id = ae.tenant_id \
-             WHERE ae.tenant_id = $1 AND ae.employee_id = ANY($2) \
+             WHERE ae.tenant_id = $1 AND ae.employee_id = ANY($2) AND ae.voided_at IS NULL \
                AND ae.event_time >= ($3::date::timestamp AT TIME ZONE $4) \
                AND ae.event_time <  (($5::date + 1)::timestamp AT TIME ZONE $4) \
              ORDER BY ae.event_time",
@@ -628,11 +633,13 @@ pub mod ssr {
              LEFT JOIN LATERAL ( \
                  SELECT event_time FROM attendance_events \
                  WHERE tenant_id = $1 AND employee_id = person.id AND kind = 'out' \
+                   AND voided_at IS NULL \
                    AND event_time >= (($3::date + 1)::timestamp AT TIME ZONE $4) \
                    AND event_time <= $5 \
                  ORDER BY event_time LIMIT 1 \
              ) closed ON true \
              JOIN attendance_events ae ON ae.tenant_id = $1 AND ae.employee_id = person.id \
+               AND ae.voided_at IS NULL \
                AND ae.event_time >= (($3::date + 1)::timestamp AT TIME ZONE $4) \
                AND ae.event_time <= COALESCE(closed.event_time, $5) \
              ORDER BY ae.event_time",
@@ -672,11 +679,11 @@ pub mod ssr {
             "SELECT (ae.event_time AT TIME ZONE $3)::timestamp AS at, ae.kind, ae.workplace \
              FROM attendance_events ae \
              JOIN employees e ON e.id = ae.employee_id AND e.tenant_id = ae.tenant_id \
-             WHERE ae.tenant_id = $1 AND ae.employee_id = $2 \
+             WHERE ae.tenant_id = $1 AND ae.employee_id = $2 AND ae.voided_at IS NULL \
                AND ae.event_time > COALESCE(( \
                      SELECT max(closed.event_time) FROM attendance_events closed \
                      WHERE closed.tenant_id = $1 AND closed.employee_id = $2 \
-                       AND closed.kind = 'out'), '-infinity') \
+                       AND closed.kind = 'out' AND closed.voided_at IS NULL), '-infinity') \
              ORDER BY ae.event_time",
         )
         .bind(tenant_id)
@@ -776,6 +783,22 @@ pub mod ssr {
         })
     }
 
+    /// Serializes every write of one person's punches until the end of the
+    /// transaction of `conn`: the clock's four actions and a correction by
+    /// authority ([`crate::control_horario::corrections`]) take it before
+    /// reading the punches they check, so none of them can interleave.
+    pub(crate) async fn lock_clock(
+        conn: &mut PgConnection,
+        tenant_id: Uuid,
+        employee_id: Uuid,
+    ) -> Result<(), ServerFnError> {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("attendance-clock:{tenant_id}:{employee_id}"))
+            .execute(conn)
+            .await?;
+        Ok(())
+    }
+
     /// Records one of the four actions, refusing what the clock's phase
     /// does not allow. One open shift per person: the advisory lock
     /// serializes every write of this person's clock, so two simultaneous
@@ -787,10 +810,7 @@ pub mod ssr {
         action: Action,
     ) -> Result<(), ServerFnError> {
         let mut tx = pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(format!("attendance-clock:{tenant_id}:{employee_id}"))
-            .execute(&mut *tx)
-            .await?;
+        lock_clock(&mut tx, tenant_id, employee_id).await?;
         // The person must be the tenant's own: another tenant's legajo
         // behaves exactly like a nonexistent one.
         let known: Option<(Uuid,)> =
