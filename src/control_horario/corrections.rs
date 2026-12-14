@@ -11,7 +11,7 @@
 //! **What a correction does.** It adds a punch, changes the time of one, or
 //! voids one, and never deletes nor rewrites a punch in place: changing the
 //! time voids the punch and adds one of the same kind at the new time.
-//! Every change is one row of `attendance_corrections` (migration 0036):
+//! Every change is one row of `attendance_corrections` (migration 0037):
 //! who, when, the reason, and the previous and new values. A voided punch
 //! stays stored and the editor lists it as voided; every reader of the clock
 //! reads only the effective ones.

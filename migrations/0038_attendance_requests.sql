@@ -7,7 +7,7 @@
 -- A request is about the punches of ONE day of the person who asks
 -- (`employee_id`, the legajo of the user `requested_by`), with a mandatory
 -- reason (1 to 250 characters once trimmed) and the changes of a correction
--- by authority (migration 0036), one row of `attendance_request_changes`
+-- by authority (migration 0037), one row of `attendance_request_changes`
 -- each, in order, up to 20 (`position`):
 --   * `add`    — a new punch of `kind` at `new_time`;
 --   * `retime` — the punch `punch_id` at `new_time`;

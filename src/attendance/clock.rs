@@ -17,7 +17,7 @@
 //! filter them, so no day boundary is the server's.
 //!
 //! Every reader here sees only the effective punches: a punch voided by a
-//! correction of RR.HH. or the leader (migration 0036,
+//! correction of RR.HH. or the leader (migration 0037,
 //! [`crate::control_horario::corrections`]) is never read, and the punch
 //! that replaced it is read like any other.
 //!
