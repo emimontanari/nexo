@@ -55,7 +55,7 @@ mod tests {
 
     /// Every data table created after 0010, which therefore holds no
     /// legacy row.
-    const LATER_DATA_TABLES: [&str; 5] = [
+    const LATER_DATA_TABLES: [&str; 7] = [
         "shift_patterns",
         "shift_pattern_days",
         // 0035: the schedule of a person (manual entries and pattern
@@ -64,6 +64,9 @@ mod tests {
         "shift_pattern_assignments",
         // 0036: the record of the corrections of punches by authority.
         "attendance_corrections",
+        // 0037: the corrections a person asks for, and their changes.
+        "attendance_requests",
+        "attendance_request_changes",
     ];
 
     /// Rows written the pre-0010 way (no tenant_id), one or more per data
@@ -341,6 +344,18 @@ mod tests {
             (voided, corrections),
             (0, 0),
             "0036 voids no mark and makes up no correction"
+        );
+        let (requests, requested_changes): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM attendance_requests), \
+                    (SELECT COUNT(*) FROM attendance_request_changes)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (requests, requested_changes),
+            (0, 0),
+            "0037 makes up no request of a correction"
         );
         let (openings, cancellations): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM employees WHERE opening_leave_days <> 0), \

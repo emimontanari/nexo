@@ -31,9 +31,13 @@
 //! ([`timesheet`], [`sheet_page`]), a day per row computed by the same
 //! [`ssr::evaluate_at`] as the table.
 //!
+//! A person asks for a correction of their own punches and RR.HH. or their
+//! direct leader decides it ([`requests`]), in the "Aprobaciones" tab of
+//! `06-aprobaciones.html` (`approvals`).
+//!
 //! Not here yet (the next units, and their controls are not shown until
-//! then): the "Aprobaciones" tab, a collaborator asking for a correction of
-//! their own punches, overtime requests, the download of a report and
+//! then): overtime requests (S7 names them without saying what one asks
+//! for nor what approving one does), the download of a report and
 //! "Generar reportes".
 
 use std::collections::HashSet;
@@ -50,6 +54,7 @@ pub mod corrections;
 pub mod editor;
 pub mod filters;
 pub mod page;
+pub mod requests;
 pub mod rules;
 pub mod sheet_page;
 pub mod timesheet;
@@ -64,6 +69,8 @@ mod correction_tests;
 mod editor_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod page_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod request_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod tests;
 
