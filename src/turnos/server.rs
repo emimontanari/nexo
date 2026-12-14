@@ -185,7 +185,7 @@ pub mod ssr {
 
     /// Every range of the shift aliased `s`, in order, as one flat `time[]`
     /// column named `ranges` (`[start, end, start, end, …]`): the row's own
-    /// range first, then its extra ones by position (migration 0033). Every
+    /// range first, then its extra ones by position (migration 0034). Every
     /// reader of a shift's hours selects it and reads it as
     /// [`ShiftRanges`](super::super::types::ShiftRanges).
     pub const RANGES_OF_S: &str = "ARRAY[s.start_time, s.end_time] || ARRAY( \

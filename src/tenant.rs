@@ -58,13 +58,13 @@ mod tests {
     const LATER_DATA_TABLES: [&str; 7] = [
         "shift_patterns",
         "shift_pattern_days",
-        // 0035: the schedule of a person (manual entries and pattern
+        // 0036: the schedule of a person (manual entries and pattern
         // assignments), one row per rule.
         "shift_entry_rules",
         "shift_pattern_assignments",
-        // 0036: the record of the corrections of punches by authority.
+        // 0037: the record of the corrections of punches by authority.
         "attendance_corrections",
-        // 0037: the corrections a person asks for, and their changes.
+        // 0038: the corrections a person asks for, and their changes.
         "attendance_requests",
         "attendance_request_changes",
     ];
@@ -230,11 +230,11 @@ mod tests {
         // unknown (empty) for every row that is no exception (below). 0022
         // adds `rejection_reason` and the annulment trail `annulled_*`,
         // `annulment_reason`, empty for every row (below). 0026 adds `hours`
-        // and 0030 `bank_minutes_consumed`, empty for a days request. 0031
+        // and 0030 `bank_minutes_consumed`, empty for a days request. 0032
         // adds the mark's `workplace`, unknown (empty) for every legacy mark,
-        // and 0036 its `voided_at`, empty: every legacy mark stays effective.
-        // 0032 adds the template's `color` (defaulted) and `archived_at`
-        // (empty: every seeded template stays active). 0033 adds its
+        // and 0037 its `voided_at`, empty: every legacy mark stays effective.
+        // 0033 adds the template's `color` (defaulted) and `archived_at`
+        // (empty: every seeded template stays active). 0034 adds its
         // `description` (empty for every row, below) and the table of extra
         // ranges (empty: every row keeps its one range where it was).
         let fingerprint = |table: &'static str| {
@@ -250,7 +250,7 @@ mod tests {
                 }
                 "departments" => "(to_jsonb(t) - 'max_absent')",
                 "attendance_events" => "(to_jsonb(t) - 'workplace' - 'voided_at')",
-                // 0032 adds the template's colour and archive trail, 0033
+                // 0033 adds the template's colour and archive trail, 0034
                 // its description; the seeded rows keep every other column.
                 "shifts" => "(to_jsonb(t) - 'color' - 'archived_at' - 'description')",
                 _ => "t",
@@ -326,12 +326,12 @@ mod tests {
         assert_eq!(
             (described, extra_ranges),
             (0, 0),
-            "0033 makes up no description and moves no range out of its row"
+            "0034 makes up no description and moves no range out of its row"
         );
         assert_eq!(
             (patterns, pattern_days),
             (0, 0),
-            "0034 makes up no shift pattern and no day of one"
+            "0035 makes up no shift pattern and no day of one"
         );
         let (voided, corrections): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM attendance_events WHERE voided_at IS NOT NULL), \
@@ -343,7 +343,7 @@ mod tests {
         assert_eq!(
             (voided, corrections),
             (0, 0),
-            "0036 voids no mark and makes up no correction"
+            "0037 voids no mark and makes up no correction"
         );
         let (requests, requested_changes): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM attendance_requests), \
@@ -355,7 +355,7 @@ mod tests {
         assert_eq!(
             (requests, requested_changes),
             (0, 0),
-            "0037 makes up no request of a correction"
+            "0038 makes up no request of a correction"
         );
         let (openings, cancellations): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM employees WHERE opening_leave_days <> 0), \

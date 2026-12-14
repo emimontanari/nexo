@@ -15,7 +15,8 @@
 //!
 //! While the company's hours bank is off (Políticas), the hours-bank type
 //! has no card for anyone whatever its switch says: its row is tagged
-//! "Sin efecto" and links to where the bank is turned on.
+//! "Sin efecto" and links to where the bank is turned on, as the
+//! console's card does (the admin list says so, `no_effect`).
 //!
 //! The editor is a drawer of its own: the panel closes while it is open
 //! and comes back when it closes, so only one dialog traps the focus.
@@ -24,14 +25,13 @@
 use leptos::prelude::*;
 
 use super::admin::icons::leave_icon;
-use super::admin::page::{card_controls, group_ends, CatalogState};
+use super::admin::page::{card_controls, group_ends, no_effect_note, no_effect_pill, CatalogState};
 use super::admin::server::admin_leave_types;
 use super::admin::types::AdminLeaveType;
 use super::balance_panel::{available, focus_later, used};
 use super::data::{LeaveBalance, MyBalances};
 use super::page::load_error;
 use crate::auth::{AuthUser, Role};
-use crate::leaves::hours::BANK_CODE;
 use crate::ui::{
     Button, ButtonSize, ButtonVariant, Drawer, Icon, IconName, Skeleton, SkeletonKind, StatusPill,
     StatusTone,
@@ -45,9 +45,6 @@ pub(super) const VER_MAS_ID: &str = "vac-ver-mas";
 /// The help under "Administrar" (S8).
 pub(super) const HELP: &str = "Desactivá los tipos que tu empresa no otorga, como el día de \
      cumpleaños. Las solicitudes anteriores se conservan.";
-
-/// Where the company's hours bank is turned on.
-const POLICIES_HREF: &str = "/admin/vacaciones?tab=politicas";
 
 /// Whether the session may manage the types (the server fns check again).
 pub(super) fn manages(user: Option<&AuthUser>) -> bool {
@@ -116,14 +113,13 @@ pub(super) fn TypeSummaryList(
 }
 
 /// The admin rows: every type that is not archived (archives stay in the
-/// console), with its switch, arrows and "Editar". `bank_off`: the
-/// company's hours bank is off, so the hours-bank type has no effect.
+/// console), with its switch, arrows and "Editar"; a type without effect
+/// says so (S9).
 #[component]
 pub(super) fn ManageList(
     types: Vec<AdminLeaveType>,
     state: CatalogState,
     edit: Callback<AdminLeaveType>,
-    bank_off: bool,
 ) -> impl IntoView {
     let types: Vec<AdminLeaveType> = types.into_iter().filter(|kind| !kind.archived).collect();
     let ends = group_ends(&types);
@@ -135,21 +131,7 @@ pub(super) fn ManageList(
             let name = kind.name.clone();
             let off = (!kind.visible)
                 .then(|| view! { <StatusPill tone=StatusTone::Neutral>"Desactivada"</StatusPill> });
-            let idle = bank_off && kind.code == BANK_CODE;
-            let idle_pill = idle
-                .then(|| view! { <StatusPill tone=StatusTone::Warning>"Sin efecto"</StatusPill> });
-            let idle_note = idle.then(|| view! {
-                <p data-tipos="bolsa-apagada" class="text-sm text-ink-muted">
-                    "La bolsa de horas está apagada en "
-                    <a
-                        href=POLICIES_HREF
-                        class="font-medium text-brand-700 underline-offset-2 hover:underline \
-                            focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
-                    >
-                        "Políticas"
-                    </a>
-                </p>
-            });
+            let (idle_pill, idle_note) = (no_effect_pill(&kind), no_effect_note(&kind));
             let (icon, code) = (leave_icon(&kind.icon), kind.code.clone());
             view! {
                 <li data-gestion=code class="flex flex-col gap-3 rounded-card border border-line bg-surface p-4">
@@ -181,13 +163,11 @@ pub(super) fn ManageList(
 
 /// "Administrar": the help, the last error, the list and "Agregar tipo de
 /// licencia". `to_editor` closes the panel and opens the editor (on a
-/// type, or empty). `balances` is the page's: it carries the hours bank
-/// only while the company has it on.
+/// type, or empty).
 #[component]
 fn ManageSection(
     state: CatalogState,
     to_editor: Callback<Option<AdminLeaveType>>,
-    balances: Resource<Result<MyBalances, ServerFnError>>,
 ) -> impl IntoView {
     let types = Resource::new(move || state.refresh.get(), |_| admin_leave_types());
     let edit = Callback::new(move |kind: AdminLeaveType| to_editor.run(Some(kind)));
@@ -217,9 +197,8 @@ fn ManageSection(
             </div>
             <Transition fallback=|| view! { <Skeleton kind=SkeletonKind::Card/> }>
                 {move || Suspend::new(async move {
-                    let bank_off = matches!(balances.await, Ok(data) if data.hours_bank.is_none());
                     match types.await {
-                        Ok(types) => view! { <ManageList types state edit bank_off/> }.into_any(),
+                        Ok(types) => view! { <ManageList types state edit/> }.into_any(),
                         Err(err) => load_error(err).into_any(),
                     }
                 })}
@@ -230,17 +209,13 @@ fn ManageSection(
 
 /// The section for admins only, once the session's role is known.
 #[component]
-fn AdminArea(
-    state: CatalogState,
-    to_editor: Callback<Option<AdminLeaveType>>,
-    balances: Resource<Result<MyBalances, ServerFnError>>,
-) -> impl IntoView {
+fn AdminArea(state: CatalogState, to_editor: Callback<Option<AdminLeaveType>>) -> impl IntoView {
     let me = Resource::new(|| (), |_| crate::auth::current_user());
     view! {
         <Transition fallback=|| ()>
             {move || Suspend::new(async move {
                 let user = me.await.ok().flatten();
-                manages(user.as_ref()).then(|| view! { <ManageSection state to_editor balances/> })
+                manages(user.as_ref()).then(|| view! { <ManageSection state to_editor/> })
             })}
         </Transition>
     }
@@ -308,7 +283,7 @@ pub(super) fn TypesDrawer(
                     }
                 })}
             </Transition>
-            <AdminArea state to_editor balances/>
+            <AdminArea state to_editor/>
         </Drawer>
     }
 }

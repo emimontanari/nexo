@@ -743,7 +743,7 @@ pub mod ssr {
         let mut loaded = Loaded::default();
         let ids: Vec<Uuid> = ids.to_vec();
 
-        // The manual entries of the company: the ones of migration 0035…
+        // The manual entries of the company: the ones of migration 0036…
         // (entries written in one transaction, as a paste does, share their
         // `created_at`: the id keeps their order the same on every read)
         let ranges = ranges_expr_of_s();

@@ -1367,36 +1367,37 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 || x.as_str() == "leave_types|visible|boolean"
                 || x.as_str() == "leave_types|position|integer"
                 // 0029 (the sheets' import trail, S9 of `vacaciones-cierre`)
-                // too; its UNIQUE on leave_requests adds no column.
+                // too; its UNIQUE on leave_requests adds no column. 0031
+                // adds the trail's `hours` (S9 of `licencias-referencia`).
                 || x.starts_with("leave_sheet_imports|")
                 || x.starts_with("leave_sheet_import_rows|")
                 // 0030 (what an approval took from the bank) too.
                 || x.as_str() == "leave_requests|bank_minutes_consumed|integer"
-                // 0031 (the attendance mark's workplace, S1 of `asistencia`)
+                // 0032 (the attendance mark's workplace, S1 of `asistencia`)
                 // too; its widened kind CHECK and its index add no column.
                 || x.as_str() == "attendance_events|workplace|text"
-                // 0032 (the shift template's colour and archive trail, S10)
+                // 0033 (the shift template's colour and archive trail, S10)
                 // too; its CHECK, UNIQUE and partial index add no column.
                 || x.as_str() == "shifts|color|text"
                 || x.as_str() == "shifts|archived_at|timestamp with time zone"
-                // 0033 (the shift's description and extra ranges, S14) too;
+                // 0034 (the shift's description and extra ranges, S14) too;
                 // its CHECKs and keys add no other column.
                 || x.as_str() == "shifts|description|text"
                 || x.starts_with("shift_ranges|")
-                // 0034 (the shift patterns of S13 and S14) too; its keys,
+                // 0035 (the shift patterns of S13 and S14) too; its keys,
                 // indexes and CHECKs add no column beyond these two tables.
                 || x.starts_with("shift_patterns|")
                 || x.starts_with("shift_pattern_days|")
-                // 0035 (the schedule of a person, T5a) too; its keys,
+                // 0036 (the schedule of a person, T5a) too; its keys,
                 // indexes and CHECKs add no column beyond these two tables.
                 || x.starts_with("shift_entry_rules|")
                 || x.starts_with("shift_pattern_assignments|")
-                // 0036 (corrections of punches by authority, T7) too: the
+                // 0037 (corrections of punches by authority, T7) too: the
                 // punch's voiding and the record; its keys, CHECKs, index
                 // and triggers add no other column.
                 || x.as_str() == "attendance_events|voided_at|timestamp with time zone"
                 || x.starts_with("attendance_corrections|")
-                // 0037 (corrections a person asks for, T7) too: the requests,
+                // 0038 (corrections a person asks for, T7) too: the requests,
                 // their changes and the record's `request_id` (under the
                 // prefix above); its keys, CHECKs, indexes and triggers add
                 // no other column.
