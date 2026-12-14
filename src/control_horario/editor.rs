@@ -164,7 +164,7 @@ impl Default for EditorForm {
 }
 
 /// "la entrada", "el regreso".
-fn the(kind: MarkKind) -> &'static str {
+pub(crate) fn the(kind: MarkKind) -> &'static str {
     match kind {
         MarkKind::In => "la entrada",
         MarkKind::Out => "la salida",
@@ -174,7 +174,7 @@ fn the(kind: MarkKind) -> &'static str {
 }
 
 /// "de la entrada", "del regreso".
-fn of_the(kind: MarkKind) -> &'static str {
+pub(crate) fn of_the(kind: MarkKind) -> &'static str {
     match kind {
         MarkKind::In => "de la entrada",
         MarkKind::Out => "de la salida",

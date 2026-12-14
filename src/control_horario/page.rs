@@ -17,8 +17,10 @@ use leptos_router::hooks::{use_navigate, use_query_map};
 use leptos_router::NavigateOptions;
 use uuid::Uuid;
 
+use super::approvals::{Section, SectionNav};
 use super::editor::{DayEditorPanel, EditTarget};
 use super::filters::{difference, hours, incident_text, punches, step_noun, window_label, Query};
+use super::requests::pending_requests;
 use super::{time_control, ControlReport, DayLine, Incident, Period, PersonLine, Presence, Window};
 use crate::ui::{
     Button, ButtonSize, ButtonVariant, DateField, Drawer, DrawerFooter, DrawerSection, Icon,
@@ -108,6 +110,9 @@ pub fn ControlHorarioPage() -> impl IntoView {
         move || (input.get(), ui.refresh.get()),
         |(input, _)| time_control(input),
     );
+    // The count of the "Aprobaciones" tab: read once, outside the table a
+    // refetch rebuilds.
+    let pending = Resource::new(|| (), |_| pending_requests());
     // The title stays out of the transition: the page has one <h1>, also
     // while the stream still carries the fallback. The editor and the
     // messages too: a refresh rebuilds the table, not them.
@@ -117,7 +122,7 @@ pub fn ControlHorarioPage() -> impl IntoView {
             <Transition fallback=|| view! { <Skeleton kind=SkeletonKind::Table rows=6/> }>
                 {move || Suspend::new(async move {
                     match data.await {
-                        Ok(report) => view! { <Board report url ui/> }.into_any(),
+                        Ok(report) => view! { <Board report url ui pending/> }.into_any(),
                         Err(err) => view! { <Refused url message=crate::attendance::clock::refusal_text(&err)/> }
                             .into_any(),
                     }
@@ -137,26 +142,31 @@ pub fn search_to_restore(current: &str, wanted: &str) -> Option<String> {
     (current != wanted).then(|| wanted.to_owned())
 }
 
-/// The search input follows the URL's search when it changes, and on every
-/// Back or Forward even when it did not: text typed before the debounce is
-/// in no history entry. It lives in the page, created once: a table built
-/// again after a refetch (a new period, a correction) never writes on
-/// mount. The router updates the URL in its own popstate listener,
-/// registered before this one.
+/// The search input follows the URL's search ([`follow_search`]).
 fn follow_url_search(url: Memo<Query>, ui: Ui) {
+    follow_search(move || url.with(|query| query.search.clone()), ui.search);
+}
+
+/// The search input `search` follows the URL's search (`wanted`) when it
+/// changes, and on every Back or Forward even when it did not: text typed
+/// before the debounce is in no history entry. It lives in the page,
+/// created once: a table built again after a refetch (a new period, a
+/// correction, a decision) never writes on mount. The router updates the
+/// URL in its own popstate listener, registered before this one.
+pub(super) fn follow_search(
+    wanted: impl Fn() -> String + Copy + Send + Sync + 'static,
+    search: RwSignal<String>,
+) {
     let restore = move |wanted: String| {
-        if let Some(text) = ui
-            .search
-            .with_untracked(|current| search_to_restore(current, &wanted))
-        {
-            ui.search.set(text);
+        if let Some(text) = search.with_untracked(|current| search_to_restore(current, &wanted)) {
+            search.set(text);
         }
     };
-    let url_search = Memo::new(move |_| url.with(|query| query.search.clone()));
+    let url_search = Memo::new(move |_| wanted());
     Effect::new(move |_| restore(url_search.get()));
     Effect::new(move |_| {
         let listener = window_event_listener(leptos::ev::popstate, move |_| {
-            restore(url.with_untracked(|query| query.search.clone()));
+            restore(untrack(wanted));
         });
         on_cleanup(move || listener.remove());
     });
@@ -188,7 +198,14 @@ fn go(navigate: &impl Fn(&str, NavigateOptions), query: &Query) {
 
 /// The table of one period.
 #[component]
-pub fn Board(report: ControlReport, url: Memo<Query>, ui: Ui) -> impl IntoView {
+pub fn Board(
+    report: ControlReport,
+    url: Memo<Query>,
+    ui: Ui,
+    /// The count of the "Aprobaciones" tab, read by the page.
+    #[prop(optional)]
+    pending: Option<Resource<Result<u32, ServerFnError>>>,
+) -> impl IntoView {
     let period = report.period;
     let window = report.window();
     let today_view = period == Period::Daily && report.start == report.today;
@@ -249,15 +266,18 @@ pub fn Board(report: ControlReport, url: Memo<Query>, ui: Ui) -> impl IntoView {
     };
     view! {
         <section data-control="tabla" aria-label="Colaboradores">
-            <nav aria-label="Secciones de control horario" class="flex gap-1 border-b border-line">
-                <a
-                    href=super::filters::PAGE_HREF
-                    aria-current="page"
-                    class="-mb-px inline-flex h-10 items-center rounded-t-control border-b-2 border-brand-600 bg-brand-50 px-2 text-sm font-semibold text-brand-700"
-                >
-                    "Colaboradores"
-                </a>
-            </nav>
+            {match pending {
+                Some(pending) => view! {
+                    <Suspense fallback=|| view! { <SectionNav active=Section::Collaborators/> }>
+                        {move || Suspend::new(async move {
+                            let count = pending.await.ok();
+                            view! { <SectionNav active=Section::Collaborators pending=count/> }
+                        })}
+                    </Suspense>
+                }
+                .into_any(),
+                None => view! { <SectionNav active=Section::Collaborators/> }.into_any(),
+            }}
             <Toolbar report url ui today_view/>
             {(period == Period::Custom).then(|| view! { <CustomRange url/> })}
             <SearchInput

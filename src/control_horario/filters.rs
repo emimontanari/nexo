@@ -75,7 +75,7 @@ fn list<T: PartialEq>(query: &ParamsMap, key: &str, parse: impl Fn(&str) -> Opti
 
 /// `value` for a URL: letters, digits, `-`, `.`, `_`, `~` and `,` as they
 /// are, every other byte percent-encoded.
-fn encoded(value: &str) -> String {
+pub(super) fn encoded(value: &str) -> String {
     value
         .bytes()
         .map(|byte| match byte {

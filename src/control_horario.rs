@@ -50,6 +50,7 @@ use uuid::Uuid;
 
 use crate::turnos::schedule::SchedulePerson;
 
+pub mod approvals;
 pub mod corrections;
 pub mod editor;
 pub mod filters;
@@ -59,10 +60,13 @@ pub mod rules;
 pub mod sheet_page;
 pub mod timesheet;
 
+pub use approvals::ApprovalsPage;
 pub use page::ControlHorarioPage;
 pub use rules::{Incident, Presence};
 pub use sheet_page::TimesheetPage;
 
+#[cfg(all(test, feature = "ssr"))]
+mod approval_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod correction_tests;
 #[cfg(all(test, feature = "ssr"))]

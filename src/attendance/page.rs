@@ -1,7 +1,8 @@
 //! The Reloj of the collaborator app (`design/asistencia/01-tablero-vivo.html`,
 //! S1–S3 of `odd/tasks/asistencia.md`): the timer card with the single
-//! button that carries the state, and the month history with one row per
-//! day inside one card.
+//! button that carries the state, the month history with one row per day
+//! inside one card, and the person's requests of correction of their own
+//! punches ([`super::requests`], S7).
 //!
 //! The counter ticks in the browser from the snapshot the server sends
 //! ([`ClockValue`]): the server hands the worked seconds and the instant it
@@ -23,6 +24,7 @@ use super::clock::{
 };
 use super::format;
 use super::marks::{ClockPhase, Mark};
+use super::requests::CorrectionRequests;
 use crate::ui::{
     Button, ButtonSize, ButtonVariant, Icon, IconButton, IconName, PageHeader, Skeleton,
     SkeletonKind, StatusPill, StatusTone, ToastRegion, Toasts,
@@ -114,6 +116,8 @@ pub fn AsistenciaPage() -> impl IntoView {
                     .into_any()
                 }}
             </Suspense>
+
+            <CorrectionRequests toasts/>
 
             <ToastRegion toasts/>
         </div>
