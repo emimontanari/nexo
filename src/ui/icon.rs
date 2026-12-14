@@ -21,7 +21,8 @@
 //! `lucide-static` 1.87.0. The glyphs of the shift grid (`layout-list`,
 //! `repeat`, `calendar-check`, `circle-plus`, `maximize`, and for T5b
 //! `ellipsis`, `copy`, `clipboard`, `square-dashed`) were copied from the
-//! Lucide sprite of the approved artboards in `design/turnos/`, with the
+//! Lucide sprite of the approved artboards in `design/turnos/`, and the
+//! timesheet's `scale` from the one of `design/control-horario/`, with the
 //! same caveat.
 
 use leptos::prelude::*;
@@ -202,6 +203,8 @@ lucide_icons! {
     Clipboard => "clipboard", r#"<rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>"#;
     /// "Seleccionar todo" the cells of the shift grid.
     SquareDashed => "square-dashed", r#"<path d="M5 3a2 2 0 0 0-2 2"/><path d="M19 3a2 2 0 0 1 2 2"/><path d="M21 19a2 2 0 0 1-2 2"/><path d="M5 21a2 2 0 0 1-2-2"/><path d="M9 3h1"/><path d="M9 21h1"/><path d="M14 3h1"/><path d="M14 21h1"/><path d="M3 9v1"/><path d="M21 9v1"/><path d="M3 14v1"/><path d="M21 14v1"/>"#;
+    /// Balance de la hoja de marcaje.
+    Scale => "scale", r#"<path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21h10"/><path d="M12 3v18"/><path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"/>"#;
 }
 
 /// Inline SVG icon.
@@ -324,7 +327,7 @@ mod tests {
 
     #[test]
     fn every_icon_renders_non_empty_shapes() {
-        assert_eq!(IconName::ALL.len(), 72);
+        assert_eq!(IconName::ALL.len(), 73);
         assert!(IconName::ALL.contains(&IconName::ArrowRight));
         assert_eq!(IconName::ArrowRight.slug(), "arrow-right");
         let mut slugs = std::collections::HashSet::new();

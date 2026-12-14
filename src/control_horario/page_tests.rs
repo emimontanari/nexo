@@ -199,14 +199,14 @@ fn in_order(html: &str, texts: &[&str]) {
     }
 }
 
-/// Nothing of T7 and T8 is on screen.
+/// Nothing of the next units is on screen: approvals, reports, downloads.
 fn no_later_controls(html: &str) {
     for absent in [
         "Aprobaciones",
         "Generar reportes",
         "Descargar",
-        "Editar",
-        "Ver hoja de marcaje",
+        "Solicitar",
+        "Horas extra",
         "Ubicación",
         "Sedes",
         "Festivo",
@@ -249,10 +249,12 @@ fn the_daily_view_of_today_reads_as_the_artboard() {
             "(-0h 02m)",
             "09:01 - 16:59",
             "Tardanza",
+            r#"aria-label="Acciones de Ana Prueba""#,
             "Beto Prueba",
             "Permiso aprobado",
             "00h 00m",
             "Día con permiso",
+            r#"aria-label="Acciones de Beto Prueba""#,
         ],
     );
     // The page's only <h1> is outside the board (see `super::tests`).
@@ -267,6 +269,18 @@ fn the_daily_view_of_today_reads_as_the_artboard() {
     assert!(!html.contains(r#"data-control="detalle""#), "{html}");
     assert!(!html.contains(r#"role="dialog""#), "{html}");
     no_later_controls(&html);
+}
+
+#[test]
+fn a_row_offers_editing_its_day_and_its_timesheet() {
+    let items = super::page::row_actions();
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| (item.key.as_str(), item.label.as_str()))
+            .collect::<Vec<_>>(),
+        [("editar", "Editar"), ("hoja", "Ver hoja de marcaje")]
+    );
 }
 
 #[test]
@@ -335,11 +349,20 @@ fn the_weekly_monthly_and_custom_views_show_totals_and_counted_incidents() {
             "08h 00m",
             "07h 58m",
             "Tardanza (2 días)",
+            r#"aria-label="Ver la hoja de marcaje de Ana Prueba""#,
             "Beto Prueba",
             "Día con permiso (1 día)",
+            r#"aria-label="Ver la hoja de marcaje de Beto Prueba""#,
         ],
     );
-    for absent in [">Marcajes<", "Ver el detalle", ">Estados<"] {
+    assert!(
+        weekly.contains(&format!(
+            r#"href="/panel/control-horario/hoja?persona={}&amp;periodo=semanal&amp;fecha=2026-12-07""#,
+            Uuid::from_u128(1)
+        )),
+        "{weekly}"
+    );
+    for absent in [">Marcajes<", "Ver el detalle", ">Estados<", "Acciones de"] {
         assert!(!weekly.contains(absent), "{absent}: {weekly}");
     }
     assert!(
