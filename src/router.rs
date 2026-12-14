@@ -1194,11 +1194,12 @@ mod tests {
     /// each child page). `/panel/colaboradores` is not here since Legajos
     /// moved to the admin console (F0-24): see
     /// `legacy_legajos_url_sends_admins_to_the_console`.
-    const PANEL_URLS: [&str; 12] = [
+    const PANEL_URLS: [&str; 13] = [
         "/panel",
         "/panel/legajo",
         "/panel/asistencia",
         "/panel/turnos",
+        "/panel/control-horario",
         "/panel/organigrama",
         "/panel/vacaciones",
         "/panel/aprobaciones",
@@ -1369,9 +1370,17 @@ mod tests {
 
         for (email, extra) in [
             // Legajos (`/panel/colaboradores`) moved to the admin console
-            // (F0-24): admins reach it through the shell switcher.
-            ("admin@nexo.test", &["/panel/aprobaciones"][..]),
-            ("lider@nexo.test", &["/panel/aprobaciones"][..]),
+            // (F0-24): admins reach it through the shell switcher. Control
+            // horario (T6 of `odd/tasks/asistencia.md`) is RR.HH.'s and the
+            // leaders'.
+            (
+                "admin@nexo.test",
+                &["/panel/aprobaciones", "/panel/control-horario"][..],
+            ),
+            (
+                "lider@nexo.test",
+                &["/panel/aprobaciones", "/panel/control-horario"][..],
+            ),
             ("colabora@nexo.test", &[][..]),
         ] {
             let session = login(app.clone(), email).await;

@@ -65,7 +65,7 @@ pub const LEGACY_LEGAJOS_ROUTE: &str = panel_path!("colaboradores");
 pub enum NavGroup {
     /// Muro, Noticias, Reconocimientos, Celebraciones, Canjes.
     Comunicacion,
-    /// Vacaciones, Aprobaciones, Asistencia, Turnos.
+    /// Vacaciones, Aprobaciones, Asistencia, Turnos, Control horario.
     MiTrabajo,
     /// Collaborator app: Mi legajo, Organigrama. Admin console: Usuarios.
     Personas,
@@ -197,6 +197,13 @@ pub const COLLAB_NAV: &[NavItem] = &[
         icon: IconName::CalendarClock,
         group: NavGroup::MiTrabajo,
         roles: EVERYONE,
+    },
+    NavItem {
+        label: "Control horario",
+        route: "/panel/control-horario",
+        icon: IconName::CalendarCheck,
+        group: NavGroup::MiTrabajo,
+        roles: LEADERS,
     },
     NavItem {
         label: "Mi legajo",
@@ -369,6 +376,37 @@ mod tests {
         for routes in [&employee, &leader, &admin] {
             assert!(!routes.contains(&LEGACY_LEGAJOS_ROUTE), "{routes:?}");
         }
+    }
+
+    #[test]
+    fn control_horario_is_for_rrhh_and_leaders_next_to_turnos() {
+        for (role, sees) in [
+            (Role::Admin, true),
+            (Role::Leader, true),
+            (Role::Employee, false),
+        ] {
+            assert_eq!(
+                routes(role).contains(&"/panel/control-horario"),
+                sees,
+                "{role:?}"
+            );
+        }
+        let at = |route: &str| COLLAB_NAV.iter().position(|item| item.route == route);
+        let item = at("/panel/control-horario")
+            .map(|index| COLLAB_NAV[index])
+            .expect("the entry");
+        assert_eq!(
+            (item.label, item.group, item.icon),
+            (
+                "Control horario",
+                NavGroup::MiTrabajo,
+                IconName::CalendarCheck
+            )
+        );
+        assert_eq!(
+            at("/panel/control-horario"),
+            at("/panel/turnos").map(|index| index + 1)
+        );
     }
 
     #[test]

@@ -464,26 +464,67 @@ pub mod ssr {
         let mut conn = pool.acquire().await?;
         let loaded = load(&mut conn, tenant_id, &ids, from, to, view.drafts()).await?;
         drop(conn);
+        range.days = resolve_all(&loaded, &ids, from, to);
+        range.conflicts = range.days.iter().filter(|day| day.conflicts()).count() as i64;
+        range.people = people;
+        Ok(range)
+    }
+
+    /// Every day of `ids` from `from` to `to`, by person and then by date.
+    fn resolve_all(
+        loaded: &Loaded,
+        ids: &[Uuid],
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Vec<DaySchedule> {
         let dates = dates_between(from, to);
         let nothing: Vec<ShiftEntry> = Vec::new();
         let no_patterns: Vec<PatternAssignment> = Vec::new();
-        for person in &people {
-            let entries = loaded.entries.get(&person.id).unwrap_or(&nothing);
-            let patterns = loaded.patterns.get(&person.id).unwrap_or(&no_patterns);
+        let mut days = Vec::with_capacity(ids.len() * dates.len());
+        for id in ids {
+            let entries = loaded.entries.get(id).unwrap_or(&nothing);
+            let patterns = loaded.patterns.get(id).unwrap_or(&no_patterns);
             for date in &dates {
                 let facts = DayFacts {
                     date: *date,
                     holiday: loaded.holidays.get(date).map(String::as_str),
-                    on_leave: loaded.leaves.contains(&(person.id, *date)),
+                    on_leave: loaded.leaves.contains(&(*id, *date)),
                     entries,
                     patterns,
                 };
-                range.days.push(resolve(person.id, &facts));
+                days.push(resolve(*id, &facts));
             }
         }
-        range.conflicts = range.days.iter().filter(|day| day.conflicts()).count() as i64;
-        range.people = people;
-        Ok(range)
+        days
+    }
+
+    /// The published schedule of a range and the approved leaves that fall
+    /// on it: what the time control (T6) counts as scheduled.
+    pub struct Published {
+        /// Every day of every person, by person and then by date.
+        pub days: Vec<DaySchedule>,
+        /// (legajo, date) of every day an approved leave covers.
+        pub leaves: HashSet<(Uuid, NaiveDate)>,
+    }
+
+    /// The days of `ids` from `from` to `to` as the people themselves see
+    /// them: published entries only, whoever reads (a draft is never
+    /// scheduled). `ids` must come from [`people`], which is the reader's
+    /// scope; the queries are a fixed handful for the whole range.
+    pub async fn published(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        ids: &[Uuid],
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Result<Published, ServerFnError> {
+        let mut conn = pool.acquire().await?;
+        let loaded = load(&mut conn, tenant_id, ids, from, to, false).await?;
+        drop(conn);
+        Ok(Published {
+            days: resolve_all(&loaded, ids, from, to),
+            leaves: loaded.leaves,
+        })
     }
 
     /// One legajo's day, as the line under the Reloj reads it: published
@@ -509,8 +550,10 @@ pub mod ssr {
         Ok(resolve(employee_id, &facts))
     }
 
-    /// The people `view` reaches, in display order.
-    async fn people(
+    /// The people `view` reaches, in display order: RR.HH. every legajo of
+    /// the company, a leader their direct reports ([`TEAM`]), a legajo
+    /// themselves.
+    pub async fn people(
         pool: &PgPool,
         tenant_id: Uuid,
         view: View,
