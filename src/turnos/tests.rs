@@ -1099,8 +1099,8 @@ async fn the_roster_the_clock_and_the_assign_list_show_every_range(pool: sqlx::P
         Some("Partido · 09:00 a 13:00 y 14:00 a 18:00".to_owned())
     );
 
-    // The catalog the assign form reads.
-    let templates = crate::attendance::ssr::list_templates(&pool, DEMO_ORG_ID)
+    // The catalog the assign panel reads.
+    let templates = crate::turnos::server::ssr::list(&pool, DEMO_ORG_ID)
         .await
         .unwrap();
     let offered = templates
@@ -1353,6 +1353,55 @@ fn render_editor(setup: impl FnOnce(super::editor::EditorState)) -> String {
             .into_view()
             .to_html()
     })
+}
+
+/// The pattern editor as the page renders it (no router: the page passes
+/// what to do after a save).
+fn render_pattern_editor(pattern: Option<ShiftPattern>) -> String {
+    Owner::new().with(|| {
+        view! {
+            <super::pattern_editor::PatternEditor
+                pattern
+                shifts=Vec::new()
+                refresh=RwSignal::new(0)
+            />
+        }
+        .into_view()
+        .to_html()
+    })
+}
+
+#[test]
+fn the_editors_warn_that_an_assigned_item_changes_at_once() {
+    // The shift editor: an assigned shift is edited for everybody.
+    let html = render_editor(|state| {
+        let mut assigned = template("Mañana", "brand", &[("09:00", "17:00")], false);
+        assigned.in_use = true;
+        state.open_edit(assigned);
+    });
+    assert!(html.contains(super::editor::IN_USE_SHIFT), "{html}");
+    assert!(html.contains(r#"data-turnos="en-uso""#), "{html}");
+    let html = render_editor(|state| {
+        state.open_edit(template("Mañana", "brand", &[("09:00", "17:00")], false));
+    });
+    assert!(!html.contains(super::editor::IN_USE_SHIFT), "{html}");
+
+    // The pattern editor: an assigned pattern is edited for everybody.
+    let mut assigned = stored_pattern(
+        "Rotativa",
+        false,
+        vec![worked_day("Mañana", "brand", &[("09:00", "17:00")])],
+    );
+    assigned.in_use = true;
+    let html = render_pattern_editor(Some(assigned));
+    assert!(html.contains(super::editor::IN_USE_PATTERN), "{html}");
+    assert!(html.contains(r#"data-turnos="en-uso""#), "{html}");
+    let html = render_pattern_editor(Some(stored_pattern(
+        "Rotativa",
+        false,
+        vec![PatternDay::rest()],
+    )));
+    assert!(!html.contains(super::editor::IN_USE_PATTERN), "{html}");
 }
 
 #[test]
@@ -2320,6 +2369,7 @@ fn worked_day(name: &str, color: &str, ranges: &[(&str, &str)]) -> PatternDay {
                 .map(|(start, end)| range(start, end))
                 .collect(),
         ),
+        description: String::new(),
     })
 }
 

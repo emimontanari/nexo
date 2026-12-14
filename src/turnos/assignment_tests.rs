@@ -1350,12 +1350,15 @@ async fn the_old_roster_and_the_clock_show_the_resolved_schedule(pool: sqlx::PgP
     .await
     .unwrap();
 
-    // A draft reaches neither the old roster nor the clock of the person.
+    // A draft reaches neither the week of the grid nor the clock of the
+    // person.
     let user = as_user(Role::Employee, ana);
-    let (_, _, rows) = crate::attendance::ssr::week_for(&pool, &user, Some(today))
-        .await
-        .unwrap();
-    assert!(rows.is_empty(), "a draft does not reach the person");
+    let (start, end) = super::schedule::week_of(today);
+    let range = ssr::range(&pool, &user, start, end).await.unwrap();
+    assert!(
+        range.day(ana, today).unwrap().shifts.is_empty(),
+        "a draft does not reach the person"
+    );
     let line = crate::attendance::clock::ssr::shift_of(&pool, DEMO_ORG_ID, ana, today)
         .await
         .unwrap();
@@ -1363,17 +1366,15 @@ async fn the_old_roster_and_the_clock_show_the_resolved_schedule(pool: sqlx::PgP
 
     // Published, both show it with every range of the shift.
     ssr::publish(&pool, DEMO_ORG_ID).await.unwrap();
-    let (start, end, rows) = crate::attendance::ssr::week_for(&pool, &user, Some(today))
-        .await
-        .unwrap();
-    assert_eq!((start, end), super::schedule::week_of(today));
+    let range = ssr::range(&pool, &user, start, end).await.unwrap();
+    assert_eq!((range.start, range.end), (start, end));
     // The pattern repeats every three days: the week shows the days it
     // fills, starting with today.
-    let own: Vec<_> = rows.iter().filter(|row| row.date == today).collect();
-    assert_eq!(own.len(), 1, "{rows:?}");
-    assert_eq!(own[0].employee_id, ana);
-    assert_eq!(own[0].shift_id, manana);
-    assert_eq!(own[0].ranges.label(), "09:00 a 17:00");
+    let own = range.day(ana, today).unwrap();
+    assert_eq!(own.shifts.len(), 1, "{own:?}");
+    assert_eq!(own.employee_id, ana);
+    assert_eq!(own.shifts[0].id, manana);
+    assert_eq!(own.shifts[0].ranges.label(), "09:00 a 17:00");
     let line = crate::attendance::clock::ssr::shift_of(&pool, DEMO_ORG_ID, ana, today)
         .await
         .unwrap()

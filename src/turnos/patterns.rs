@@ -166,16 +166,38 @@ fn PatternsBody(
     shifts: Vec<ShiftTemplate>,
     state: PatternsState,
 ) -> impl IntoView {
+    // The editor saves and the list comes back: the move of the browser is
+    // the page's, so the editor itself needs no router.
+    let navigate = use_navigate();
+    let on_saved = Callback::new(move |()| {
+        navigate(
+            PANEL_HREF,
+            NavigateOptions {
+                scroll: false,
+                ..Default::default()
+            },
+        );
+    });
     view! {
         {move || match requested.get() {
             None => view! { <PatternList patterns=patterns.clone() state/> }.into_any(),
             Some(key) if key == NEW_PATTERN => view! {
-                <PatternEditor pattern=None shifts=shifts.clone() refresh=state.refresh/>
+                <PatternEditor
+                    pattern=None
+                    shifts=shifts.clone()
+                    refresh=state.refresh
+                    on_saved
+                />
             }
             .into_any(),
             Some(key) => match patterns.iter().find(|p| p.id.to_string() == key).cloned() {
                 Some(pattern) => view! {
-                    <PatternEditor pattern=Some(pattern) shifts=shifts.clone() refresh=state.refresh/>
+                    <PatternEditor
+                        pattern=Some(pattern)
+                        shifts=shifts.clone()
+                        refresh=state.refresh
+                        on_saved
+                    />
                 }
                 .into_any(),
                 None => view! {

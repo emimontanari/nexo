@@ -14,23 +14,49 @@ use leptos::prelude::*;
 use super::server::{create_shift_template, update_shift_template};
 use super::types::{
     color_of, is_color, normalize_description, parse_ranges, parse_time, RangeInput, ShiftInput,
-    ShiftTemplate, COLORS, COLOR_INVALID, DEFAULT_COLOR, DESCRIPTION_MAX, DESCRIPTION_TOO_LONG,
-    NAME_MAX, NAME_REQUIRED, NAME_TAKEN, NAME_TOO_LONG, RANGES_OVERLAP, RANGES_REQUIRED,
-    SAME_START_END, TIME_INVALID,
+    ShiftRanges, ShiftTemplate, COLORS, COLOR_INVALID, DEFAULT_COLOR, DESCRIPTION_MAX,
+    DESCRIPTION_TOO_LONG, NAME_MAX, NAME_REQUIRED, NAME_TAKEN, NAME_TOO_LONG, RANGES_OVERLAP,
+    RANGES_REQUIRED, SAME_START_END, TIME_INVALID,
 };
 use crate::ui::form::InputKind;
 use crate::ui::{
-    Button, ButtonSize, ButtonType, ButtonVariant, Drawer, DrawerFooter, DrawerSection, IconButton,
-    IconName, SelectField, SelectOption, TextAreaField, TextField,
+    Button, ButtonSize, ButtonType, ButtonVariant, Drawer, DrawerFooter, DrawerSection, Icon,
+    IconButton, IconName, SelectField, SelectOption, TextAreaField, TextField,
 };
 
 /// Id of the dialog.
 const DRAWER_ID: &str = "turno-editor";
+
+/// What the editors say when what they edit is in use: the decision of
+/// 11/12 is that an edit reaches those people at once, without publishing.
+pub const IN_USE_SHIFT: &str =
+    "Este turno ya está asignado. El cambio lo van a ver esas personas apenas lo guardes, sin \
+     publicar.";
+/// The same line for a shift pattern.
+pub const IN_USE_PATTERN: &str =
+    "Esta plantilla ya está asignada. El cambio lo van a ver esas personas apenas lo guardes, sin \
+     publicar.";
+
+/// The warning the two editors show while the item they edit is assigned.
+#[component]
+pub fn InUseWarning(text: &'static str) -> impl IntoView {
+    view! {
+        <p
+            data-turnos="en-uso"
+            role="status"
+            class="flex items-start gap-3 rounded-control border-l-3 border-warning bg-warning-subtle p-4 text-sm font-semibold text-warning-fg"
+        >
+            <Icon name=IconName::TriangleAlert size=20 class="shrink-0"/>
+            <span>{text}</span>
+        </p>
+    }
+}
+
 /// Id of the error line of the time ranges.
-const RANGES_ERROR_ID: &str = "turno-horario-error";
+pub const RANGES_ERROR_ID: &str = "turno-horario-error";
 /// Help of the "Horario" block.
-const RANGE_HELP: &str = "Si la salida es anterior a la entrada, ese horario termina al día \
-                          siguiente. Con + sumás otro horario al mismo turno.";
+pub const RANGE_HELP: &str = "Si la salida es anterior a la entrada, ese horario termina al día \
+                              siguiente. Con + sumás otro horario al mismo turno.";
 
 /// One time range of the panel, bound to its two inputs.
 #[derive(Clone, Copy)]
@@ -39,6 +65,87 @@ pub struct RangeDraft {
     pub key: u64,
     pub start: RwSignal<String>,
     pub end: RwSignal<String>,
+}
+
+/// The range rows of a form, with the owner their signals live in, so a row
+/// added from a click is never disposed with the click's scope. Every editor
+/// that edits a shift's hours (the repository's and the grid's) uses it.
+#[derive(Clone, Copy)]
+pub struct RangeList {
+    owner: StoredValue<Owner>,
+    next_key: StoredValue<u64>,
+}
+
+impl RangeList {
+    pub fn new() -> Self {
+        Self {
+            owner: StoredValue::new(Owner::current().unwrap_or_default()),
+            next_key: StoredValue::new(0),
+        }
+    }
+
+    /// A new row with these values.
+    pub fn draft(self, start: String, end: String) -> RangeDraft {
+        let key = self.next_key.get_value();
+        self.next_key.set_value(key + 1);
+        self.owner.with_value(|owner| {
+            owner.with(|| RangeDraft {
+                key,
+                start: RwSignal::new(start),
+                end: RwSignal::new(end),
+            })
+        })
+    }
+
+    /// The rows of `ranges` as typed (`HH:MM`), in order.
+    pub fn rows(self, ranges: &ShiftRanges) -> Vec<RangeDraft> {
+        ranges
+            .0
+            .iter()
+            .map(|range| {
+                self.draft(
+                    range.start.format("%H:%M").to_string(),
+                    range.end.format("%H:%M").to_string(),
+                )
+            })
+            .collect()
+    }
+
+    /// A single empty row: where a shift without ranges starts.
+    pub fn empty_row(self) -> Vec<RangeDraft> {
+        vec![self.draft(String::new(), String::new())]
+    }
+
+    /// Adds an empty row at the end.
+    pub fn add(self, rows: RwSignal<Vec<RangeDraft>>) {
+        let draft = self.draft(String::new(), String::new());
+        rows.update(|rows| rows.push(draft));
+    }
+
+    /// Removes the row `key`; the last row always stays.
+    pub fn remove(self, rows: RwSignal<Vec<RangeDraft>>, key: u64) {
+        rows.update(|rows| {
+            if rows.len() > 1 {
+                rows.retain(|draft| draft.key != key);
+            }
+        });
+    }
+
+    /// What the rows hold, as the server takes it.
+    pub fn inputs(rows: &[RangeDraft]) -> Vec<RangeInput> {
+        rows.iter()
+            .map(|draft| RangeInput {
+                start: draft.start.get(),
+                end: draft.end.get(),
+            })
+            .collect()
+    }
+}
+
+impl Default for RangeList {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// The panel's values and state, shared with the page that opens it.
@@ -60,11 +167,8 @@ pub struct EditorState {
     pub saving: RwSignal<bool>,
     /// Bumped on every opening: an answer for an older one is ignored.
     pub generation: RwSignal<u64>,
-    /// Next key of a range row.
-    next_key: StoredValue<u64>,
-    /// The owner of the panel: the signals of every range row live in it,
-    /// also when a row is added from a click.
-    owner: StoredValue<Owner>,
+    /// The rows of the hours and where their signals live.
+    list: RangeList,
 }
 
 impl EditorState {
@@ -83,22 +187,8 @@ impl EditorState {
             form_error: RwSignal::new(None),
             saving: RwSignal::new(false),
             generation: RwSignal::new(0),
-            next_key: StoredValue::new(0),
-            owner: StoredValue::new(Owner::current().unwrap_or_default()),
+            list: RangeList::new(),
         }
-    }
-
-    /// A new range row with these values.
-    fn draft(self, start: String, end: String) -> RangeDraft {
-        let key = self.next_key.get_value();
-        self.next_key.set_value(key + 1);
-        self.owner.with_value(|owner| {
-            owner.with(|| RangeDraft {
-                key,
-                start: RwSignal::new(start),
-                end: RwSignal::new(end),
-            })
-        })
     }
 
     fn reset(self, editing: Option<ShiftTemplate>) {
@@ -111,18 +201,8 @@ impl EditorState {
             None => (String::new(), DEFAULT_COLOR.to_owned(), String::new()),
         };
         let ranges: Vec<RangeDraft> = match &editing {
-            Some(template) if !template.ranges.0.is_empty() => template
-                .ranges
-                .0
-                .iter()
-                .map(|range| {
-                    self.draft(
-                        range.start.format("%H:%M").to_string(),
-                        range.end.format("%H:%M").to_string(),
-                    )
-                })
-                .collect(),
-            _ => vec![self.draft(String::new(), String::new())],
+            Some(template) if !template.ranges.0.is_empty() => self.list.rows(&template.ranges),
+            _ => self.list.empty_row(),
         };
         self.name.set(name);
         self.color.set(color);
@@ -160,30 +240,17 @@ impl EditorState {
 
     /// Adds an empty range row at the end.
     pub fn add_range(self) {
-        let draft = self.draft(String::new(), String::new());
-        self.ranges.update(|ranges| ranges.push(draft));
+        self.list.add(self.ranges);
     }
 
     /// Removes the range row `key`; the last row always stays.
     pub fn remove_range(self, key: u64) {
-        self.ranges.update(|ranges| {
-            if ranges.len() > 1 {
-                ranges.retain(|draft| draft.key != key);
-            }
-        });
+        self.list.remove(self.ranges, key);
     }
 
     /// The ranges as typed, in order.
     fn range_inputs(self) -> Vec<RangeInput> {
-        self.ranges.with(|ranges| {
-            ranges
-                .iter()
-                .map(|draft| RangeInput {
-                    start: draft.start.get(),
-                    end: draft.end.get(),
-                })
-                .collect()
-        })
+        self.ranges.with(|rows| RangeList::inputs(rows))
     }
 
     /// Every hour of every range parses.
@@ -275,7 +342,7 @@ fn error_focus(message: &str) -> &'static str {
 }
 
 /// The six colours as the select offers them, by their Nexo names.
-fn color_options() -> Vec<SelectOption> {
+pub fn color_options() -> Vec<SelectOption> {
     COLORS
         .iter()
         .map(|color| SelectOption::new(color.token, color.label))
@@ -283,16 +350,16 @@ fn color_options() -> Vec<SelectOption> {
 }
 
 /// The dot of the chosen colour, drawn inside the colour select.
-fn color_dot(state: EditorState) -> ViewFn {
+pub fn color_dot(color: RwSignal<String>) -> ViewFn {
     ViewFn::from(move || {
         view! {
             <span
                 aria-hidden="true"
                 data-turnos="muestra"
-                data-color=move || state.color.get()
+                data-color=move || color.get()
                 class=move || format!(
                     "pointer-events-none absolute top-1/2 left-3 block size-4.5 -translate-y-1/2 rounded-pill {}",
-                    color_of(&state.color.get()).swatch
+                    color_of(&color.get()).swatch
                 )
             ></span>
         }
@@ -300,11 +367,19 @@ fn color_dot(state: EditorState) -> ViewFn {
 }
 
 /// One range row: entry and exit hours, and a remove button while the
-/// shift has more than one range.
+/// shift has more than one range. Shared by every editor of a shift's
+/// hours.
 #[component]
-fn RangeRow(state: EditorState, draft: RangeDraft) -> impl IntoView {
+pub fn RangeRow(
+    rows: RwSignal<Vec<RangeDraft>>,
+    draft: RangeDraft,
+    /// Removes the row (the list decides whether the last one stays).
+    on_remove: Callback<u64>,
+    /// Prefix of the two ids (`turno`, `celda`).
+    prefix: &'static str,
+) -> impl IntoView {
     let key = draft.key;
-    let removable = move || state.ranges.with(|ranges| ranges.len() > 1);
+    let removable = move || rows.with(|rows| rows.len() > 1);
     view! {
         <div data-turnos="rango" class="flex items-end gap-2">
             <div class="grid min-w-0 flex-1 grid-cols-2 gap-4">
@@ -313,14 +388,14 @@ fn RangeRow(state: EditorState, draft: RangeDraft) -> impl IntoView {
                     value=draft.start
                     kind=InputKind::Time
                     required=true
-                    id=format!("turno-entrada-{key}")
+                    id=format!("{prefix}-entrada-{key}")
                 />
                 <TextField
                     label="Hora de salida"
                     value=draft.end
                     kind=InputKind::Time
                     required=true
-                    id=format!("turno-salida-{key}")
+                    id=format!("{prefix}-salida-{key}")
                 />
             </div>
             {move || removable().then(|| view! {
@@ -329,7 +404,7 @@ fn RangeRow(state: EditorState, draft: RangeDraft) -> impl IntoView {
                     label="Quitar este horario"
                     variant=ButtonVariant::Text
                     class="mb-1"
-                    on:click=move |_| state.remove_range(key)
+                    on:click=move |_| on_remove.run(key)
                 />
             })}
         </div>
@@ -408,6 +483,7 @@ pub fn ShiftEditor(state: EditorState, refresh: RwSignal<i64>) -> impl IntoView 
         });
     });
     let close = Callback::new(move |()| state.open.set(false));
+    let remove_range = Callback::new(move |key: u64| state.remove_range(key));
     let name_error = Signal::derive(move || {
         state.name_error.get().or_else(|| {
             (state.name.with(|name| name.trim().chars().count()) > NAME_MAX)
@@ -436,6 +512,12 @@ pub fn ShiftEditor(state: EditorState, refresh: RwSignal<i64>) -> impl IntoView 
         };
         view! {
             <Drawer open=state.open on_close=close title=title id=DRAWER_ID on_submit=submit>
+                {move || {
+                    state
+                        .editing
+                        .with(|editing| editing.as_ref().is_some_and(|template| template.in_use))
+                        .then(|| view! { <InUseWarning text=IN_USE_SHIFT/> })
+                }}
                 <DrawerSection>
                     <div class="grid gap-4 sm:grid-cols-[minmax(0,1fr)_12.5rem]">
                         <TextField
@@ -452,7 +534,7 @@ pub fn ShiftEditor(state: EditorState, refresh: RwSignal<i64>) -> impl IntoView 
                             value=state.color
                             options=color_options()
                             error=color_error
-                            leading=color_dot(state)
+                            leading=color_dot(state.color)
                             id="turno-color"
                         />
                     </div>
@@ -460,7 +542,7 @@ pub fn ShiftEditor(state: EditorState, refresh: RwSignal<i64>) -> impl IntoView 
                 <DrawerSection title="Horario" help=RANGE_HELP id="turno-horario">
                     <div data-turnos="horarios" class="flex flex-col gap-3">
                         <For each=move || state.ranges.get() key=|draft| draft.key let:draft>
-                            <RangeRow state draft/>
+                            <RangeRow rows=state.ranges draft on_remove=remove_range prefix="turno"/>
                         </For>
                     </div>
                     {move || time_error().map(|text| view! {

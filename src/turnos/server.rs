@@ -511,6 +511,7 @@ pub mod ssr {
         shift_id: Option<Uuid>,
         shift_name: Option<String>,
         color: Option<String>,
+        description: Option<String>,
         #[sqlx(try_from = "Vec<NaiveTime>")]
         ranges: ShiftRanges,
     }
@@ -522,7 +523,7 @@ pub mod ssr {
     fn days_of_patterns() -> String {
         let ranges = ranges_expr_of_s();
         format!(
-            "SELECT d.pattern_id, d.shift_id, s.name AS shift_name, s.color, \
+            "SELECT d.pattern_id, d.shift_id, s.name AS shift_name, s.color, s.description, \
                     CASE WHEN d.shift_id IS NULL THEN ARRAY[]::time[] \
                          ELSE ({ranges}) END AS ranges \
              FROM shift_pattern_days d \
@@ -540,6 +541,7 @@ pub mod ssr {
                 name,
                 color: row.color.unwrap_or_default(),
                 ranges: row.ranges,
+                description: row.description.unwrap_or_default(),
             }),
             _ => PatternDay::rest(),
         }

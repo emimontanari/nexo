@@ -33,14 +33,16 @@ use uuid::Uuid;
 
 use super::assignment::ssr;
 use super::assignment::{
-    AssignRestDay, ClearScheduledDay, DeleteShiftEntry, DiscardScheduleChange, PublishSchedule,
-    PublishScheduleChange,
+    AssignPattern, AssignRestDay, AssignShiftEntries, ClearScheduledDay, DeleteShiftEntry,
+    DiscardScheduleChange, PublishSchedule, PublishScheduleChange, UpdatePatternAssignment,
+    UpdateShiftEntry,
 };
 use super::schedule::{
     PatternAssignmentDetails, PatternAssignmentInput, ShiftEntryDetails, ShiftEntryInput,
     DATE_INVALID,
 };
 use super::server::ssr as catalog;
+use super::server::UpdateShiftTemplate;
 use super::types::{PatternDayInput, PatternInput, RangeInput, ShiftInput};
 use crate::auth::Role;
 use crate::tenant::DEMO_ORG_ID;
@@ -951,4 +953,586 @@ async fn deleting_an_entry_and_clearing_a_pattern_day_then_discarding(pool: sqlx
     let grid_admin = grid(&body);
     assert!(cell(grid_admin, c.paula, "2026-12-09").contains(">Mañana<"));
     assert!(person(grid_admin, c.paula).contains(">Horas programadas: 32h<"));
+}
+
+// ---------------------------------------------------------------------------
+// The description the detail shows
+// ---------------------------------------------------------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_week_carries_the_description_of_each_shift(pool: sqlx::PgPool) {
+    let c = company(&pool).await;
+    sqlx::query(
+        "UPDATE shifts SET description = 'Caja por la mañana y reposición por la tarde' \
+         WHERE tenant_id = $1 AND name = 'Partido'",
+    )
+    .bind(DEMO_ORG_ID)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // The detail of a day reads the description from the week itself: a
+    // collaborator's page never reads the repository.
+    let range = ssr::range_for(
+        &pool,
+        DEMO_ORG_ID,
+        ssr::View::Admin,
+        date("2026-12-07"),
+        date("2026-12-13"),
+    )
+    .await
+    .unwrap();
+    let partido = range.day(c.ana, date("2026-12-09")).unwrap();
+    let shift = partido.rules[0].shift.as_ref().unwrap();
+    assert_eq!(shift.name, "Partido");
+    assert_eq!(
+        shift.description,
+        "Caja por la mañana y reposición por la tarde"
+    );
+
+    // A shift with none carries an empty description, never a missing field.
+    let manana = range.day(c.ana, date("2026-12-07")).unwrap();
+    assert_eq!(manana.rules[0].shift.as_ref().unwrap().description, "");
+
+    // A pattern's day carries it too.
+    sqlx::query("UPDATE shifts SET description = 'Atención al público' WHERE tenant_id = $1 AND name = 'Mañana'")
+        .bind(DEMO_ORG_ID)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let range = ssr::range_for(
+        &pool,
+        DEMO_ORG_ID,
+        ssr::View::Admin,
+        date("2026-12-07"),
+        date("2026-12-13"),
+    )
+    .await
+    .unwrap();
+    let pattern_day = range.day(c.paula, date("2026-12-09")).unwrap();
+    assert_eq!(
+        pattern_day.rules[0].shift.as_ref().unwrap().description,
+        "Atención al público"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The panels' actions through the endpoints they are wired to
+// ---------------------------------------------------------------------------
+
+/// The form body of `pairs` with the bracket keys a server fn takes.
+fn form_pairs(pairs: &[(String, String)]) -> String {
+    let borrowed: Vec<(&str, &str)> = pairs
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    form_body(&borrowed)
+}
+
+/// The fields of an `AssignShiftEntries` request.
+fn entry_fields(employee_ids: &[Uuid], details: &ShiftEntryDetails) -> String {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for (index, id) in employee_ids.iter().enumerate() {
+        pairs.push((format!("input[employee_ids][{index}]"), id.to_string()));
+    }
+    pairs.push(("input[details][date]".into(), details.date.clone()));
+    pairs.push(("input[details][shift_id]".into(), details.shift_id.clone()));
+    if let Some(new) = &details.new_shift {
+        pairs.push(("input[details][new_shift][name]".into(), new.name.clone()));
+        pairs.push(("input[details][new_shift][color]".into(), new.color.clone()));
+        pairs.push((
+            "input[details][new_shift][description]".into(),
+            new.description.clone(),
+        ));
+        for (index, range) in new.ranges.iter().enumerate() {
+            pairs.push((
+                format!("input[details][new_shift][ranges][{index}][start]"),
+                range.start.clone(),
+            ));
+            pairs.push((
+                format!("input[details][new_shift][ranges][{index}][end]"),
+                range.end.clone(),
+            ));
+        }
+    }
+    pairs.push((
+        "input[details][frequency]".into(),
+        details.frequency.clone(),
+    ));
+    pairs.push(("input[details][until]".into(), details.until.clone()));
+    pairs.push((
+        "input[details][include_holidays]".into(),
+        details.include_holidays.to_string(),
+    ));
+    form_pairs(&pairs)
+}
+
+/// The fields of an `UpdateShiftEntry` request.
+fn edit_entry_fields(id: Uuid, details: &ShiftEntryDetails) -> String {
+    form_pairs(&[
+        ("id".into(), id.to_string()),
+        ("input[date]".into(), details.date.clone()),
+        ("input[shift_id]".into(), details.shift_id.clone()),
+        ("input[frequency]".into(), details.frequency.clone()),
+        ("input[until]".into(), details.until.clone()),
+        (
+            "input[include_holidays]".into(),
+            details.include_holidays.to_string(),
+        ),
+    ])
+}
+
+/// The fields of an `UpdatePatternAssignment` request.
+fn edit_pattern_fields(id: Uuid, details: &PatternAssignmentDetails) -> String {
+    form_pairs(&[
+        ("id".into(), id.to_string()),
+        ("input[pattern_id]".into(), details.pattern_id.clone()),
+        ("input[start_date]".into(), details.start_date.clone()),
+        ("input[repeat]".into(), details.repeat.to_string()),
+        ("input[until]".into(), details.until.clone()),
+        (
+            "input[include_holidays]".into(),
+            details.include_holidays.to_string(),
+        ),
+    ])
+}
+
+/// The fields of an `UpdateShiftTemplate` request.
+fn template_fields(id: Uuid, name: &str, start: &str, end: &str) -> String {
+    form_pairs(&[
+        ("id".into(), id.to_string()),
+        ("input[name]".into(), name.to_owned()),
+        ("input[color]".into(), "brand".into()),
+        ("input[description]".into(), String::new()),
+        ("input[ranges][0][start]".into(), start.to_owned()),
+        ("input[ranges][0][end]".into(), end.to_owned()),
+    ])
+}
+
+/// The stored rows the tests count, to prove a refusal writes nothing.
+async fn stored_rows(pool: &sqlx::PgPool) -> (i64, i64, i64) {
+    sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM shift_entry_rules WHERE tenant_id = $1), \
+                (SELECT COUNT(*) FROM shift_pattern_assignments WHERE tenant_id = $1), \
+                (SELECT COUNT(*) FROM shifts WHERE tenant_id = $1)",
+    )
+    .bind(DEMO_ORG_ID)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// The id of the seeded pattern `name`.
+async fn pattern_id(pool: &sqlx::PgPool, name: &str) -> Uuid {
+    sqlx::query_scalar("SELECT id FROM shift_patterns WHERE tenant_id = $1 AND name = $2")
+        .bind(DEMO_ORG_ID)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_shift_from_scratch_joins_the_repository_and_lands_as_a_draft(pool: sqlx::PgPool) {
+    let c = company(&pool).await;
+    // Carla has two empty days that week and her own session.
+    user(&pool, "carla@nexo.test", Role::Employee, c.carla).await;
+    let app = app(pool.clone());
+    let admin = login(&app, "rrhh@nexo.test").await;
+    let details = ShiftEntryDetails {
+        date: "2026-12-11".into(),
+        shift_id: String::new(),
+        new_shift: Some(ShiftInput {
+            name: "Feriado largo".into(),
+            color: "danger".into(),
+            ranges: vec![RangeInput::new("08:00", "12:00")],
+            description: "Cobertura de la mañana".into(),
+        }),
+        frequency: "daily".into(),
+        until: "2026-12-12".into(),
+        include_holidays: true,
+    };
+    let body = entry_fields(&[c.carla], &details);
+    let (status, _, said) = post(&app, AssignShiftEntries::PATH, &body, Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    // One rule, not one row per day: the daily repetition covers both days.
+    assert_eq!(said, "1");
+
+    // The shift joined the repository and the days are drafts of RR.HH.
+    let body = page(&app, WEEK, &admin).await;
+    let grid_admin = grid(&body);
+    for day in ["2026-12-11", "2026-12-12"] {
+        let cell = cell(grid_admin, c.carla, day);
+        assert!(cell.contains(">Feriado largo<"), "{day}: {cell}");
+        assert_eq!(attr(cell_tag(cell), "data-draft"), Some("true"), "{day}");
+    }
+    // …and the person does not see them yet.
+    let carla = login(&app, "carla@nexo.test").await;
+    let body = page(&app, WEEK, &carla).await;
+    assert!(
+        !body.contains("Feriado largo"),
+        "a draft reached the person"
+    );
+    let grid_carla = grid(&body);
+    assert_eq!(
+        attr(
+            cell_tag(cell(grid_carla, c.carla, "2026-12-11")),
+            "data-kind"
+        ),
+        Some("empty")
+    );
+
+    // Publishing is what makes them visible.
+    let (status, _, said) = post(&app, PublishSchedule::PATH, &form_body(&[]), Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    let body = page(&app, WEEK, &carla).await;
+    assert!(
+        cell(grid(&body), c.carla, "2026-12-11").contains(">Feriado largo<"),
+        "the published shift reaches the person"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn editing_an_assigned_shift_reaches_the_people_at_once(pool: sqlx::PgPool) {
+    let c = company(&pool).await;
+    let app = app(pool.clone());
+    let admin = login(&app, "rrhh@nexo.test").await;
+    let before = stored_rows(&pool).await;
+
+    // RR.HH. edits the shift itself: the decision of 11/12 is that it
+    // reaches the people it is assigned to without publishing.
+    let manana = shift_id(&pool, "Mañana").await;
+    let body = template_fields(manana, "Mañana temprano", "07:00", "15:00");
+    let (status, _, said) = post(&app, UpdateShiftTemplate::PATH, &body, Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    assert_eq!(stored_rows(&pool).await, before, "the shift row changed");
+
+    let ana = login(&app, "ana@nexo.test").await;
+    let body = page(&app, WEEK, &ana).await;
+    let grid_ana = grid(&body);
+    let monday = cell(grid_ana, c.ana, "2026-12-07");
+    assert!(monday.contains(">Mañana temprano<"), "{monday}");
+    assert!(monday.contains(">07:00 - 15:00<"), "{monday}");
+    assert!(grid_ana.contains(">Colaborador (1/1)<"), "{grid_ana}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_date_of_an_entry_stays_a_draft_until_it_is_published(pool: sqlx::PgPool) {
+    let c = company(&pool).await;
+    user(&pool, "bruno@nexo.test", Role::Employee, c.bruno).await;
+    let app = app(pool.clone());
+    let admin = login(&app, "rrhh@nexo.test").await;
+    let manana = shift_id(&pool, "Mañana").await;
+    let entry = draft_entry(&pool, c.ana, "2026-12-10").await;
+    // The overnight draft of Thursday moves to Friday, same shift.
+    let noche = sqlx::query_scalar::<_, Uuid>(
+        "SELECT shift_id FROM shift_entry_rules WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(entry)
+    .bind(DEMO_ORG_ID)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let details = ShiftEntryDetails {
+        date: "2026-12-11".into(),
+        shift_id: noche.to_string(),
+        new_shift: None,
+        frequency: String::new(),
+        until: String::new(),
+        include_holidays: false,
+    };
+    let body = edit_entry_fields(entry, &details);
+    let (status, _, said) = post(&app, UpdateShiftEntry::PATH, &body, Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+
+    // The person sees neither day: it was never published.
+    let ana = login(&app, "ana@nexo.test").await;
+    for day in ["2026-12-10", "2026-12-11"] {
+        let body = page(&app, WEEK, &ana).await;
+        assert!(
+            !cell(grid(&body), c.ana, day).contains(">Noche larga<"),
+            "{day} is a draft"
+        );
+    }
+    // RR.HH. sees it on the new date.
+    let body = page(&app, WEEK, &admin).await;
+    assert!(cell(grid(&body), c.ana, "2026-12-11").contains(">Noche larga<"));
+
+    // A published entry: its new date travels in a draft, so the person
+    // keeps the published one until RR.HH. publishes the change.
+    let tuesday = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM shift_entry_rules \
+         WHERE tenant_id = $1 AND employee_id = $2 AND start_date = '2026-12-08' \
+           AND published_at IS NOT NULL",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(c.bruno)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let details = ShiftEntryDetails {
+        date: "2026-12-11".into(),
+        shift_id: manana.to_string(),
+        new_shift: None,
+        frequency: String::new(),
+        until: String::new(),
+        include_holidays: true,
+    };
+    let body = edit_entry_fields(tuesday, &details);
+    let (status, _, said) = post(&app, UpdateShiftEntry::PATH, &body, Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    let bruno = login(&app, "bruno@nexo.test").await;
+    let body = page(&app, WEEK, &bruno).await;
+    let grid_bruno = grid(&body);
+    assert!(
+        cell(grid_bruno, c.bruno, "2026-12-08").contains(">Mañana<"),
+        "the published entry is still there"
+    );
+    assert!(
+        !cell(grid_bruno, c.bruno, "2026-12-11").contains(">Mañana<"),
+        "the new date is a draft"
+    );
+    let body = page(&app, WEEK, &admin).await;
+    let grid_admin = grid(&body);
+    let friday = cell(grid_admin, c.bruno, "2026-12-11");
+    assert!(friday.contains(">Mañana<"), "{friday}");
+    assert_eq!(attr(cell_tag(friday), "data-draft"), Some("true"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn editing_a_pattern_assignment_is_a_draft_until_it_is_published(pool: sqlx::PgPool) {
+    let c = company(&pool).await;
+    let app = app(pool.clone());
+    let admin = login(&app, "rrhh@nexo.test").await;
+    let rotativa = pattern_id(&pool, "Rotativa").await;
+    let assignment = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM shift_pattern_assignments \
+         WHERE tenant_id = $1 AND employee_id = $2 AND published_at IS NOT NULL",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(c.paula)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    // One cycle only: the person still sees the repeating one.
+    let details = PatternAssignmentDetails {
+        pattern_id: rotativa.to_string(),
+        start_date: "2026-12-07".into(),
+        repeat: false,
+        until: String::new(),
+        include_holidays: false,
+    };
+    let body = edit_pattern_fields(assignment, &details);
+    let (status, _, said) = post(&app, UpdatePatternAssignment::PATH, &body, Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+
+    let body = page(&app, WEEK, &admin).await;
+    let grid_admin = grid(&body);
+    assert_eq!(
+        attr(
+            cell_tag(cell(grid_admin, c.paula, "2026-12-13")),
+            "data-kind"
+        ),
+        Some("empty"),
+        "one cycle ends on Saturday"
+    );
+    // The published version a person reads is untouched: Paula is RR.HH.
+    // herself, so her own page shows the draft she is entitled to see, and
+    // the count of pending changes proves nothing was published.
+    assert_eq!(
+        ssr::draft_count(&pool, DEMO_ORG_ID, None).await.unwrap(),
+        3,
+        "the assignment edit is one more draft"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn every_refusal_through_the_endpoints_says_its_message_and_writes_nothing(
+    pool: sqlx::PgPool,
+) {
+    let c = company(&pool).await;
+    let app = app(pool.clone());
+    let admin = login(&app, "rrhh@nexo.test").await;
+    let manana = shift_id(&pool, "Mañana").await;
+    let before = stored_rows(&pool).await;
+
+    let cases = [
+        (
+            AssignShiftEntries::PATH.to_owned(),
+            entry_fields(
+                &[c.ana],
+                &ShiftEntryDetails {
+                    date: "2026-12-11".into(),
+                    shift_id: String::new(),
+                    new_shift: None,
+                    frequency: String::new(),
+                    until: String::new(),
+                    include_holidays: false,
+                },
+            ),
+            crate::turnos::schedule::SHIFT_REQUIRED.to_owned(),
+        ),
+        (
+            AssignShiftEntries::PATH.to_owned(),
+            entry_fields(
+                &[c.ana],
+                &ShiftEntryDetails {
+                    date: "2026-12-11".into(),
+                    shift_id: manana.to_string(),
+                    new_shift: None,
+                    frequency: "daily".into(),
+                    until: "2026-12-10".into(),
+                    include_holidays: false,
+                },
+            ),
+            crate::turnos::schedule::UNTIL_BEFORE_START.to_owned(),
+        ),
+        (
+            AssignShiftEntries::PATH.to_owned(),
+            entry_fields(
+                &[c.ana],
+                &ShiftEntryDetails {
+                    date: "2026-12-11".into(),
+                    shift_id: String::new(),
+                    new_shift: Some(ShiftInput {
+                        name: "Mañana".into(),
+                        color: "brand".into(),
+                        ranges: vec![RangeInput::new("09:00", "17:00")],
+                        description: String::new(),
+                    }),
+                    frequency: String::new(),
+                    until: String::new(),
+                    include_holidays: false,
+                },
+            ),
+            crate::turnos::types::NAME_TAKEN.to_owned(),
+        ),
+        (
+            UpdateShiftEntry::PATH.to_owned(),
+            edit_entry_fields(
+                Uuid::new_v4(),
+                &ShiftEntryDetails {
+                    date: "2026-12-11".into(),
+                    shift_id: manana.to_string(),
+                    new_shift: None,
+                    frequency: String::new(),
+                    until: String::new(),
+                    include_holidays: false,
+                },
+            ),
+            crate::turnos::schedule::ENTRY_NOT_FOUND.to_owned(),
+        ),
+        (
+            AssignPattern::PATH.to_owned(),
+            form_pairs(&[
+                ("input[employee_ids][0]".into(), c.ana.to_string()),
+                ("input[details][start_date]".into(), "2026-12-11".into()),
+                ("input[details][pattern_id]".into(), String::new()),
+                ("input[details][repeat]".into(), "true".into()),
+                ("input[details][until]".into(), String::new()),
+                ("input[details][include_holidays]".into(), "false".into()),
+            ]),
+            crate::turnos::schedule::PATTERN_REQUIRED.to_owned(),
+        ),
+        (
+            UpdatePatternAssignment::PATH.to_owned(),
+            edit_pattern_fields(
+                Uuid::new_v4(),
+                &PatternAssignmentDetails {
+                    pattern_id: pattern_id(&pool, "Rotativa").await.to_string(),
+                    start_date: "2026-12-07".into(),
+                    repeat: true,
+                    until: String::new(),
+                    include_holidays: false,
+                },
+            ),
+            crate::turnos::schedule::ENTRY_NOT_FOUND.to_owned(),
+        ),
+        (
+            UpdateShiftTemplate::PATH.to_owned(),
+            template_fields(Uuid::new_v4(), "Ajena", "09:00", "17:00"),
+            crate::turnos::types::NOT_FOUND.to_owned(),
+        ),
+    ];
+    for (path, body, message) in cases {
+        let (status, _, said) = post(&app, &path, &body, Some(&admin)).await;
+        assert_ne!(status, StatusCode::OK, "{path}: {said}");
+        assert!(said.contains(&message), "{path}: {said}");
+        assert_eq!(stored_rows(&pool).await, before, "{path} wrote a row");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_rrhh_edits_the_schedule_through_the_endpoints(pool: sqlx::PgPool) {
+    let c = company(&pool).await;
+    let app = app(pool.clone());
+    let manana = shift_id(&pool, "Mañana").await;
+    let entry = draft_entry(&pool, c.ana, "2026-12-10").await;
+    let assignment = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM shift_pattern_assignments WHERE tenant_id = $1 AND employee_id = $2",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(c.paula)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let rotativa = pattern_id(&pool, "Rotativa").await;
+    let before = stored_rows(&pool).await;
+    let bodies = [
+        (
+            UpdateShiftTemplate::PATH.to_owned(),
+            template_fields(manana, "Mañana del líder", "09:00", "17:00"),
+        ),
+        (
+            UpdateShiftEntry::PATH.to_owned(),
+            edit_entry_fields(
+                entry,
+                &ShiftEntryDetails {
+                    date: "2026-12-11".into(),
+                    shift_id: manana.to_string(),
+                    new_shift: None,
+                    frequency: String::new(),
+                    until: String::new(),
+                    include_holidays: false,
+                },
+            ),
+        ),
+        (
+            UpdatePatternAssignment::PATH.to_owned(),
+            edit_pattern_fields(
+                assignment,
+                &PatternAssignmentDetails {
+                    pattern_id: rotativa.to_string(),
+                    start_date: "2026-12-07".into(),
+                    repeat: false,
+                    until: String::new(),
+                    include_holidays: false,
+                },
+            ),
+        ),
+        (
+            AssignPattern::PATH.to_owned(),
+            form_pairs(&[
+                ("input[employee_ids][0]".into(), c.ana.to_string()),
+                ("input[details][start_date]".into(), "2026-12-14".into()),
+                ("input[details][pattern_id]".into(), rotativa.to_string()),
+                ("input[details][repeat]".into(), "true".into()),
+                ("input[details][until]".into(), String::new()),
+                ("input[details][include_holidays]".into(), "false".into()),
+            ]),
+        ),
+    ];
+    for email in ["lider@nexo.test", "ana@nexo.test"] {
+        let session = login(&app, email).await;
+        for (path, body) in &bodies {
+            let (status, _, said) = post(&app, path, body, Some(&session)).await;
+            assert_eq!(
+                status,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{email} at {path}: {said}"
+            );
+            assert!(said.contains("No tenés permisos"), "{path}: {said}");
+        }
+    }
+    assert_eq!(stored_rows(&pool).await, before, "nothing written");
 }

@@ -756,8 +756,10 @@ pub mod ssr {
     }
 
     /// The month history: one row per day of the month (newest first), each
-    /// with its marks and total. An empty or malformed month falls back to
-    /// the quarter's month in force.
+    /// with its marks and total. Only the days that already happened are
+    /// rows: the month in course ends today, so it runs from today backwards
+    /// (a month still to come has no rows), never from its last day. An
+    /// empty or malformed month falls back to the quarter's month in force.
     pub async fn history(
         pool: &PgPool,
         tenant_id: Uuid,
@@ -769,11 +771,20 @@ pub mod ssr {
         let today = company_clock::today_at(pool, tenant_id, server_now).await?;
         let first = month_first_day(requested).unwrap_or_else(|| first_day_of_month(today));
         let last = month_last_day(first).unwrap_or(first);
+        // The log is what already happened: the future days of the month are
+        // not rows of it (they were, from the 31st backwards).
+        let last = last.min(today);
         let mut conn = pool.acquire().await?;
         // The day before comes too: a cross-midnight shift began there.
         let from = first.pred_opt().unwrap_or(first);
-        let marks = local_marks(&mut conn, tenant_id, employee_id, from, last, &zone).await?;
-        let holidays = holidays(&mut conn, tenant_id, first, last).await?;
+        let (marks, holidays) = if last < first {
+            (Vec::new(), std::collections::BTreeMap::new())
+        } else {
+            (
+                local_marks(&mut conn, tenant_id, employee_id, from, last, &zone).await?,
+                holidays(&mut conn, tenant_id, first, last).await?,
+            )
+        };
         drop(conn);
 
         // The stretches of work, and whether the shift is still open.
@@ -786,10 +797,8 @@ pub mod ssr {
             }
         }
         let mut days = Vec::new();
-        for offset in 0..last.day() {
-            let Some(date) = first.checked_add_days(chrono::Days::new(u64::from(offset))) else {
-                break;
-            };
+        let mut date = first;
+        while date <= last {
             let day_marks = grouped.remove(&date).unwrap_or_default();
             days.push(DayRow {
                 date,
@@ -799,6 +808,10 @@ pub mod ssr {
                 in_course: date == today && in_course,
                 holiday: holidays.get(&date).cloned(),
             });
+            let Some(next) = date.succ_opt() else {
+                break;
+            };
+            date = next;
         }
         days.reverse();
         Ok(MonthHistory {

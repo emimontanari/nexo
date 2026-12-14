@@ -6,7 +6,7 @@
 //! fixed past month: none depends on the machine's date or year, and the
 //! wall clock the rules read is always passed in.
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use uuid::Uuid;
 
 use crate::attendance::clock::ssr::Action;
@@ -428,6 +428,34 @@ async fn the_month_bounds_come_from_the_request_and_the_company_month(pool: sqlx
     );
     let malformed = history_of(&pool, ana, "2026-13").await;
     assert_eq!(malformed.month, current.month);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_month_in_course_lists_its_days_from_today_backwards(pool: sqlx::PgPool) {
+    let ana = employee(&pool, "ana@nexo.dev").await;
+    let today = today(&pool).await;
+
+    let history = history_of(&pool, ana, "").await;
+    assert_eq!(history.month, today.format("%Y-%m").to_string());
+    // The rows are the days that already happened: today's first, the 1st
+    // last, and never one after today (the month used to run from its last
+    // day backwards).
+    assert_eq!(history.days.first().map(|row| row.date), Some(today));
+    assert_eq!(
+        history.days.last().map(|row| row.date),
+        Some(ssr::first_day_of_month(today))
+    );
+    assert_eq!(history.days.len(), today.day() as usize);
+    assert!(
+        history.days.iter().all(|row| row.date <= today),
+        "a future day of the month in course is a row: {:?}",
+        history.days.iter().map(|row| row.date).collect::<Vec<_>>()
+    );
+
+    // A month still to come has nothing to show: nothing happened there.
+    let ahead = history_of(&pool, ana, &history.next).await;
+    assert_eq!(ahead.month, history.next);
+    assert!(ahead.days.is_empty(), "a future month has no days");
 }
 
 #[sqlx::test(migrations = "./migrations")]
