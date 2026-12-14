@@ -35,10 +35,15 @@
 //! direct leader decides it ([`requests`]), in the "Aprobaciones" tab of
 //! `06-aprobaciones.html` (`approvals`).
 //!
+//! The CSV reports of `07-reportes.html` (S8, T8) live in [`export`]: the
+//! "Generar reportes" action, the download button and its drawer, the
+//! reports page and the plain GET route that downloads the consolidated or
+//! detailed report for the listing's period and filters, scoped exactly as
+//! the table is ([`ssr::evaluate_at`], never a second computation).
+//!
 //! Not here yet (the next units, and their controls are not shown until
 //! then): overtime requests (S7 names them without saying what one asks
-//! for nor what approving one does), the download of a report and
-//! "Generar reportes".
+//! for nor what approving one does).
 
 use std::collections::HashSet;
 
@@ -53,6 +58,7 @@ use crate::turnos::schedule::SchedulePerson;
 pub mod approvals;
 pub mod corrections;
 pub mod editor;
+pub mod export;
 pub mod filters;
 pub mod page;
 pub mod requests;
@@ -61,6 +67,7 @@ pub mod sheet_page;
 pub mod timesheet;
 
 pub use approvals::ApprovalsPage;
+pub use export::ReportesPage;
 pub use page::ControlHorarioPage;
 pub use rules::{Incident, Presence};
 pub use sheet_page::TimesheetPage;
@@ -71,6 +78,8 @@ mod approval_tests;
 mod correction_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod editor_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod export_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod page_tests;
 #[cfg(all(test, feature = "ssr"))]

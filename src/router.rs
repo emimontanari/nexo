@@ -49,10 +49,21 @@ pub fn build_router_with(
     let routes = route_list();
 
     let health_pool = pool.clone();
+    let export_pool = pool.clone();
+    let export = move |headers: axum::http::HeaderMap,
+                       jar: axum_extra::extract::CookieJar,
+                       axum::extract::RawQuery(query): axum::extract::RawQuery| {
+        let pool = export_pool.clone();
+        async move { crate::control_horario::export::ssr::download(pool, headers, jar, query).await }
+    };
     axum::Router::new()
         .route(
             HEALTH_PATH,
             axum::routing::get(move || healthz(health_pool.clone())),
+        )
+        .route(
+            crate::control_horario::export::EXPORT_PATH,
+            axum::routing::get(export),
         )
         .leptos_routes_with_context(
             &leptos_options,
@@ -1194,12 +1205,13 @@ mod tests {
     /// each child page). `/panel/colaboradores` is not here since Legajos
     /// moved to the admin console (F0-24): see
     /// `legacy_legajos_url_sends_admins_to_the_console`.
-    const PANEL_URLS: [&str; 13] = [
+    const PANEL_URLS: [&str; 14] = [
         "/panel",
         "/panel/legajo",
         "/panel/asistencia",
         "/panel/turnos",
         "/panel/control-horario",
+        "/panel/control-horario/reportes",
         "/panel/organigrama",
         "/panel/vacaciones",
         "/panel/aprobaciones",

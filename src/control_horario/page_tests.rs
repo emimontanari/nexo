@@ -115,6 +115,45 @@
 //!   no_panic
 //! )
 //! ```
+//!
+//! Browser regression (T8, the download drawer only opened on reload): run
+//! this Bash function in an `agent-browser` session signed in as RR.HH. to a
+//! hydrated local app. Pass the session and a daily URL of a past day
+//! (without `descargar`), for example
+//! `control_download demo 'http://127.0.0.1:3050/panel/control-horario?fecha=2026-12-04'`.
+//! It asserts, in order: the drawer starts closed; clicking "Descargar
+//! reporte" in the toolbar opens it immediately and adds `descargar=1` to
+//! the URL without a reload; "Cancelar" closes it and removes the
+//! parameter; Back reopens it; a hard load of the URL with `descargar=1`
+//! opens it as well. Controls inside the drawer must be scrolled into view
+//! before they are clicked (L41).
+//!
+//! ```bash
+//! control_download() (
+//!   set -eu
+//!   session=$1 url=$2
+//!   ab() { agent-browser --session "$session" "$@"; }
+//!   drawer='#control-reporte-descargar'
+//!   ab open "$url"
+//!   ab wait '[data-control="fila"]'
+//!   [ "$(ab get count "$drawer")" = 0 ]
+//!   ab scrollintoview 'a[aria-label="Descargar reporte"]'
+//!   ab find role link click --name "Descargar reporte"
+//!   ab wait "$drawer"
+//!   ab wait --fn "new URLSearchParams(location.search).get('descargar') === '1'"
+//!   ab scrollintoview "$drawer"
+//!   ab find role link click --name "Cancelar"
+//!   ab wait --fn "!new URLSearchParams(location.search).has('descargar')"
+//!   ab wait --fn "document.querySelector('$drawer') === null"
+//!   ab back
+//!   ab wait "$drawer"
+//!   ab wait --fn "new URLSearchParams(location.search).get('descargar') === '1'"
+//!   case "$url" in *\?*) sep='&' ;; *) sep='?' ;; esac
+//!   ab open "$url${sep}descargar=1"
+//!   ab wait '[data-control="fila"]'
+//!   ab wait "$drawer"
+//! )
+//! ```
 
 use chrono::{NaiveDate, NaiveDateTime};
 use leptos::prelude::*;
@@ -260,22 +299,16 @@ fn in_order(html: &str, texts: &[&str]) {
     }
 }
 
-/// Nothing of the next units is on screen: reports, downloads, overtime.
-/// The "Aprobaciones" tab is a link to its own page ([`super::approvals`]).
+/// Nothing of the next unit is on screen: overtime and the artboard's dead
+/// filters. The "Aprobaciones" tab is a link to its own page
+/// ([`super::approvals`]) and the download button opens the report drawer.
 fn no_later_controls(html: &str) {
     assert!(
         html.contains(r#"href="/panel/control-horario/aprobaciones""#),
         "{html}"
     );
-    for absent in [
-        "Generar reportes",
-        "Descargar",
-        "Solicitar",
-        "Horas extra",
-        "Ubicación",
-        "Sedes",
-        "Festivo",
-    ] {
+    assert!(html.contains(r#"aria-label="Descargar reporte""#), "{html}");
+    for absent in ["Solicitar", "Horas extra", "Ubicación", "Sedes", "Festivo"] {
         assert!(!html.contains(absent), "{absent}: {html}");
     }
 }
@@ -334,6 +367,34 @@ fn the_daily_view_of_today_reads_as_the_artboard() {
     assert!(!html.contains(r#"data-control="detalle""#), "{html}");
     assert!(!html.contains(r#"role="dialog""#), "{html}");
     no_later_controls(&html);
+}
+
+#[test]
+fn the_download_control_opens_the_drawer_and_its_url() {
+    use super::page::{download_in_url, open_download};
+    use leptos_router::params::ParamsMap;
+
+    Owner::new().with(|| {
+        let download = RwSignal::new(false);
+        let query = Query {
+            date: "2026-12-04".into(),
+            ..Query::default()
+        };
+        assert!(!download.get_untracked());
+        assert_eq!(
+            open_download(download, &query),
+            "/panel/control-horario?fecha=2026-12-04&descargar=1"
+        );
+        assert!(
+            download.get_untracked(),
+            "the click opens the drawer signal"
+        );
+        let with = ParamsMap::from_iter([("descargar".to_owned(), "1".to_owned())]);
+        assert!(download_in_url(&with));
+        assert!(!download_in_url(&ParamsMap::new()));
+        let zero = ParamsMap::from_iter([("descargar".to_owned(), "0".to_owned())]);
+        assert!(!download_in_url(&zero));
+    });
 }
 
 #[test]
