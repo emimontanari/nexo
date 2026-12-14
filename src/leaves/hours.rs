@@ -199,9 +199,12 @@ pub mod ssr {
     }
 
     /// The movement rows of one person (`one`) or of the whole company.
-    /// Extra hours are positive entries; every hours request that was
-    /// approved is a negative movement on its decision's day, and one that
-    /// was annulled adds its hours back on the annulment's day.
+    /// Extra hours are positive entries; every request whose approval took
+    /// minutes from the bank (`bank_minutes_consumed`, whatever its type
+    /// says now) is a negative movement of exactly those minutes on its
+    /// decision's day, and one that was annulled adds the same minutes back
+    /// on the annulment's day. A request approved without a debit is no
+    /// movement, so the list always adds up to the balance.
     fn movements_sql(one: bool) -> String {
         let (extra_filter, request_filter, zone, limit) = if one {
             (
@@ -223,26 +226,26 @@ pub mod ssr {
                  WHERE e.tenant_id = $1 {extra_filter} \
                  UNION ALL \
                  SELECT lr.decided_at, \
-                        (p.first_name || ' ' || p.last_name), -(lr.hours * 60), \
+                        (p.first_name || ' ' || p.last_name), -lr.bank_minutes_consumed, \
                         COALESCE(NULLIF(btrim(lr.reason), ''), lt.name) \
                  FROM leave_requests lr \
                  JOIN leave_types lt \
                    ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
                  JOIN employees p ON p.id = lr.employee_id AND p.tenant_id = lr.tenant_id \
-                 WHERE lr.tenant_id = $1 {request_filter} AND lt.unit = 'hours' \
+                 WHERE lr.tenant_id = $1 {request_filter} \
                    AND lr.status IN ('approved', 'annulled') \
-                   AND lr.hours IS NOT NULL AND lr.decided_at IS NOT NULL \
+                   AND lr.bank_minutes_consumed IS NOT NULL AND lr.decided_at IS NOT NULL \
                  UNION ALL \
                  SELECT lr.annulled_at, \
-                        (p.first_name || ' ' || p.last_name), lr.hours * 60, \
+                        (p.first_name || ' ' || p.last_name), lr.bank_minutes_consumed, \
                         'Anulación: ' || COALESCE(NULLIF(btrim(lr.annulment_reason), ''), lt.name) \
                  FROM leave_requests lr \
                  JOIN leave_types lt \
                    ON lt.id = lr.leave_type_id AND lt.tenant_id = lr.tenant_id \
                  JOIN employees p ON p.id = lr.employee_id AND p.tenant_id = lr.tenant_id \
-                 WHERE lr.tenant_id = $1 {request_filter} AND lt.unit = 'hours' \
+                 WHERE lr.tenant_id = $1 {request_filter} \
                    AND lr.status = 'annulled' \
-                   AND lr.hours IS NOT NULL AND lr.annulled_at IS NOT NULL \
+                   AND lr.bank_minutes_consumed IS NOT NULL AND lr.annulled_at IS NOT NULL \
              ) m \
              ORDER BY m.at DESC, m.reason ASC \
              LIMIT {limit}"

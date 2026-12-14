@@ -274,3 +274,41 @@ async fn another_tenants_or_unknown_ids_are_not_found_and_untouched(pool: sqlx::
     assert!(names.contains(&"Vacaciones".to_owned()), "{names:?}");
     assert!(names.contains(&"Permiso especial".to_owned()), "{names:?}");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_list_says_the_hours_bank_has_no_effect_while_it_is_off(pool: sqlx::PgPool) {
+    let idle = |list: Vec<AdminLeaveType>| -> Vec<String> {
+        list.into_iter()
+            .filter(|kind| kind.no_effect)
+            .map(|kind| kind.code)
+            .collect()
+    };
+    let bank_on = |tenant: Uuid| {
+        sqlx::query(
+            "INSERT INTO leave_hours_bank_policy (tenant_id, enabled) VALUES ($1, TRUE) \
+             ON CONFLICT (tenant_id) DO UPDATE SET enabled = TRUE",
+        )
+        .bind(tenant)
+    };
+    // Off by default: only the hours-bank type has no effect.
+    let list = catalog::list(&pool, DEMO_ORG_ID).await.unwrap();
+    assert_eq!(idle(list), [crate::leaves::hours::BANK_CODE]);
+    // Another company's switch does not count.
+    let other: Uuid = sqlx::query_scalar(
+        "INSERT INTO organizations (name, slug) VALUES ('Org bolsa', 'org-bolsa') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    bank_on(other).execute(&pool).await.unwrap();
+    let list = catalog::list(&pool, DEMO_ORG_ID).await.unwrap();
+    assert_eq!(idle(list), [crate::leaves::hours::BANK_CODE]);
+    assert_eq!(
+        idle(catalog::list(&pool, other).await.unwrap()),
+        Vec::<String>::new()
+    );
+    // On: nothing is without effect.
+    bank_on(DEMO_ORG_ID).execute(&pool).await.unwrap();
+    let list = catalog::list(&pool, DEMO_ORG_ID).await.unwrap();
+    assert_eq!(idle(list), Vec::<String>::new());
+}
