@@ -1,0 +1,54 @@
+# Usuarios, roles y ajustes
+
+Módulo de la consola de administración (issues #98, #99, #100, #103, #104, #105, #106, #107; #101 y #102, segmentación, quedan fuera de alcance), elegido por el usuario el 14/12. Misma regla que Asistencia: replicar la referencia pantalla por pantalla con identidad Nexo, diseño primero y con OK del usuario.
+
+## Specs
+
+Los cuerpos de los issues no traen criterios de aceptación: S1–S8 citan, verbatim, su línea "Alcance".
+
+S1 — Usuarios en la consola admin (issue #98, F1-57): "`/admin/usuarios`: avatar, fechas, estado con fecha de cambio, filtro por estado, total y paginación en el servidor".
+
+S2 — Export del padrón (issue #99, F1-58): "Descarga CSV de usuarios con los filtros aplicados".
+
+S3 — Invitación por email (issue #100, F1-59): "Estado "sin ingresar", token de invitación y recordatorio; split button crear/invitar/recordar".
+
+S4 — Ajustes generales del tenant (issue #103, F1-62): "`/admin/ajustes`: nombre, email de soporte, idioma, zona horaria y barra de guardado fija".
+
+S5 — Áreas y puestos (issue #104, F1-63): "ABM de áreas y tabla de puestos que normaliza el texto libre del legajo".
+
+S6 — Marca de la organización (issue #105, F1-64): "Logo y color primario aplicados vía variables CSS en ambos shells".
+
+S7 — Modelo de roles y permisos (issue #106, F1-65): "Roles con permisos módulo × acción × alcance; los tres roles actuales como roles de sistema".
+
+S8 — Pantalla de roles (issue #107, F1-66): "`/admin/roles`: listado, editor de permisos y miembros".
+
+S9 — Alcance de roles y permisos (decisión del usuario, 14/12, pregunta y opción elegida, verbatim): «Roles y permisos (#106, #107): ¿qué alcance querés? Hoy hay tres roles fijos (Admin, Líder, Colaborador) usados en unos diez módulos. Es la parte de mayor riesgo del módulo.» — «Tres roles de sistema con permisos editables».
+
+S10 — Invitación (decisión del usuario, 14/12, verbatim): «Invitación de usuarios (#100): la app hoy no envía correos ni tiene proveedor configurado. ¿Cómo la resolvemos?» — «Enlace de invitación copiable, sin correo por ahora».
+
+S11 — Marca (decisión del usuario, 14/12, verbatim): «Marca de la organización (#105): la app todavía no tiene dónde guardar archivos. ¿Qué hago con el logo?» — «Solo color de marca ahora, logo después».
+
+S12 — Relevamiento de la referencia (decisión del usuario, 14/12, verbatim): «Para replicar las pantallas necesito ver las de la referencia (usuarios y su detalle, alta, ajustes, roles). La vez pasada el detalle y el alta de usuario no se pudieron capturar. ¿Cómo seguimos?» — «Las recorro yo con Browse en tu navegador».
+
+## Tasks
+
+- T1 | S1–S8, S12 | padre | pendiente — Relevamiento de la referencia con Browse (solo lectura) y diseño con gentle-design, con OK del usuario.
+- T2 | S1 | worker | pendiente — Usuarios en la consola admin (#98): filtros, estado con fecha, paginación en servidor.
+- T3 | S2 | worker | pendiente — Export del padrón (#99).
+- T4 | S4 | worker | pendiente — Ajustes generales del tenant (#103).
+- T5 | S5 | worker | pendiente — Áreas y puestos (#104).
+- T6 | S6, S11 | worker | pendiente — Color de marca, sin logo (#105).
+- T7 | S7, S9 | worker | pendiente — Modelo de permisos aditivo con los tres roles de sistema (#106). Risk: item 2.
+- T8 | S8, S9 | worker | pendiente — Pantalla de roles (#107).
+- T9 | S7, S9 | worker | pendiente — Migrar los guards módulo por módulo al modelo nuevo. Risk: item 2 y 3.
+- T10 | S3, S10 | worker | pendiente — Invitación con enlace copiable y alta de contraseña (#100). Risk: item 2.
+
+## Log
+
+L1 — Pedido del usuario (verbatim, 14/12): «ok sigue? que otro moduelo? que mas?», y la selección «Usuarios, roles y ajustes».
+
+L2 — Relevamiento de solo lectura (14/12): `/admin/usuarios` existe como `LegajosPage`, con búsqueda en el cliente, sin filtros, paginación ni fecha de estado; `employees.status` solo active/inactive; no hay envío de correo ni configuración SMTP, ni flujo de alta de contraseña; `organizations` tiene name, slug y time_zone (la zona se edita hoy desde la pantalla de políticas de vacaciones); `departments` existe sin ABM y `employees.position` es texto libre; los tokens usan `@theme static`, así que el color de marca se puede pisar en tiempo de ejecución; no hay almacenamiento de archivos; el rol es un enum en `users.role` con un CHECK de tres valores, guard `require_any_role` con bypass de Admin, más comparaciones directas `role == Admin` en varios módulos; las notas de la referencia están en `research/humand/admin.md` §2.1, §15.1 y §15.2 (el detalle y el alta de usuario no se capturaron; la apariencia solo se infirió); todavía no hay diseños para estas pantallas.
+
+L3 — Preguntas abiertas para el usuario: alcance de los permisos (por área, por reportes, por segmento); si la zona horaria pasa a la pantalla de ajustes; idiomas; columnas sensibles en el export; un usuario sin legajo; baja programada; uno o varios roles por usuario.
+
+L4 — Browse estaba desconectado el 14/12 (navegador emparejado sin conexión); el relevamiento espera a que el usuario lo abra.
