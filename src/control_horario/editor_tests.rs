@@ -190,6 +190,21 @@ fn the_editor_forms_ask_for_the_times_and_the_reason() {
     let button = &adding[adding.find(">Crear registro<").unwrap().saturating_sub(400)..];
     assert!(button.contains("disabled"), "{button}");
 
+    // "Cambiar hora" starts from the punch's own time.
+    let prefilled = Owner::new().with(|| {
+        let editor = corrected();
+        let form = EditorForm::new();
+        form.retime(&editor.punches[0]);
+        view! { <EditorBody editor form/> }.to_html()
+    });
+    in_order(
+        &prefilled,
+        &[
+            "Cambiar la hora de la entrada de las 09:00",
+            r#"type="time""#,
+            r#"value="09:00""#,
+        ],
+    );
     let retiming = render_editor(corrected(), Mode::Retiming(Uuid::from_u128(11)));
     in_order(
         &retiming,

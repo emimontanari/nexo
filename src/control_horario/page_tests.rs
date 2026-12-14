@@ -54,6 +54,67 @@
 //!   expect_person "$first"
 //! )
 //! ```
+//!
+//! Browser regression (T7, a correction leaves the screen stale): run this
+//! Bash function in an `agent-browser` session signed in as RR.HH. to a
+//! hydrated local app. Pass the session, a daily URL of a past day ending in
+//! `&buscar=<name>` where that person has an entry at `from`, the person's
+//! name, the entry's time `from` and a new time `to` (`hh:mm`). For example:
+//! `control_correction demo 'http://127.0.0.1:3050/panel/control-horario?fecha=2026-12-04&buscar=Ana' 'Ana Ríos' 09:00 09:30`.
+//! It asserts, in order: moving to the next day and back rebuilds the table
+//! without any panic in the console (the old table's search restore used to
+//! write on every rebuild and panic on its disposed values, which stopped
+//! every later update of the page); the editor opens from the row menu; the
+//! "Cambiar hora" field starts with the punch's own time; after "Guardar"
+//! the toast says so, the drawer lists the old entry as "Anulado" and the
+//! new one, its record has the line `from → to` with the reason, the row
+//! behind shows the new time first; and the console still has no panic.
+//! A control inside the drawer must be scrolled into view before it is
+//! clicked, menu items take a DOM click, the day arrows are links found by
+//! their `aria-label` (`find role link` does not match them), and the time
+//! input is filled through its value setter (a native time field ignores
+//! typed text).
+//!
+//! ```bash
+//! control_correction() (
+//!   set -eu
+//!   session=$1 url=$2 person=$3 from=$4 to=$5
+//!   ab() { agent-browser --session "$session" "$@"; }
+//!   editor='[data-control="editor"]'
+//!   no_panic() { ! ab console | grep -q 'panicked'; }
+//!   menu_item() { ab eval "[...document.querySelectorAll('[role=menuitem]')].find(item => item.textContent.trim() === '$1').click()"; }
+//!   ab open "$url"
+//!   ab wait '[data-control="fila"]'
+//!   ab console --clear
+//!   original=$(ab get url)
+//!   ab click 'a[aria-label="Día siguiente"]'
+//!   ab wait --fn "location.href !== '$original'"
+//!   ab click 'a[aria-label="Día anterior"]'
+//!   ab wait --fn "location.href === '$original'"
+//!   ab wait '[data-control="fila"]'
+//!   no_panic
+//!   ab find role button click --name "Acciones de $person"
+//!   menu_item "Editar"
+//!   ab wait "$editor"
+//!   actions="Acciones de la entrada de las $from"
+//!   ab scrollintoview "[aria-label=\"$actions\"]"
+//!   ab find role button click --name "$actions"
+//!   menu_item "Cambiar hora"
+//!   ab wait '#control-editor-hora'
+//!   [ "$(ab get value '#control-editor-hora')" = "$from" ]
+//!   ab eval "(() => { const input = document.getElementById('control-editor-hora'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '$to'); input.dispatchEvent(new Event('input', { bubbles: true })); })()"
+//!   ab fill '#control-editor-motivo' 'Prueba del navegador'
+//!   ab scrollintoview "$editor button[type=submit]"
+//!   ab find role button click --name "Guardar"
+//!   ab wait --text "Cambiaste la hora del marcaje"
+//!   ab wait --fn "document.querySelector('$editor').textContent.includes('$from → $to')"
+//!   ab wait --fn "[...document.querySelectorAll('$editor [data-control=\"marcaje\"][data-anulado=\"true\"]')].some(li => li.textContent.includes('$from'))"
+//!   ab wait --fn "[...document.querySelectorAll('$editor [data-control=\"marcaje\"]:not([data-anulado])')].some(li => li.textContent.includes('$to'))"
+//!   ab wait --text "Motivo: Prueba del navegador"
+//!   ab wait --fn "document.querySelector('[data-control=\"fila\"] [data-control=\"marcajes\"]').textContent.startsWith('$to')"
+//!   no_panic
+//! )
+//! ```
 
 use chrono::{NaiveDate, NaiveDateTime};
 use leptos::prelude::*;
@@ -269,6 +330,18 @@ fn the_daily_view_of_today_reads_as_the_artboard() {
     assert!(!html.contains(r#"data-control="detalle""#), "{html}");
     assert!(!html.contains(r#"role="dialog""#), "{html}");
     no_later_controls(&html);
+}
+
+#[test]
+fn the_url_search_is_written_only_when_it_differs() {
+    // A table built again after a refetch must not write the search it
+    // already has: the write woke the old table, whose values were gone,
+    // and its panic stopped every later update of the page.
+    use super::page::search_to_restore;
+    assert_eq!(search_to_restore("Ana", "Ana"), None);
+    assert_eq!(search_to_restore("", ""), None);
+    assert_eq!(search_to_restore("Ana", "Beto"), Some("Beto".to_owned()));
+    assert_eq!(search_to_restore("Ana", ""), Some(String::new()));
 }
 
 #[test]

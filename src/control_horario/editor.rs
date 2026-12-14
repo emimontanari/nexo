@@ -102,6 +102,12 @@ impl EditorForm {
         self.mode.set(mode);
     }
 
+    /// Opens "Cambiar hora" of `punch`, with the time it has now.
+    pub fn retime(self, punch: &EditorPunch) {
+        self.open(Mode::Retiming(punch.id));
+        self.time.set(format::time(punch.at));
+    }
+
     /// Closes the open form; a change on its way is not waited for.
     pub fn close(self) {
         self.generation.update(|n| *n += 1);
@@ -177,12 +183,17 @@ fn of_the(kind: MarkKind) -> &'static str {
     }
 }
 
-/// "09:00", or "06:00 (día siguiente)" for a punch of the morning after.
-fn time_on(at: NaiveDateTime, date: NaiveDate) -> String {
+/// "09:00" for a punch of `date`, "06:00 (día siguiente)" for one of the
+/// day after, and its own date for any other ("08:00 (lunes 7 de
+/// diciembre)": a run that started on a Friday and ended on a Monday).
+pub fn time_on(at: NaiveDateTime, date: NaiveDate) -> String {
+    let time = format::time(at);
     if at.date() == date {
-        format::time(at)
+        time
+    } else if date.succ_opt() == Some(at.date()) {
+        format!("{time} (día siguiente)")
     } else {
-        format!("{} (día siguiente)", format::time(at))
+        format!("{time} ({})", crate::ui::calendar::long_date(at.date()))
     }
 }
 
@@ -473,8 +484,9 @@ fn PunchRow(
     let time = time_on(punch.at, date);
     let spoken = format!("{} de las {}", the(punch.kind), format::time(punch.at));
     let actions = (!punch.voided).then(|| {
+        let target = punch.clone();
         let act = Callback::new(move |key: String| match key.as_str() {
-            "hora" => form.open(Mode::Retiming(id)),
+            "hora" => form.retime(&target),
             "anular" => form.open(Mode::Voiding(id)),
             _ => {}
         });
@@ -749,6 +761,38 @@ mod tests {
             kind,
             voided,
         }
+    }
+
+    #[test]
+    fn a_punch_of_another_day_says_which() {
+        let friday = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+        assert_eq!(time_on(at("2026-12-04", "09:00"), friday), "09:00");
+        assert_eq!(
+            time_on(at("2026-12-05", "06:00"), friday),
+            "06:00 (día siguiente)"
+        );
+        assert_eq!(
+            time_on(at("2026-12-07", "08:00"), friday),
+            "08:00 (lunes 7 de diciembre)"
+        );
+    }
+
+    #[test]
+    fn changing_the_time_starts_from_the_punchs_own() {
+        leptos::prelude::Owner::new().with(|| {
+            let form = EditorForm::new();
+            form.reason.set("Algo de antes".into());
+            let mut entry = punch("09:00", MarkKind::In, false);
+            entry.at += chrono::TimeDelta::seconds(37);
+            form.retime(&entry);
+            assert_eq!(form.mode.get_untracked(), Mode::Retiming(entry.id));
+            assert_eq!(form.time.get_untracked(), "09:00");
+            assert_eq!(
+                form.reason.get_untracked(),
+                "",
+                "a new change, a new reason"
+            );
+        });
     }
 
     #[test]

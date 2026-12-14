@@ -639,6 +639,18 @@ pub mod ssr {
             }
             old.push(punch);
         }
+        // A new time is what the editor shows and takes: hours and
+        // minutes. The one the punch already has changes nothing, and a
+        // change that changes nothing never reaches the record.
+        let unchanged = plan.iter().any(|step| match step {
+            Planned::Retime { punch, at } => old
+                .iter()
+                .any(|old| old.id == *punch && same_minute(old.at, *at)),
+            _ => false,
+        });
+        if unchanged {
+            return Err(ServerFnError::new(NO_CHANGES));
+        }
         let added: Vec<Step> = plan
             .iter()
             .filter_map(|step| match step {
@@ -705,6 +717,12 @@ pub mod ssr {
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Whether two wall-clock times are the same minute of the same day.
+    fn same_minute(a: NaiveDateTime, b: NaiveDateTime) -> bool {
+        use chrono::Timelike;
+        (a.date(), a.hour(), a.minute()) == (b.date(), b.hour(), b.minute())
     }
 
     /// Checks the person's effective punches around `date` as the request

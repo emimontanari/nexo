@@ -102,6 +102,7 @@ pub fn ControlHorarioPage() -> impl IntoView {
     // what it sent, so it is not part of the key.
     let input = Memo::new(move |_| url.with(Query::input));
     let ui = Ui::new(url.with_untracked(|url| url.search.clone()));
+    follow_url_search(url, ui);
     // A correction reads the table again.
     let data = Resource::new(
         move || (input.get(), ui.refresh.get()),
@@ -126,6 +127,39 @@ pub fn ControlHorarioPage() -> impl IntoView {
             <ToastRegion toasts=ui.toasts/>
         </div>
     }
+}
+
+/// The text the search input must take from the URL's `wanted` search, or
+/// `None` when it already shows it (`current`). Writing an equal text is
+/// not harmless: it wakes every row that reads the search, also the rows of
+/// a table a refetch is replacing, whose reactive values are already gone.
+pub fn search_to_restore(current: &str, wanted: &str) -> Option<String> {
+    (current != wanted).then(|| wanted.to_owned())
+}
+
+/// The search input follows the URL's search when it changes, and on every
+/// Back or Forward even when it did not: text typed before the debounce is
+/// in no history entry. It lives in the page, created once: a table built
+/// again after a refetch (a new period, a correction) never writes on
+/// mount. The router updates the URL in its own popstate listener,
+/// registered before this one.
+fn follow_url_search(url: Memo<Query>, ui: Ui) {
+    let restore = move |wanted: String| {
+        if let Some(text) = ui
+            .search
+            .with_untracked(|current| search_to_restore(current, &wanted))
+        {
+            ui.search.set(text);
+        }
+    };
+    let url_search = Memo::new(move |_| url.with(|query| query.search.clone()));
+    Effect::new(move |_| restore(url_search.get()));
+    Effect::new(move |_| {
+        let listener = window_event_listener(leptos::ev::popstate, move |_| {
+            restore(url.with_untracked(|query| query.search.clone()));
+        });
+        on_cleanup(move || listener.remove());
+    });
 }
 
 /// The page when the server refused: the message, and the custom range
@@ -159,19 +193,6 @@ pub fn Board(report: ControlReport, url: Memo<Query>, ui: Ui) -> impl IntoView {
     let window = report.window();
     let today_view = period == Period::Daily && report.start == report.today;
     let report = StoredValue::new(report);
-    // The input follows the URL's search when it changes, and on every Back
-    // or Forward even when it did not: text typed before the debounce is
-    // in no history entry. The router updates the URL in its own popstate
-    // listener, registered before this one.
-    let url_search = Memo::new(move |_| url.with(|query| query.search.clone()));
-    Effect::new(move |_| ui.search.set(url_search.get()));
-    Effect::new(move |_| {
-        let restore = window_event_listener(leptos::ev::popstate, move |_| {
-            ui.search
-                .set(url.with_untracked(|query| query.search.clone()));
-        });
-        on_cleanup(move || restore.remove());
-    });
     // The rows follow typing immediately; the URL follows after debounce.
     let navigate = use_navigate();
     let on_search = Callback::new(move |text: String| {

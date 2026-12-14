@@ -385,6 +385,21 @@ async fn the_reason_the_list_and_the_times_are_checked(pool: sqlx::PgPool) {
             ),
             PUNCH_REPEATED,
         ),
+        // The time the punch already has: nothing to change, nothing on
+        // the record, also next to a change that would be valid.
+        (
+            request(c.ana, D, "Motivo", vec![retime(entry, "09:00")]),
+            NO_CHANGES,
+        ),
+        (
+            request(
+                c.ana,
+                D,
+                "Motivo",
+                vec![add(MarkKind::Out, "17:00"), retime(entry, "09:00")],
+            ),
+            NO_CHANGES,
+        ),
         (
             request(c.ana, "11/12/2026", "Motivo", exit()),
             crate::turnos::schedule::DATE_INVALID,
