@@ -19,9 +19,10 @@
 //! icon nodes of `lucide-react` 1.24.0 (same Lucide set and ISC license),
 //! the copy available offline; they may differ in minor path details from
 //! `lucide-static` 1.87.0. The glyphs of the shift grid (`layout-list`,
-//! `repeat`, `calendar-check`, `circle-plus`, `maximize`) were copied from
-//! the Lucide sprite of the approved artboards in `design/turnos/`, with
-//! the same caveat.
+//! `repeat`, `calendar-check`, `circle-plus`, `maximize`, and for T5b
+//! `ellipsis`, `copy`, `clipboard`, `square-dashed`) were copied from the
+//! Lucide sprite of the approved artboards in `design/turnos/`, with the
+//! same caveat.
 
 use leptos::prelude::*;
 
@@ -191,6 +192,14 @@ lucide_icons! {
     CirclePlus => "circle-plus", r#"<circle cx="12" cy="12" r="10"/><path d="M8 12h8"/><path d="M12 8v8"/>"#;
     /// Pantalla completa.
     Maximize => "maximize", r#"<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>"#;
+    /// "Más acciones" of the shift grid's toolbar.
+    Ellipsis => "ellipsis", r#"<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>"#;
+    /// "Copiar" a day of the shift grid.
+    Copy => "copy", r#"<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>"#;
+    /// "Pegar" what was copied.
+    Clipboard => "clipboard", r#"<rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>"#;
+    /// "Seleccionar todo" the cells of the shift grid.
+    SquareDashed => "square-dashed", r#"<path d="M5 3a2 2 0 0 0-2 2"/><path d="M19 3a2 2 0 0 1 2 2"/><path d="M21 19a2 2 0 0 1-2 2"/><path d="M5 21a2 2 0 0 1-2-2"/><path d="M9 3h1"/><path d="M9 21h1"/><path d="M14 3h1"/><path d="M14 21h1"/><path d="M3 9v1"/><path d="M21 9v1"/><path d="M3 14v1"/><path d="M21 14v1"/>"#;
 }
 
 /// Inline SVG icon.
@@ -313,7 +322,7 @@ mod tests {
 
     #[test]
     fn every_icon_renders_non_empty_shapes() {
-        assert_eq!(IconName::ALL.len(), 67);
+        assert_eq!(IconName::ALL.len(), 71);
         assert!(IconName::ALL.contains(&IconName::ArrowRight));
         assert_eq!(IconName::ArrowRight.slug(), "arrow-right");
         let mut slugs = std::collections::HashSet::new();

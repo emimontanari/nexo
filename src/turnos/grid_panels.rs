@@ -13,20 +13,22 @@
 //! holidays or not; "Asignar plantilla" offers the cycles with their counts
 //! and hours, repeating by default and without holidays, as the reference
 //! does; "Editar turno" changes the shift itself — a change the people
-//! assigned to it see at once, which the panel says out loud — and the rule
-//! of the day (its date, its repetition, its holidays). Everything that is
-//! assigned or edited stays a draft until it is published, except the
-//! shift's own fields.
+//! assigned to it see at once — and the rule of the day (its date, its
+//! repetition, its holidays), which stays a draft; the panel says which is
+//! which ([`IN_USE_EDIT`]) and both are saved in one server call.
+//! Everything that is assigned or edited stays a draft until it is
+//! published, except the shift's own fields.
 //!
 //! The detail says where the day comes from (a pattern, a manual entry), how
 //! it repeats, whether it lands on holidays and whether it is a draft;
 //! RR.HH. publishes or discards the day's pending change from there, or
 //! goes on to edit the shift.
 
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, Days, Months, NaiveDate};
 use leptos::prelude::*;
 use uuid::Uuid;
 
+use super::copy::{self, DuplicateInput};
 use super::editor::{
     color_dot, color_options, InUseWarning, RangeDraft, RangeList, RangeRow, RANGES_ERROR_ID,
     RANGE_HELP,
@@ -35,6 +37,7 @@ use super::grid::{
     conflict_text, day_long, pending_ids, removal, shift_names, Act, CellKind, Confirm,
     EditDetails, GridState, Panel, Viewer,
 };
+use super::grid_filters::Period;
 use super::patterns::NEW_HREF;
 use super::schedule::{
     parse_date, DayRule, DaySchedule, EntryKind, Frequency, PatternAssignmentDetails,
@@ -145,6 +148,15 @@ pub fn rest_input(
         } else {
             String::new()
         },
+    }
+}
+
+/// "1 día", "6 días".
+fn days_text(count: i64) -> String {
+    if count == 1 {
+        "1 día".to_owned()
+    } else {
+        format!("{count} días")
     }
 }
 
@@ -306,8 +318,34 @@ pub fn Confirmation(range: StoredValue<ScheduleRange>, state: GridState) -> impl
                     "Cada colaborador va a ver sus turnos publicados.".to_owned(),
                     "Sí, publicar",
                     false,
-                    Act::PublishAll,
+                    Some(Act::PublishAll),
                 )
+            }
+            Confirm::Duplicate => {
+                let Some((input, count)) = state.duplicate.preview.get() else {
+                    return ().into_any();
+                };
+                if count == 0 {
+                    (
+                        "No hay días para cambiar".to_owned(),
+                        "El destino ya tiene lo mismo, o lo que ves no tiene turnos ni \
+                         descansos."
+                            .to_owned(),
+                        "Sí, duplicar",
+                        false,
+                        None,
+                    )
+                } else {
+                    (
+                        format!("¿Duplicar la planificación? Cambian {}.", days_text(count)),
+                        "Se copian los turnos y descansos que ves en la grilla. Quedan en \
+                         borrador: nadie los ve hasta que publiques."
+                            .to_owned(),
+                        "Sí, duplicar",
+                        false,
+                        Some(Act::Duplicate(input)),
+                    )
+                }
             }
             Confirm::Remove(key) => {
                 let Some((name, day)) = day_of(range, key.employee, key.date) else {
@@ -333,7 +371,7 @@ pub fn Confirmation(range: StoredValue<ScheduleRange>, state: GridState) -> impl
                     detail,
                     "Sí, eliminar",
                     true,
-                    act,
+                    Some(act),
                 )
             }
         };
@@ -364,14 +402,16 @@ pub fn Confirmation(range: StoredValue<ScheduleRange>, state: GridState) -> impl
                     >
                         "Volver"
                     </Button>
-                    <Button
-                        variant=variant
-                        size=ButtonSize::Sm
-                        disabled=busy
-                        on:click=move |_| state.run(act.clone())
-                    >
-                        {yes}
-                    </Button>
+                    {act.map(|act| view! {
+                        <Button
+                            variant=variant
+                            size=ButtonSize::Sm
+                            disabled=busy
+                            on:click=move |_| state.run(act.clone())
+                        >
+                            {yes}
+                        </Button>
+                    })}
                 </div>
             </div>
         }
@@ -475,6 +515,18 @@ pub fn AssignPanel(range: StoredValue<ScheduleRange>, state: GridState) -> impl 
                             state.open_pattern(vec![key.employee], key.date);
                         })
                     />
+                    {move || state.clipboard.with(Option::is_some).then(|| view! {
+                        <AssignOption
+                            icon=IconName::Clipboard
+                            title="Pegar lo copiado"
+                            help="Este día queda igual al que copiaste, en borrador."
+                            on_click=Callback::new(move |()| {
+                                if let Some(act) = state.paste_act(vec![key]) {
+                                    state.run(act);
+                                }
+                            })
+                        />
+                    })}
                     {pending}
                 }
                 .into_any()
@@ -1703,6 +1755,13 @@ fn PatternBody(form: PatternForm, catalog: Catalog) -> impl IntoView {
 // "Editar turno" (artboard 04, #editar)
 // ---------------------------------------------------------------------------
 
+/// The warning of "Editar turno": what reaches the people at once (the
+/// shift's own fields, decision of 11/12) and what stays a draft (the rule
+/// of the day), so the panel never promises more than the save does.
+pub const IN_USE_EDIT: &str = "Nombre, color, horarios y descripción son del turno: si los \
+     cambiás, los ven al instante todas las personas que lo tienen asignado. Fecha, repetición \
+     y feriados quedan en borrador hasta que publiques.";
+
 /// The rule a cell's "Editar" changes: one shift of the day, in the
 /// repository and in its own rule.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1997,7 +2056,7 @@ fn EditBody(form: EditForm, name: String, day: DaySchedule) -> impl IntoView {
         SelectOption::new(Frequency::Weekly.as_str(), "Todas las semanas"),
     ];
     view! {
-        <InUseWarning text=super::editor::IN_USE_SHIFT/>
+        <InUseWarning text=IN_USE_EDIT/>
         <ShiftFieldsView fields=form.fields prefix="turnos-editar"/>
         <DrawerSection title="Colaboradores" id="turnos-editar-colaboradores">
             <span class="inline-flex h-10 items-center rounded-control border border-brand-100 bg-brand-50 px-3 text-base font-semibold text-brand-700">
@@ -2090,13 +2149,180 @@ fn EditBody(form: EditForm, name: String, day: DaySchedule) -> impl IntoView {
 }
 
 // ---------------------------------------------------------------------------
+// "Duplicar planificación" (artboard 03, #lote)
+// ---------------------------------------------------------------------------
+
+/// The state of "Duplicar planificación": who and which period it copies
+/// (what was on screen when it opened), the destination, and the count the
+/// server answered for it.
+#[derive(Clone, Copy)]
+pub struct DuplicateForm {
+    pub people: RwSignal<Vec<Uuid>>,
+    pub period: RwSignal<Period>,
+    /// The first day of the period copied.
+    pub from: RwSignal<Option<NaiveDate>>,
+    /// Any day of the destination (`AAAA-MM-DD`).
+    pub to: RwSignal<String>,
+    /// The request and how many days it changes, once previewed.
+    pub preview: RwSignal<Option<(DuplicateInput, i64)>>,
+}
+
+impl DuplicateForm {
+    pub fn new() -> Self {
+        Self {
+            people: RwSignal::new(Vec::new()),
+            period: RwSignal::new(Period::Week),
+            from: RwSignal::new(None),
+            to: RwSignal::new(String::new()),
+            preview: RwSignal::new(None),
+        }
+    }
+
+    /// A new form for `people` and the `period` that starts on `start`;
+    /// the destination starts as the next one.
+    pub fn reset(self, people: Vec<Uuid>, period: Period, start: NaiveDate) {
+        let next = match period {
+            Period::Week => start.checked_add_days(Days::new(7)),
+            Period::Month => start.checked_add_months(Months::new(1)),
+        }
+        .unwrap_or(start);
+        self.people.set(people);
+        self.period.set(period);
+        self.from.set(Some(start));
+        self.to.set(next.format("%Y-%m-%d").to_string());
+        self.preview.set(None);
+    }
+
+    fn valid(self) -> bool {
+        !self.people.with(Vec::is_empty)
+            && self.from.get().is_some()
+            && !self.to.with(|to| to.trim().is_empty())
+    }
+
+    /// What the server fns receive.
+    pub fn input(self) -> DuplicateInput {
+        DuplicateInput {
+            employee_ids: self
+                .people
+                .get_untracked()
+                .iter()
+                .map(Uuid::to_string)
+                .collect(),
+            period: match self.period.get_untracked() {
+                Period::Week => copy::WEEK,
+                Period::Month => copy::MONTH,
+            }
+            .to_owned(),
+            from: self
+                .from
+                .get_untracked()
+                .map(|from| from.format("%Y-%m-%d").to_string())
+                .unwrap_or_default(),
+            to: self.to.get_untracked().trim().to_owned(),
+        }
+    }
+}
+
+impl Default for DuplicateForm {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// "Duplicar planificación": what is copied and where to. "Continuar" asks
+/// the server how many days change, and the confirmation says it before
+/// anything is written.
+#[component]
+pub fn DuplicatePanel(state: GridState) -> impl IntoView {
+    let form = state.duplicate;
+    let open = Signal::derive(move || state.panel.get() == Panel::Duplicate);
+    let can_send = Signal::derive(move || form.valid() && !state.busy.get());
+    let submit = Callback::new(move |()| state.preview(form.input()));
+    let source = move || {
+        let people = form.people.with(Vec::len);
+        let who = if people == 1 {
+            "de la persona que ves en la grilla".to_owned()
+        } else {
+            format!("de las {people} personas que ves en la grilla")
+        };
+        let what = match (form.period.get(), form.from.get()) {
+            (Period::Week, Some(from)) => {
+                let end = from.checked_add_days(Days::new(6)).unwrap_or(from);
+                format!("de la semana del {}", super::grid::range_label(from, end))
+            }
+            (Period::Month, Some(from)) => {
+                format!("de {}", crate::ui::calendar::month_title(from))
+            }
+            (_, None) => String::new(),
+        };
+        format!("Los turnos y descansos {what} {who}.")
+    };
+    let (destination, help) = match form.period.get_untracked() {
+        Period::Week => (
+            "Semana de destino",
+            "Elegí cualquier día de la semana donde lo copiás.",
+        ),
+        Period::Month => (
+            "Mes de destino",
+            "Elegí cualquier día del mes donde lo copiás: cada día va al mismo número.",
+        ),
+    };
+    view! {
+        <Drawer
+            open
+            on_close=move |_| state.close()
+            title="Duplicar planificación"
+            id="turnos-duplicar"
+            on_submit=submit
+        >
+            <DrawerSection title="Qué se copia" id="turnos-duplicar-origen">
+                <p class="text-sm text-ink">{source}</p>
+                <p class="text-sm text-ink-muted">
+                    "Los días vacíos no cambian nada en el destino, y lo copiado queda en borrador hasta que publiques."
+                </p>
+            </DrawerSection>
+            <DrawerSection title=destination help=help id="turnos-duplicar-destino">
+                <DateField
+                    label=destination
+                    hide_label=true
+                    value=form.to
+                    required=true
+                    id="turnos-duplicar-hasta"
+                />
+            </DrawerSection>
+            {panel_notice(state)}
+            <DrawerFooter slot>
+                <div class="flex gap-4">
+                    <Button
+                        variant=ButtonVariant::Text
+                        size=ButtonSize::Lg
+                        class="flex-1"
+                        on:click=move |_| state.close()
+                    >
+                        "Cancelar"
+                    </Button>
+                    <Button
+                        kind=ButtonType::Submit
+                        size=ButtonSize::Lg
+                        class="flex-1"
+                        disabled=Signal::derive(move || !can_send.get())
+                    >
+                        "Continuar"
+                    </Button>
+                </div>
+            </DrawerFooter>
+        </Drawer>
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Who an assignment is for
 // ---------------------------------------------------------------------------
 
 /// The people an assignment is for: the chips of the chosen ones and the
 /// list that adds another. Shared by the three panels.
 #[component]
-fn PeopleField(
+pub(crate) fn PeopleField(
     people: RwSignal<Vec<Uuid>>,
     adding: RwSignal<String>,
     range: StoredValue<ScheduleRange>,
@@ -2265,6 +2491,7 @@ mod tests {
             people: vec![SchedulePerson {
                 id: ana,
                 name: "Ana Prueba".into(),
+                ..Default::default()
             }],
             days: vec![
                 wednesday,
@@ -2493,6 +2720,26 @@ mod tests {
         );
     }
 
+    /// The warning of "Editar turno" says what reaches the people at once
+    /// (the shift's own fields) and what stays a draft (the rule of the
+    /// day), never that everything does.
+    fn assert_truthful_warning(html: &str) {
+        let warning = crate::test_support::open_tags(html, r#"data-turnos="en-uso""#);
+        assert_eq!(warning.len(), 1, "{html}");
+        assert!(
+            html.contains(
+                "Nombre, color, horarios y descripción son del turno: si los cambiás, los ven \
+                 al instante todas las personas que lo tienen asignado. Fecha, repetición y \
+                 feriados quedan en borrador hasta que publiques."
+            ),
+            "{html}"
+        );
+        assert!(
+            !html.contains(super::super::editor::IN_USE_SHIFT),
+            "the repository's line promises too much here: {html}"
+        );
+    }
+
     #[test]
     fn editing_a_pattern_day_shows_the_warning_and_the_pattern_block() {
         let mut day = DaySchedule::new(Uuid::new_v4(), date("2026-12-09"));
@@ -2504,7 +2751,7 @@ mod tests {
             let day = day.clone();
             view! { <EditBody form=state.edit name="Ana Prueba".to_owned() day/> }
         });
-        assert!(html.contains(super::super::editor::IN_USE_SHIFT), "{html}");
+        assert_truthful_warning(&html);
         assert!(html.contains(">Datos de la plantilla</h3>"), "{html}");
         assert!(
             html.contains("Estos campos valen para toda la plantilla asignada"),
@@ -2530,7 +2777,7 @@ mod tests {
             state.open_edit(&day);
             view! { <EditBody form=state.edit name="Ana Prueba".to_owned() day/> }
         });
-        assert!(html.contains(super::super::editor::IN_USE_SHIFT), "{html}");
+        assert_truthful_warning(&html);
         assert!(html.contains(r#"type="date""#), "{html}");
         // The rule started on Monday 07; the form edits that start date.
         assert!(html.contains(r#"value="2026-12-07""#), "{html}");

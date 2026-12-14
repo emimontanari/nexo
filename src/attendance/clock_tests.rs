@@ -2,9 +2,10 @@
 //! actions, the day total that excludes pauses, the day of a mark in the
 //! company's zone, the month history and the tenant scope.
 //!
-//! Every test works with instants relative to the company's day or with a
-//! fixed past month: none depends on the machine's date or year, and the
-//! wall clock the rules read is always passed in.
+//! Every test works with instants relative to the company's day, with a
+//! fixed past month or with a fixed instant passed in as "now"
+//! ([`ssr::history_at`]): none depends on the machine's date or year, and
+//! the wall clock the rules read is always passed in.
 
 use chrono::{Datelike, NaiveDate};
 use uuid::Uuid;
@@ -433,29 +434,67 @@ async fn the_month_bounds_come_from_the_request_and_the_company_month(pool: sqlx
 #[sqlx::test(migrations = "./migrations")]
 async fn the_month_in_course_lists_its_days_from_today_backwards(pool: sqlx::PgPool) {
     let ana = employee(&pool, "ana@nexo.dev").await;
-    let today = today(&pool).await;
+    // "Now" is fixed: 18/03/2026 at noon in the company's zone (15:00 UTC),
+    // whatever the machine's date is.
+    let now = chrono::DateTime::parse_from_rfc3339("2026-03-18T15:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let today = NaiveDate::from_ymd_opt(2026, 3, 18).unwrap();
+    mark_at(
+        &pool,
+        ana,
+        NaiveDate::from_ymd_opt(2026, 3, 2).unwrap(),
+        "08:00",
+        "in",
+    )
+    .await;
+    mark_at(
+        &pool,
+        ana,
+        NaiveDate::from_ymd_opt(2026, 3, 2).unwrap(),
+        "12:00",
+        "out",
+    )
+    .await;
 
-    let history = history_of(&pool, ana, "").await;
-    assert_eq!(history.month, today.format("%Y-%m").to_string());
+    let history = ssr::history_at(&pool, DEMO_ORG_ID, ana, "", now)
+        .await
+        .unwrap();
+    assert_eq!(history.month, "2026-03");
+    assert_eq!(history.today, today);
     // The rows are the days that already happened: today's first, the 1st
     // last, and never one after today (the month used to run from its last
     // day backwards).
     assert_eq!(history.days.first().map(|row| row.date), Some(today));
     assert_eq!(
         history.days.last().map(|row| row.date),
-        Some(ssr::first_day_of_month(today))
+        NaiveDate::from_ymd_opt(2026, 3, 1)
     );
-    assert_eq!(history.days.len(), today.day() as usize);
+    assert_eq!(history.days.len(), 18);
     assert!(
         history.days.iter().all(|row| row.date <= today),
         "a future day of the month in course is a row: {:?}",
         history.days.iter().map(|row| row.date).collect::<Vec<_>>()
     );
+    let second = history.days.iter().find(|row| row.date.day() == 2).unwrap();
+    assert_eq!(
+        second.worked_secs,
+        4 * 3600,
+        "the rows still carry their marks"
+    );
 
     // A month still to come has nothing to show: nothing happened there.
-    let ahead = history_of(&pool, ana, &history.next).await;
-    assert_eq!(ahead.month, history.next);
+    assert_eq!(history.next, "2026-04");
+    let ahead = ssr::history_at(&pool, DEMO_ORG_ID, ana, &history.next, now)
+        .await
+        .unwrap();
+    assert_eq!(ahead.month, "2026-04");
     assert!(ahead.days.is_empty(), "a future month has no days");
+    // A past month is whole.
+    let february = ssr::history_at(&pool, DEMO_ORG_ID, ana, "2026-02", now)
+        .await
+        .unwrap();
+    assert_eq!(february.days.len(), 28);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -604,6 +643,113 @@ async fn an_employee_of_another_tenant_is_refused_like_a_missing_one(pool: sqlx:
     assert!(foreign_history.days.iter().all(|row| row.marks.is_empty()));
 }
 
+/// A second company with one legajo of its own.
+async fn other_company(pool: &sqlx::PgPool) -> (Uuid, Uuid) {
+    let (other_org,): (Uuid,) = sqlx::query_as(
+        "INSERT INTO organizations (name, slug) VALUES ('Org B', 'org-b') RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let foreign: Uuid = sqlx::query_scalar(
+        "INSERT INTO employees (tenant_id, first_name, last_name, email, position, hire_date) \
+         VALUES ($1, 'Bruno', 'Bravo', 'bruno@orgb.dev', 'Vendedor', '2023-01-02') RETURNING id",
+    )
+    .bind(other_org)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    (other_org, foreign)
+}
+
+/// Writes a mark of `tenant_id` on `employee`, at `time` of `day` in the
+/// company's zone or (`day` = `None`) at the database's instant, without
+/// asking whose legajo it is: the rows a broken import or another company
+/// could leave behind.
+async fn raw_mark(
+    pool: &sqlx::PgPool,
+    tenant_id: Uuid,
+    employee: Uuid,
+    at: Option<(NaiveDate, &str)>,
+    kind: &str,
+) {
+    match at {
+        Some((day, time)) => sqlx::query(
+            "INSERT INTO attendance_events (tenant_id, employee_id, event_time, kind) \
+             VALUES ($1, $2, (($3::date + $4::time)::timestamp AT TIME ZONE $5), $6)",
+        )
+        .bind(tenant_id)
+        .bind(employee)
+        .bind(day)
+        .bind(time)
+        .bind(ZONE)
+        .bind(kind),
+        None => sqlx::query(
+            "INSERT INTO attendance_events (tenant_id, employee_id, event_time, kind) \
+             VALUES ($1, $2, now(), $3)",
+        )
+        .bind(tenant_id)
+        .bind(employee)
+        .bind(kind),
+    }
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn another_companys_marks_never_open_show_or_block_this_companys_clock(pool: sqlx::PgPool) {
+    let ana = employee(&pool, "ana@nexo.dev").await;
+    let (other_org, foreign) = other_company(&pool).await;
+    let march = NaiveDate::from_ymd_opt(2026, 3, 10).unwrap();
+    let now = chrono::DateTime::parse_from_rfc3339("2026-03-18T15:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+
+    // The other company's rows on Ana's legajo — an open entry right now
+    // and a closed day in March — and its own legajo's open entry…
+    raw_mark(&pool, other_org, ana, None, "in").await;
+    raw_mark(&pool, other_org, ana, Some((march, "08:00")), "in").await;
+    raw_mark(&pool, other_org, ana, Some((march, "17:00")), "out").await;
+    raw_mark(&pool, other_org, foreign, None, "in").await;
+    // …and a row of this company typed on the other company's legajo.
+    raw_mark(&pool, DEMO_ORG_ID, foreign, Some((march, "09:00")), "in").await;
+
+    // They never open Ana's clock…
+    let clock = clock_of(&pool, ana).await;
+    assert_eq!(
+        clock.phase,
+        ClockPhase::Idle,
+        "another company opened Ana's day"
+    );
+    assert_eq!(clock.worked_secs, 0);
+    // …never show in her month…
+    let history = ssr::history_at(&pool, DEMO_ORG_ID, ana, "2026-03", now)
+        .await
+        .unwrap();
+    assert!(
+        history
+            .days
+            .iter()
+            .all(|row| row.marks.is_empty() && row.worked_secs == 0),
+        "another company's marks reached Ana's history"
+    );
+    // …the other company's legajo reads like a missing one here…
+    let foreign_history = ssr::history_at(&pool, DEMO_ORG_ID, foreign, "2026-03", now)
+        .await
+        .unwrap();
+    assert!(foreign_history.days.iter().all(|row| row.marks.is_empty()));
+    let missing = ssr::history_at(&pool, DEMO_ORG_ID, Uuid::new_v4(), "2026-03", now)
+        .await
+        .unwrap();
+    assert!(missing.days.iter().all(|row| row.marks.is_empty()));
+
+    // …and never block her start, which is judged on her own marks only.
+    assert_eq!(outcome(&pool, ana, Action::Start).await, "ok");
+    assert_eq!(clock_of(&pool, ana).await.phase, ClockPhase::Running);
+    assert_eq!(kinds(&pool, ana).await, vec!["in".to_string()]);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn two_simultaneous_starts_leave_exactly_one_open_shift(pool: sqlx::PgPool) {
     let ana = employee(&pool, "ana@nexo.dev").await;
@@ -695,4 +841,112 @@ async fn the_counter_snapshot_is_the_servers_instant(pool: sqlx::PgPool) {
         (now - clock.server_now).num_seconds().abs() < 60,
         "the snapshot is taken now"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Failures through the endpoints
+// ---------------------------------------------------------------------------
+
+/// What the Reloj's endpoint answers when the database fails: the failure
+/// is logged on the server and the person reads a sentence, never the
+/// database's text. The constraint is the one an out-of-date database had
+/// (migration 0004: only `in` and `out`), so a pause fails exactly as it
+/// did on `/panel/asistencia`.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_database_failure_on_the_clock_reaches_the_person_as_a_sentence(pool: sqlx::PgPool) {
+    use axum::body::{to_bytes, Body};
+    use axum::http::header::{CONTENT_TYPE, COOKIE, SET_COOKIE};
+    use axum::http::{Request, StatusCode};
+    use leptos::server_fn::ServerFn;
+    use tower::ServiceExt;
+
+    const PASSWORD: &str = "reloj-pass-123";
+    let ana = employee(&pool, "ana@nexo.test").await;
+    sqlx::query(
+        "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
+         VALUES ($1, 'ana@nexo.test', $2, 'employee', $3)",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(crate::auth::ssr::hash_password(PASSWORD).unwrap())
+    .bind(ana)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = crate::router::build_router(
+        pool.clone(),
+        leptos::config::get_configuration(None)
+            .unwrap()
+            .leptos_options,
+    );
+    let post = |path: &'static str, body: String, cookie: Option<String>| {
+        let app = app.clone();
+        async move {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri(path)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded");
+            if let Some(cookie) = cookie {
+                request = request.header(COOKIE, cookie);
+            }
+            let response = app
+                .oneshot(request.body(Body::from(body)).unwrap())
+                .await
+                .unwrap();
+            let status = response.status();
+            let cookie = response
+                .headers()
+                .get(SET_COOKIE)
+                .and_then(|value| value.to_str().unwrap().split(';').next())
+                .map(str::to_owned);
+            let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            (status, cookie, String::from_utf8(bytes.to_vec()).unwrap())
+        }
+    };
+    let (status, session, text) = post(
+        crate::auth::Login::PATH,
+        format!("email=ana%40nexo.test&password={PASSWORD}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let session = session.expect("login sets the session cookie");
+
+    let (status, _, text) = post(
+        clock::StartShift::PATH,
+        String::new(),
+        Some(session.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    sqlx::query(
+        "ALTER TABLE attendance_events DROP CONSTRAINT attendance_events_kind_check, \
+         ADD CONSTRAINT attendance_events_kind_check CHECK (kind IN ('in', 'out'))",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (status, _, text) = post(
+        clock::PauseShift::PATH,
+        String::new(),
+        Some(session.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert!(
+        text.contains(crate::leaves::failures::UNEXPECTED_FAILURE),
+        "{text}"
+    );
+    assert!(!text.contains("error returned from database"), "{text}");
+    assert!(!text.contains("attendance_events_kind_check"), "{text}");
+    assert_eq!(
+        kinds(&pool, ana).await,
+        vec!["in".to_string()],
+        "nothing written"
+    );
+
+    // A refusal of the Reloj still reads as it is.
+    let (status, _, text) = post(clock::StartShift::PATH, String::new(), Some(session)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert!(text.contains(clock::ALREADY_OPEN), "{text}");
 }

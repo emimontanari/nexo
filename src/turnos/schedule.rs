@@ -622,10 +622,16 @@ pub fn resolve(employee_id: Uuid, facts: &DayFacts<'_>) -> DaySchedule {
 // ---------------------------------------------------------------------------
 
 /// One person the reader shows, in display order.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SchedulePerson {
     pub id: Uuid,
     pub name: String,
+    /// The person's área (`departments`), what the filter "Área" narrows
+    /// by; `None` when they have none.
+    #[serde(default)]
+    pub area_id: Option<Uuid>,
+    #[serde(default)]
+    pub area: Option<String>,
 }
 
 /// The schedule of a range (a week or a month) for the people one reader
@@ -969,6 +975,27 @@ pub fn validate_pattern_assignment(
         employees: parse_employees(&input.employee_ids)?,
         details: validate_pattern_details(&input.details)?,
     })
+}
+
+/// "Editar turno" of a cell, saved as one change: the shift's own fields
+/// (when they changed) and the rule of the day (a manual entry or a pattern
+/// assignment, when it changed).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduleEdit {
+    /// The entry or pattern assignment the cell names.
+    pub id: String,
+    /// The repository shift whose fields change; empty when they do not.
+    #[serde(default)]
+    pub shift_id: String,
+    /// The shift's new fields.
+    #[serde(default)]
+    pub shift: Option<ShiftInput>,
+    /// The manual entry's new date, repetition and holidays.
+    #[serde(default)]
+    pub entry: Option<ShiftEntryDetails>,
+    /// The pattern assignment's new repetition and holidays.
+    #[serde(default)]
+    pub pattern: Option<PatternAssignmentDetails>,
 }
 
 #[cfg(test)]

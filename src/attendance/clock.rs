@@ -393,9 +393,12 @@ pub async fn clock_state() -> Result<TodayClock, ServerFnError> {
     use crate::auth::ssr::{pool, require_user};
 
     let user = require_user().await?;
-    let pool = pool().await?;
-    let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
-    db::today_clock(&pool, user.tenant_id, employee_id).await
+    let result = async {
+        let pool = pool().await?;
+        let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
+        db::today_clock(&pool, user.tenant_id, employee_id).await
+    };
+    crate::leaves::failures::masked("clock_state", user.tenant_id, result.await)
 }
 
 /// Starts the shift: records the entry mark. Refused while a shift is
@@ -406,9 +409,12 @@ pub async fn start_shift() -> Result<(), ServerFnError> {
     use crate::auth::ssr::{pool, require_user};
 
     let user = require_user().await?;
-    let pool = pool().await?;
-    let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
-    db::act(&pool, user.tenant_id, employee_id, Action::Start).await
+    let result = async {
+        let pool = pool().await?;
+        let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
+        db::act(&pool, user.tenant_id, employee_id, Action::Start).await
+    };
+    crate::leaves::failures::masked("start_shift", user.tenant_id, result.await)
 }
 
 /// Pauses the running shift: records the pause mark.
@@ -418,9 +424,12 @@ pub async fn pause_shift() -> Result<(), ServerFnError> {
     use crate::auth::ssr::{pool, require_user};
 
     let user = require_user().await?;
-    let pool = pool().await?;
-    let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
-    db::act(&pool, user.tenant_id, employee_id, Action::Pause).await
+    let result = async {
+        let pool = pool().await?;
+        let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
+        db::act(&pool, user.tenant_id, employee_id, Action::Pause).await
+    };
+    crate::leaves::failures::masked("pause_shift", user.tenant_id, result.await)
 }
 
 /// Resumes the paused shift: records the regreso mark.
@@ -430,9 +439,12 @@ pub async fn resume_shift() -> Result<(), ServerFnError> {
     use crate::auth::ssr::{pool, require_user};
 
     let user = require_user().await?;
-    let pool = pool().await?;
-    let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
-    db::act(&pool, user.tenant_id, employee_id, Action::Resume).await
+    let result = async {
+        let pool = pool().await?;
+        let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
+        db::act(&pool, user.tenant_id, employee_id, Action::Resume).await
+    };
+    crate::leaves::failures::masked("resume_shift", user.tenant_id, result.await)
 }
 
 /// Stops the shift: records the exit mark. Refused with nothing open.
@@ -442,9 +454,12 @@ pub async fn stop_shift() -> Result<(), ServerFnError> {
     use crate::auth::ssr::{pool, require_user};
 
     let user = require_user().await?;
-    let pool = pool().await?;
-    let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
-    db::act(&pool, user.tenant_id, employee_id, Action::Stop).await
+    let result = async {
+        let pool = pool().await?;
+        let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
+        db::act(&pool, user.tenant_id, employee_id, Action::Stop).await
+    };
+    crate::leaves::failures::masked("stop_shift", user.tenant_id, result.await)
 }
 
 /// The signed-in employee's month history ("YYYY-MM"; empty = the month it
@@ -455,9 +470,12 @@ pub async fn attendance_month(month: String) -> Result<MonthHistory, ServerFnErr
     use crate::auth::ssr::{pool, require_user};
 
     let user = require_user().await?;
-    let pool = pool().await?;
-    let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
-    db::history(&pool, user.tenant_id, employee_id, &month).await
+    let result = async {
+        let pool = pool().await?;
+        let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
+        db::history(&pool, user.tenant_id, employee_id, &month).await
+    };
+    crate::leaves::failures::masked("attendance_month", user.tenant_id, result.await)
 }
 
 // ---------------------------------------------------------------------------
@@ -767,8 +785,28 @@ pub mod ssr {
         requested: &str,
     ) -> Result<MonthHistory, ServerFnError> {
         let zone = company_clock::time_zone(pool, tenant_id).await?;
-        let (server_now, local_now) = now_in(pool, &zone).await?;
-        let today = company_clock::today_at(pool, tenant_id, server_now).await?;
+        let (server_now, _) = now_in(pool, &zone).await?;
+        history_at(pool, tenant_id, employee_id, requested, server_now).await
+    }
+
+    /// [`history`] as of the instant `now`: "today", the month in course
+    /// and the run still open are read at that instant in the company's
+    /// zone, so a caller (a test) can fix it.
+    pub async fn history_at(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        employee_id: Uuid,
+        requested: &str,
+        now: DateTime<Utc>,
+    ) -> Result<MonthHistory, ServerFnError> {
+        let zone = company_clock::time_zone(pool, tenant_id).await?;
+        let local_now: NaiveDateTime =
+            sqlx::query_scalar("SELECT ($1::timestamptz AT TIME ZONE $2)::timestamp")
+                .bind(now)
+                .bind(&zone)
+                .fetch_one(pool)
+                .await?;
+        let today = company_clock::today_at(pool, tenant_id, now).await?;
         let first = month_first_day(requested).unwrap_or_else(|| first_day_of_month(today));
         let last = month_last_day(first).unwrap_or(first);
         // The log is what already happened: the future days of the month are

@@ -230,10 +230,17 @@ async fn post(
     body: &str,
     session: Option<&str>,
 ) -> (StatusCode, Option<String>, String) {
+    // A JSON body (the pattern endpoints') starts with `{`; a form body
+    // never does (it would be `%7B`).
+    let content_type = if body.starts_with('{') {
+        "application/json"
+    } else {
+        "application/x-www-form-urlencoded"
+    };
     let mut builder = Request::builder()
         .method("POST")
         .uri(path)
-        .header(CONTENT_TYPE, "application/x-www-form-urlencoded");
+        .header(CONTENT_TYPE, content_type);
     if let Some(session) = session {
         builder = builder.header(COOKIE, format!("nexo_session={session}"));
     }
@@ -1593,27 +1600,26 @@ async fn pattern_id(pool: &sqlx::PgPool, name: &str) -> Uuid {
         .unwrap()
 }
 
-/// The form fields of a pattern, as the browser's server-fn call sends them
-/// (`input[days][0][shift_id]`, …), with `prefix` fields first. A rest day
-/// sends the field empty.
-fn pattern_fields(prefix: &[(&str, &str)], input: &PatternInput) -> String {
-    let mut pairs: Vec<(String, String)> = prefix
-        .iter()
-        .map(|(key, value)| (key.to_string(), value.to_string()))
-        .collect();
-    pairs.push(("input[name]".into(), input.name.clone()));
-    pairs.push(("input[description]".into(), input.description.clone()));
-    for (index, day) in input.days.iter().enumerate() {
-        pairs.push((
-            format!("input[days][{index}][shift_id]"),
-            day.shift_id.clone().unwrap_or_default(),
-        ));
+/// The body the editor's browser sends to the create endpoint (`id`
+/// `None`) or to the update one: the server fn's own arguments through the
+/// client's own encoder, so a rest day travels exactly as it does from the
+/// page. A hand-written form body here once sent a rest day as an empty
+/// field, which the page's URL encoding never did: it dropped the rest days
+/// and the tests could not see it.
+fn pattern_json(id: Option<&str>, input: &PatternInput) -> String {
+    use leptos::server_fn::codec::JsonEncoding;
+    use leptos::server_fn::Encodes;
+
+    let input = input.clone();
+    let bytes = match id {
+        Some(id) => JsonEncoding::encode(&UpdateShiftPattern {
+            id: id.to_owned(),
+            input,
+        }),
+        None => JsonEncoding::encode(&CreateShiftPattern { input }),
     }
-    let borrowed: Vec<(&str, &str)> = pairs
-        .iter()
-        .map(|(key, value)| (key.as_str(), value.as_str()))
-        .collect();
-    form_body(&borrowed)
+    .unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -2089,8 +2095,8 @@ async fn an_admin_creates_a_pattern_through_the_endpoint(pool: sqlx::PgPool) {
     let app = app(pool.clone());
     let session = login(&app, "admin@nexo.test").await;
 
-    let body = pattern_fields(
-        &[],
+    let body = pattern_json(
+        None,
         &described_pattern(pattern("Lunes a viernes", &[Some(manana), None]), "Oficina"),
     );
     let (status, _, text) = post(&app, CreateShiftPattern::PATH, &body, Some(&session)).await;
@@ -2109,7 +2115,7 @@ async fn an_admin_creates_a_pattern_through_the_endpoint(pool: sqlx::PgPool) {
 
     // An empty pattern is refused through the endpoint with its own text.
     let before = pattern_snapshot(&pool).await;
-    let body = pattern_fields(&[], &pattern("Vacía", &[]));
+    let body = pattern_json(None, &pattern("Vacía", &[]));
     let (status, _, text) = post(&app, CreateShiftPattern::PATH, &body, Some(&session)).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(text.contains(PATTERN_DAYS_REQUIRED), "{text}");
@@ -2120,8 +2126,8 @@ async fn an_admin_creates_a_pattern_through_the_endpoint(pool: sqlx::PgPool) {
     );
 
     // Editing and restoring go through their endpoints too.
-    let body = pattern_fields(
-        &[("id", &id.to_string())],
+    let body = pattern_json(
+        Some(&id.to_string()),
         &pattern("Lunes a jueves", &[Some(manana)]),
     );
     let (status, _, text) = post(&app, UpdateShiftPattern::PATH, &body, Some(&session)).await;
@@ -2145,6 +2151,39 @@ async fn an_admin_creates_a_pattern_through_the_endpoint(pool: sqlx::PgPool) {
     assert!(text.contains(PATTERN_NOT_FOUND), "{text}");
 }
 
+/// An unexpected database failure is logged on the server and the user
+/// reads a sentence, never the database's text (a constraint added only in
+/// this test's database makes the insert fail).
+#[sqlx::test(migrations = "./migrations")]
+async fn a_database_failure_reaches_the_user_as_a_sentence(pool: sqlx::PgPool) {
+    user_with_legajo(&pool, "admin@nexo.test", "Ada", Role::Admin).await;
+    let manana = template_id(&pool, "Mañana").await;
+    sqlx::query("ALTER TABLE shift_patterns ADD CONSTRAINT probe_refuses CHECK (name <> 'Rota')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = app(pool.clone());
+    let session = login(&app, "admin@nexo.test").await;
+    let before = pattern_snapshot(&pool).await;
+
+    let body = pattern_json(None, &pattern("Rota", &[Some(manana)]));
+    let (status, _, text) = post(&app, CreateShiftPattern::PATH, &body, Some(&session)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert!(
+        text.contains(crate::leaves::failures::UNEXPECTED_FAILURE),
+        "{text}"
+    );
+    assert!(!text.contains("error returned from database"), "{text}");
+    assert!(!text.contains("probe_refuses"), "{text}");
+    assert_eq!(pattern_snapshot(&pool).await, before, "nothing written");
+
+    // A refusal of the module still reads as it is.
+    let body = pattern_json(None, &pattern("Vacía", &[]));
+    let (status, _, text) = post(&app, CreateShiftPattern::PATH, &body, Some(&session)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert!(text.contains(PATTERN_DAYS_REQUIRED), "{text}");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_non_admin_is_refused_by_every_pattern_endpoint(pool: sqlx::PgPool) {
     user_with_legajo(&pool, "jefe@nexo.test", "Jefa", Role::Leader).await;
@@ -2162,12 +2201,12 @@ async fn a_non_admin_is_refused_by_every_pattern_endpoint(pool: sqlx::PgPool) {
     let bodies = [
         (
             CreateShiftPattern::PATH,
-            pattern_fields(&[], &pattern("Nueva", &[None])),
+            pattern_json(None, &pattern("Nueva", &[None])),
         ),
         (AdminShiftPatterns::PATH, String::new()),
         (
             UpdateShiftPattern::PATH,
-            pattern_fields(&[("id", &id)], &pattern("Cambiada", &[None])),
+            pattern_json(Some(&id), &pattern("Cambiada", &[None])),
         ),
         (DeleteShiftPattern::PATH, form_body(&[("id", &id)])),
         (RestoreShiftPattern::PATH, form_body(&[("id", &id)])),
@@ -2337,8 +2376,8 @@ async fn the_editor_opens_new_or_on_a_pattern_and_saves_it(pool: sqlx::PgPool) {
     assert!(body.contains(PATTERN_NOT_FOUND), "{body}");
 
     // Saving is the endpoint the editor calls; the stored days are ordered.
-    let body = pattern_fields(
-        &[],
+    let body = pattern_json(
+        None,
         &pattern("Sólo lunes", &[Some(manana), None, Some(manana)]),
     );
     let (status, _, text) = post(&app, CreateShiftPattern::PATH, &body, Some(&session)).await;
@@ -2606,6 +2645,49 @@ fn the_editor_opens_on_the_values_of_the_pattern() {
     });
 }
 
+/// Each day's arrows are off only where the day cannot move: the first one
+/// cannot go up and the last one cannot go down (they were the other way
+/// round, so no day could be reordered). The editor's title is not a
+/// second `<h1>`: the page's is "Repositorio de turnos".
+#[test]
+fn the_day_arrows_are_off_only_at_the_ends_and_the_title_is_no_h1() {
+    let html = render_pattern_editor(Some(stored_pattern(
+        "Rotativa",
+        false,
+        vec![
+            worked_day("Mañana", "brand", &[("09:00", "17:00")]),
+            PatternDay::rest(),
+            worked_day("Noche", "done", &[("22:00", "06:00")]),
+        ],
+    )));
+    let disabled = |label: &str| -> bool {
+        let marker = format!(r#"aria-label="{label}""#);
+        let tags = crate::test_support::open_tags(&html, &marker);
+        assert_eq!(tags.len(), 1, "{label}: {html}");
+        tags[0]
+            .split(|c: char| c.is_whitespace() || c == '>')
+            .any(|token| token == "disabled" || token == r#"disabled="""#)
+    };
+    for (label, off) in [
+        ("Mover el día 1 arriba", true),
+        ("Mover el día 1 abajo", false),
+        ("Mover el día 2 arriba", false),
+        ("Mover el día 2 abajo", false),
+        ("Mover el día 3 arriba", false),
+        ("Mover el día 3 abajo", true),
+        ("Quitar el día 1", false),
+        ("Quitar el día 3", false),
+    ] {
+        assert_eq!(disabled(label), off, "{label}");
+    }
+
+    assert!(!html.contains("<h1"), "{html}");
+    assert!(html.contains(">Editar plantilla de turnos</h2>"), "{html}");
+    let new = render_pattern_editor(None);
+    assert!(!new.contains("<h1"), "{new}");
+    assert!(new.contains(">Nueva plantilla de turnos</h2>"), "{new}");
+}
+
 #[test]
 fn the_picker_offers_only_the_active_shifts() {
     Owner::new().with(|| {
@@ -2653,7 +2735,7 @@ async fn pattern_writes_on_another_tenants_pattern_are_refused_over_http(pool: s
     for (path, body) in [
         (
             UpdateShiftPattern::PATH,
-            pattern_fields(&[("id", &foreign)], &pattern("Propia", &[Some(manana)])),
+            pattern_json(Some(&foreign), &pattern("Propia", &[Some(manana)])),
         ),
         (DeleteShiftPattern::PATH, form_body(&[("id", &foreign)])),
         (RestoreShiftPattern::PATH, form_body(&[("id", &foreign)])),
