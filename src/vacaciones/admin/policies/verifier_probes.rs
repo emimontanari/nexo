@@ -1371,7 +1371,10 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 || x.starts_with("leave_sheet_imports|")
                 || x.starts_with("leave_sheet_import_rows|")
                 // 0030 (what an approval took from the bank) too.
-                || x.as_str() == "leave_requests|bank_minutes_consumed|integer"),
+                || x.as_str() == "leave_requests|bank_minutes_consumed|integer"
+                // 0031 (the attendance mark's workplace, S1 of `asistencia`)
+                // too; its widened kind CHECK and its index add no column.
+                || x.as_str() == "attendance_events|workplace|text"),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

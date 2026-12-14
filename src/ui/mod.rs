@@ -27,7 +27,7 @@ pub use calendar::{
 pub use calendar_marks::DayMark;
 pub use card::{Card, CardActions, Chip, StatusPill, StatusTone};
 pub use drawer::{Drawer, DrawerFooter, DrawerSection, DrawerSubmit};
-pub use feedback::{EmptyState, Skeleton, SkeletonKind};
+pub use feedback::{EmptyState, Skeleton, SkeletonKind, Toast, ToastRegion, Toasts};
 pub use filter::{AppliedFilter, FilterBar, SearchInput};
 pub use form::{
     field_id, DateField, InputKind, RadioCardGroup, RadioCardOption, SelectField, SelectOption,

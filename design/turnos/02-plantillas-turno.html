@@ -1,0 +1,631 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Turnos — plantillas y publicación (Nexo)</title>
+<style>
+/* Tokens de Nexo (design/system.md, style/tailwind.css). Solo se usan los valores permitidos. */
+:root{
+  --font-sans:"Inter",ui-sans-serif,system-ui,sans-serif;
+  --canvas:oklch(98.4% 0.003 247.858);
+  --surface:#fff;
+  --surface-muted:oklch(96.8% 0.007 247.896);
+  --line:oklch(92.9% 0.013 255.508);
+  --line-strong:oklch(86.9% 0.022 252.894);
+  --ink:oklch(20.8% 0.042 265.755);
+  --ink-muted:oklch(44.6% 0.043 257.281);
+  --ink-subtle:oklch(70.4% 0.04 256.788);
+  --brand-50:oklch(97% 0.014 254.604);
+  --brand-100:oklch(93.2% 0.032 255.585);
+  --brand-600:oklch(54.6% 0.245 262.881);
+  --brand-700:oklch(48.8% 0.243 264.376);
+  --on-brand:#fff;
+  --success:oklch(59.6% 0.145 163.225);
+  --success-subtle:oklch(97.9% 0.021 166.113);
+  --success-fg:oklch(50.8% 0.118 165.612);
+  --warning:oklch(66.6% 0.179 58.318);
+  --warning-subtle:oklch(98.7% 0.022 95.277);
+  --warning-fg:oklch(55.5% 0.163 48.998);
+  --danger:oklch(57.7% 0.245 27.325);
+  --danger-subtle:oklch(97.1% 0.013 17.38);
+  --danger-fg:oklch(50.5% 0.213 27.518);
+  --done:oklch(60% 0.118 184.704);
+  --done-subtle:oklch(98.4% 0.014 180.72);
+  --done-fg:oklch(51.1% 0.096 186.391);
+  --neutral:oklch(55.4% 0.046 257.417);
+  --neutral-subtle:oklch(96.8% 0.007 247.896);
+  --neutral-fg:oklch(44.6% 0.043 257.281);
+  --radius-card:1rem;
+  --radius-control:.5rem;
+  --radius-pill:9999px;
+  --shadow-card:0 1px 2px 0 rgb(15 23 42 / .04);
+  --shadow-overlay:0 12px 32px -4px rgb(15 23 42 / .16),0 2px 6px -2px rgb(15 23 42 / .08);
+  --topbar:4.5rem;
+  --sidebar:17.5rem;
+  --drawer:37.5rem;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font-family:var(--font-sans);font-size:1rem;line-height:1.5;color:var(--ink);background:var(--canvas);-webkit-font-smoothing:antialiased;min-height:100vh;display:flex;flex-direction:column}
+h1,h2,h3,p{margin:0}
+ul{list-style:none;margin:0;padding:0}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+input{font:inherit}
+fieldset{border:0;margin:0;padding:0}
+[hidden]{display:none !important}
+.i{width:1.25rem;height:1.25rem;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.i-12{width:.75rem;height:.75rem}
+.i-14{width:.875rem;height:.875rem}
+.i-16{width:1rem;height:1rem}
+.i-18{width:1.125rem;height:1.125rem}
+.sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.sprite{position:absolute;width:0;height:0;overflow:hidden}
+.skip{position:absolute;left:.5rem;top:-4rem;z-index:60;padding:.5rem .75rem;border-radius:var(--radius-control);background:var(--surface);box-shadow:var(--shadow-overlay);font-weight:600}
+.skip:focus{top:.5rem}
+:focus-visible{outline:2px solid var(--brand-600);outline-offset:2px}
+@media (prefers-reduced-motion:no-preference){
+  .tr{transition:background-color .15s ease,color .15s ease,border-color .15s ease}
+}
+
+/* ---------- Barra superior: 72 px ---------- */
+.topbar{position:sticky;top:0;z-index:30;height:var(--topbar);display:flex;align-items:center;gap:.625rem;padding:0 1rem;background:var(--surface);border-bottom:1px solid var(--line);flex:none}
+.icon-btn{width:2.5rem;height:2.5rem;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-control);color:var(--ink)}
+.icon-btn:hover{background:var(--surface-muted)}
+.icon-btn.sm{width:2rem;height:2rem}
+.brand{display:flex;align-items:center;gap:.75rem;min-width:0}
+.brand-mark{width:2.25rem;height:2.25rem;border-radius:var(--radius-control);background:var(--brand-600);color:var(--on-brand);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:1.125rem}
+.brand-name{font-size:1.125rem;line-height:1.75rem;font-weight:600;white-space:nowrap}
+.top-right{margin-left:auto;display:flex;align-items:center;gap:.5rem}
+.vdiv{width:1px;height:2.5rem;background:var(--line);margin:0 .5rem}
+.bell{position:relative}
+.bell .count{position:absolute;top:.125rem;right:.125rem;min-width:1.125rem;height:1.125rem;padding:0 .3125rem;border-radius:var(--radius-pill);background:var(--danger);color:#fff;font-weight:600;font-size:.75rem;line-height:1.125rem;text-align:center;box-shadow:0 0 0 2px var(--surface)}
+.user-btn{display:flex;align-items:center;gap:.625rem;height:2.75rem;padding:0 .5rem;border-radius:var(--radius-control);text-align:left}
+.user-btn:hover{background:var(--surface-muted)}
+.avatar{display:inline-flex;align-items:center;justify-content:center;flex:none;border-radius:var(--radius-pill);background:var(--brand-100);color:var(--brand-700);font-weight:600;width:2rem;height:2rem;font-size:.75rem;line-height:1}
+.user-txt{display:flex;flex-direction:column;line-height:1.1}
+.user-txt b{font-size:.875rem;font-weight:600}
+.user-txt small{font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+.user-btn .i{color:var(--ink-muted)}
+
+/* ---------- Shell ---------- */
+.shell{display:flex;align-items:flex-start;flex:1}
+.sidebar{position:sticky;top:var(--topbar);width:var(--sidebar);flex:none;height:calc(100vh - var(--topbar));overflow-y:auto;background:var(--surface);border-right:1px solid var(--line);padding:.75rem 1rem 1.5rem}
+.group+.group{margin-top:1rem}
+.group-toggle{width:100%;height:2rem;display:flex;align-items:center;justify-content:space-between;padding:0 .625rem;border-radius:var(--radius-control);font-weight:600;font-size:.75rem;line-height:1rem;letter-spacing:.025em;text-transform:uppercase;color:var(--ink-muted)}
+.group-toggle:hover{color:var(--ink)}
+.group-toggle .chev{transform:rotate(180deg)}
+.group-toggle[aria-expanded=false] .chev{transform:rotate(0deg)}
+.nav-list{display:flex;flex-direction:column;gap:.8125rem;margin-top:.25rem}
+.nav-item{height:3rem;display:flex;align-items:center;gap:.5rem;padding:0 .5rem;border-radius:var(--radius-card);font-weight:600;font-size:1rem;line-height:1.5rem;color:var(--ink-muted)}
+.nav-item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nav-item:hover{background:var(--surface-muted);color:var(--ink)}
+.nav-item[aria-current=page]{background:var(--brand-50);color:var(--ink)}
+.nav-item[aria-current=page] .i{color:var(--brand-600)}
+
+/* ---------- Contenido ----------
+   El contenido deja libre la columna del drawer (600 px) para que las dos piezas se lean juntas. */
+.main{flex:1;min-width:0;padding:1.5rem 1.5rem 1.5rem}
+.page-wrap{max-width:32rem}
+body.sin-drawer .page-wrap{max-width:none}
+body.sin-drawer .dialog{max-width:32rem}
+.page-top{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem}
+.page-head h1{font-size:1.875rem;line-height:2.25rem;font-weight:700}
+.page-hint{margin-top:.75rem;font-size:.875rem;line-height:1.25rem;color:var(--ink-muted)}
+.page-hint b{font-weight:600;color:var(--ink)}
+
+/* Botones */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:.5rem;white-space:nowrap;border-radius:var(--radius-control);font-weight:600;font-size:.875rem;line-height:1.25rem;border:1px solid transparent;cursor:pointer}
+.btn-md{height:2.5rem;padding:0 1rem}
+.btn-sm{height:2rem;padding:0 .75rem}
+.btn-primary{background:var(--brand-600);color:var(--on-brand)}
+.btn-primary:hover{background:var(--brand-700)}
+.btn-outline{background:var(--surface);border-color:var(--brand-600);color:var(--brand-600)}
+.btn-outline:hover{background:var(--brand-50)}
+.btn-text{display:inline-flex;align-items:center;gap:.375rem;height:2rem;padding:0 .5rem;border-radius:var(--radius-control);color:var(--brand-600);font-size:.875rem;font-weight:600}
+.btn-text:hover{background:var(--brand-50)}
+
+/* Pestañas (Tabs del kit) */
+.tabs{display:flex;gap:.25rem;margin-top:.5rem;border-bottom:1px solid var(--line);overflow-x:auto}
+.tab{display:inline-flex;align-items:center;gap:.5rem;height:2.5rem;padding:0 .5rem;margin-bottom:-1px;border-bottom:2px solid transparent;border-radius:var(--radius-control) var(--radius-control) 0 0;font-size:.875rem;line-height:1.25rem;font-weight:600;color:var(--ink-muted)}
+.tab:hover{background:var(--surface-muted);color:var(--ink)}
+.tab[aria-current=page]{border-bottom-color:var(--brand-600);background:var(--brand-50);color:var(--brand-700)}
+
+/* Pills */
+.pill{display:inline-flex;align-items:center;gap:.25rem;padding:.125rem .5rem;border-radius:var(--radius-pill);font-size:.75rem;line-height:1rem;font-weight:600;white-space:nowrap}
+.tone-neutral{background:var(--neutral-subtle);color:var(--neutral-fg)}
+.tone-brand{background:var(--brand-50);color:var(--brand-700)}
+
+/* Colores de turno: el mismo mapeo que la grilla. */
+.t-brand{--tone:var(--brand-600);--tone-fg:var(--brand-700)}
+.t-success{--tone:var(--success);--tone-fg:var(--success-fg)}
+.t-warning{--tone:var(--warning);--tone-fg:var(--warning-fg)}
+.t-danger{--tone:var(--danger);--tone-fg:var(--danger-fg)}
+.t-done{--tone:var(--done);--tone-fg:var(--done-fg)}
+.t-neutral{--tone:var(--neutral);--tone-fg:var(--neutral-fg)}
+.sw{width:.375rem;height:.375rem;flex:none;border-radius:2px;background:var(--tone)}
+
+/* ---------- Repositorio de plantillas ---------- */
+.tpls{margin-top:.75rem;border:1px solid var(--line);border-radius:var(--radius-card);background:var(--surface);box-shadow:var(--shadow-card)}
+.tpl{position:relative;display:flex;align-items:center;gap:.75rem;padding:.75rem 1rem;background:var(--surface)}
+.tpl+.tpl{border-top:1px solid var(--line)}
+.tpl:first-child{border-radius:calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px) 0 0}
+.tpl:last-child{border-radius:0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px)}
+.tpl.archivada{background:var(--canvas)}
+.tpl-main{display:flex;align-items:center;gap:.625rem;min-width:0;flex:1}
+.tpl-sw{width:1rem;height:1rem;flex:none;border-radius:4px;background:var(--tone)}
+.tpl-txt{min-width:0}
+.tpl-name{display:flex;align-items:center;gap:.5rem;font-size:.875rem;line-height:1.25rem;font-weight:600}
+.tpl-meta{font-size:.75rem;line-height:1rem;color:var(--ink-muted);font-variant-numeric:tabular-nums}
+/* Un turno con fin anterior al inicio termina al día siguiente. */
+.next-day{font-size:.75rem;line-height:1rem;font-weight:600;white-space:nowrap;color:var(--neutral-fg)}
+.tpl-meta b{font-weight:600;color:var(--ink)}
+.tpl-actions{position:relative;flex:none}
+.menu{position:absolute;top:calc(100% + .25rem);right:0;z-index:40;min-width:11rem;padding:.25rem 0;border:1px solid var(--line);border-radius:var(--radius-control);background:var(--surface);box-shadow:var(--shadow-overlay)}
+.menu button{display:flex;align-items:center;gap:.5rem;width:100%;padding:.5rem .75rem;font-size:.875rem;line-height:1.25rem;font-weight:500;text-align:left;color:var(--ink)}
+.menu button:hover,.menu button:focus-visible{background:var(--surface-muted);outline:none}
+.menu .danger{color:var(--danger-fg)}
+.menu .danger:hover,.menu .danger:focus-visible{background:var(--danger-subtle)}
+
+/* ---------- Confirmación de publicación (S11) ---------- */
+.dialog{margin-top:1rem;border:1px solid var(--line);border-radius:var(--radius-card);background:var(--surface);box-shadow:var(--shadow-overlay)}
+.dlg-head{display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:.5rem .5rem .5rem 1rem;border-bottom:1px solid var(--line)}
+.dlg-title{font-size:1rem;line-height:1.5rem;font-weight:600}
+.dlg-body{padding:.75rem 1rem}
+.dlg-sub{font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+.changes{margin-top:.5rem;display:flex;flex-direction:column;gap:.375rem}
+.change{display:flex;align-items:center;gap:.5rem;min-height:1.75rem}
+.change-who{flex:1;min-width:0;font-size:.875rem;line-height:1.25rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.change-who small{font-size:.75rem;line-height:1rem;font-weight:500;color:var(--ink-muted)}
+.change-move{display:inline-flex;align-items:center;gap:.25rem;flex:none;color:var(--ink-muted)}
+.mini{display:inline-flex;align-items:center;gap:.25rem;padding:.0625rem .375rem;border:1px solid var(--tone);border-radius:var(--radius-pill);color:var(--tone-fg);font-size:.75rem;line-height:1rem;font-weight:500;white-space:nowrap}
+.mini.libre{border-style:dashed;border-color:var(--line-strong);color:var(--ink-muted)}
+.dlg-note{display:flex;align-items:center;gap:.375rem;margin-top:.5rem;font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+.dlg-note .i{color:var(--ink-muted)}
+.dlg-foot{display:flex;align-items:center;justify-content:flex-end;gap:.5rem;padding:.5rem 1rem;border-top:1px solid var(--line)}
+
+/* ---------- Drawer "Nuevo turno" (Drawer + Field del kit) ---------- */
+.drawer{position:fixed;top:0;right:0;bottom:0;z-index:60;width:100%;max-width:var(--drawer);display:flex;flex-direction:column;background:var(--surface);border-left:1px solid var(--line);border-radius:var(--radius-card) 0 0 var(--radius-card);box-shadow:var(--shadow-overlay)}
+.dr-head{height:var(--topbar);flex:none;display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:0 1rem 0 1.5rem;border-bottom:1px solid var(--line)}
+.dr-title{font-size:1rem;line-height:1.5rem;font-weight:600}
+.dr-body{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:1.5rem;padding:1.5rem}
+.field{display:flex;flex-direction:column;gap:.375rem}
+.label{display:block;font-size:.875rem;line-height:1.25rem;font-weight:500;color:var(--ink)}
+.help{font-size:.875rem;line-height:1.25rem;color:var(--ink-muted)}
+.ctl{width:100%;height:2.875rem;padding:0 .75rem;border:1px solid var(--line-strong);border-radius:var(--radius-control);background:var(--surface);font-size:1rem;line-height:1.5rem;color:var(--ink)}
+.ctl::placeholder{color:var(--ink-muted)}
+.ctl:focus-visible{outline:2px solid var(--brand-600);outline-offset:0}
+.ctl[aria-invalid=true]{border-color:var(--danger)}
+.ctl[aria-invalid=true]:focus-visible{outline-color:var(--danger)}
+.time{position:relative}
+.time .ctl{padding-right:2.75rem;font-variant-numeric:tabular-nums}
+.time .i{position:absolute;right:.75rem;top:calc(50% - .625rem);color:var(--ink-muted);pointer-events:none}
+.err{display:flex;align-items:flex-start;gap:.375rem;font-size:.875rem;line-height:1.25rem;color:var(--danger-fg)}
+.err .i{margin-top:.125rem}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:1rem;align-items:start}
+.swatches{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:.5rem;margin-top:.125rem}
+.sw-tile{display:flex;flex-direction:column;align-items:center;gap:.375rem;padding:.5rem .25rem;border:1px solid var(--line);border-radius:var(--radius-control);background:var(--surface);cursor:pointer}
+.sw-tile:hover{background:var(--surface-muted)}
+.sw-tile:focus-within{outline:2px solid var(--brand-600);outline-offset:2px}
+.sw-tile.sel{border-color:var(--brand-600);background:var(--brand-50)}
+.sw-dot{width:1.75rem;height:1.75rem;border-radius:var(--radius-pill);background:var(--tone)}
+.sw-tile.sel .sw-dot{box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--brand-600)}
+.sw-name{font-size:.75rem;line-height:1rem;color:var(--ink-muted);white-space:nowrap}
+.sw-tile.sel .sw-name{color:var(--brand-700);font-weight:600}
+.dr-section{padding:1rem;border-radius:var(--radius-card);background:var(--surface-muted)}
+.dr-section h3{font-size:1rem;line-height:1.5rem;font-weight:600}
+.dr-section p{margin-top:.125rem;font-size:.875rem;line-height:1.25rem;color:var(--ink-muted)}
+.dr-foot{flex:none;display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:1rem 1.5rem;border-top:1px solid var(--line)}
+.dr-note{font-size:.875rem;line-height:1.25rem;color:var(--ink-muted)}
+.dr-actions{display:flex;align-items:center;gap:.5rem}
+
+/* ---------- Aviso flotante ---------- */
+.toasts{position:fixed;left:calc(var(--sidebar) + 1.5rem);bottom:1.5rem;z-index:70;width:21rem;max-width:calc(100vw - 3rem)}
+.toast{position:relative;display:flex;align-items:flex-start;gap:.75rem;overflow:hidden;padding:1rem 1.25rem;border-radius:.75rem;background:var(--ink);color:var(--surface);box-shadow:var(--shadow-overlay)}
+.toast-ic{width:1.5rem;height:1.5rem;flex:none;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-pill);background:var(--success);color:var(--on-brand);margin-top:.125rem}
+.toast-ic .i{width:1rem;height:1rem}
+.toast-txt{min-width:0;flex:1}
+.toast-title{font-size:.875rem;line-height:1.25rem;font-weight:600;color:var(--surface)}
+.toast-help{font-size:.875rem;line-height:1.25rem;color:var(--line-strong)}
+.toast-close{width:1.5rem;height:1.5rem;flex:none;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-control);color:var(--line-strong);margin:-.125rem -.25rem 0 0}
+.toast-close:hover{background:var(--ink-muted);color:var(--surface)}
+.toast :focus-visible{outline-color:var(--surface)}
+</style>
+</head>
+<body>
+<a class="skip" href="#contenido">Saltar al contenido</a>
+
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/></symbol>
+  <symbol id="i-house" viewBox="0 0 24 24"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+  <symbol id="i-calendar-clock" viewBox="0 0 24 24"><path d="M16 2v3"/><path d="M17 15.5v1.7l1 .625"/><path d="M21 8.936V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.935"/><path d="M3 9h9.873"/><path d="M8 2v3"/><circle cx="17" cy="17" r="5"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="12" cy="19" r="1"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></symbol>
+  <symbol id="i-archive" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></symbol>
+  <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol>
+  <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
+</svg>
+
+<header class="topbar">
+  <button class="icon-btn tr" type="button" aria-label="Contraer el menú lateral" aria-controls="menu-lateral" aria-expanded="true"><svg class="i" aria-hidden="true"><use href="#i-menu"/></svg></button>
+  <a class="brand" href="#" aria-label="Nexo, ir al inicio">
+    <span class="brand-mark" aria-hidden="true">N</span>
+    <span class="brand-name" aria-hidden="true">Nexo</span>
+  </a>
+  <div class="top-right">
+    <button class="icon-btn bell tr" type="button" aria-label="Notificaciones, 3 sin leer" title="Notificaciones"><svg class="i" aria-hidden="true"><use href="#i-bell"/></svg><span class="count" aria-hidden="true">3</span></button>
+    <span class="vdiv" aria-hidden="true"></span>
+    <button class="user-btn tr" type="button" aria-label="Menú de Diego Fuentes, líder de Operaciones" aria-haspopup="menu" aria-expanded="false">
+      <span class="avatar" aria-hidden="true">DF</span>
+      <span class="user-txt" aria-hidden="true"><b>Diego Fuentes</b><small>Líder de Operaciones</small></span>
+      <svg class="i i-16" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+    </button>
+  </div>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" id="menu-lateral">
+    <nav aria-label="Navegación principal">
+      <div class="group">
+        <button class="group-toggle" type="button" id="g-com" aria-expanded="true" aria-controls="g-com-lista">Comunicación<svg class="i i-16 tr chev" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+        <ul class="nav-list" id="g-com-lista" aria-labelledby="g-com">
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-house"/></svg><span>Muro</span></a></li>
+        </ul>
+      </div>
+      <div class="group">
+        <button class="group-toggle" type="button" id="g-tra" aria-expanded="true" aria-controls="g-tra-lista">Mi trabajo<svg class="i i-16 tr chev" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+        <ul class="nav-list" id="g-tra-lista" aria-labelledby="g-tra">
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg><span>Asistencia</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-calendar"/></svg><span>Vacaciones</span></a></li>
+          <li><a class="nav-item tr" href="#" aria-current="page"><svg class="i" aria-hidden="true"><use href="#i-calendar-clock"/></svg><span>Turnos</span></a></li>
+        </ul>
+      </div>
+      <div class="group">
+        <button class="group-toggle" type="button" id="g-org" aria-expanded="true" aria-controls="g-org-lista">Organización<svg class="i i-16 tr chev" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+        <ul class="nav-list" id="g-org-lista" aria-labelledby="g-org">
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-users"/></svg><span>Personas</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-heart"/></svg><span>Cultura</span></a></li>
+        </ul>
+      </div>
+    </nav>
+  </aside>
+
+  <main class="main" id="contenido">
+    <div class="page-wrap">
+      <div class="page-top">
+        <div class="page-head">
+          <h1>Turnos</h1>
+        </div>
+        <button class="btn btn-primary btn-md tr" type="button" id="open-drawer" aria-haspopup="dialog" aria-controls="drawer" aria-expanded="true"><svg class="i i-16" aria-hidden="true"><use href="#i-plus"/></svg>Nuevo turno</button>
+      </div>
+
+      <nav class="tabs" aria-label="Secciones de Turnos">
+        <a class="tab tr" href="01-grilla-turnos.html">Grilla</a>
+        <a class="tab tr" href="#" aria-current="page">Plantillas</a>
+      </nav>
+
+      <p class="page-hint"><b>4</b> activas · <b>1</b> archivada · las semanas ya publicadas no cambian.</p>
+
+      <!-- S10: repositorio de plantillas. Una fila por turno, con su color, horario, horas y uso. -->
+      <ul class="tpls" aria-label="Plantillas de turno">
+        <li class="tpl">
+          <div class="tpl-main">
+            <span class="tpl-sw t-brand" aria-hidden="true"></span>
+            <div class="tpl-txt">
+              <p class="tpl-name">Mañana</p>
+              <p class="tpl-meta">09:00 – 18:00 · 9 h · <b>3</b> personas esta semana</p>
+            </div>
+          </div>
+          <div class="tpl-actions">
+            <button class="icon-btn sm tr" type="button" aria-label="Acciones de la plantilla Mañana" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-manana"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
+            <div class="menu" id="menu-manana" role="menu" aria-label="Acciones de Mañana" hidden>
+              <button class="tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-pencil"/></svg>Editar</button>
+              <button class="danger tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-archive"/></svg>Archivar</button>
+            </div>
+          </div>
+        </li>
+        <li class="tpl">
+          <div class="tpl-main">
+            <span class="tpl-sw t-warning" aria-hidden="true"></span>
+            <div class="tpl-txt">
+              <p class="tpl-name">Tarde</p>
+              <p class="tpl-meta">14:00 – 22:00 · 8 h · <b>2</b> personas esta semana</p>
+            </div>
+          </div>
+          <div class="tpl-actions">
+            <button class="icon-btn sm tr" type="button" aria-label="Acciones de la plantilla Tarde" aria-haspopup="menu" aria-expanded="true" aria-controls="menu-tarde"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
+            <div class="menu" id="menu-tarde" role="menu" aria-label="Acciones de Tarde">
+              <button class="tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-pencil"/></svg>Editar</button>
+              <button class="danger tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-archive"/></svg>Archivar</button>
+            </div>
+          </div>
+        </li>
+        <li class="tpl">
+          <div class="tpl-main">
+            <span class="tpl-sw t-neutral" aria-hidden="true"></span>
+            <div class="tpl-txt">
+              <p class="tpl-name">Noche</p>
+              <p class="tpl-meta">22:00 – 06:00 <span class="next-day">+1 día</span> · 8 h · <b>1</b> persona esta semana</p>
+            </div>
+          </div>
+          <div class="tpl-actions">
+            <button class="icon-btn sm tr" type="button" aria-label="Acciones de la plantilla Noche" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-noche"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
+            <div class="menu" id="menu-noche" role="menu" aria-label="Acciones de Noche" hidden>
+              <button class="tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-pencil"/></svg>Editar</button>
+              <button class="danger tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-archive"/></svg>Archivar</button>
+            </div>
+          </div>
+        </li>
+        <li class="tpl">
+          <div class="tpl-main">
+            <span class="tpl-sw t-done" aria-hidden="true"></span>
+            <div class="tpl-txt">
+              <p class="tpl-name">Sábado corto</p>
+              <p class="tpl-meta">09:00 – 13:00 · 4 h · <b>2</b> personas esta semana</p>
+            </div>
+          </div>
+          <div class="tpl-actions">
+            <button class="icon-btn sm tr" type="button" aria-label="Acciones de la plantilla Sábado corto" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-sabado"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
+            <div class="menu" id="menu-sabado" role="menu" aria-label="Acciones de Sábado corto" hidden>
+              <button class="tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-pencil"/></svg>Editar</button>
+              <button class="danger tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-archive"/></svg>Archivar</button>
+            </div>
+          </div>
+        </li>
+        <li class="tpl archivada">
+          <div class="tpl-main">
+            <span class="tpl-sw t-neutral" aria-hidden="true"></span>
+            <div class="tpl-txt">
+              <p class="tpl-name">Refuerzo <span class="pill tone-neutral">Archivado</span></p>
+              <p class="tpl-meta">19:00 – 23:00 · 4 h · Nadie esta semana</p>
+            </div>
+          </div>
+          <div class="tpl-actions">
+            <button class="icon-btn sm tr" type="button" aria-label="Acciones de la plantilla Refuerzo" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-refuerzo"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
+            <div class="menu" id="menu-refuerzo" role="menu" aria-label="Acciones de Refuerzo" hidden>
+              <button class="tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-pencil"/></svg>Editar</button>
+              <button class="tr" type="button" role="menuitem"><svg class="i i-16" aria-hidden="true"><use href="#i-rotate"/></svg>Restaurar</button>
+            </div>
+          </div>
+        </li>
+      </ul>
+
+      <!-- S11: confirmación de publicación en lote. -->
+      <div class="dialog" id="publish-dialog" role="dialog" aria-labelledby="pub-title" aria-describedby="pub-note">
+        <div class="dlg-head">
+          <h2 class="dlg-title" id="pub-title">Publicar 3 cambios</h2>
+          <button class="icon-btn sm tr" type="button" id="pub-close" aria-label="Cerrar la confirmación de publicación"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+        </div>
+        <div class="dlg-body">
+          <p class="dlg-sub">Semana del 8 al 14 de diciembre.</p>
+          <ul class="changes" aria-label="Cambios que se publican">
+            <li class="change">
+              <span class="change-who">Ana Ríos <small>mié 10</small></span>
+              <span class="change-move">
+                <span class="mini t-brand"><span class="sw" aria-hidden="true"></span>Mañana</span>
+                <svg class="i i-12" aria-hidden="true"><use href="#i-arrow-right"/></svg>
+                <span class="mini t-warning"><span class="sw" aria-hidden="true"></span>Tarde</span>
+              </span>
+            </li>
+            <li class="change">
+              <span class="change-who">Camila Ferreyra <small>sáb 13</small></span>
+              <span class="change-move">
+                <span class="mini libre">Libre</span>
+                <svg class="i i-12" aria-hidden="true"><use href="#i-arrow-right"/></svg>
+                <span class="mini t-done"><span class="sw" aria-hidden="true"></span>Sábado corto</span>
+              </span>
+            </li>
+            <li class="change">
+              <span class="change-who">Bruno Salas <small>jue 11</small></span>
+              <span class="change-move">
+                <span class="mini t-warning"><span class="sw" aria-hidden="true"></span>Tarde</span>
+                <svg class="i i-12" aria-hidden="true"><use href="#i-arrow-right"/></svg>
+                <span class="mini t-neutral"><span class="sw" aria-hidden="true"></span>Noche</span>
+              </span>
+            </li>
+          </ul>
+          <p class="dlg-note" id="pub-note"><svg class="i i-14" aria-hidden="true"><use href="#i-bell"/></svg>Avisamos por mail a las 3 personas afectadas.</p>
+        </div>
+        <div class="dlg-foot">
+          <button class="btn btn-outline btn-md tr" type="button" id="pub-cancel">Cancelar</button>
+          <button class="btn btn-primary btn-md tr" type="button" id="pub-ok">Publicar</button>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- Drawer abierto: alta de una plantilla de turno, con el error de horario a la vista. -->
+<div class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="dr-title">
+  <div class="dr-head">
+    <h2 class="dr-title" id="dr-title">Nuevo turno</h2>
+    <button class="icon-btn tr" type="button" id="dr-close" aria-label="Cerrar el panel de nuevo turno"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+  </div>
+  <div class="dr-body">
+    <div class="field">
+      <label class="label" for="nombre">Nombre</label>
+      <input class="ctl" id="nombre" type="text" value="Refuerzo" autocomplete="off">
+      <p class="help">Así lo ves en la grilla y en el listado de plantillas.</p>
+    </div>
+
+    <fieldset class="field">
+      <legend class="label">Color</legend>
+      <p class="help">Sirve para reconocer el turno de un vistazo en la grilla.</p>
+      <div class="swatches">
+        <label class="sw-tile"><input class="sr" type="radio" name="color" value="brand"><span class="sw-dot t-brand" aria-hidden="true"></span><span class="sw-name">Azul</span></label>
+        <label class="sw-tile"><input class="sr" type="radio" name="color" value="success"><span class="sw-dot t-success" aria-hidden="true"></span><span class="sw-name">Verde</span></label>
+        <label class="sw-tile"><input class="sr" type="radio" name="color" value="warning"><span class="sw-dot t-warning" aria-hidden="true"></span><span class="sw-name">Ámbar</span></label>
+        <label class="sw-tile"><input class="sr" type="radio" name="color" value="danger"><span class="sw-dot t-danger" aria-hidden="true"></span><span class="sw-name">Rojo</span></label>
+        <label class="sw-tile"><input class="sr" type="radio" name="color" value="neutral"><span class="sw-dot t-neutral" aria-hidden="true"></span><span class="sw-name">Gris</span></label>
+        <label class="sw-tile sel"><input class="sr" type="radio" name="color" value="done" checked><span class="sw-dot t-done" aria-hidden="true"></span><span class="sw-name">Turquesa</span></label>
+      </div>
+    </fieldset>
+
+    <div class="row2">
+      <div class="field">
+        <label class="label" for="ini">Hora de inicio</label>
+        <div class="time">
+          <input class="ctl" id="ini" type="text" value="09:00" inputmode="numeric" autocomplete="off">
+          <svg class="i" aria-hidden="true"><use href="#i-clock"/></svg>
+        </div>
+      </div>
+      <div class="field">
+        <label class="label" for="fin">Hora de fin</label>
+        <div class="time">
+          <input class="ctl" id="fin" type="text" value="09:00" inputmode="numeric" autocomplete="off" aria-invalid="true" aria-describedby="fin-err">
+          <svg class="i" aria-hidden="true"><use href="#i-clock"/></svg>
+        </div>
+        <p class="err" id="fin-err"><svg class="i i-14" aria-hidden="true"><use href="#i-alert"/></svg>El horario de fin no puede ser igual al de inicio.</p>
+      </div>
+    </div>
+
+    <div class="dr-section">
+      <h3>Qué cambia al guardar</h3>
+      <p>La plantilla queda disponible para asignar en la grilla. Las semanas ya publicadas no cambian.</p>
+    </div>
+  </div>
+  <div class="dr-foot">
+    <p class="dr-note">La podés asignar desde la grilla cuando quieras.</p>
+    <div class="dr-actions">
+      <button class="btn btn-outline btn-md tr" type="button" id="dr-cancel">Cancelar</button>
+      <button class="btn btn-primary btn-md tr" type="button" id="dr-save">Guardar</button>
+    </div>
+  </div>
+</div>
+
+<div class="toasts" id="toasts" role="region" aria-label="Avisos de turnos" hidden>
+  <div class="toast" id="toast-pub" role="status">
+    <span class="toast-ic" aria-hidden="true"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></span>
+    <div class="toast-txt">
+      <p class="toast-title">Publicaste los 3 cambios</p>
+      <p class="toast-help">Las 3 personas afectadas ya ven el turno nuevo.</p>
+    </div>
+    <button class="toast-close tr" type="button" id="toast-close" aria-label="Cerrar el aviso de publicación"><svg class="i i-16" aria-hidden="true"><use href="#i-x"/></svg></button>
+  </div>
+</div>
+
+<script>
+(function(){
+  'use strict';
+
+  // Grupos del menú lateral.
+  Array.prototype.forEach.call(document.querySelectorAll('.group-toggle'), function(b){
+    b.addEventListener('click', function(){
+      var abierto = b.getAttribute('aria-expanded') === 'true';
+      b.setAttribute('aria-expanded', String(!abierto));
+      var lista = document.getElementById(b.getAttribute('aria-controls'));
+      if (lista) lista.hidden = abierto;
+    });
+  });
+
+  // S10: menú de fila (editar, archivar o restaurar).
+  function cerrarMenus(excepto){
+    Array.prototype.forEach.call(document.querySelectorAll('.tpl-actions'), function(w){
+      var b = w.querySelector('[aria-haspopup="menu"]');
+      var m = w.querySelector('.menu');
+      if (!b || !m || w === excepto) return;
+      b.setAttribute('aria-expanded','false');
+      m.hidden = true;
+    });
+  }
+  Array.prototype.forEach.call(document.querySelectorAll('.tpl-actions'), function(w){
+    var b = w.querySelector('[aria-haspopup="menu"]');
+    var m = w.querySelector('.menu');
+    if (!b || !m) return;
+    b.addEventListener('click', function(e){
+      e.stopPropagation();
+      var abierto = b.getAttribute('aria-expanded') === 'true';
+      cerrarMenus(w);
+      b.setAttribute('aria-expanded', String(!abierto));
+      m.hidden = abierto;
+    });
+    Array.prototype.forEach.call(m.querySelectorAll('button'), function(item){
+      item.addEventListener('click', function(){
+        cerrarMenus(null);
+        b.focus();
+      });
+    });
+    m.addEventListener('keydown', function(e){
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      var items = Array.prototype.slice.call(m.querySelectorAll('button'));
+      e.preventDefault();
+      var i = items.indexOf(document.activeElement);
+      items[e.key === 'ArrowDown' ? (i + 1) % items.length : (i - 1 + items.length) % items.length].focus();
+    });
+  });
+  document.addEventListener('click', function(e){
+    if (!e.target.closest('.tpl-actions')) cerrarMenus(null);
+  });
+
+  // S10: el drawer de alta.
+  var drawer = document.getElementById('drawer');
+  var abrir = document.getElementById('open-drawer');
+  function mostrarDrawer(visible){
+    drawer.hidden = !visible;
+    abrir.setAttribute('aria-expanded', String(visible));
+    document.body.classList.toggle('sin-drawer', !visible);
+  }
+  abrir.addEventListener('click', function(){
+    var visible = drawer.hidden;
+    mostrarDrawer(visible);
+    if (visible) document.getElementById('nombre').focus();
+    else abrir.focus();
+  });
+  ['dr-close','dr-cancel','dr-save'].forEach(function(id){
+    var b = document.getElementById(id);
+    if (!b) return;
+    b.addEventListener('click', function(){
+      mostrarDrawer(false);
+      abrir.focus();
+    });
+  });
+
+  // S11: confirmación de publicación.
+  var dialogo = document.getElementById('publish-dialog');
+  var toasts = document.getElementById('toasts');
+  function cerrarDialogo(){
+    dialogo.hidden = true;
+    abrir.focus();
+  }
+  document.getElementById('pub-close').addEventListener('click', cerrarDialogo);
+  document.getElementById('pub-cancel').addEventListener('click', cerrarDialogo);
+  document.getElementById('pub-ok').addEventListener('click', function(){
+    dialogo.hidden = true;
+    toasts.hidden = false;
+    document.getElementById('pub-close').focus();
+  });
+  document.getElementById('toast-close').addEventListener('click', function(){
+    toasts.hidden = true;
+  });
+
+  Array.prototype.forEach.call(document.querySelectorAll('.sw-tile input'), function(r){
+    r.addEventListener('change', function(){
+      Array.prototype.forEach.call(document.querySelectorAll('.sw-tile'), function(tile){
+        var input = tile.querySelector('input');
+        tile.classList.toggle('sel', !!input && input.checked);
+      });
+    });
+  });
+
+  document.addEventListener('keydown', function(e){
+    if (e.key !== 'Escape') return;
+    if (!dialogo.hidden){ cerrarDialogo(); return; }
+    var abierto = document.querySelector('.tpl-actions [aria-expanded="true"]');
+    if (abierto){ cerrarMenus(null); abierto.focus(); return; }
+    if (!drawer.hidden){ mostrarDrawer(false); abrir.focus(); }
+  });
+})();
+</script>
+</body>
+</html>

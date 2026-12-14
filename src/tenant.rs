@@ -214,7 +214,8 @@ mod tests {
         // unknown (empty) for every row that is no exception (below). 0022
         // adds `rejection_reason` and the annulment trail `annulled_*`,
         // `annulment_reason`, empty for every row (below). 0026 adds `hours`
-        // and 0030 `bank_minutes_consumed`, empty for a days request.
+        // and 0030 `bank_minutes_consumed`, empty for a days request. 0031
+        // adds the mark's `workplace`, unknown (empty) for every legacy mark.
         let fingerprint = |table: &'static str| {
             let pool = pool.clone();
             let row = match table {
@@ -227,6 +228,7 @@ mod tests {
                       - 'bank_minutes_consumed')"
                 }
                 "departments" => "(to_jsonb(t) - 'max_absent')",
+                "attendance_events" => "(to_jsonb(t) - 'workplace')",
                 _ => "t",
             };
             async move {

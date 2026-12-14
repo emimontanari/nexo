@@ -1,0 +1,21 @@
+{
+  "title": "Turnos — grilla y plantillas",
+  "brief": "Dos pantallas del módulo de turnos: la grilla semanal persona × día con turnos en borrador y publicación en lote, y el repositorio de plantillas con su alta y la confirmación de publicación.",
+  "feature": "odd/tasks/asistencia.md",
+  "artboards": [
+    {
+      "file": "01-grilla-turnos.html",
+      "title": "Grilla de turnos",
+      "tradeoff": "La semana entera se lee de un vistazo —una persona por fila, un día por columna y el color propio de cada turno en la celda— con las celdas como botones y la franja de borrador que solo aparece cuando hay cambios; a cambio, la grilla necesita los siete días juntos y el menú de una celda tapa las celdas vecinas mientras está abierto.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "02-plantillas-turno.html",
+      "title": "Plantillas y publicación",
+      "tradeoff": "Las plantillas se ordenan como lista con swatch, horario, horas y uso semanal, y el alta vive en un drawer lateral con el error de horario a la vista, mientras la confirmación de publicación muestra cada cambio antes de aplicarlo; a cambio, el artboard muestra el drawer abierto y el diálogo de publicación a la vez, sin el velo del overlay, para que las dos piezas se lean en el mismo cuadro.",
+      "width": 1440,
+      "height": 900
+    }
+  ]
+}
