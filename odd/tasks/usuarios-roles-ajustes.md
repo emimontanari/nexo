@@ -36,6 +36,14 @@ S14 — Equipo de un líder (decisión del usuario, 14/12, pregunta y opción el
 
 S15 — Historial de puestos (decisión del usuario, 14/12, pregunta y opción elegida, verbatim): «¿Nexo guarda solo el puesto que la persona tiene hoy, o también los que tuvo antes?» — «Solo el puesto actual (recomendado)».
 
+S16 — Efectos de Líder automático (decisión del usuario, 15/12, pregunta y opción elegida, verbatim): «El modelo de permisos nuevo está listo y todavía no cambia nada. Cuando lo active, «Líder automático» (lo que elegiste) tiene dos efectos. ¿Los confirmás?» — «Sí, confirmo los dos efectos (recomendado)». Los dos efectos, tal como se le mostraron al usuario (verbatim): «Pierde los permisos de líder: quien hoy está guardado como líder pero no tiene ningún reporte directo activo. Ejemplo: un líder cuyo equipo fue desactivado deja de ver Aprobaciones.» y «Gana los permisos de líder: quien hoy figura como colaborador pero tiene gente a cargo. Empieza a ver y aprobar lo de sus reportes directos; hoy esas aprobaciones caen en RR.HH.»
+
+S17 — Turno propio del líder (decisión del usuario, 15/12, pregunta y opción elegida, verbatim): «Hoy un líder ve en la grilla de turnos los de su equipo, pero no su propio turno publicado. Con roles acumulativos (es líder y también colaborador) pasaría a verlo. ¿Está bien?» — «Sí, que vea también su propio turno (recomendado)».
+
+S18 — Cuentas sin legajo (decisión del usuario, 15/12, pregunta y opción elegida, verbatim): «Una cuenta que no es administradora y no tiene legajo asociado: hoy igual puede ver el Muro, Noticias y el organigrama. En el modelo nuevo no tendría ningún rol. ¿Qué hago con esas cuentas?» — «Que sigan viendo lo general, como hoy (recomendado)».
+
+S19 — Aprobador nombrado en Vacaciones (decisión del usuario, 15/12, pregunta y opción elegida, verbatim): «En Vacaciones se puede nombrar a alguien aprobador de un área o sustituto. Hoy, si esa persona no tiene el rol de líder, el sistema igual la rechaza al intentar aprobar, aunque esté nombrada. ¿Cómo debería ser?» — «Estar nombrado alcanza para aprobar (recomendado)».
+
 ## Tasks
 
 - T1 | S1–S8, S12 | padre | hecho (commit `886fea9`; relevamiento y ocho tableros en `design/usuarios-roles-ajustes/`, aprobados por el usuario el 14/12) — Relevamiento de la referencia con Browse (solo lectura) y diseño con gentle-design, con OK del usuario.
@@ -44,9 +52,9 @@ S15 — Historial de puestos (decisión del usuario, 14/12, pregunta y opción e
 - T4 | S4 | worker | hecho (commit `bf1730b`) — Ajustes generales del tenant (#103).
 - T5 | S5 | worker | hecho (commits `99ef715` servidor, `6f2f3d6` interfaz) — Áreas y puestos (#104).
 - T6 | S6, S11 | worker | hecho (commit `bf1730b`) — Color de marca, sin logo (#105).
-- T7 | S7, S9, S13 | worker | en curso — Modelo de permisos aditivo con los tres roles de sistema (#106). Risk: item 2.
-- T8 | S8, S9 | worker | pendiente — Pantalla de roles (#107).
-- T9 | S7, S9 | worker | pendiente — Migrar los guards módulo por módulo al modelo nuevo. Risk: item 2 y 3.
+- T7 | S7, S9, S13 | worker | hecho (commit `ccc898c`) — Modelo de permisos aditivo con los tres roles de sistema (#106). Risk: item 2.
+- T8 | S8, S9 | worker | en curso — Pantalla de roles (#107).
+- T9 | S7, S9, S16–S19 | worker | pendiente — Migrar los guards módulo por módulo al modelo nuevo. Risk: item 2 y 3.
 - T10 | S3, S10 | worker | pendiente — Invitación con enlace copiable y alta de contraseña (#100). Risk: item 2.
 
 ## Log
@@ -84,3 +92,15 @@ L15 — T5 (commits `99ef715` y `6f2f3d6`, 15/12): pestañas Áreas y Puestos de
 L16 — Chequeos de T5: partido en dos commits que compilan cada uno (el commit único superaba el presupuesto de revisión); la mitad del servidor aprobada (`review-e3439f5671402ca6`; observación que queda: enumerar todas las tablas que referencian `departments` para que el chequeo de uso no se desvíe del esquema); suite completa 1.482 + 5 + 6 (1 ignorada); CI en verde sobre `0cf854a`; navegador real: pestañas, catálogo migrado, duplicado rechazado, alta, borrado en uso rechazado con el enlace a la lista, borrado de uno vacío, puesto nuevo y select del legajo.
 
 L17 — Estado del handoff: `01-usuarios-lista.html` sigue "en curso" en el canvas hasta que T10 agregue el menú "Nuevo usuario" y "Restablecer contraseña".
+
+L18 — T7 (commit `ccc898c`, 15/12), aditivo, sin cambiar ningún guard: catálogo de 46 permisos en `src/permissions/catalogue.rs`, uno por cada acción que hoy protege un guard (el inventario de todos los sitios de guard, archivo:línea → permiso, es la tabla del doc-comment al principio de `src/permissions.rs`); migración `0042_role_permissions.sql`: `role_permissions` por empresa para Líder y Colaborador, sembrada con los valores por defecto para las empresas existentes y, con un trigger, para las nuevas, y auditoría en `role_changes`. Valores por defecto: Líder, 13 permisos (vacaciones: ver_equipo, exportar_equipo, decidir, anular, solicitar_por_otro; turnos: ver_equipo, asignar, publicar, ver_catalogo; control_horario: ver_equipo, exportar, corregir, decidir_correcciones); Colaborador, 16; dos más que Líder puede tener pero arrancan apagados (vacaciones.cargar_excepcion, vacaciones.cargar_fechas_pasadas); los 15 restantes, solo de administrador. Administrador tiene todos, no se guarda ni se edita. Resolver `permissions::ssr` con roles acumulativos leídos de los datos en una consulta por pedido: Colaborador, todo el que tiene legajo; Líder, al menos un reporte directo ACTIVO (el predicado TEAM existente); Administrador, `users.role = 'admin'` como hoy (el valor guardado 'leader' queda como legado). Alcance: administrador, la empresa; permisos de Líder, solo reportes directos, nunca uno mismo; los destinos mezclados se rechazan enteros; `reaches()` verifica que los ids sean de la empresa.
+
+L19 — Prueba de equivalencia de T7: 171 sitios de guard × 7 situaciones (1.810 celdas) llamando a los guards de hoy; idéntico salvo tres diferencias con nombre: (a) un usuario guardado como 'leader' sin ningún reporte directo activo pierde los permisos de Líder (32 celdas); (b) un usuario guardado como 'employee' con un reporte directo activo los gana sobre esos reportes, incluido el paso 3 de la cadena de aprobadores de vacaciones (52 celdas); (c) un líder ve su propio turno publicado, que hoy `View::Team` oculta (3 celdas). Confirmadas por el usuario el 15/12 (S16 y S17). En la demo no cambia nada: la única cuenta guardada como líder tiene tres reportes directos, y las otras tres personas con reportes no tienen cuenta.
+
+L20 — Regla del último administrador (T7): agregar o quitar un administrador toma el mismo advisory lock y la misma regla de "puede iniciar sesión" que desactivar un legajo (`lock_deactivations`, ahora `pub(crate)`), así que entre las dos operaciones nunca pueden dejar a una empresa sin administrador; probado con dos conexiones en los dos órdenes. Un administrador no puede quitarse su propio rol.
+
+L21 — Chequeos de T7: suite completa 1.503 + 5 + 6 (1 ignorada), fmt y los dos clippy en verde; revisión `review-c51f27048381e8f9` aprobada sin observaciones (lentes riesgo y confiabilidad, escalada por el item 2); subido.
+
+L22 — Plan de T9, del menor riesgo al mayor: 1) guards de la consola, solo de administrador; 2) lecturas propias y generales de Colaborador (las cuentas sin legajo conservan las lecturas generales, S18); 3) Turnos (trae la diferencia (c)); 4) Control horario; 5) Vacaciones, equipo y decisiones al final (cadena de aprobadores: estar nombrado aprobador o sustituto alcanza para decidir esas solicitudes, S19); 6) navegación y banderas de la interfaz junto con cada módulo. Queda por definir dentro de T9 (valor por defecto del padre, salvo que el usuario objete): un administrador que tiene reportes directos se sigue salteando en el paso 3 de la cadena, como hoy. Una constante `ENFORCED` en `src/permissions.rs` le va a indicar a la pantalla de roles si la app ya aplica los permisos.
+
+L23 — T8 arrancó el 15/12: lista de roles y editor de rol (tableros 07 y 08) sobre las server functions existentes; el alcance de Líder se muestra de solo lectura como reportes directos (S14), sin poder elegirlo.
