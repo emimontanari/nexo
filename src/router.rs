@@ -133,6 +133,9 @@ mod tests {
     // Áreas and Puestos of the settings (T5 of
     // `odd/tasks/usuarios-roles-ajustes.md`) through HTTP.
     mod catalog_http;
+    // The roles screen (T8 of `odd/tasks/usuarios-roles-ajustes.md`)
+    // through HTTP.
+    mod roles_http;
 
     use super::{build_router, build_router_with, build_router_with_limiter};
     use crate::auth::ssr::{hash_password, LoginRateLimiter, MAX_LOGIN_EMAIL_LEN};
@@ -1775,9 +1778,10 @@ mod tests {
     /// Notice every admin-only page shows to a leader or an employee.
     const DENIED: &str = "No tenés permisos para esta acción.";
     /// Every `/admin` URL the console serves.
-    const ADMIN_URLS: [&str; 5] = [
+    const ADMIN_URLS: [&str; 6] = [
         "/admin",
         "/admin/usuarios",
+        "/admin/roles",
         "/admin/vacaciones",
         "/admin/turnos",
         "/admin/ajustes",
@@ -1827,6 +1831,7 @@ mod tests {
                 hrefs,
                 [
                     "/admin/usuarios",
+                    "/admin/roles",
                     "/admin/vacaciones",
                     "/admin/turnos",
                     "/admin/ajustes"
@@ -1835,6 +1840,7 @@ mod tests {
             );
             for (group, label) in [
                 ("personas", "Usuarios"),
+                ("personas", "Roles y permisos"),
                 ("tiempo", "Vacaciones y permisos"),
                 ("tiempo", "Turnos"),
                 ("organizacion", "Ajustes"),
@@ -1889,11 +1895,12 @@ mod tests {
             .into_iter()
             .filter(|tag| has_class(tag, "rounded-card"))
             .collect();
-        assert_eq!(hub.len(), 4, "one hub card per admin section");
+        assert_eq!(hub.len(), 5, "one hub card per admin section");
         assert_eq!(attr(hub[0], "href"), Some("/admin/usuarios"));
-        assert_eq!(attr(hub[1], "href"), Some("/admin/vacaciones"));
-        assert_eq!(attr(hub[2], "href"), Some("/admin/turnos"));
-        assert_eq!(attr(hub[3], "href"), Some("/admin/ajustes"));
+        assert_eq!(attr(hub[1], "href"), Some("/admin/roles"));
+        assert_eq!(attr(hub[2], "href"), Some("/admin/vacaciones"));
+        assert_eq!(attr(hub[3], "href"), Some("/admin/turnos"));
+        assert_eq!(attr(hub[4], "href"), Some("/admin/ajustes"));
         assert!(main.contains(">Usuarios</span>"), "hub card title");
         assert!(
             main.contains(">Vacaciones y permisos</span>"),

@@ -48,6 +48,10 @@ pub const ADMIN_HOME: &str = admin_path!();
 /// Usuarios: the Legajos page, in the admin console since F0-24.
 pub const ADMIN_USERS_ROUTE: &str = admin_path!("usuarios");
 
+/// Roles y permisos: the three system roles, their permissions and members
+/// (S8 of `odd/tasks/usuarios-roles-ajustes.md`, issue #107).
+pub const ADMIN_ROLES_ROUTE: &str = admin_path!("roles");
+
 /// Vacaciones y permisos: the leave-type catalog (issue #51).
 pub const ADMIN_LEAVE_ROUTE: &str = admin_path!("vacaciones");
 
@@ -72,7 +76,8 @@ pub enum NavGroup {
     Comunicacion,
     /// Vacaciones, Aprobaciones, Asistencia, Turnos, Control horario.
     MiTrabajo,
-    /// Collaborator app: Mi legajo, Organigrama. Admin console: Usuarios.
+    /// Collaborator app: Mi legajo, Organigrama. Admin console: Usuarios,
+    /// Roles y permisos.
     Personas,
     /// Admin console: Vacaciones y permisos, Turnos.
     Tiempo,
@@ -234,7 +239,7 @@ pub const COLLAB_NAV: &[NavItem] = &[
 /// The admin console navigation (README §3.3: Personas, Tiempo,
 /// Comunicación, Cultura, Organización), in display order. Lists only the
 /// sections that have a page today: Personas → Usuarios (the Legajos
-/// page), Tiempo → Vacaciones y permisos (the leave-type catalog) and
+/// page) and Roles y permisos, Tiempo → Vacaciones y permisos (the leave-type catalog) and
 /// Turnos (the shift-template catalog, issue #65), and Organización →
 /// Ajustes (the general settings).
 pub const ADMIN_NAV: &[NavItem] = &[
@@ -242,6 +247,13 @@ pub const ADMIN_NAV: &[NavItem] = &[
         label: "Usuarios",
         route: ADMIN_USERS_ROUTE,
         icon: IconName::Users,
+        group: NavGroup::Personas,
+        roles: ADMINS,
+    },
+    NavItem {
+        label: "Roles y permisos",
+        route: ADMIN_ROLES_ROUTE,
+        icon: IconName::ShieldCheck,
         group: NavGroup::Personas,
         roles: ADMINS,
     },
@@ -437,6 +449,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 ("Usuarios", ADMIN_USERS_ROUTE, NavGroup::Personas),
+                ("Roles y permisos", ADMIN_ROLES_ROUTE, NavGroup::Personas),
                 ("Vacaciones y permisos", ADMIN_LEAVE_ROUTE, NavGroup::Tiempo),
                 ("Turnos", ADMIN_SHIFTS_ROUTE, NavGroup::Tiempo),
                 ("Ajustes", ADMIN_SETTINGS_ROUTE, NavGroup::Organizacion),
@@ -449,6 +462,7 @@ mod tests {
             assert_eq!(item.roles, ADMINS, "{item:?}");
         }
         assert_eq!(ADMIN_USERS_ROUTE, "/admin/usuarios");
+        assert_eq!(ADMIN_ROLES_ROUTE, "/admin/roles");
         assert_eq!(ADMIN_LEAVE_ROUTE, "/admin/vacaciones");
         assert_eq!(ADMIN_SHIFTS_ROUTE, "/admin/turnos");
         assert_eq!(ADMIN_SETTINGS_ROUTE, "/admin/ajustes");
@@ -458,6 +472,11 @@ mod tests {
             .find(|item| item.route == ADMIN_SETTINGS_ROUTE)
             .expect("the entry");
         assert_eq!(settings.icon, IconName::Settings);
+        let roles = ADMIN_NAV
+            .iter()
+            .find(|item| item.route == ADMIN_ROLES_ROUTE)
+            .expect("the entry");
+        assert_eq!(roles.icon, IconName::ShieldCheck);
         assert_eq!(LEGACY_LEGAJOS_ROUTE, "/panel/colaboradores");
     }
 
@@ -571,6 +590,10 @@ mod tests {
         assert_eq!(
             active_route(&admin, "/admin/ajustes"),
             Some(ADMIN_SETTINGS_ROUTE)
+        );
+        assert_eq!(
+            active_route(&admin, "/admin/roles"),
+            Some(ADMIN_ROLES_ROUTE)
         );
         assert_eq!(active_route(&admin, ADMIN_HOME), None);
         assert_eq!(active_route(&admin, "/admin/usuariosx"), None);

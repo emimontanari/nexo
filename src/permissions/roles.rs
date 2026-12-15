@@ -19,7 +19,13 @@
 //! - Removing the role leaves the account as `'leader'` when the person
 //!   has an active direct report, `'employee'` otherwise, so the guards
 //!   that still read `users.role` (until T9) keep treating them as before.
+//!
+//! What the screen reads besides (T8): each role's members and last
+//! change ([`roles_overview`]), the people who have a role
+//! ([`role_people`]) and who may be made Administrador
+//! ([`admin_candidates`]). Same rule: RR.HH. only, its own company.
 
+use chrono::NaiveDate;
 use leptos::prelude::*;
 use leptos::server_fn::codec::Json;
 use serde::{Deserialize, Serialize};
@@ -84,6 +90,103 @@ pub struct RoleHolders {
     pub leaders: u64,
     /// Accounts able to sign in with a legajo.
     pub collaborators: u64,
+}
+
+/// Most people [`role_people`] lists (the count is always the whole one).
+pub const PEOPLE_LIMIT: i64 = 200;
+/// Most people [`admin_candidates`] offers at once.
+pub const CANDIDATES_LIMIT: i64 = 8;
+/// The longest search [`admin_candidates`] looks for (longer is cut).
+pub const MAX_SEARCH_CHARS: usize = 80;
+
+/// One person of the company, as the roles screen lists them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Person {
+    pub user_id: Uuid,
+    /// The legajo's name, or the email without a legajo.
+    pub name: String,
+    pub email: String,
+    /// "Puesto · Área" of the legajo, as far as it has them.
+    pub detail: String,
+    /// Their active direct reports.
+    pub reports: u64,
+    /// Whether it is the caller.
+    pub you: bool,
+}
+
+/// The people who have a role: all of them counted, the first
+/// [`PEOPLE_LIMIT`] by name listed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeopleWithRole {
+    pub total: u64,
+    pub people: Vec<Person>,
+}
+
+/// The last recorded change of a role.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastChange {
+    /// The day, in the company's time zone.
+    pub on: NaiveDate,
+    /// Who made it: the legajo's name, or the email without a legajo.
+    pub by: String,
+}
+
+/// One row of the roles list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleSummary {
+    pub role: SystemRole,
+    /// What [`role_members`] counts for it.
+    pub members: u64,
+    /// `None` while nobody changed it (the defaults of Nexo).
+    pub last: Option<LastChange>,
+}
+
+/// The three roles in [`SystemRole::ALL`] order, with their members and
+/// last change (RR.HH. only).
+#[server(input = Json)]
+pub async fn roles_overview() -> Result<Vec<RoleSummary>, ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let pool = pool().await?;
+    crate::leaves::failures::masked(
+        "roles_overview",
+        admin.tenant_id,
+        ssr::overview(&pool, &admin).await,
+    )
+}
+
+/// The people who have `role` in the caller's company (RR.HH. only).
+#[server(input = Json)]
+pub async fn role_people(role: SystemRole) -> Result<PeopleWithRole, ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let pool = pool().await?;
+    crate::leaves::failures::masked(
+        "role_people",
+        admin.tenant_id,
+        ssr::people(&pool, &admin, role).await,
+    )
+}
+
+/// Who may be made Administrador: the caller's company's active people
+/// with an account that are not one yet, whose name or email holds
+/// `search` (RR.HH. only; at most [`CANDIDATES_LIMIT`]).
+#[server(input = Json)]
+pub async fn admin_candidates(search: String) -> Result<Vec<Person>, ServerFnError> {
+    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::Role;
+
+    let admin = require_any_role(&[Role::Admin]).await?;
+    let pool = pool().await?;
+    crate::leaves::failures::masked(
+        "admin_candidates",
+        admin.tenant_id,
+        ssr::candidates(&pool, &admin, &search).await,
+    )
 }
 
 /// `role`'s permissions in the caller's company (RR.HH. only).
@@ -351,6 +454,143 @@ pub mod ssr {
             leaders: leaders.max(0) as u64,
             collaborators: collaborators.max(0) as u64,
         })
+    }
+
+    /// The columns of a [`Person`] over the account `u`, its legajo `e`
+    /// (maybe absent) and its área `d`, with the caller bound as `$2`.
+    fn person_columns() -> String {
+        format!(
+            "u.id, COALESCE(e.first_name || ' ' || e.last_name, u.email), u.email, \
+             concat_ws(' · ', NULLIF(e.position, ''), d.name), \
+             (SELECT COUNT(*) FROM employees e \
+              WHERE e.tenant_id = u.tenant_id AND {} AND e.status = 'active'), \
+             u.id = $2",
+            team_of("u.employee_id")
+        )
+    }
+
+    /// The accounts of a company with their legajo and área.
+    const PEOPLE_FROM: &str = "FROM users u \
+         LEFT JOIN employees e ON e.id = u.employee_id AND e.tenant_id = u.tenant_id \
+         LEFT JOIN departments d ON d.id = e.department_id AND d.tenant_id = e.tenant_id";
+
+    type PersonRow = (Uuid, String, String, String, i64, bool);
+
+    fn person((user_id, name, email, detail, reports, you): PersonRow) -> Person {
+        Person {
+            user_id,
+            name,
+            email,
+            detail,
+            reports: reports.max(0) as u64,
+            you,
+        }
+    }
+
+    /// The people who have `role` in `actor`'s company: the same accounts
+    /// [`members`] counts, by name.
+    pub async fn people(
+        pool: &PgPool,
+        actor: &AuthUser,
+        role: SystemRole,
+    ) -> Result<PeopleWithRole, ServerFnError> {
+        allowed(actor)?;
+        let holds = match role {
+            SystemRole::Admin => "u.role = 'admin'".to_owned(),
+            SystemRole::Leader => format!(
+                "e.id IS NOT NULL AND {LEGAJO_ALLOWS_SIGN_IN} AND EXISTS ( \
+                     SELECT 1 FROM employees e \
+                     WHERE e.tenant_id = u.tenant_id AND {} AND e.status = 'active')",
+                team_of("u.employee_id")
+            ),
+            SystemRole::Collaborator => format!("e.id IS NOT NULL AND {LEGAJO_ALLOWS_SIGN_IN}"),
+        };
+        let rows: Vec<(Uuid, String, String, String, i64, bool, i64)> = sqlx::query_as(&format!(
+            "SELECT {}, COUNT(*) OVER () {PEOPLE_FROM} \
+                 WHERE u.tenant_id = $1 AND {holds} \
+                 ORDER BY 2, u.email LIMIT $3",
+            person_columns()
+        ))
+        .bind(actor.tenant_id)
+        .bind(actor.id)
+        .bind(PEOPLE_LIMIT)
+        .fetch_all(pool)
+        .await?;
+        let total = rows.first().map_or(0, |row| row.6.max(0) as u64);
+        Ok(PeopleWithRole {
+            total,
+            people: rows
+                .into_iter()
+                .map(|(a, b, c, d, e, f, _)| person((a, b, c, d, e, f)))
+                .collect(),
+        })
+    }
+
+    /// The active people of `actor`'s company with an account that is not
+    /// an administrator, whose name or email holds `search` (any case; no
+    /// character is special), by name.
+    pub async fn candidates(
+        pool: &PgPool,
+        actor: &AuthUser,
+        search: &str,
+    ) -> Result<Vec<Person>, ServerFnError> {
+        allowed(actor)?;
+        let search: String = search.trim().chars().take(MAX_SEARCH_CHARS).collect();
+        let rows: Vec<PersonRow> = sqlx::query_as(&format!(
+            "SELECT {} {PEOPLE_FROM} \
+             WHERE u.tenant_id = $1 AND u.role <> 'admin' AND e.status = 'active' \
+               AND (strpos(lower(e.first_name || ' ' || e.last_name), lower($3)) > 0 \
+                    OR strpos(lower(u.email), lower($3)) > 0) \
+             ORDER BY 2, u.email LIMIT $4",
+            person_columns()
+        ))
+        .bind(actor.tenant_id)
+        .bind(actor.id)
+        .bind(&search)
+        .bind(CANDIDATES_LIMIT)
+        .fetch_all(pool)
+        .await?;
+        Ok(rows.into_iter().map(person).collect())
+    }
+
+    /// The three roles with what [`members`] counts and their last recorded
+    /// change, the day in the company's time zone.
+    pub async fn overview(
+        pool: &PgPool,
+        actor: &AuthUser,
+    ) -> Result<Vec<RoleSummary>, ServerFnError> {
+        let holders = members(pool, actor).await?;
+        let last: Vec<(String, NaiveDate, String)> = sqlx::query_as(
+            "SELECT DISTINCT ON (c.role) c.role, (c.changed_at AT TIME ZONE o.time_zone)::date, \
+                    COALESCE(e.first_name || ' ' || e.last_name, u.email) \
+             FROM role_changes c \
+             JOIN organizations o ON o.id = c.tenant_id \
+             JOIN users u ON u.id = c.changed_by AND u.tenant_id = c.tenant_id \
+             LEFT JOIN employees e ON e.id = u.employee_id AND e.tenant_id = u.tenant_id \
+             WHERE c.tenant_id = $1 \
+             ORDER BY c.role, c.changed_at DESC, c.id",
+        )
+        .bind(actor.tenant_id)
+        .fetch_all(pool)
+        .await?;
+        Ok(SystemRole::ALL
+            .into_iter()
+            .map(|role| RoleSummary {
+                role,
+                members: match role {
+                    SystemRole::Admin => holders.admins.len() as u64,
+                    SystemRole::Leader => holders.leaders,
+                    SystemRole::Collaborator => holders.collaborators,
+                },
+                last: last
+                    .iter()
+                    .find(|(key, ..)| key == role.key())
+                    .map(|(_, on, by)| LastChange {
+                        on: *on,
+                        by: by.clone(),
+                    }),
+            })
+            .collect())
     }
 
     /// Takes the company's lock on its administrators (the one deactivating

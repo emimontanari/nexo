@@ -8,6 +8,7 @@ use crate::landing::LandingPage;
 use crate::layout::{AdminShell, PanelShell};
 use crate::leaves::{AprobacionesPage, VacacionesPage};
 use crate::orgchart::OrgChartPage;
+use crate::permissions::RolesPage;
 use crate::settings::SettingsPage;
 use crate::shell::{admin_session, AdminAccess, AdminDenied, AdminHomePage, ADMIN_USERS_ROUTE};
 use crate::showcase::ComponentsPage;
@@ -98,6 +99,7 @@ pub fn App() -> impl IntoView {
                     <ParentRoute path=StaticSegment("admin") view=AdminLayout>
                         <Route path=StaticSegment("") view=AdminHomePage/>
                         <Route path=StaticSegment("usuarios") view=LegajosPage/>
+                        <Route path=StaticSegment("roles") view=RolesPage/>
                         <Route path=StaticSegment("vacaciones") view=LeaveTypesAdminPage/>
                         <Route path=StaticSegment("turnos") view=ShiftTemplatesAdminPage/>
                         <Route path=StaticSegment("ajustes") view=SettingsPage/>

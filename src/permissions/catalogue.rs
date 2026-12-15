@@ -64,6 +64,17 @@ impl SystemRole {
         }
     }
 
+    /// What the screens say of it (fixed, as its name).
+    pub const fn description(self) -> &'static str {
+        match self {
+            SystemRole::Admin => "Acceso completo a la consola y a todos los módulos.",
+            SystemRole::Leader => {
+                "Personas con al menos un reporte directo; trabajan sobre su equipo."
+            }
+            SystemRole::Collaborator => "Todas las personas activas de la organización.",
+        }
+    }
+
     /// Whether its permissions can be edited (Administrador's cannot).
     pub const fn editable(self) -> bool {
         !matches!(self, SystemRole::Admin)

@@ -255,6 +255,43 @@ pub fn next_step(current: usize, steps: usize) -> Option<usize> {
     (next < steps).then_some(next)
 }
 
+/// While a full-screen view built without [`FullScreenForm`]'s route of
+/// its own is on screen (it covers the shell with `fixed inset-0`), the
+/// shell's top bar and sidebar behind it are `inert`: out of the Tab order
+/// and of screen readers. They come back when the view goes. Call it from
+/// the view's component; effects only run in the browser.
+pub fn keep_shell_inert() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let inert = Arc::new(AtomicBool::new(false));
+    Effect::new({
+        let inert = Arc::clone(&inert);
+        move |_| {
+            set_shell_inert(true);
+            inert.store(true, Ordering::Relaxed);
+        }
+    });
+    on_cleanup(move || {
+        if inert.swap(false, Ordering::Relaxed) {
+            set_shell_inert(false);
+        }
+    });
+}
+
+fn set_shell_inert(on: bool) {
+    for selector in ["[data-shell] > header", "[data-shell] aside"] {
+        let Ok(Some(element)) = document().query_selector(selector) else {
+            continue;
+        };
+        let _ = if on {
+            element.set_attribute("inert", "")
+        } else {
+            element.remove_attribute("inert")
+        };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

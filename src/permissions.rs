@@ -137,13 +137,26 @@
 //! | `auth.rs` `current_user`/`login`/`logout`, `shell/session.rs:20`, `notifications.rs:126`-`:166`, `muro/data.rs:26` | session and one's own notifications | any account | self | none (session plumbing) |
 
 pub mod catalogue;
+pub mod editor;
+pub mod page;
 pub mod roles;
 #[cfg(feature = "ssr")]
 pub mod ssr;
 
 pub use catalogue::{Info, Module, Permission, Reach, Surface, SystemRole, CATALOGUE};
+pub use page::RolesPage;
+
+/// Whether the app's guards already decide with this model. `false` until
+/// T9 migrates every guard of the inventory above; meanwhile the roles
+/// screen says that what it saves does not apply yet. T9 flips it here,
+/// in this one place.
+pub const ENFORCED: bool = false;
 
 #[cfg(all(test, feature = "ssr"))]
 mod equivalence_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod page_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod screen_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod tests;

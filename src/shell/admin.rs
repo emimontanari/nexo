@@ -14,7 +14,8 @@
 //!   [`ADMIN_NAV`].
 
 use super::nav::{
-    ADMIN_LEAVE_ROUTE, ADMIN_NAV, ADMIN_SETTINGS_ROUTE, ADMIN_SHIFTS_ROUTE, ADMIN_USERS_ROUTE,
+    ADMIN_LEAVE_ROUTE, ADMIN_NAV, ADMIN_ROLES_ROUTE, ADMIN_SETTINGS_ROUTE, ADMIN_SHIFTS_ROUTE,
+    ADMIN_USERS_ROUTE,
 };
 use crate::auth::AuthUser;
 use crate::ui::{HubCard, PageHeader};
@@ -71,6 +72,7 @@ pub fn AdminDenied(
 fn section_description(route: &str) -> &'static str {
     match route {
         ADMIN_USERS_ROUTE => "Legajos del personal: altas, ediciones y desactivaciones.",
+        ADMIN_ROLES_ROUTE => "Qué puede hacer cada rol y quiénes son administradores.",
         ADMIN_LEAVE_ROUTE => "Tipos de licencia: cuáles se piden, su ícono y si descuentan saldo.",
         ADMIN_SHIFTS_ROUTE => {
             "Repositorio de turnos: cada turno con su color, horarios y descripción."
