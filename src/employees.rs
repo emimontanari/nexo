@@ -8,6 +8,9 @@ use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod users;
+pub mod users_page;
+
 /// A department ("área") of the organization.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
@@ -608,21 +611,26 @@ pub mod ssr {
     }
 
     /// Soft status change (`active` / `inactive`); no physical deletes.
-    /// Scoped to `tenant_id`: another tenant's id matches no row and is
-    /// rejected exactly like a nonexistent one.
+    /// A change dates itself (`status_changed_at`, migration 0039); writing
+    /// the status it already has keeps the date. Scoped to `tenant_id`:
+    /// another tenant's id matches no row and is rejected exactly like a
+    /// nonexistent one.
     pub async fn set_status(
         pool: &PgPool,
         tenant_id: Uuid,
         id: Uuid,
         status: &str,
     ) -> Result<(), ServerFnError> {
-        let updated =
-            sqlx::query("UPDATE employees SET status = $1 WHERE id = $2 AND tenant_id = $3")
-                .bind(status)
-                .bind(id)
-                .bind(tenant_id)
-                .execute(pool)
-                .await?;
+        let updated = sqlx::query(
+            "UPDATE employees SET status = $1, \
+                 status_changed_at = CASE WHEN status = $1 THEN status_changed_at ELSE now() END \
+             WHERE id = $2 AND tenant_id = $3",
+        )
+        .bind(status)
+        .bind(id)
+        .bind(tenant_id)
+        .execute(pool)
+        .await?;
         if updated.rows_affected() == 0 {
             return Err(ServerFnError::new(EMPLOYEE_NOT_FOUND));
         }
@@ -764,11 +772,14 @@ pub mod ssr {
         if let Some(reason) = refusal(&mut tx, actor, id).await? {
             return Err(ServerFnError::new(reason));
         }
-        sqlx::query("UPDATE employees SET status = 'inactive' WHERE id = $1 AND tenant_id = $2")
-            .bind(id)
-            .bind(tenant_id)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE employees SET status = 'inactive', status_changed_at = now() \
+             WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(id)
+        .bind(tenant_id)
+        .execute(&mut *tx)
+        .await?;
         let cancelled = crate::leaves::offboarding::cancel_future_requests(
             &mut tx, tenant_id, id, actor.id, today,
         )
@@ -821,11 +832,14 @@ pub mod ssr {
         if previous == "active" {
             return Ok(());
         }
-        sqlx::query("UPDATE employees SET status = 'active' WHERE id = $1 AND tenant_id = $2")
-            .bind(id)
-            .bind(tenant_id)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE employees SET status = 'active', status_changed_at = now() \
+             WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(id)
+        .bind(tenant_id)
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -916,39 +930,31 @@ pub mod ssr {
 // Pages
 // ---------------------------------------------------------------------------
 
-/// Admin page: searchable employee list with create/edit/deactivate.
+/// Admin page `/admin/usuarios`: the user list
+/// ([`users_page::UsersDirectory`]) and the legajo form that "Nuevo
+/// usuario" (a new legajo) and "Ver perfil" (that legajo) open.
 #[component]
 pub fn LegajosPage() -> impl IntoView {
-    let search = RwSignal::new(String::new());
     let creating = RwSignal::new(false);
     let editing_id = RwSignal::new(None::<Uuid>);
 
     view! {
-        <div class="max-w-6xl mx-auto">
-            <h1 class="text-2xl font-bold">"Legajos"</h1>
-            <p class="mt-1 mb-4 text-sm text-slate-500">
-                "Altas, ediciones y desactivaciones del personal. Nunca se borra un legajo."
-            </p>
+        <div class="mx-auto max-w-content">
+            <PageHeader
+                title="Usuarios"
+                subtitle="Mirá a todas las personas de la organización, sumá nuevas y cambiá su estado."
+            >
+                <PageActions slot>
+                    <Button
+                        icon=IconName::Plus
+                        on:click=move |_| creating.set(true)
+                    >
+                        "Nuevo usuario"
+                    </Button>
+                </PageActions>
+            </PageHeader>
 
-            <div class="flex flex-col sm:flex-row sm:items-center gap-3 mb-4">
-                <input
-                    type="search"
-                    bind:value=search
-                    placeholder="Buscar por nombre, email o puesto…"
-                    class="w-full sm:max-w-xs rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-                <button
-                    on:click=move |_| creating.set(true)
-                    class="rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 transition-colors"
-                >
-                    "+ Nuevo legajo"
-                </button>
-            </div>
-
-            <Suspense fallback=move || {
-                view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-            }>
-                {move || {
+            {move || {
                 let creating_now = creating.get();
                 let editing_now = editing_id.get();
                 if creating_now || editing_now.is_some() {
@@ -960,130 +966,48 @@ pub fn LegajosPage() -> impl IntoView {
                         move || editing_now,
                         |id| employee_form(id.map(|id| id.to_string())),
                     );
-                    Suspend::new(async move {
-                        match data.await {
-                            Ok(data) => view! {
-                                <EmployeeForm creating editing_id data/>
-                            }
-                            .into_any(),
-                            Err(e) => view! {
-                                <div class="max-w-2xl flex items-center justify-between gap-3 rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                    <p>{e.to_string()}</p>
-                                    <button
-                                        type="button"
-                                        on:click=move |_| {
-                                            creating.set(false);
-                                            editing_id.set(None);
-                                        }
-                                        class="font-medium hover:underline"
-                                    >
-                                        "Volver"
-                                    </button>
-                                </div>
-                            }
-                            .into_any(),
-                        }
-                    })
+                    view! {
+                        <Suspense fallback=move || {
+                            view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
+                        }>
+                            {Suspend::new(async move {
+                                match data.await {
+                                    Ok(data) => view! {
+                                        <EmployeeForm creating editing_id data/>
+                                    }
+                                    .into_any(),
+                                    Err(e) => view! {
+                                        <div class="max-w-2xl flex items-center justify-between gap-3 rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
+                                            <p>{e.to_string()}</p>
+                                            <button
+                                                type="button"
+                                                on:click=move |_| {
+                                                    creating.set(false);
+                                                    editing_id.set(None);
+                                                }
+                                                class="font-medium hover:underline"
+                                            >
+                                                "Volver"
+                                            </button>
+                                        </div>
+                                    }
+                                    .into_any(),
+                                }
+                            })}
+                        </Suspense>
+                    }
                     .into_any()
                 } else {
-                    // A resource, not a bare server-fn future: the server
-                    // streams its value with the HTML, so the client
-                    // hydrates the same list it received. Created each time
-                    // the list is shown, so closing the form re-fetches.
-                    let employees = Resource::new(|| (), |_| list_employees());
-                    Suspend::new(async move {
-                        match employees.await {
-                            Ok(employees) => view! {
-                                <div class="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-                                    <table class="w-full text-sm">
-                                        <thead class="bg-slate-50 text-left text-slate-500">
-                                            <tr>
-                                                <th class="px-4 py-3 font-medium">"Colaborador"</th>
-                                                <th class="px-4 py-3 font-medium">"Puesto"</th>
-                                                <th class="px-4 py-3 font-medium">"Área"</th>
-                                                <th class="px-4 py-3 font-medium">"Manager"</th>
-                                                <th class="px-4 py-3 font-medium">"Ingreso"</th>
-                                                <th class="px-4 py-3 font-medium">"Estado"</th>
-                                                <th class="px-4 py-3"></th>
-                                            </tr>
-                                        </thead>
-                                        <tbody class="divide-y divide-slate-100">
-                                            <For
-                                                each=move || {
-                                                    let q = search.get().to_lowercase();
-                                                    employees
-                                                        .iter()
-                                                        .filter(|e| {
-                                                            q.is_empty()
-                                                                || e.first_name.to_lowercase().contains(&q)
-                                                                || e.last_name.to_lowercase().contains(&q)
-                                                                || e.email.to_lowercase().contains(&q)
-                                                                || e.position.to_lowercase().contains(&q)
-                                                        })
-                                                        .cloned()
-                                                        .collect::<Vec<_>>()
-                                                }
-                                                key=|e| e.id
-                                                let:employee
-                                            >
-                                                <tr class="hover:bg-slate-50">
-                                                    <td class="px-4 py-3">
-                                                        <div class="font-medium">
-                                                            {employee.first_name.clone()} " " {employee.last_name.clone()}
-                                                        </div>
-                                                        <div class="text-slate-500">{employee.email.clone()}</div>
-                                                    </td>
-                                                    <td class="px-4 py-3">{employee.position.clone()}</td>
-                                                    <td class="px-4 py-3">
-                                                        {employee.department.clone().unwrap_or_else(|| "—".into())}
-                                                    </td>
-                                                    <td class="px-4 py-3">
-                                                        {employee.manager_name.clone().unwrap_or_else(|| "—".into())}
-                                                    </td>
-                                                    <td class="px-4 py-3">
-                                                        {employee.hire_date.format("%d/%m/%Y").to_string()}
-                                                    </td>
-                                                    <td class="px-4 py-3">
-                                                        <span class=if employee.status == "active" {
-                                                            "rounded-full px-2 py-0.5 text-xs font-medium bg-green-100 text-green-700"
-                                                        } else {
-                                                            "rounded-full px-2 py-0.5 text-xs font-medium bg-slate-100 text-slate-500"
-                                                        }>
-                                                            {if employee.status == "active" { "Activo" } else { "Inactivo" }}
-                                                        </span>
-                                                    </td>
-                                                    <td class="px-4 py-3 text-right">
-                                                        <button
-                                                            on:click=move |_| editing_id.set(Some(employee.id))
-                                                            class="text-blue-600 hover:underline text-sm font-medium"
-                                                        >
-                                                            "Editar"
-                                                        </button>
-                                                    </td>
-                                                </tr>
-                                            </For>
-                                        </tbody>
-                                    </table>
-                                </div>
-                            }
-                            .into_any(),
-                            Err(e) => view! {
-                                <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                    {e.to_string()}
-                                </p>
-                            }
-                            .into_any(),
-                        }
-                    })
-                    .into_any()
+                    // The list has its own boundary: it streams its rows.
+                    view! { <users_page::UsersDirectory editing=editing_id/> }.into_any()
                 }
             }}
-            </Suspense>
         </div>
     }
 }
 
 use crate::leaves::offboarding_view::DeactivateLegajo;
+use crate::ui::{Button, IconName, PageActions, PageHeader};
 
 /// One option of a select: `(value, label)`.
 type Choice = (String, String);
@@ -1489,6 +1413,12 @@ const FIELD_CLASS: &str =
 #[cfg(all(test, feature = "ssr"))]
 #[path = "employees_t4_form_probe.rs"]
 mod t4_form_probe;
+
+#[cfg(all(test, feature = "ssr"))]
+pub(crate) mod users_tests;
+
+#[cfg(all(test, feature = "ssr"))]
+mod users_page_tests;
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {

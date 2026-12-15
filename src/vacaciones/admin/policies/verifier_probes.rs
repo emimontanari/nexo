@@ -1402,7 +1402,13 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 // prefix above); its keys, CHECKs, indexes and triggers add
                 // no other column.
                 || x.starts_with("attendance_requests|")
-                || x.starts_with("attendance_request_changes|")),
+                || x.starts_with("attendance_request_changes|")
+                // 0039 (the user list's states, S1 of
+                // `usuarios-roles-ajustes`) too: when the legajo's status
+                // changed and the account's first sign-in; its index adds
+                // no column.
+                || x.as_str() == "employees|status_changed_at|timestamp with time zone"
+                || x.as_str() == "users|first_sign_in_at|timestamp with time zone"),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

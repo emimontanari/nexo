@@ -151,18 +151,17 @@ fn AdminLayout() -> impl IntoView {
 
 /// `/panel/colaboradores`, the URL of Legajos before it moved to the admin
 /// console: an admin is redirected (302 on the server) to
-/// [`ADMIN_USERS_ROUTE`]; a leader or employee still gets the Legajos page
-/// in the collaborator shell, which denies them as before; signed out →
-/// `/acceso`.
+/// [`ADMIN_USERS_ROUTE`]; a leader or employee gets the admin pages' denied
+/// notice in the collaborator shell, as before; signed out → `/acceso`.
 #[component]
 fn LegacyLegajos() -> impl IntoView {
     view! {
         <Await future=check_admin_access() blocking=true let:access>
             {match access.clone() {
                 Ok(AdminAccess::Admin(_)) => view! { <Redirect path=ADMIN_USERS_ROUTE/> }.into_any(),
-                Ok(AdminAccess::Denied { user, .. }) => view! {
+                Ok(AdminAccess::Denied { user, notice }) => view! {
                     <PanelShell user>
-                        <LegajosPage/>
+                        <AdminDenied notice/>
                     </PanelShell>
                 }
                 .into_any(),

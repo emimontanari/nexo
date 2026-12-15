@@ -236,12 +236,16 @@ mod tests {
         // 0033 adds the template's `color` (defaulted) and `archived_at`
         // (empty: every seeded template stays active). 0034 adds its
         // `description` (empty for every row, below) and the table of extra
-        // ranges (empty: every row keeps its one range where it was).
+        // ranges (empty: every row keeps its one range where it was). 0039
+        // dates the legajo's status (`status_changed_at`) and the account's
+        // first sign-in (`first_sign_in_at`): every other column stays, and
+        // both are backfilled (below).
         let fingerprint = |table: &'static str| {
             let pool = pool.clone();
             let row = match table {
                 "leave_types" => "(t.id, t.code, t.name, t.deducts_balance, t.tenant_id)",
-                "employees" => "(to_jsonb(t) - 'opening_leave_days')",
+                "employees" => "(to_jsonb(t) - 'opening_leave_days' - 'status_changed_at')",
+                "users" => "(to_jsonb(t) - 'first_sign_in_at')",
                 "leave_requests" => {
                     "(to_jsonb(t) - 'cancelled_by' - 'cancelled_at' - 'exception_reason' \
                       - 'exception_by' - 'exception_at' - 'created_by' - 'rejection_reason' \
@@ -357,6 +361,24 @@ mod tests {
             (0, 0),
             "0038 makes up no request of a correction"
         );
+        // 0039: nothing recorded a change of status before, so a legajo's
+        // status dates from its creation; every account existing then was
+        // created with its password, so it counts as signed in (since its
+        // oldest session, or its creation: 0011 left no session here).
+        let (undated, unsigned): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM employees \
+                     WHERE status_changed_at IS DISTINCT FROM created_at), \
+                    (SELECT COUNT(*) FROM users \
+                     WHERE first_sign_in_at IS DISTINCT FROM created_at)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (undated, unsigned),
+            (0, 0),
+            "0039 dates every status at its legajo's creation and signs in every account"
+        );
         let (openings, cancellations): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM employees WHERE opening_leave_days <> 0), \
                     (SELECT COUNT(*) FROM leave_requests \
@@ -375,6 +397,96 @@ mod tests {
             "0014 makes up no opening balance and no cancellation, 0019 no exception, \
              0020 no author, 0022 no rejection reason nor annulment"
         );
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn migration_0039_dates_every_status_and_signs_in_every_account(pool: sqlx::PgPool) {
+        let migrator = sqlx::migrate!("./migrations");
+        for migration in migrator.iter().filter(|m| m.version < 39) {
+            sqlx::raw_sql(&migration.sql)
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("migration {} failed: {e}", migration.version));
+        }
+        // A legajo already inactive, an account with two sessions and one
+        // that has none, as they stood before 0039.
+        sqlx::raw_sql(&format!(
+            "INSERT INTO employees (id, tenant_id, first_name, last_name, email, position, \
+                 hire_date, status, created_at) \
+             VALUES ('00000000-0000-0000-0000-0000000000e1', '{DEMO}', 'Ana', 'Ríos', \
+                     'ana@antes.dev', 'Analista', '2024-01-01', 'inactive', \
+                     '2025-03-01T12:00:00Z'); \
+             INSERT INTO users (id, tenant_id, email, password_hash, role, created_at) \
+             VALUES ('00000000-0000-0000-0000-0000000000a1', '{DEMO}', 'con@antes.dev', 'x', \
+                     'admin', '2025-01-01T12:00:00Z'), \
+                    ('00000000-0000-0000-0000-0000000000a2', '{DEMO}', 'sin@antes.dev', 'x', \
+                     'employee', '2025-02-01T12:00:00Z'); \
+             INSERT INTO sessions (token_hash, user_id, created_at, expires_at) \
+             VALUES (decode(repeat('ab', 32), 'hex'), '00000000-0000-0000-0000-0000000000a1', \
+                     '2025-06-02T12:00:00Z', now() + interval '1 day'), \
+                    (decode(repeat('cd', 32), 'hex'), '00000000-0000-0000-0000-0000000000a1', \
+                     '2025-06-01T12:00:00Z', now() + interval '1 day');"
+        ))
+        .execute(&pool)
+        .await
+        .expect("rows before 0039");
+        for migration in migrator.iter().filter(|m| m.version >= 39) {
+            sqlx::raw_sql(&migration.sql)
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("migration {} failed: {e}", migration.version));
+        }
+        let (status, changed): (String, String) = sqlx::query_as(
+            "SELECT status, to_char(status_changed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') \
+             FROM employees",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (status.as_str(), changed.as_str()),
+            ("inactive", "2025-03-01 12:00"),
+            "the status is kept and dated at the legajo's creation"
+        );
+        let signed: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT email, to_char(first_sign_in_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') \
+             FROM users ORDER BY email",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            signed,
+            [
+                (
+                    "con@antes.dev".to_owned(),
+                    Some("2025-06-01 12:00".to_owned())
+                ),
+                (
+                    "sin@antes.dev".to_owned(),
+                    Some("2025-02-01 12:00".to_owned())
+                ),
+            ],
+            "since the oldest session, or since the account was created"
+        );
+        // A legajo written after 0039 is dated when it is created, and an
+        // account starts without a sign-in.
+        let (dated, unsigned): (bool, bool) = sqlx::query_as(
+            "WITH e AS (INSERT INTO employees (tenant_id, first_name, last_name, email, \
+                            position, hire_date) \
+                        VALUES ($1, 'Beto', 'Soto', 'beto@despues.dev', 'Analista', '2026-01-01') \
+                        RETURNING created_at, status_changed_at), \
+                  u AS (INSERT INTO users (tenant_id, email, password_hash, role) \
+                        VALUES ($1, 'nueva@despues.dev', 'x', 'employee') \
+                        RETURNING first_sign_in_at) \
+             SELECT (SELECT created_at = status_changed_at FROM e), \
+                    (SELECT first_sign_in_at IS NULL FROM u)",
+        )
+        .bind(DEMO_ORG_ID)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(dated && unsigned);
     }
 
     #[sqlx::test(migrations = "./migrations")]

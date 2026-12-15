@@ -1176,14 +1176,19 @@ pub mod ssr {
     }
 
     /// Inserts a session row (storing only the token's hash) with the
-    /// standard 7-day expiry.
+    /// standard 7-day expiry. Only a successful sign-in opens one, so the
+    /// same statement records the account's first sign-in, once (S1 of
+    /// `odd/tasks/usuarios-roles-ajustes.md`: it ends "Sin ingresar").
     pub async fn create_session_row(
         pool: &PgPool,
         user_id: Uuid,
         token: &str,
     ) -> Result<(), ServerFnError> {
         sqlx::query(
-            "INSERT INTO sessions (token_hash, user_id, expires_at) \
+            "WITH first_sign_in AS ( \
+                 UPDATE users SET first_sign_in_at = now() \
+                 WHERE id = $2 AND first_sign_in_at IS NULL) \
+             INSERT INTO sessions (token_hash, user_id, expires_at) \
              VALUES ($1, $2, now() + interval '7 days')",
         )
         .bind(hash_token(token))

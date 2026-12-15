@@ -56,6 +56,14 @@ pub fn build_router_with(
         let pool = export_pool.clone();
         async move { crate::control_horario::export::ssr::download(pool, headers, jar, query).await }
     };
+    let users_pool = pool.clone();
+    let users_export =
+        move |headers: axum::http::HeaderMap,
+              jar: axum_extra::extract::CookieJar,
+              axum::extract::RawQuery(query): axum::extract::RawQuery| {
+            let pool = users_pool.clone();
+            async move { crate::employees::users::ssr::download(pool, headers, jar, query).await }
+        };
     axum::Router::new()
         .route(
             HEALTH_PATH,
@@ -64,6 +72,10 @@ pub fn build_router_with(
         .route(
             crate::control_horario::export::EXPORT_PATH,
             axum::routing::get(export),
+        )
+        .route(
+            crate::employees::users::EXPORT_PATH,
+            axum::routing::get(users_export),
         )
         .leptos_routes_with_context(
             &leptos_options,
@@ -112,6 +124,9 @@ mod tests {
     // they use this module's helpers, so they live beside it.
     mod t6_common;
     mod t6_only;
+    // The user list of the admin console (T2 and T3 of
+    // `odd/tasks/usuarios-roles-ajustes.md`) through HTTP.
+    mod users_list;
 
     use super::{build_router, build_router_with, build_router_with_limiter};
     use crate::auth::ssr::{hash_password, LoginRateLimiter, MAX_LOGIN_EMAIL_LEN};
@@ -1828,9 +1843,9 @@ mod tests {
             assert_eq!(body.matches(">Salir<").count(), 1, "{path}");
         }
 
-        // Usuarios is the Legajos page; the index links to every section.
+        // Usuarios is the user list; the index links to every section.
         let (_, _, body) = page_get(app.clone(), "/admin/usuarios", Some(&admin)).await;
-        assert!(body.contains(">Legajos</h1>"), "the Legajos page");
+        assert!(body.contains(">Usuarios</h1>"), "the user list");
         let current: Vec<String> = links(sidebar(&body))
             .into_iter()
             .filter(|(_, current)| *current)
@@ -2384,13 +2399,16 @@ mod tests {
             }
         }
 
-        for (path, marker) in [
-            ("/panel", POST_MARKER),
-            ("/panel/muro", POST_MARKER),
-            ("/panel/noticias", NEWS_MARKER),
-            ("/panel/vacaciones", LEAVE_MARKER),
-            ("/panel/aprobaciones", LEAVE_MARKER),
-            ("/admin/usuarios", POSITION_MARKER),
+        // (page, what it renders, how its resource streams it). The user
+        // list shows no puesto: it renders the legajo's hire date, which
+        // streams as the date itself.
+        for (path, marker, streamed) in [
+            ("/panel", POST_MARKER, POST_MARKER),
+            ("/panel/muro", POST_MARKER, POST_MARKER),
+            ("/panel/noticias", NEWS_MARKER, NEWS_MARKER),
+            ("/panel/vacaciones", LEAVE_MARKER, LEAVE_MARKER),
+            ("/panel/aprobaciones", LEAVE_MARKER, LEAVE_MARKER),
+            ("/admin/usuarios", "01/01/2025", "2025-01-01"),
         ] {
             let (_, _, body) = page_get(app.clone(), path, Some(&admin)).await;
             assert!(
@@ -2399,7 +2417,7 @@ mod tests {
             );
             if !resolved_resources(&body)
                 .iter()
-                .any(|data| data.contains(marker))
+                .any(|data| data.contains(streamed))
             {
                 failures.push(format!("{path}: {marker} rendered but not streamed"));
             }

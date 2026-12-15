@@ -74,9 +74,11 @@ pub async fn seed(pool: &sqlx::PgPool, demo_password: &str) -> Result<(), Server
         for (email, role) in users {
             let password_hash = crate::auth::ssr::hash_password(demo_password)
                 .map_err(|e| ServerFnError::new(format!("password hashing failed: {e}")))?;
+            // Counted as signed in (migration 0039): the demo accounts are
+            // in use from the start, not waiting for a first sign-in.
             sqlx::query(
-                "INSERT INTO users (tenant_id, email, password_hash, role) \
-                 VALUES ($1, $2, $3, $4)",
+                "INSERT INTO users (tenant_id, email, password_hash, role, first_sign_in_at) \
+                 VALUES ($1, $2, $3, $4, now())",
             )
             .bind(DEMO_ORG_ID)
             .bind(email)
@@ -411,6 +413,39 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(linked, 3);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn every_demo_person_comes_out_active(pool: sqlx::PgPool) {
+        use crate::employees::users::{ssr, UserState, UsersInput};
+
+        super::seed(&pool, DEFAULT_DEMO_PASSWORD).await.unwrap();
+        let admin = crate::auth::AuthUser {
+            id: uuid::Uuid::new_v4(),
+            tenant_id: DEMO_ORG_ID,
+            email: "hr@nexo.dev".into(),
+            role: crate::auth::Role::Admin,
+            employee_id: None,
+            employee_full_name: None,
+        };
+        let mut seen = Vec::new();
+        for offset in [0, 10] {
+            let page = ssr::page_at(
+                &pool,
+                &admin,
+                &UsersInput::default(),
+                offset,
+                chrono::Utc::now(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(page.total, 14);
+            seen.extend(page.rows.into_iter().map(|row| (row.email, row.state)));
+        }
+        assert_eq!(seen.len(), 14);
+        for (email, state) in seen {
+            assert_eq!(state, UserState::Active, "{email}");
+        }
     }
 
     #[sqlx::test(migrations = "./migrations")]
