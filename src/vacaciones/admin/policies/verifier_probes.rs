@@ -1421,7 +1421,13 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 // no other column.
                 || x.as_str() == "departments|description|text"
                 || x.starts_with("positions|")
-                || x.as_str() == "employees|position_id|uuid"),
+                || x.as_str() == "employees|position_id|uuid"
+                // 0042 (roles and permissions, S7 of
+                // `usuarios-roles-ajustes`) too: each company's grants of
+                // the editable roles and the record of their changes; its
+                // keys, CHECKs, functions and trigger add no other column.
+                || x.starts_with("role_permissions|")
+                || x.starts_with("role_changes|")),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

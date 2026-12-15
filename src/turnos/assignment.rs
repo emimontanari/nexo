@@ -293,8 +293,10 @@ pub mod ssr {
     /// The legajos aliased `e` of a leader's team, with the leader's legajo
     /// bound to `$2`: their direct reports, never themselves. The grid reads
     /// it, the writes check it and a leader's publish covers it, so what a
-    /// leader sees, counts and writes is one and the same set.
-    const TEAM: &str = "e.manager_id = $2 AND e.id <> $2";
+    /// leader sees, counts and writes is one and the same set. The
+    /// permission model reuses it ([`crate::permissions::ssr`]): who is a
+    /// leader and who their reports are is this same set.
+    pub(crate) const TEAM: &str = "e.manager_id = $2 AND e.id <> $2";
 
     /// Which people a reader sees, and whether the drafts reach them.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

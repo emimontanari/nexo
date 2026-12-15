@@ -788,7 +788,7 @@ pub mod ssr {
     /// ends (transaction-scoped advisory lock): two admins deactivating each
     /// other check [`refusal`] one after the other, so the second one sees
     /// the first one's legajo inactive and at least one admin remains.
-    async fn lock_deactivations(
+    pub(crate) async fn lock_deactivations(
         conn: &mut PgConnection,
         tenant_id: Uuid,
     ) -> Result<(), ServerFnError> {

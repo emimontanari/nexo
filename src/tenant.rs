@@ -55,7 +55,7 @@ mod tests {
 
     /// Every data table created after 0010, which therefore holds no
     /// legacy row.
-    const LATER_DATA_TABLES: [&str; 7] = [
+    const LATER_DATA_TABLES: [&str; 9] = [
         "shift_patterns",
         "shift_pattern_days",
         // 0036: the schedule of a person (manual entries and pattern
@@ -67,6 +67,10 @@ mod tests {
         // 0038: the corrections a person asks for, and their changes.
         "attendance_requests",
         "attendance_request_changes",
+        // 0042: each company's grants of its editable roles, and the
+        // record of their changes.
+        "role_permissions",
+        "role_changes",
     ];
 
     /// Rows written the pre-0010 way (no tenant_id), one or more per data
@@ -599,7 +603,13 @@ mod tests {
         assert_tenant_columns(&pool, &LATER_DATA_TABLES).await;
 
         let demo = Uuid::parse_str(DEMO).unwrap();
-        for (table, expected) in [("leave_types", 9), ("shifts", 4), ("company_values", 4)] {
+        // 0042 grants the demo org's editable roles their 29 defaults.
+        for (table, expected) in [
+            ("leave_types", 9),
+            ("shifts", 4),
+            ("company_values", 4),
+            ("role_permissions", 29),
+        ] {
             let in_demo: i64 = sqlx::query_scalar(&format!(
                 "SELECT COUNT(*) FROM {table} WHERE tenant_id = $1"
             ))

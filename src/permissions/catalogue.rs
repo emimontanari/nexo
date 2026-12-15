@@ -1,0 +1,443 @@
+//! The permission catalogue (S7 and S9 of
+//! `odd/tasks/usuarios-roles-ajustes.md`, T7): one stable key per action a
+//! guard protects today, grouped by module, with the Spanish label and
+//! description the roles screen (T8) shows, where it lives (App or Consola),
+//! how far it reaches for a non-admin holder and which system roles may
+//! hold it at all.
+//!
+//! The list is derived from the inventory of `super` (one row per guard):
+//! every distinct thing a guard protects is exactly one permission, and
+//! nothing here belongs to a feature Nexo does not have. Session plumbing
+//! (signing in and out, the shell's session, one's own notifications) is
+//! not a permission: every signed-in account keeps it.
+//!
+//! Administrador holds every permission over the whole company by
+//! definition; nothing about it is stored or editable. The two editable
+//! roles hold what their company granted them (`role_permissions`,
+//! migration 0042) among what [`Info::holders`] allows: Líder over their
+//! direct reports, Colaborador over their own legajo (and, for the reads
+//! that are the company's, the company).
+
+use serde::{Deserialize, Serialize};
+
+/// The three system roles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum SystemRole {
+    /// `users.role = 'admin'`, assigned by hand: every permission, the
+    /// whole company.
+    Admin,
+    /// Whoever has at least one active direct report, derived per request.
+    Leader,
+    /// Every signed-in user with a legajo.
+    Collaborator,
+}
+
+impl SystemRole {
+    /// Every system role, in the screen's order.
+    pub const ALL: [SystemRole; 3] = [
+        SystemRole::Admin,
+        SystemRole::Leader,
+        SystemRole::Collaborator,
+    ];
+
+    /// The value `role_permissions.role` stores (Administrador is never
+    /// stored there).
+    pub const fn key(self) -> &'static str {
+        match self {
+            SystemRole::Admin => "admin",
+            SystemRole::Leader => "leader",
+            SystemRole::Collaborator => "collaborator",
+        }
+    }
+
+    /// The role of a stored key.
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|role| role.key() == key)
+    }
+
+    /// The name the screens show.
+    pub const fn label(self) -> &'static str {
+        match self {
+            SystemRole::Admin => "Administrador",
+            SystemRole::Leader => "Líder",
+            SystemRole::Collaborator => "Colaborador",
+        }
+    }
+
+    /// Whether its permissions can be edited (Administrador's cannot).
+    pub const fn editable(self) -> bool {
+        !matches!(self, SystemRole::Admin)
+    }
+}
+
+/// The module a permission belongs to, in the screen's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Module {
+    Usuarios,
+    Ajustes,
+    Vacaciones,
+    Reloj,
+    Turnos,
+    ControlHorario,
+    Comunicacion,
+    Reconocimientos,
+    Organigrama,
+    Consola,
+}
+
+impl Module {
+    /// The name the screens show.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Module::Usuarios => "Usuarios",
+            Module::Ajustes => "Ajustes",
+            Module::Vacaciones => "Vacaciones y licencias",
+            Module::Reloj => "Asistencia: Reloj",
+            Module::Turnos => "Asistencia: Turnos",
+            Module::ControlHorario => "Asistencia: Control horario",
+            Module::Comunicacion => "Comunicación: muro y noticias",
+            Module::Reconocimientos => "Reconocimientos y celebraciones",
+            Module::Organigrama => "Organigrama",
+            Module::Consola => "Consola de administración",
+        }
+    }
+}
+
+/// Where the action lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Surface {
+    /// The collaborator app (`/panel/*`).
+    App,
+    /// The admin console (`/admin/*`).
+    Consola,
+}
+
+impl Surface {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Surface::App => "App",
+            Surface::Consola => "Consola",
+        }
+    }
+}
+
+/// How far the permission reaches for a holder that is not Administrador
+/// (Administrador always reaches the whole company).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Reach {
+    /// The holder's own legajo (and, for the views of an área, their own
+    /// área).
+    Own,
+    /// The holder's direct reports, never themselves.
+    Team,
+    /// The whole company.
+    Company,
+}
+
+impl Reach {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Reach::Own => "Lo propio",
+            Reach::Team => "Sus reportes directos",
+            Reach::Company => "Toda la empresa",
+        }
+    }
+}
+
+/// One permission. The discriminant is the position in [`CATALOGUE`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Permission {
+    UsersView,
+    UsersExport,
+    UsersEdit,
+    UsersDeactivate,
+    OwnProfile,
+    SettingsGeneral,
+    SettingsCatalog,
+    LeaveRequestOwn,
+    LeaveArea,
+    LeaveTeam,
+    LeaveTeamExport,
+    LeaveDecide,
+    LeaveAnnul,
+    LeaveOnBehalf,
+    LeaveException,
+    LeavePastDates,
+    LeaveTypes,
+    LeavePolicies,
+    LeaveApprovers,
+    HoursBank,
+    LeaveImport,
+    Clock,
+    ClockHistory,
+    ScheduleOwn,
+    ScheduleTeam,
+    ScheduleAssign,
+    SchedulePublish,
+    ShiftCatalogView,
+    ShiftCatalogEdit,
+    TimeControlTeam,
+    TimeControlExport,
+    TimeControlCorrect,
+    TimeControlDecide,
+    TimeControlAsk,
+    WallView,
+    NewsView,
+    WallPost,
+    WallReact,
+    NewsPublish,
+    RecognitionsView,
+    Recognize,
+    Redeem,
+    RedemptionsDecide,
+    Celebrations,
+    OrgChart,
+    Console,
+}
+
+/// Everything the catalogue says of one permission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Info {
+    pub permission: Permission,
+    /// Stable key, stored in `role_permissions.permission`.
+    pub key: &'static str,
+    pub module: Module,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub surface: Surface,
+    /// The reach of a holder that is not Administrador.
+    pub reach: Reach,
+    /// The roles that may hold it at all (Administrador always).
+    pub holders: &'static [SystemRole],
+    /// The editable roles that hold it by default: exactly who may do it
+    /// in Nexo before this model (the default grants of migration 0042).
+    pub defaults: &'static [SystemRole],
+}
+
+const ADMIN: &[SystemRole] = &[SystemRole::Admin];
+const LEADER: &[SystemRole] = &[SystemRole::Admin, SystemRole::Leader];
+const COLLABORATOR: &[SystemRole] = &[SystemRole::Admin, SystemRole::Collaborator];
+const NONE: &[SystemRole] = &[];
+const BY_LEADER: &[SystemRole] = &[SystemRole::Leader];
+const BY_COLLABORATOR: &[SystemRole] = &[SystemRole::Collaborator];
+
+/// Shorthand for one entry.
+#[allow(clippy::too_many_arguments)]
+const fn info(
+    permission: Permission,
+    key: &'static str,
+    module: Module,
+    surface: Surface,
+    reach: Reach,
+    holders: &'static [SystemRole],
+    defaults: &'static [SystemRole],
+    label: &'static str,
+    description: &'static str,
+) -> Info {
+    Info {
+        permission,
+        key,
+        module,
+        label,
+        description,
+        surface,
+        reach,
+        holders,
+        defaults,
+    }
+}
+
+use Module as M;
+use Permission as P;
+use Reach as R;
+use Surface as S;
+
+/// The catalogue, in [`Permission`] order (a table: one entry per line
+/// group, kept as written).
+#[rustfmt::skip]
+pub const CATALOGUE: &[Info] = &[
+    // Usuarios
+    info(P::UsersView, "usuarios.ver", M::Usuarios, S::Consola, R::Company, ADMIN, NONE,
+        "Ver usuarios y legajos",
+        "La lista de personas de la empresa, con sus filtros y sus datos de trabajo."),
+    info(P::UsersExport, "usuarios.exportar", M::Usuarios, S::Consola, R::Company, ADMIN, NONE,
+        "Descargar el padrón",
+        "Baja un CSV de las personas con los filtros aplicados."),
+    info(P::UsersEdit, "usuarios.editar", M::Usuarios, S::Consola, R::Company, ADMIN, NONE,
+        "Crear y editar legajos",
+        "Da de alta personas y cambia sus datos, su jefe, su área y su puesto."),
+    info(P::UsersDeactivate, "usuarios.desactivar", M::Usuarios, S::Consola, R::Company, ADMIN, NONE,
+        "Desactivar y reactivar personas",
+        "Les quita o les devuelve el acceso; al desactivar se cancelan sus solicitudes futuras."),
+    info(P::OwnProfile, "usuarios.ver_mi_legajo", M::Usuarios, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
+        "Ver su legajo",
+        "Sus propios datos personales y de trabajo."),
+    // Ajustes
+    info(P::SettingsGeneral, "ajustes.generales", M::Ajustes, S::Consola, R::Company, ADMIN, NONE,
+        "Editar los ajustes de la empresa",
+        "Nombre, email de soporte, idioma, zona horaria y color de marca."),
+    info(P::SettingsCatalog, "ajustes.areas_y_puestos", M::Ajustes, S::Consola, R::Company, ADMIN, NONE,
+        "Administrar áreas y puestos",
+        "Alta, cambios y baja de las áreas y del catálogo de puestos."),
+    // Vacaciones y licencias
+    info(P::LeaveRequestOwn, "vacaciones.solicitar", M::Vacaciones, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
+        "Pedir vacaciones y licencias",
+        "Sus propias solicitudes, sus saldos y la cancelación de lo que todavía está pendiente."),
+    info(P::LeaveArea, "vacaciones.ver_area", M::Vacaciones, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
+        "Ver las ausencias de su área",
+        "El calendario y las superposiciones de su área, sin el detalle de los demás."),
+    info(P::LeaveTeam, "vacaciones.ver_equipo", M::Vacaciones, S::App, R::Team, LEADER, BY_LEADER,
+        "Ver solicitudes y saldos del equipo",
+        "Las solicitudes, los saldos y el calendario de las personas a cargo."),
+    info(P::LeaveTeamExport, "vacaciones.exportar_equipo", M::Vacaciones, S::App, R::Team, LEADER, BY_LEADER,
+        "Descargar las solicitudes del equipo",
+        "Baja un CSV con las solicitudes del equipo que muestra la lista."),
+    info(P::LeaveDecide, "vacaciones.decidir", M::Vacaciones, S::App, R::Team, LEADER, BY_LEADER,
+        "Aprobar y rechazar solicitudes",
+        "Decide las solicitudes del equipo; las reglas de aprobadores y los reemplazos siguen mandando."),
+    info(P::LeaveAnnul, "vacaciones.anular", M::Vacaciones, S::App, R::Team, LEADER, BY_LEADER,
+        "Anular solicitudes aprobadas",
+        "Deja sin efecto una solicitud ya aprobada, con motivo, y devuelve los días."),
+    info(P::LeaveOnBehalf, "vacaciones.solicitar_por_otro", M::Vacaciones, S::App, R::Team, LEADER, BY_LEADER,
+        "Pedir por otra persona",
+        "Carga una solicitud a nombre de alguien del equipo, con sus saldos y su cupo."),
+    info(P::LeaveException, "vacaciones.cargar_excepcion", M::Vacaciones, S::App, R::Team, LEADER, NONE,
+        "Cargar una excepción a las reglas",
+        "Al pedir por otra persona, pasa por encima de lo que bloquean las reglas, con motivo."),
+    info(P::LeavePastDates, "vacaciones.cargar_fechas_pasadas", M::Vacaciones, S::App, R::Team, LEADER, NONE,
+        "Cargar solicitudes con fecha pasada",
+        "Al pedir por otra persona, la solicitud puede empezar antes de hoy."),
+    info(P::LeaveTypes, "vacaciones.tipos", M::Vacaciones, S::Consola, R::Company, ADMIN, NONE,
+        "Administrar tipos de licencia",
+        "Crea, edita, ordena, oculta, archiva y borra los tipos."),
+    info(P::LeavePolicies, "vacaciones.politicas", M::Vacaciones, S::Consola, R::Company, ADMIN, NONE,
+        "Configurar las políticas",
+        "Saldos, reglas de las solicitudes, cupos por área, fechas bloqueadas y feriados."),
+    info(P::LeaveApprovers, "vacaciones.aprobadores", M::Vacaciones, S::Consola, R::Company, ADMIN, NONE,
+        "Configurar aprobadores y reemplazos",
+        "Quién aprueba a cada persona o área y quién lo reemplaza por un tiempo."),
+    info(P::HoursBank, "vacaciones.banco_de_horas", M::Vacaciones, S::Consola, R::Company, ADMIN, NONE,
+        "Administrar el banco de horas",
+        "Lo prende o lo apaga y carga horas extra a una persona, con motivo."),
+    info(P::LeaveImport, "vacaciones.importar", M::Vacaciones, S::Consola, R::Company, ADMIN, NONE,
+        "Importar planillas",
+        "Carga saldos y ausencias desde una planilla, con vista previa."),
+    // Asistencia: Reloj
+    info(P::Clock, "reloj.fichar", M::Reloj, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
+        "Fichar",
+        "Marca la entrada, las pausas y la salida de su jornada."),
+    info(P::ClockHistory, "reloj.ver_mis_fichadas", M::Reloj, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
+        "Ver sus fichadas",
+        "El mes de sus propias marcas."),
+    // Asistencia: Turnos
+    info(P::ScheduleOwn, "turnos.ver_propios", M::Turnos, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
+        "Ver sus turnos",
+        "Su propio cronograma, lo publicado."),
+    info(P::ScheduleTeam, "turnos.ver_equipo", M::Turnos, S::App, R::Team, LEADER, BY_LEADER,
+        "Ver los turnos del equipo",
+        "El cronograma del equipo, con los cambios sin publicar."),
+    info(P::ScheduleAssign, "turnos.asignar", M::Turnos, S::App, R::Team, LEADER, BY_LEADER,
+        "Asignar y editar turnos",
+        "Turnos, francos, patrones, copias y duplicados para el equipo."),
+    info(P::SchedulePublish, "turnos.publicar", M::Turnos, S::App, R::Team, LEADER, BY_LEADER,
+        "Publicar o descartar cambios",
+        "Hace visibles para el equipo los cambios del cronograma, o los descarta."),
+    info(P::ShiftCatalogView, "turnos.ver_catalogo", M::Turnos, S::App, R::Company, LEADER, BY_LEADER,
+        "Ver los turnos y patrones de la empresa",
+        "El repertorio para elegir al asignar."),
+    info(P::ShiftCatalogEdit, "turnos.administrar_catalogo", M::Turnos, S::Consola, R::Company, ADMIN, NONE,
+        "Administrar turnos y patrones",
+        "Crea, edita, archiva y restaura; arma un turno nuevo desde el cronograma."),
+    // Asistencia: Control horario
+    info(P::TimeControlTeam, "control_horario.ver_equipo", M::ControlHorario, S::App, R::Team, LEADER, BY_LEADER,
+        "Ver el control horario del equipo",
+        "La tabla del equipo y la hoja de marcaje de cada persona."),
+    info(P::TimeControlExport, "control_horario.exportar", M::ControlHorario, S::App, R::Team, LEADER, BY_LEADER,
+        "Descargar reportes de asistencia",
+        "Baja los reportes CSV del equipo con los filtros aplicados."),
+    info(P::TimeControlCorrect, "control_horario.corregir", M::ControlHorario, S::App, R::Team, LEADER, BY_LEADER,
+        "Corregir fichadas",
+        "Edita las marcas de un día del equipo, con motivo."),
+    info(P::TimeControlDecide, "control_horario.decidir_correcciones", M::ControlHorario, S::App, R::Team, LEADER, BY_LEADER,
+        "Decidir pedidos de corrección",
+        "Aprueba o rechaza lo que pide el equipo sobre sus propias marcas."),
+    info(P::TimeControlAsk, "control_horario.pedir_correccion", M::ControlHorario, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
+        "Pedir una corrección propia",
+        "Pide cambios en sus propias marcas y sigue sus pedidos."),
+    // Comunicación
+    info(P::WallView, "comunicacion.ver_muro", M::Comunicacion, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
+        "Ver el muro",
+        "Lo publicado para toda la empresa y para su área."),
+    info(P::NewsView, "comunicacion.ver_noticias", M::Comunicacion, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
+        "Ver las noticias",
+        "Las noticias para toda la empresa y para su área."),
+    info(P::WallPost, "comunicacion.publicar", M::Comunicacion, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
+        "Publicar en el muro",
+        "Escribe en el muro, para toda la empresa o para un área."),
+    info(P::WallReact, "comunicacion.reaccionar_y_comentar", M::Comunicacion, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
+        "Reaccionar y comentar",
+        "Reacciona y comenta lo que puede ver."),
+    info(P::NewsPublish, "comunicacion.publicar_noticias", M::Comunicacion, S::App, R::Company, ADMIN, NONE,
+        "Publicar noticias",
+        "Noticias institucionales, fijadas o no."),
+    // Reconocimientos y celebraciones
+    info(P::RecognitionsView, "reconocimientos.ver", M::Reconocimientos, S::App, R::Company, COLLABORATOR, BY_COLLABORATOR,
+        "Ver reconocimientos y valores",
+        "Los valores de la empresa y los reconocimientos de todos."),
+    info(P::Recognize, "reconocimientos.reconocer", M::Reconocimientos, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
+        "Reconocer a alguien",
+        "Da un reconocimiento con un valor, un mensaje y puntos."),
+    info(P::Redeem, "reconocimientos.canjear", M::Reconocimientos, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
+        "Canjear puntos",
+        "Sus puntos, sus pedidos de canje y su estado."),
+    info(P::RedemptionsDecide, "reconocimientos.decidir_canjes", M::Reconocimientos, S::App, R::Company, ADMIN, NONE,
+        "Decidir canjes",
+        "Aprueba o rechaza los pedidos de canje de la empresa."),
+    info(P::Celebrations, "reconocimientos.ver_celebraciones", M::Reconocimientos, S::App, R::Company, COLLABORATOR, BY_COLLABORATOR,
+        "Ver celebraciones",
+        "Los cumpleaños y aniversarios que se vienen."),
+    // Organigrama
+    info(P::OrgChart, "organigrama.ver", M::Organigrama, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
+        "Ver el organigrama",
+        "La estructura de su área y la lista de áreas."),
+    // Consola
+    info(P::Console, "consola.ingresar", M::Consola, S::Consola, R::Company, ADMIN, NONE,
+        "Entrar a la consola",
+        "La consola de administración y sus páginas internas."),
+];
+
+impl Permission {
+    /// Every permission, in catalogue order.
+    pub fn all() -> impl Iterator<Item = Permission> {
+        CATALOGUE.iter().map(|info| info.permission)
+    }
+
+    /// What the catalogue says of it.
+    pub fn info(self) -> &'static Info {
+        &CATALOGUE[self as usize]
+    }
+
+    /// Its stable key.
+    pub fn key(self) -> &'static str {
+        self.info().key
+    }
+
+    /// The permission of a stored key; `None` for an unknown one (a
+    /// removed permission, or a typo), which the resolver ignores.
+    pub fn from_key(key: &str) -> Option<Permission> {
+        CATALOGUE
+            .iter()
+            .find(|info| info.key == key)
+            .map(|info| info.permission)
+    }
+
+    /// Whether `role` may hold it at all.
+    pub fn may_be_held_by(self, role: SystemRole) -> bool {
+        self.info().holders.contains(&role)
+    }
+
+    /// Whether the editable `role` holds it by default.
+    pub fn default_for(self, role: SystemRole) -> bool {
+        self.info().defaults.contains(&role)
+    }
+}
