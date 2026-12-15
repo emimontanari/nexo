@@ -845,6 +845,13 @@ pub mod ssr {
     /// does not allow. One open shift per person: the advisory lock
     /// serializes every write of this person's clock, so two simultaneous
     /// starts cannot both pass the check.
+    ///
+    /// Every reader orders a person's punches by their instant, so the
+    /// punch is stamped never earlier than one microsecond after the
+    /// person's latest one: the server's clock can step back (a VM's is set
+    /// to its host's every few seconds) and `now()` is the instant the
+    /// transaction began, before it waited for the lock. Under the lock,
+    /// the order of the instants is the order the punches were recorded in.
     pub async fn act(
         pool: &PgPool,
         tenant_id: Uuid,
@@ -878,7 +885,9 @@ pub mod ssr {
         }
         sqlx::query(
             "INSERT INTO attendance_events (tenant_id, employee_id, event_time, kind) \
-             VALUES ($1, $2, now(), $3)",
+             SELECT $1, $2, GREATEST(now(), max(event_time) + interval '1 microsecond'), $3 \
+             FROM attendance_events \
+             WHERE tenant_id = $1 AND employee_id = $2 AND voided_at IS NULL",
         )
         .bind(tenant_id)
         .bind(employee_id)
