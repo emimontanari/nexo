@@ -22,6 +22,7 @@ use crate::attendance::format;
 use crate::attendance::marks::ClockPhase;
 use crate::auth::{AuthUser, Logout};
 use crate::notifications::bell::NotificationBell;
+use crate::settings::ShellBrand;
 use crate::ui::{Avatar, AvatarSize, Icon, IconName, ToastRegion, Toasts};
 use leptos::html;
 use leptos::prelude::*;
@@ -79,8 +80,9 @@ fn TopBarAction(
 }
 
 /// The top bar of the `kind` shell for `user`. `org_name` is the
-/// organization shown on the left; [`DEFAULT_ORG_NAME`] when absent or
-/// blank (the session does not carry the organization name yet).
+/// organization shown on the left; when absent, the name of the shell's
+/// brand ([`ShellBrand`], which follows a save of the settings), and
+/// [`DEFAULT_ORG_NAME`] when that is absent or blank too.
 #[component]
 pub fn TopBar(
     /// The signed-in user (name, role, navigation).
@@ -92,15 +94,24 @@ pub fn TopBar(
     #[prop(optional, into)]
     org_name: Option<String>,
 ) -> impl IntoView {
-    let org_name = org_name
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_ORG_NAME.to_string());
-    let org_initial = org_name
-        .chars()
-        .next()
-        .unwrap_or('N')
-        .to_uppercase()
-        .to_string();
+    let shell_name = ShellBrand::current().map(ShellBrand::name);
+    let org_name = Signal::derive(move || {
+        org_name
+            .clone()
+            .or_else(|| shell_name.map(|name| name.get()))
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_ORG_NAME.to_string())
+    });
+    let org_initial = move || {
+        org_name.with(|name| {
+            name.trim()
+                .chars()
+                .next()
+                .unwrap_or('N')
+                .to_uppercase()
+                .to_string()
+        })
+    };
     let display_name = user
         .employee_full_name
         .clone()
@@ -148,7 +159,7 @@ pub fn TopBar(
                 <a
                     href=home
                     data-org-name=""
-                    aria-label=format!("{org_name}, ir al inicio")
+                    aria-label=move || format!("{}, ir al inicio", org_name.get())
                     class="flex min-w-0 items-center gap-3 rounded-control focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
                 >
                     <span
@@ -160,7 +171,7 @@ pub fn TopBar(
                     // Below `sm` only the mark shows (artboard 02); the
                     // link's label still names the organization.
                     <span aria-hidden="true" class="hidden truncate text-lg font-semibold text-ink sm:block">
-                        {org_name.clone()}
+                        {org_name}
                     </span>
                 </a>
                 {badge}

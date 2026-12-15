@@ -127,6 +127,9 @@ mod tests {
     // The user list of the admin console (T2 and T3 of
     // `odd/tasks/usuarios-roles-ajustes.md`) through HTTP.
     mod users_list;
+    // The general settings and the brand in both shells (T4 and T6 of
+    // `odd/tasks/usuarios-roles-ajustes.md`) through HTTP.
+    mod settings_http;
 
     use super::{build_router, build_router_with, build_router_with_limiter};
     use crate::auth::ssr::{hash_password, LoginRateLimiter, MAX_LOGIN_EMAIL_LEN};
@@ -1602,11 +1605,11 @@ mod tests {
         assert!(!aside.contains("h-topbar"), "no logo block: {aside}");
         assert!(has_class(open_tags(aside, "<aside")[0], "lg:top-topbar"));
 
-        // Organization on the left (the session carries no organization
-        // name yet, so the product name stands in).
+        // Organization on the left: its saved name (S4 of
+        // `usuarios-roles-ajustes`; the demo company's).
         let org = open_tags(header, "data-org-name");
         assert_eq!(org.len(), 1, "{header}");
-        assert!(header.contains(">Nexo</span>"), "{header}");
+        assert!(header.contains(">Nexo Demo</span>"), "{header}");
         let org_at = header.find(org[0]).unwrap();
 
         // No help button until help has a target (L13 advisory): removed,
@@ -1708,7 +1711,10 @@ mod tests {
             assert_eq!(attr(brand[0], "href"), Some(home), "{path}");
             let brand_html = element(bar, "a");
             assert!(brand_html.contains(">N</span>"), "{path}: {brand_html}");
-            assert!(brand_html.contains(">Nexo</span>"), "{path}: {brand_html}");
+            assert!(
+                brand_html.contains(">Nexo Demo</span>"),
+                "{path}: {brand_html}"
+            );
 
             // Only working controls (S5): no search or help. The bell
             // (S7 of `vacaciones-cierre`) is there for every role, between
@@ -1766,11 +1772,12 @@ mod tests {
     /// Notice every admin-only page shows to a leader or an employee.
     const DENIED: &str = "No tenés permisos para esta acción.";
     /// Every `/admin` URL the console serves.
-    const ADMIN_URLS: [&str; 4] = [
+    const ADMIN_URLS: [&str; 5] = [
         "/admin",
         "/admin/usuarios",
         "/admin/vacaciones",
         "/admin/turnos",
+        "/admin/ajustes",
     ];
 
     /// The element (`<p …>…</p>`) that carries the denied notice.
@@ -1815,13 +1822,19 @@ mod tests {
             let hrefs: Vec<String> = links(aside).into_iter().map(|(href, _)| href).collect();
             assert_eq!(
                 hrefs,
-                ["/admin/usuarios", "/admin/vacaciones", "/admin/turnos"],
+                [
+                    "/admin/usuarios",
+                    "/admin/vacaciones",
+                    "/admin/turnos",
+                    "/admin/ajustes"
+                ],
                 "{path}: admin entries"
             );
             for (group, label) in [
                 ("personas", "Usuarios"),
                 ("tiempo", "Vacaciones y permisos"),
                 ("tiempo", "Turnos"),
+                ("organizacion", "Ajustes"),
             ] {
                 let header = open_tags(aside, &format!(r#"id="nav-grupo-{group}""#));
                 assert_eq!(header.len(), 1, "{path}: grouped under {group}");
@@ -1873,10 +1886,11 @@ mod tests {
             .into_iter()
             .filter(|tag| has_class(tag, "rounded-card"))
             .collect();
-        assert_eq!(hub.len(), 3, "one hub card per admin section");
+        assert_eq!(hub.len(), 4, "one hub card per admin section");
         assert_eq!(attr(hub[0], "href"), Some("/admin/usuarios"));
         assert_eq!(attr(hub[1], "href"), Some("/admin/vacaciones"));
         assert_eq!(attr(hub[2], "href"), Some("/admin/turnos"));
+        assert_eq!(attr(hub[3], "href"), Some("/admin/ajustes"));
         assert!(main.contains(">Usuarios</span>"), "hub card title");
         assert!(
             main.contains(">Vacaciones y permisos</span>"),

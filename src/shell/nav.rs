@@ -54,13 +54,18 @@ pub const ADMIN_LEAVE_ROUTE: &str = admin_path!("vacaciones");
 /// Turnos: the shift-template catalog (issue #65).
 pub const ADMIN_SHIFTS_ROUTE: &str = admin_path!("turnos");
 
+/// Ajustes: the organization's general settings (S4 and S6 of
+/// `odd/tasks/usuarios-roles-ajustes.md`).
+pub const ADMIN_SETTINGS_ROUTE: &str = admin_path!("ajustes");
+
 /// Where Legajos lived in the collaborator app before F0-24; it now sends
 /// admins to [`ADMIN_USERS_ROUTE`] so old links and bookmarks keep working.
 pub const LEGACY_LEGAJOS_ROUTE: &str = panel_path!("colaboradores");
 
 /// Section of a sidebar, in display order. A shell shows only the groups
-/// its entries use (the admin console: [`NavGroup::Personas`] and
-/// [`NavGroup::Tiempo`]; the collaborator app: the first three).
+/// its entries use (the admin console: [`NavGroup::Personas`],
+/// [`NavGroup::Tiempo`] and [`NavGroup::Organizacion`]; the collaborator
+/// app: the first three).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavGroup {
     /// Muro, Noticias, Reconocimientos, Celebraciones, Canjes.
@@ -69,17 +74,20 @@ pub enum NavGroup {
     MiTrabajo,
     /// Collaborator app: Mi legajo, Organigrama. Admin console: Usuarios.
     Personas,
-    /// Admin console: Vacaciones y permisos.
+    /// Admin console: Vacaciones y permisos, Turnos.
     Tiempo,
+    /// Admin console: Ajustes.
+    Organizacion,
 }
 
 impl NavGroup {
     /// Every group, in sidebar order.
-    pub const ALL: [NavGroup; 4] = [
+    pub const ALL: [NavGroup; 5] = [
         NavGroup::Comunicacion,
         NavGroup::MiTrabajo,
         NavGroup::Personas,
         NavGroup::Tiempo,
+        NavGroup::Organizacion,
     ];
 
     /// Section title shown above the group's entries.
@@ -89,6 +97,7 @@ impl NavGroup {
             NavGroup::MiTrabajo => "Mi trabajo",
             NavGroup::Personas => "Personas",
             NavGroup::Tiempo => "Tiempo",
+            NavGroup::Organizacion => "Organización",
         }
     }
 
@@ -99,6 +108,7 @@ impl NavGroup {
             NavGroup::MiTrabajo => "mi-trabajo",
             NavGroup::Personas => "personas",
             NavGroup::Tiempo => "tiempo",
+            NavGroup::Organizacion => "organizacion",
         }
     }
 }
@@ -224,8 +234,9 @@ pub const COLLAB_NAV: &[NavItem] = &[
 /// The admin console navigation (README §3.3: Personas, Tiempo,
 /// Comunicación, Cultura, Organización), in display order. Lists only the
 /// sections that have a page today: Personas → Usuarios (the Legajos
-/// page) and Tiempo → Vacaciones y permisos (the leave-type catalog) and
-/// Turnos (the shift-template catalog, issue #65).
+/// page), Tiempo → Vacaciones y permisos (the leave-type catalog) and
+/// Turnos (the shift-template catalog, issue #65), and Organización →
+/// Ajustes (the general settings).
 pub const ADMIN_NAV: &[NavItem] = &[
     NavItem {
         label: "Usuarios",
@@ -246,6 +257,13 @@ pub const ADMIN_NAV: &[NavItem] = &[
         route: ADMIN_SHIFTS_ROUTE,
         icon: IconName::CalendarClock,
         group: NavGroup::Tiempo,
+        roles: ADMINS,
+    },
+    NavItem {
+        label: "Ajustes",
+        route: ADMIN_SETTINGS_ROUTE,
+        icon: IconName::Settings,
+        group: NavGroup::Organizacion,
         roles: ADMINS,
     },
 ];
@@ -421,6 +439,7 @@ mod tests {
                 ("Usuarios", ADMIN_USERS_ROUTE, NavGroup::Personas),
                 ("Vacaciones y permisos", ADMIN_LEAVE_ROUTE, NavGroup::Tiempo),
                 ("Turnos", ADMIN_SHIFTS_ROUTE, NavGroup::Tiempo),
+                ("Ajustes", ADMIN_SETTINGS_ROUTE, NavGroup::Organizacion),
             ]
         );
         assert!(ShellKind::Admin.items_for(Role::Leader).is_empty());
@@ -432,6 +451,13 @@ mod tests {
         assert_eq!(ADMIN_USERS_ROUTE, "/admin/usuarios");
         assert_eq!(ADMIN_LEAVE_ROUTE, "/admin/vacaciones");
         assert_eq!(ADMIN_SHIFTS_ROUTE, "/admin/turnos");
+        assert_eq!(ADMIN_SETTINGS_ROUTE, "/admin/ajustes");
+        assert_eq!(NavGroup::Organizacion.label(), "Organización");
+        let settings = ADMIN_NAV
+            .iter()
+            .find(|item| item.route == ADMIN_SETTINGS_ROUTE)
+            .expect("the entry");
+        assert_eq!(settings.icon, IconName::Settings);
         assert_eq!(LEGACY_LEGAJOS_ROUTE, "/panel/colaboradores");
     }
 
@@ -541,6 +567,10 @@ mod tests {
         assert_eq!(
             active_route(&admin, "/admin/turnos/123"),
             Some(ADMIN_SHIFTS_ROUTE)
+        );
+        assert_eq!(
+            active_route(&admin, "/admin/ajustes"),
+            Some(ADMIN_SETTINGS_ROUTE)
         );
         assert_eq!(active_route(&admin, ADMIN_HOME), None);
         assert_eq!(active_route(&admin, "/admin/usuariosx"), None);

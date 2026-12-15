@@ -5,10 +5,17 @@
 //! to the content, on the `canvas` background. The navigation itself is
 //! data in [`crate::shell::nav`]. Both shells also provide the revision the
 //! clocks on screen share ([`ClockRevision`]), above the top bar and the
-//! page, so acting on either one refreshes both.
+//! page, so acting on either one refreshes both, and the brand of the
+//! organization ([`ShellBrand`], S6 and S11 of
+//! `odd/tasks/usuarios-roles-ajustes.md`): its name in the top bar and its
+//! colour on the shell's root. The brand arrives with the session the
+//! parent route awaits ([`crate::shell::session`]), so the shells await
+//! nothing of their own and the server renders them, already branded, in
+//! the first response.
 
 use crate::attendance::clock::ClockRevision;
 use crate::auth::AuthUser;
+use crate::settings::{OrgBrand, ShellBrand};
 use crate::shell::{ShellKind, ShellPrefs, Sidebar, TopBar};
 use leptos::prelude::*;
 
@@ -22,16 +29,25 @@ const MAIN: &str = "flex-1 min-w-0 px-4 md:px-6 py-6";
 /// the `/panel` parent route (see `crate::app`), so it persists across page
 /// navigation; `data-shell="panel"` marks its root.
 #[component]
-pub fn PanelShell(user: AuthUser, children: Children) -> impl IntoView {
+pub fn PanelShell(
+    user: AuthUser,
+    /// The organization of `user`, as the session call brought it.
+    brand: OrgBrand,
+    children: Children,
+) -> impl IntoView {
     // Rail mode and collapsed groups, shared by the sidebar and the top bar.
     ShellPrefs::provide();
     // The revision of the clocks on screen: the chip of the bar and the
     // Reloj page read it, so an action in either place refreshes both.
     ClockRevision::provide();
+    // The organization's name and colour, for the top bar and the root.
+    let brand = ShellBrand::provide(brand);
     let role = user.role;
 
     view! {
-        <div data-shell="panel" class=ROOT>
+        // The organization's colour, when it has one (no `style` at all
+        // otherwise: the default tokens).
+        <div data-shell="panel" class=ROOT style=move || brand.style()>
             // Top bar (F0-23), full width: hamburger, brand, actions, avatar menu.
             <TopBar user/>
             <div class="flex items-start">
@@ -45,21 +61,27 @@ pub fn PanelShell(user: AuthUser, children: Children) -> impl IntoView {
 
 /// Top bar + sidebar shell of the admin console (F0-24), for admins only:
 /// rendered once by the `/admin` parent route after the server-side gate
-/// ([`crate::shell::check_admin_access`]), so it persists across console
+/// ([`crate::shell::admin_session`]), so it persists across console
 /// pages; `data-shell="admin"` marks its root. Dark grouped sidebar
 /// (`sidebar-admin` tokens) with the console navigation, and a top bar with
 /// the "Admin" badge and the switcher back to the collaborator app.
 #[component]
-pub fn AdminShell(user: AuthUser, children: Children) -> impl IntoView {
+pub fn AdminShell(
+    user: AuthUser,
+    /// The organization of `user`, as the session call brought it.
+    brand: OrgBrand,
+    children: Children,
+) -> impl IntoView {
     // Rail mode and collapsed groups (the same stored preference as the app).
     ShellPrefs::provide();
     // The top bar is the same component in both shells: it finds the
     // revision here even though the console does not punch.
     ClockRevision::provide();
+    let brand = ShellBrand::provide(brand);
     let role = user.role;
 
     view! {
-        <div data-shell="admin" class=ROOT>
+        <div data-shell="admin" class=ROOT style=move || brand.style()>
             <TopBar user kind=ShellKind::Admin/>
             <div class="flex items-start">
                 <Sidebar role kind=ShellKind::Admin/>

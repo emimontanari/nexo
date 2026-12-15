@@ -8,9 +8,8 @@ use crate::landing::LandingPage;
 use crate::layout::{AdminShell, PanelShell};
 use crate::leaves::{AprobacionesPage, VacacionesPage};
 use crate::orgchart::OrgChartPage;
-use crate::shell::{
-    check_admin_access, AdminAccess, AdminDenied, AdminHomePage, ADMIN_USERS_ROUTE,
-};
+use crate::settings::SettingsPage;
+use crate::shell::{admin_session, AdminAccess, AdminDenied, AdminHomePage, ADMIN_USERS_ROUTE};
 use crate::showcase::ComponentsPage;
 use crate::turnos::{ShiftTemplatesAdminPage, TurnosPage};
 use crate::vacaciones::admin::LeaveTypesAdminPage;
@@ -101,6 +100,7 @@ pub fn App() -> impl IntoView {
                         <Route path=StaticSegment("usuarios") view=LegajosPage/>
                         <Route path=StaticSegment("vacaciones") view=LeaveTypesAdminPage/>
                         <Route path=StaticSegment("turnos") view=ShiftTemplatesAdminPage/>
+                        <Route path=StaticSegment("ajustes") view=SettingsPage/>
                     </ParentRoute>
                 </Routes>
             </main>
@@ -120,25 +120,25 @@ fn PanelLayout() -> impl IntoView {
     }
 }
 
-/// Parent of every `/admin` page. The server-side gate
-/// ([`check_admin_access`]) decides: signed out → `/acceso` (also
-/// server-side, like `/panel`); a leader or employee → the denied notice in
+/// Parent of every `/admin` page. The server-side gate ([`admin_session`],
+/// which brings the organization's brand too) decides: signed out →
+/// `/acceso` (also server-side, like `/panel`); a leader or employee → the denied notice in
 /// the collaborator shell, without the admin chrome and without rendering
 /// the page; an admin → the persistent admin shell with the matched child
 /// page in its outlet.
 #[component]
 fn AdminLayout() -> impl IntoView {
     view! {
-        <Await future=check_admin_access() blocking=true let:access>
-            {match access.clone() {
-                Ok(AdminAccess::Admin(user)) => view! {
-                    <AdminShell user>
+        <Await future=admin_session() blocking=true let:session>
+            {match session.clone() {
+                Ok((AdminAccess::Admin(user), brand)) => view! {
+                    <AdminShell user brand>
                         <Outlet/>
                     </AdminShell>
                 }
                 .into_any(),
-                Ok(AdminAccess::Denied { user, notice }) => view! {
-                    <PanelShell user>
+                Ok((AdminAccess::Denied { user, notice }, brand)) => view! {
+                    <PanelShell user brand>
                         <AdminDenied notice/>
                     </PanelShell>
                 }
@@ -156,11 +156,11 @@ fn AdminLayout() -> impl IntoView {
 #[component]
 fn LegacyLegajos() -> impl IntoView {
     view! {
-        <Await future=check_admin_access() blocking=true let:access>
-            {match access.clone() {
-                Ok(AdminAccess::Admin(_)) => view! { <Redirect path=ADMIN_USERS_ROUTE/> }.into_any(),
-                Ok(AdminAccess::Denied { user, notice }) => view! {
-                    <PanelShell user>
+        <Await future=admin_session() blocking=true let:session>
+            {match session.clone() {
+                Ok((AdminAccess::Admin(_), _)) => view! { <Redirect path=ADMIN_USERS_ROUTE/> }.into_any(),
+                Ok((AdminAccess::Denied { user, notice }, brand)) => view! {
+                    <PanelShell user brand>
                         <AdminDenied notice/>
                     </PanelShell>
                 }

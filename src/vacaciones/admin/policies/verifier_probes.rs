@@ -1408,7 +1408,13 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 // changed and the account's first sign-in; its index adds
                 // no column.
                 || x.as_str() == "employees|status_changed_at|timestamp with time zone"
-                || x.as_str() == "users|first_sign_in_at|timestamp with time zone"),
+                || x.as_str() == "users|first_sign_in_at|timestamp with time zone"
+                // 0040 (the organization's general settings, S4 and S6 of
+                // `usuarios-roles-ajustes`) too: its support e-mail, language
+                // and brand colour; its CHECKs add no other column.
+                || x.as_str() == "organizations|support_email|text"
+                || x.as_str() == "organizations|locale|text"
+                || x.as_str() == "organizations|brand_color|text"),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

@@ -16,6 +16,7 @@
 //! them). An account without a legajo is unaffected.
 
 use crate::layout::PanelShell;
+use crate::shell::panel_session;
 use leptos::prelude::*;
 use leptos_router::components::Redirect;
 use serde::{Deserialize, Serialize};
@@ -1666,15 +1667,16 @@ pub mod ssr {
 // Components
 // ---------------------------------------------------------------------------
 
-/// Wraps protected panel pages: resolves the session, redirects to `/acceso`
-/// when signed out, and renders the panel shell otherwise.
+/// Wraps protected panel pages: resolves the session (with the brand of its
+/// organization, in the same call: [`panel_session`]), redirects to
+/// `/acceso` when signed out, and renders the panel shell otherwise.
 #[component]
 pub fn WithAuth(children: ChildrenFn) -> impl IntoView {
     view! {
-        <Await future=current_user() blocking=true let:session>
+        <Await future=panel_session() blocking=true let:session>
             {match session.clone() {
-                Ok(Some(user)) => view! {
-                    <PanelShell user>{children()}</PanelShell>
+                Ok(Some((user, brand))) => view! {
+                    <PanelShell user brand>{children()}</PanelShell>
                 }
                 .into_any(),
                 _ => view! { <Redirect path="/acceso"/> }.into_any(),

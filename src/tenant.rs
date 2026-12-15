@@ -489,6 +489,88 @@ mod tests {
         assert!(dated && unsigned);
     }
 
+    #[sqlx::test(migrations = false)]
+    async fn migration_0040_keeps_every_organization_as_it_shows_today(pool: sqlx::PgPool) {
+        let migrator = sqlx::migrate!("./migrations");
+        for migration in migrator.iter().filter(|m| m.version < 40) {
+            sqlx::raw_sql(&migration.sql)
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("migration {} failed: {e}", migration.version));
+        }
+        // A second company, with a zone of its own, as it stood before 0040.
+        sqlx::raw_sql(
+            "INSERT INTO organizations (name, slug, time_zone) \
+             VALUES ('Otra', 'otra', 'America/Santiago')",
+        )
+        .execute(&pool)
+        .await
+        .expect("a company before 0040");
+        let fingerprint = |row: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_as::<_, (i64, Option<String>)>(&format!(
+                    "SELECT COUNT(*), md5(string_agg({row}::text, ',' ORDER BY id)) \
+                     FROM organizations t"
+                ))
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let before = fingerprint("to_jsonb(t)").await;
+        assert_eq!(before.0, 2);
+        for migration in migrator.iter().filter(|m| m.version >= 40) {
+            sqlx::raw_sql(&migration.sql)
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("migration {} failed: {e}", migration.version));
+        }
+        // 0040 adds the support e-mail (empty until an admin saves it), the
+        // language (es-AR, the only one) and the brand colour (empty: the
+        // default blue); every other column stays as it was.
+        assert_eq!(
+            fingerprint("(to_jsonb(t) - 'support_email' - 'locale' - 'brand_color')").await,
+            before
+        );
+        let added: Vec<(Option<String>, String, Option<String>)> = sqlx::query_as(
+            "SELECT support_email, locale, brand_color FROM organizations ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(added, vec![(None, "es-AR".to_owned(), None); 2]);
+        // The stored shape: an e-mail within an address' length, a known
+        // language and an upper-case `#RRGGBB`.
+        let demo = Uuid::parse_str(DEMO).unwrap();
+        for (column, value, accepted) in [
+            ("brand_color", "#0F766E", true),
+            ("brand_color", "#0f766e", false),
+            ("brand_color", "#0F766", false),
+            ("brand_color", "0F766E", false),
+            ("locale", "es-AR", true),
+            ("locale", "en-US", false),
+            ("support_email", "rrhh@nexo.dev", true),
+            ("support_email", "ab", false),
+        ] {
+            let result = sqlx::query(&format!(
+                "UPDATE organizations SET {column} = $2 WHERE id = $1"
+            ))
+            .bind(demo)
+            .bind(value)
+            .execute(&pool)
+            .await;
+            assert_eq!(result.is_ok(), accepted, "{column} = {value}");
+        }
+        let long = format!("{}@nexo.dev", "a".repeat(246));
+        let result = sqlx::query("UPDATE organizations SET support_email = $2 WHERE id = $1")
+            .bind(demo)
+            .bind(&long)
+            .execute(&pool)
+            .await;
+        assert!(result.is_err(), "255 characters");
+    }
+
     #[sqlx::test(migrations = "./migrations")]
     async fn fresh_database_has_demo_org_owning_the_seeded_catalogs(pool: sqlx::PgPool) {
         assert_tenant_columns(&pool, &DATA_TABLES).await;

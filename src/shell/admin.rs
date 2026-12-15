@@ -13,7 +13,9 @@
 //! - [`AdminHomePage`] is the console landing: one card per section of
 //!   [`ADMIN_NAV`].
 
-use super::nav::{ADMIN_LEAVE_ROUTE, ADMIN_NAV, ADMIN_SHIFTS_ROUTE, ADMIN_USERS_ROUTE};
+use super::nav::{
+    ADMIN_LEAVE_ROUTE, ADMIN_NAV, ADMIN_SETTINGS_ROUTE, ADMIN_SHIFTS_ROUTE, ADMIN_USERS_ROUTE,
+};
 use crate::auth::AuthUser;
 use crate::ui::{HubCard, PageHeader};
 use leptos::prelude::*;
@@ -72,6 +74,9 @@ fn section_description(route: &str) -> &'static str {
         ADMIN_LEAVE_ROUTE => "Tipos de licencia: cuáles se piden, su ícono y si descuentan saldo.",
         ADMIN_SHIFTS_ROUTE => {
             "Repositorio de turnos: cada turno con su color, horarios y descripción."
+        }
+        ADMIN_SETTINGS_ROUTE => {
+            "Datos de la organización: nombre, email de soporte, zona horaria y color."
         }
         _ => "",
     }

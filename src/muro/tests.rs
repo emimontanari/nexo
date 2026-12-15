@@ -499,7 +499,7 @@ async fn muro_renders_two_columns_and_an_idle_composer(pool: sqlx::PgPool) {
         // Top bar: below `sm` only the "N" mark shows; the link still
         // names the organization.
         let brand = open_tags(&body, "data-org-name")[0];
-        assert_eq!(attr(brand, "aria-label"), Some("Nexo, ir al inicio"));
+        assert_eq!(attr(brand, "aria-label"), Some("Nexo Demo, ir al inicio"));
         let brand_html = region(&body, "data-org-name");
         let name = open_tags(brand_html, "<span")
             .into_iter()
@@ -507,7 +507,7 @@ async fn muro_renders_two_columns_and_an_idle_composer(pool: sqlx::PgPool) {
             .expect("organization name");
         assert!(has_class(name, "hidden"), "{name}");
         assert!(has_class(name, "sm:block"), "{name}");
-        assert!(brand_html.contains(">Nexo</span>"), "{brand_html}");
+        assert!(brand_html.contains(">Nexo Demo</span>"), "{brand_html}");
         assert_eq!(nesting_violations(&body), Vec::<String>::new(), "{path}");
     }
 }
