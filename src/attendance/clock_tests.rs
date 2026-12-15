@@ -205,6 +205,53 @@ async fn the_actions_follow_the_phase_of_the_clock(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn a_punch_is_never_stamped_before_the_persons_latest_one(pool: sqlx::PgPool) {
+    let ana = employee(&pool, "ana@nexo.dev").await;
+    // The server's clock stepped back after the entry was stamped (the clock
+    // of a VM is set back to its host's every few seconds): the entry is
+    // later than the instant every action that follows reads.
+    sqlx::query(
+        "INSERT INTO attendance_events (tenant_id, employee_id, event_time, kind) \
+         VALUES ($1, $2, now() + interval '1 minute', 'in')",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(ana)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    for action in [Action::Pause, Action::Resume, Action::Stop] {
+        assert_eq!(outcome(&pool, ana, action).await, "ok", "{action:?}");
+    }
+
+    // The punches read in the order they were recorded, and the run is
+    // closed.
+    assert_eq!(clock_of(&pool, ana).await.phase, ClockPhase::Idle);
+    assert_eq!(
+        kinds(&pool, ana).await,
+        vec![
+            "in".to_string(),
+            "pause".to_string(),
+            "resume".to_string(),
+            "out".to_string()
+        ]
+    );
+    let stamps: Vec<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT event_time FROM attendance_events WHERE tenant_id = $1 AND employee_id = $2 \
+         ORDER BY event_time",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(ana)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(
+        stamps.windows(2).all(|pair| pair[0] < pair[1]),
+        "no two punches share an instant: {stamps:?}"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_pause_is_subtracted_from_the_days_total(pool: sqlx::PgPool) {
     let ana = employee(&pool, "ana@nexo.dev").await;
     let day = today(&pool).await;
