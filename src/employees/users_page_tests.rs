@@ -27,6 +27,9 @@ fn day(text: &str) -> NaiveDate {
 fn row(n: u128, first: &str, state: UserState, created: &str, since: &str) -> UserRow {
     UserRow {
         id: Uuid::from_u128(n),
+        created_at: chrono::DateTime::parse_from_rfc3339(&format!("{created}T15:00:00Z"))
+            .unwrap()
+            .with_timezone(&chrono::Utc),
         first_name: first.into(),
         last_name: "Prueba".into(),
         email: format!("{}@nexo.test", first.to_lowercase()),
@@ -99,7 +102,7 @@ fn Harness(setup: Setup) -> impl IntoView {
     ui.loading_more.set(setup.loading_more);
     let options = Signal::stored(setup.options);
     view! {
-        <Toolbar url ui options on_download=Callback::new(|()| ())/>
+        <Toolbar url ui options on_download=Callback::new(|()| true)/>
         <Confirmation ui/>
         {setup.page.map(|page| view! { <Listing page url ui/> })}
     }

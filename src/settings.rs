@@ -9,27 +9,33 @@
 //! - Every rule is checked on the server ([`check`]); the page applies the
 //!   same functions to decide when "Guardar cambios" is usable.
 //! - The time zone goes through the write path of the vacation policies
-//!   screen (`crate::vacaciones::admin::policies::save::save_zone`): the
-//!   same check (a zone Postgres knows, under a world region), the same
-//!   change log and the same reader afterwards
-//!   (`crate::leaves::clock::time_zone`). Both screens edit it.
+//!   (`crate::vacaciones::admin::policies::save::save_zone_in`): the same
+//!   check (a zone Postgres knows, under a world region), the same change
+//!   log and the same reader afterwards (`crate::leaves::clock::time_zone`).
+//!   It is only edited here: Vacaciones › Políticas shows it and links to
+//!   this page.
 //! - The language is shown, not chosen: Nexo only speaks `es-AR` for now
 //!   (the database refuses any other).
-//! - Two admins saving at once: the last save wins, for the whole form (no
-//!   version check). The zone is written first, in its own transaction
-//!   under the policy lock (that write path's), then the rest; a database
-//!   failure between the two leaves the new zone with the old rest, and
-//!   saving again completes it.
+//! - A save is one transaction: the zone (under the policy lock, that write
+//!   path's), then the rest. A failure anywhere writes nothing at all, so
+//!   "No se guardaron los cambios" is always true. Two admins saving at
+//!   once: the last save wins, for the whole form (no version check).
 //!
-//! [`brand`] derives and applies the colour; [`page`] is the screen.
+//! [`brand`] derives and applies the colour; [`page`] is the screen;
+//! [`catalog`] and [`catalog_page`] are the Áreas and Puestos tabs.
 
 use leptos::prelude::*;
 use leptos::server_fn::codec::Json;
 use serde::{Deserialize, Serialize};
 
 pub mod brand;
+pub mod catalog;
 pub mod page;
 
+#[cfg(all(test, feature = "ssr"))]
+mod catalog_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod migration_0041_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod page_tests;
 #[cfg(all(test, feature = "ssr"))]
@@ -304,9 +310,10 @@ pub mod ssr {
         Ok(SettingsView { settings, zones })
     }
 
-    /// Saves `input` for `actor`'s company. Every rule is checked before
-    /// anything is written; the zone first, through its own write path,
-    /// which refuses an unknown one before writing; then the rest.
+    /// Saves `input` for `actor`'s company, in one transaction. Every rule
+    /// is checked before anything is written; the zone first, through its
+    /// own write path, which refuses an unknown one before writing; then
+    /// the rest. Any failure writes nothing.
     pub async fn save(
         pool: &PgPool,
         actor: &AuthUser,
@@ -314,7 +321,9 @@ pub mod ssr {
     ) -> Result<OrgSettings, ServerFnError> {
         allowed(actor)?;
         let checked = check(input).map_err(ServerFnError::new)?;
-        crate::vacaciones::admin::policies::save::save_zone(pool, actor, &input.time_zone).await?;
+        let mut tx = pool.begin().await?;
+        crate::vacaciones::admin::policies::save::save_zone_in(&mut tx, actor, &input.time_zone)
+            .await?;
         sqlx::query(
             "UPDATE organizations SET name = $2, support_email = $3, brand_color = $4 \
              WHERE id = $1",
@@ -323,8 +332,9 @@ pub mod ssr {
         .bind(&checked.name)
         .bind(&checked.support_email)
         .bind(&checked.brand_color)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         settings(pool, actor.tenant_id).await
     }
 
@@ -338,14 +348,20 @@ pub mod ssr {
         Ok(OrgBrand { name, brand_color })
     }
 
-    /// The brand the shells of `user` show (`crate::shell::session`): a
-    /// failed read is logged and shows the defaults, so it never keeps
-    /// anyone out of the app.
+    /// The brand the shells of `user` show (`crate::shell::session`),
+    /// through [`shown_brand`].
     pub async fn shell_brand(user: &AuthUser) -> OrgBrand {
         let read = match crate::auth::ssr::pool().await {
             Ok(pool) => brand(&pool, user.tenant_id).await,
             Err(err) => Err(err),
         };
-        crate::leaves::failures::logged("shell_brand", user.tenant_id, read).unwrap_or_default()
+        shown_brand(user.tenant_id, read)
+    }
+
+    /// What the shells of `tenant_id` show after reading its brand: a
+    /// failed read is logged and shows the defaults (the Nexo blue, no
+    /// name), so it never keeps anyone out of the app.
+    pub fn shown_brand(tenant_id: Uuid, read: Result<OrgBrand, ServerFnError>) -> OrgBrand {
+        crate::leaves::failures::logged("shell_brand", tenant_id, read).unwrap_or_default()
     }
 }

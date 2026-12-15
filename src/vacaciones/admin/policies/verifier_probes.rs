@@ -1414,7 +1414,14 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 // and brand colour; its CHECKs add no other column.
                 || x.as_str() == "organizations|support_email|text"
                 || x.as_str() == "organizations|locale|text"
-                || x.as_str() == "organizations|brand_color|text"),
+                || x.as_str() == "organizations|brand_color|text"
+                // 0041 (áreas and positions, S5 of `usuarios-roles-ajustes`)
+                // too: the área's description, the catalogue of positions
+                // and the legajo's position; its keys, index and CHECKs add
+                // no other column.
+                || x.as_str() == "departments|description|text"
+                || x.starts_with("positions|")
+                || x.as_str() == "employees|position_id|uuid"),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

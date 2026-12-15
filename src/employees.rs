@@ -19,6 +19,15 @@ pub struct Department {
     pub name: String,
 }
 
+/// A position ("puesto") of the organization's catalogue (S5 of
+/// `odd/tasks/usuarios-roles-ajustes.md`), as the legajo form offers it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
+pub struct Position {
+    pub id: Uuid,
+    pub name: String,
+}
+
 /// An employee record ("legajo digital").
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
@@ -27,7 +36,13 @@ pub struct Employee {
     pub first_name: String,
     pub last_name: String,
     pub email: String,
+    /// The position's name, as every screen shows it (blank without one).
     pub position: String,
+    /// The position of the catalogue (`None`: sin puesto). A reader that
+    /// selects only the display text (the org chart's own query) gets
+    /// `None` here.
+    #[cfg_attr(feature = "ssr", sqlx(default))]
+    pub position_id: Option<Uuid>,
     pub department_id: Option<Uuid>,
     pub department: Option<String>,
     pub manager_id: Option<Uuid>,
@@ -45,6 +60,10 @@ pub struct EmployeeInput {
     pub first_name: String,
     pub last_name: String,
     pub email: String,
+    /// The position as a name (blank: none), for clients that write it as
+    /// text; the admin form chooses one of the catalogue instead
+    /// ([`POSITION_FIELD`] of [`save_employee`]), and then this is unused.
+    #[serde(default)]
     pub position: String,
     pub department_id: Option<String>,
     pub manager_id: Option<String>,
@@ -87,7 +106,7 @@ pub async fn list_departments() -> Result<Vec<Department>, ServerFnError> {
     db::list_departments_in_tenant(&pool, user.tenant_id).await
 }
 
-/// What the legajo form shows (admin only): the catalogs of its two
+/// What the legajo form shows (admin only): the catalogs of its three
 /// selects, the legajo being edited (`None`: a new one), the server's
 /// date (the new legajo's default hire date) and the legajo's opening
 /// vacation balance (S7 of `odd/tasks/vacaciones-periodo-lct.md`; 0 for a
@@ -96,6 +115,8 @@ pub async fn list_departments() -> Result<Vec<Department>, ServerFnError> {
 pub struct EmployeeFormData {
     pub departments: Vec<Department>,
     pub managers: Vec<Employee>,
+    /// The positions of the catalogue, by name.
+    pub positions: Vec<Position>,
     pub employee: Option<Employee>,
     pub today: NaiveDate,
     pub opening_leave_days: i32,
@@ -104,6 +125,12 @@ pub struct EmployeeFormData {
 /// The field of the opening vacation balance (S7), outside
 /// [`EmployeeInput`] so only the admin form sends it.
 pub const OPENING_FIELD: &str = "opening_leave_days";
+
+/// The field of the position chosen from the catalogue (S5 of
+/// `odd/tasks/usuarios-roles-ajustes.md`): its id, or blank for none.
+/// Outside [`EmployeeInput`], so only the admin form sends it; without it
+/// the position is `input[position]`, a name.
+pub const POSITION_FIELD: &str = "position_id";
 
 /// The refusal of an opening balance that is not a whole number of days
 /// from 0 to 365.
@@ -127,20 +154,22 @@ pub fn parse_opening(raw: Option<&str>) -> Result<Option<i32>, String> {
     }
 }
 
-/// The [`OPENING_FIELD`] argument of [`save_employee`] as sent: `None`
-/// only when the request omits the field. Unlike `Option<String>`, which
-/// the form decoding turns into `None` for an empty value, a present but
-/// empty field stays `Some("")`, so [`parse_opening`] refuses it.
+/// An optional argument of [`save_employee`] as sent ([`OPENING_FIELD`],
+/// [`POSITION_FIELD`]): `None` only when the request omits the field.
+/// Unlike `Option<String>`, which the form decoding turns into `None` for
+/// an empty value, a present but empty field stays `Some("")`: an empty
+/// opening balance is refused ([`parse_opening`]), an empty position is
+/// none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct OpeningField(pub Option<String>);
+pub struct SentField(pub Option<String>);
 
-impl Serialize for OpeningField {
+impl Serialize for SentField {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.0.serialize(serializer)
     }
 }
 
-impl<'de> Deserialize<'de> for OpeningField {
+impl<'de> Deserialize<'de> for SentField {
     /// A present field is always `Some`, even empty; an omitted one gets
     /// [`Default`] through `#[server(default)]`.
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -199,12 +228,14 @@ pub async fn employee_form(id: Option<String>) -> Result<EmployeeFormData, Serve
 }
 
 /// Creates (`id` empty) or updates (`id` set) an employee (admin only),
-/// with the opening vacation balance when sent ([`parse_opening`]).
+/// with the opening vacation balance when sent ([`parse_opening`]) and the
+/// position of the catalogue when chosen ([`POSITION_FIELD`]).
 #[server]
 pub async fn save_employee(
     id: Option<String>,
     input: EmployeeInput,
-    #[server(default)] opening_leave_days: OpeningField,
+    #[server(default)] opening_leave_days: SentField,
+    #[server(default)] position_id: SentField,
 ) -> Result<Uuid, ServerFnError> {
     use crate::auth::ssr::{pool, require_any_role};
     use crate::employees::ssr as db;
@@ -212,12 +243,13 @@ pub async fn save_employee(
     let user = require_any_role(&[Role::Admin]).await?;
     let pool = pool().await?;
     let id = parse_id(id)?;
-    db::save_with_opening(
+    db::save_legajo(
         &pool,
         user.tenant_id,
         id,
         &input,
         opening_leave_days.0.as_deref(),
+        position_id.0.as_deref(),
     )
     .await
 }
@@ -294,8 +326,9 @@ fn parse_id(id: Option<String>) -> Result<Option<Uuid>, ServerFnError> {
 
 #[cfg(feature = "ssr")]
 pub mod ssr {
-    use super::{Department, Employee, EmployeeInput};
+    use super::{Department, Employee, EmployeeInput, Position};
     use crate::auth::{AuthUser, Role};
+    use crate::settings::catalog::ssr::{resolve_position, PositionChoice};
     use chrono::NaiveDate;
     use leptos::prelude::*;
     use sqlx::{PgConnection, PgPool};
@@ -303,7 +336,7 @@ pub mod ssr {
     use uuid::Uuid;
 
     const EMPLOYEE_SELECT: &str = "\
-        SELECT e.id, e.first_name, e.last_name, e.email, e.position, \
+        SELECT e.id, e.first_name, e.last_name, e.email, e.position, e.position_id, \
                e.department_id, d.name AS department, \
                e.manager_id, (m.first_name || ' ' || m.last_name) AS manager_name, \
                e.location, e.phone, e.hire_date, e.birth_date, e.status \
@@ -388,9 +421,16 @@ pub mod ssr {
                 .await?
             }
         };
+        let positions = sqlx::query_as::<_, Position>(
+            "SELECT id, name FROM positions WHERE tenant_id = $1 ORDER BY name, id",
+        )
+        .bind(actor.tenant_id)
+        .fetch_all(pool)
+        .await?;
         Ok(super::EmployeeFormData {
             departments: list_departments_in_tenant(pool, actor.tenant_id).await?,
             managers: list(pool, actor.tenant_id).await?,
+            positions,
             employee,
             today,
             opening_leave_days,
@@ -482,6 +522,22 @@ pub mod ssr {
         input: &EmployeeInput,
         opening: Option<&str>,
     ) -> Result<Uuid, ServerFnError> {
+        save_legajo(pool, tenant_id, id, input, opening, None).await
+    }
+
+    /// [`save_with_opening`] with the position as the admin form chooses it
+    /// ([`super::POSITION_FIELD`]: an id of the catalogue, blank for none);
+    /// not sent, the position is `input.position`, a name. Either way the
+    /// legajo stores the position and shows its name
+    /// ([`resolve_position`]), in one transaction with the rest.
+    pub async fn save_legajo(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        id: Option<Uuid>,
+        input: &EmployeeInput,
+        opening: Option<&str>,
+        position_id: Option<&str>,
+    ) -> Result<Uuid, ServerFnError> {
         let opening = super::parse_opening(opening).map_err(ServerFnError::new)?;
         validate(input)?;
         if let Some(id) = id {
@@ -538,7 +594,13 @@ pub mod ssr {
             return Err(ServerFnError::new(DUPLICATE_EMAIL));
         }
 
-        match id {
+        let mut tx = pool.begin().await?;
+        let choice = match position_id {
+            Some(chosen) => PositionChoice::Chosen(chosen),
+            None => PositionChoice::Named(&input.position),
+        };
+        let (position_id, position) = resolve_position(&mut tx, tenant_id, choice).await?;
+        let saved = match id {
             Some(id) => {
                 // Scoped to the tenant: another tenant's id matches no row,
                 // and a row gone since the check above is rejected too.
@@ -547,13 +609,14 @@ pub mod ssr {
                      SET first_name = $1, last_name = $2, email = $3, position = $4, \
                          department_id = $5, manager_id = $6, location = $7, phone = $8, \
                          hire_date = $9, birth_date = $10, \
-                         opening_leave_days = COALESCE($13, opening_leave_days) \
+                         opening_leave_days = COALESCE($13, opening_leave_days), \
+                         position_id = $14 \
                      WHERE id = $11 AND tenant_id = $12",
                 )
                 .bind(input.first_name.trim())
                 .bind(input.last_name.trim())
                 .bind(&email)
-                .bind(input.position.trim())
+                .bind(&position)
                 .bind(department_id)
                 .bind(manager_id)
                 .bind(&location)
@@ -563,27 +626,29 @@ pub mod ssr {
                 .bind(id)
                 .bind(tenant_id)
                 .bind(opening)
-                .execute(pool)
+                .bind(position_id)
+                .execute(&mut *tx)
                 .await
                 .map_err(email_conflict)?;
                 if updated.rows_affected() == 0 {
                     return Err(ServerFnError::new(EMPLOYEE_NOT_FOUND));
                 }
-                Ok(id)
+                id
             }
             None => {
                 let (new_id,): (Uuid,) = sqlx::query_as(
                     "INSERT INTO employees \
                      (tenant_id, first_name, last_name, email, position, department_id, \
-                      manager_id, location, phone, hire_date, birth_date, opening_leave_days) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12, 0)) \
+                      manager_id, location, phone, hire_date, birth_date, opening_leave_days, \
+                      position_id) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12, 0), $13) \
                      RETURNING id",
                 )
                 .bind(tenant_id)
                 .bind(input.first_name.trim())
                 .bind(input.last_name.trim())
                 .bind(&email)
-                .bind(input.position.trim())
+                .bind(&position)
                 .bind(department_id)
                 .bind(manager_id)
                 .bind(&location)
@@ -591,12 +656,15 @@ pub mod ssr {
                 .bind(hire_date)
                 .bind(birth_date)
                 .bind(opening)
-                .fetch_one(pool)
+                .bind(position_id)
+                .fetch_one(&mut *tx)
                 .await
                 .map_err(email_conflict)?;
-                Ok(new_id)
+                new_id
             }
-        }
+        };
+        tx.commit().await?;
+        Ok(saved)
     }
 
     /// Maps a violation of the global email constraint to the generic
@@ -891,9 +959,6 @@ pub mod ssr {
         if !email.contains('@') || email.len() < 5 {
             return Err(ServerFnError::new("El email no parece válido."));
         }
-        if input.position.trim().is_empty() {
-            return Err(ServerFnError::new("El puesto es obligatorio."));
-        }
         if NaiveDate::parse_from_str(&input.hire_date, "%Y-%m-%d").is_err() {
             return Err(ServerFnError::new(
                 "La fecha de ingreso debe ser AAAA-MM-DD.",
@@ -1074,9 +1139,22 @@ fn EmployeeForm(
     let EmployeeFormData {
         departments,
         managers,
+        positions,
         employee,
         ..
     } = data;
+    let position_id = employee
+        .as_ref()
+        .and_then(|employee| employee.position_id)
+        .map(|id| id.to_string());
+    let no_position = position_id.is_none();
+    let position_options = options(
+        positions
+            .into_iter()
+            .map(|position| (position.id.to_string(), position.name))
+            .collect(),
+        position_id.as_deref(),
+    );
     let stored = |name: fn(&Employee) -> Option<String>, fallback: &str| {
         employee
             .as_ref()
@@ -1166,9 +1244,20 @@ fn EmployeeForm(
                             <span class="block text-sm font-medium text-slate-700 mb-1">"Email"</span>
                             <input name="input[email]" type="email" required=true value=values.email class=FIELD_CLASS/>
                         </label>
+                        // S5 of `usuarios-roles-ajustes`: one of the catalogue.
                         <label class="block">
                             <span class="block text-sm font-medium text-slate-700 mb-1">"Puesto"</span>
-                            <input name="input[position]" required=true value=values.position class=FIELD_CLASS/>
+                            <select
+                                name=POSITION_FIELD
+                                aria-describedby="legajo-puesto-ayuda"
+                                class=FIELD_CLASS
+                            >
+                                <option value="" selected=no_position>"— Sin puesto —"</option>
+                                {position_options}
+                            </select>
+                            <span id="legajo-puesto-ayuda" class="mt-1 block text-xs text-slate-500">
+                                "Los puestos se cargan en Ajustes › Puestos."
+                            </span>
                         </label>
                         <label class="block">
                             <span class="block text-sm font-medium text-slate-700 mb-1">"Área"</span>
@@ -2001,14 +2090,16 @@ mod tests {
         attr(chosen, "value").unwrap().to_string()
     }
 
-    /// What submitting the form untouched sends, as the server fn reads it.
+    /// What submitting the form untouched sends, as the server fn reads it
+    /// (the position goes apart: [`chosen_position`]).
     fn submitted(html: &str) -> (String, EmployeeInput) {
         let text = |name: &str| input_value(html, &format!("input[{name}]"));
+        assert!(!html.contains(r#"name="input[position]""#), "{html}");
         let input = EmployeeInput {
             first_name: text("first_name"),
             last_name: text("last_name"),
             email: text("email"),
-            position: text("position"),
+            position: String::new(),
             department_id: Some(selected(html, "input[department_id]")),
             manager_id: Some(selected(html, "input[manager_id]")),
             location: Some(text("location")),
@@ -2017,6 +2108,37 @@ mod tests {
             birth_date: Some(text("birth_date")),
         };
         (input_value(html, "id"), input)
+    }
+
+    /// The position the form sends untouched ([`super::POSITION_FIELD`]).
+    fn chosen_position(html: &str) -> String {
+        selected(html, super::POSITION_FIELD)
+    }
+
+    /// Saves what the form `html` of legajo `id` sends untouched.
+    async fn save_untouched(pool: &sqlx::PgPool, id: Uuid, html: &str) {
+        let (_, sent) = submitted(html);
+        let opening = input_value(html, super::OPENING_FIELD);
+        ssr::save_legajo(
+            pool,
+            DEMO_ORG_ID,
+            Some(id),
+            &sent,
+            Some(&opening),
+            Some(&chosen_position(html)),
+        )
+        .await
+        .unwrap();
+    }
+
+    /// The id of position `name` of the demo company.
+    async fn position_named(pool: &sqlx::PgPool, name: &str) -> Uuid {
+        sqlx::query_scalar("SELECT id FROM positions WHERE tenant_id = $1 AND name = $2")
+            .bind(DEMO_ORG_ID)
+            .bind(name)
+            .fetch_one(pool)
+            .await
+            .unwrap()
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -2035,14 +2157,13 @@ mod tests {
             assert_eq!(sent_id, id.to_string());
             if id == person {
                 assert_eq!(
-                    [
-                        &input.first_name,
-                        &input.last_name,
-                        &input.email,
-                        &input.position
-                    ],
-                    ["Rita", "Ríos Paz", "rita@nexo.dev", "Analista Sr"]
+                    [&input.first_name, &input.last_name, &input.email],
+                    ["Rita", "Ríos Paz", "rita@nexo.dev"]
                 );
+                // The position of the catalogue, chosen in its select.
+                let analista_sr = position_named(&pool, "Analista Sr").await;
+                assert_eq!(chosen_position(&html), analista_sr.to_string());
+                assert!(html.contains(">Analista Sr</option>"), "{html}");
                 assert_eq!(input.department_id, Some(department.to_string()));
                 assert_eq!(input.manager_id, Some(manager.to_string()));
                 assert_eq!(input.location.as_deref(), Some("Córdoba"));
@@ -2065,9 +2186,7 @@ mod tests {
             }
             // Saving it untouched leaves the stored row byte-identical.
             let before = row_snapshot(&pool, id).await;
-            ssr::save(&pool, DEMO_ORG_ID, Some(id), &input)
-                .await
-                .unwrap();
+            save_untouched(&pool, id, &html).await;
             assert_eq!(row_snapshot(&pool, id).await, before, "{id}");
         }
     }
@@ -2082,6 +2201,8 @@ mod tests {
         assert!(html.contains(">Nuevo legajo</h2>"), "{html}");
         let (id, input) = submitted(&html);
         assert_eq!(id, "");
+        // No position chosen: none.
+        assert_eq!(chosen_position(&html), "");
         let blank = Some(String::new());
         assert_eq!(
             input,
@@ -2166,12 +2287,14 @@ mod tests {
              Se suman a su saldo."
         ));
         let (_, sent) = submitted(&html);
-        let opening = input_value(&html, super::OPENING_FIELD);
-        ssr::save_with_opening(&pool, DEMO_ORG_ID, Some(ana), &sent, Some(&opening))
-            .await
-            .unwrap();
+        save_untouched(&pool, ana, &html).await;
         assert_eq!(row_snapshot(&pool, ana).await, before);
-        ssr::save(&pool, DEMO_ORG_ID, Some(ana), &sent)
+        // Any other caller names the position (and sends no opening).
+        let named = EmployeeInput {
+            position: "Analista".into(),
+            ..sent.clone()
+        };
+        ssr::save(&pool, DEMO_ORG_ID, Some(ana), &named)
             .await
             .unwrap();
         assert_eq!(row_snapshot(&pool, ana).await, before);
@@ -2229,10 +2352,7 @@ mod tests {
         assert_eq!(selected(&html, "input[manager_id]"), manager.to_string());
         assert!(html.contains(">Ana Ríos (inactivo)</option>"), "{html}");
         let before = row_snapshot(&pool, person).await;
-        let (_, sent) = submitted(&html);
-        ssr::save(&pool, DEMO_ORG_ID, Some(person), &sent)
-            .await
-            .unwrap();
+        save_untouched(&pool, person, &html).await;
         assert_eq!(row_snapshot(&pool, person).await, before);
 
         // Even when the catalogs lack them, the stored ones are offered

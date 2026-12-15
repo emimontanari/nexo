@@ -239,12 +239,16 @@ mod tests {
         // ranges (empty: every row keeps its one range where it was). 0039
         // dates the legajo's status (`status_changed_at`) and the account's
         // first sign-in (`first_sign_in_at`): every other column stays, and
-        // both are backfilled (below).
+        // both are backfilled (below). 0041 adds the área's `description`
+        // (empty for every row) and links every legajo to the position of
+        // its text (`position_id`, below); its text stays as it was.
         let fingerprint = |table: &'static str| {
             let pool = pool.clone();
             let row = match table {
                 "leave_types" => "(t.id, t.code, t.name, t.deducts_balance, t.tenant_id)",
-                "employees" => "(to_jsonb(t) - 'opening_leave_days' - 'status_changed_at')",
+                "employees" => {
+                    "(to_jsonb(t) - 'opening_leave_days' - 'status_changed_at' - 'position_id')"
+                }
                 "users" => "(to_jsonb(t) - 'first_sign_in_at')",
                 "leave_requests" => {
                     "(to_jsonb(t) - 'cancelled_by' - 'cancelled_at' - 'exception_reason' \
@@ -252,7 +256,7 @@ mod tests {
                       - 'annulled_by' - 'annulled_at' - 'annulment_reason' - 'hours' \
                       - 'bank_minutes_consumed')"
                 }
-                "departments" => "(to_jsonb(t) - 'max_absent')",
+                "departments" => "(to_jsonb(t) - 'max_absent' - 'description')",
                 "attendance_events" => "(to_jsonb(t) - 'workplace' - 'voided_at')",
                 // 0033 adds the template's colour and archive trail, 0034
                 // its description; the seeded rows keep every other column.
@@ -378,6 +382,24 @@ mod tests {
             (undated, unsigned),
             (0, 0),
             "0039 dates every status at its legajo's creation and signs in every account"
+        );
+        // 0041: every legajo with a position points at the one of its
+        // company named as its text (which stays as it was, above); no área
+        // gets a description.
+        let (unlinked, mismatched, described): (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM employees \
+                     WHERE btrim(position) <> '' AND position_id IS NULL), \
+                    (SELECT COUNT(*) FROM employees e JOIN positions p ON p.id = e.position_id \
+                     WHERE p.name <> e.position OR p.tenant_id <> e.tenant_id), \
+                    (SELECT COUNT(*) FROM departments WHERE description IS NOT NULL)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (unlinked, mismatched, described),
+            (0, 0, 0),
+            "0041 links every legajo to its position and describes no área"
         );
         let (openings, cancellations): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM employees WHERE opening_leave_days <> 0), \

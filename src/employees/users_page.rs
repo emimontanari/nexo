@@ -11,7 +11,9 @@
 //! list. The page owns what a refetch must not rebuild (the search input,
 //! the open popup, the rows "Cargar más" appended, the confirmation and
 //! the messages); the table is rebuilt from each answer and writes nothing
-//! when it mounts.
+//! when it mounts. "Cargar más" asks for the rows after the last one shown
+//! ([`super::users::UsersCursor`]), and the download of a list over
+//! [`super::users::MAX_CSV_ROWS`] people says to narrow it instead.
 //!
 //! The row menu offers what exists today: "Ver perfil" (the legajo form),
 //! and "Desactivar usuario" or "Reactivar usuario", which ask first and go
@@ -26,7 +28,7 @@ use uuid::Uuid;
 
 use super::users::{
     filename, list_users, user_filters, FilterOptions, UserRow, UserState, UsersInput, UsersPage,
-    UsersQuery, PAGE_HREF,
+    UsersQuery, CSV_TOO_MANY, MAX_CSV_ROWS, PAGE_HREF,
 };
 use super::{deactivate_employee, future_leave_to_cancel, reactivate_employee};
 use crate::attendance::clock::refusal_text;
@@ -194,18 +196,20 @@ pub fn UsersDirectory(
     });
     let data = Resource::new(
         move || (input.get(), ui.refresh.get()),
-        |(input, _)| list_users(input, 0),
+        |(input, _)| list_users(input, None),
     );
     // The options of Área and Puesto: asked from the browser once the page
     // is up (never on the server), read only when a filter opens.
     let options = LocalResource::new(user_filters);
     let options = Signal::derive(move || options.get().and_then(Result::ok));
     let on_download = Callback::new(move |()| {
-        let message = match data.get_untracked() {
-            Some(Ok(page)) => download_message(&page),
-            _ => "Descargando el CSV de usuarios.".to_owned(),
+        let (message, goes) = match data.get_untracked() {
+            Some(Ok(page)) if page.total > MAX_CSV_ROWS as u64 => (CSV_TOO_MANY.to_owned(), false),
+            Some(Ok(page)) => (download_message(&page), true),
+            _ => ("Descargando el CSV de usuarios.".to_owned(), true),
         };
         ui.toasts.push(message, None);
+        goes
     });
     let navigate = use_navigate();
     let on_search = Callback::new(move |text: String| {
@@ -287,8 +291,9 @@ pub fn Toolbar(
     ui: Ui,
     /// The options of Área and Puesto (`None` while they load).
     options: Signal<Option<FilterOptions>>,
-    /// Called when the CSV link is followed.
-    on_download: Callback<()>,
+    /// Called when the CSV link is pressed: `false` keeps the browser from
+    /// following it (the list is over the CSV's cap).
+    on_download: Callback<(), bool>,
 ) -> AnyView {
     let states = Signal::derive(|| {
         Some(
@@ -370,7 +375,11 @@ pub fn Toolbar(
                         href=href
                         attr:download=""
                         attr:data-usuarios="descargar"
-                        on:click=move |_| on_download.run(())
+                        on:click=move |ev: leptos::ev::MouseEvent| {
+                            if !on_download.run(()) {
+                                ev.prevent_default();
+                            }
+                        }
                     />
                 }
             }}
@@ -710,7 +719,11 @@ pub fn Listing(page: UsersPage, url: Memo<UsersQuery>, ui: Ui) -> AnyView {
     };
     let actions = RowActions::new(row_actions, on_select)
         .label(|row: &UserRow| format!("Acciones de {}", row.full_name()));
-    let on_more = Callback::new(move |()| load_more(ui, shown.get_untracked()));
+    let on_more = Callback::new(move |()| {
+        if let Some(last) = rows.with_untracked(|rows| rows.last().map(UserRow::cursor)) {
+            load_more(ui, last);
+        }
+    });
     let empty = move || empty_state(&url.get_untracked());
     view! {
         <p aria-live="polite" class="mt-5 mb-3 text-base text-ink" data-usuarios="total">
@@ -779,9 +792,9 @@ fn empty_state(query: &UsersQuery) -> AnyView {
     .into_any()
 }
 
-/// Asks the server for the rows after the `shown` ones and appends them,
-/// unless the query or a refresh changed meanwhile.
-fn load_more(ui: Ui, shown: usize) {
+/// Asks the server for the rows right after `last` (the last one shown) and
+/// appends them, unless the query or a refresh changed meanwhile.
+fn load_more(ui: Ui, last: super::users::UsersCursor) {
     if ui.loading_more.get_untracked() {
         return;
     }
@@ -790,7 +803,7 @@ fn load_more(ui: Ui, shown: usize) {
     ui.loading_more.set(true);
     ui.more_failed.set(None);
     leptos::task::spawn_local(async move {
-        let answer = list_users(input.clone(), shown as i64).await;
+        let answer = list_users(input.clone(), Some(last)).await;
         let current = ui.input.try_with_untracked(|now| *now == input) == Some(true)
             && ui.refresh.try_get_untracked() == Some(refresh);
         if current {
@@ -798,7 +811,7 @@ fn load_more(ui: Ui, shown: usize) {
                 Ok(page) => {
                     ui.more.try_update(|more| {
                         for row in page.rows {
-                            // A row created meanwhile shifts the pages: never twice.
+                            // Two answers for the same last row: never twice.
                             if !more.iter().any(|seen| seen.id == row.id) {
                                 more.push(row);
                             }

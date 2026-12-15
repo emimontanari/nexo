@@ -244,7 +244,12 @@ fn the_form_checks_in_its_order_and_knows_its_refusals() {
 
 /// A signed-in account of `tenant` with `role` (a real row: the change log
 /// of the zone points at it).
-async fn account(pool: &sqlx::PgPool, tenant: Uuid, email: &str, role: Role) -> AuthUser {
+pub(super) async fn account(
+    pool: &sqlx::PgPool,
+    tenant: Uuid,
+    email: &str,
+    role: Role,
+) -> AuthUser {
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO users (tenant_id, email, password_hash, role) \
          VALUES ($1, $2, 'x', $3) RETURNING id",
@@ -269,7 +274,7 @@ async fn account(pool: &sqlx::PgPool, tenant: Uuid, email: &str, role: Role) -> 
     }
 }
 
-async fn other_company(pool: &sqlx::PgPool) -> Uuid {
+pub(super) async fn other_company(pool: &sqlx::PgPool) -> Uuid {
     sqlx::query_scalar(
         "INSERT INTO organizations (name, slug, time_zone) \
          VALUES ('Otra', 'otra', 'Europe/Madrid') RETURNING id",
@@ -460,6 +465,42 @@ async fn each_refusal_leaves_the_settings_as_they_were(pool: sqlx::PgPool) {
     }
 }
 
+#[sqlx::test(migrations = "./migrations")]
+async fn a_save_that_fails_halfway_writes_nothing_not_even_the_zone(pool: sqlx::PgPool) {
+    let admin = account(&pool, DEMO_ORG_ID, "rrhh@nexo.test", Role::Admin).await;
+    // The write of the rest fails after the zone's: a trigger refuses the
+    // name, as a database failure would.
+    sqlx::raw_sql(
+        "CREATE FUNCTION nexo_test_refuse_name() RETURNS trigger AS $$ \
+         BEGIN \
+           IF NEW.name = 'Falla a mitad' THEN RAISE EXCEPTION 'falla de prueba'; END IF; \
+           RETURN NEW; \
+         END $$ LANGUAGE plpgsql; \
+         CREATE TRIGGER nexo_test_refuse_name BEFORE UPDATE ON organizations \
+         FOR EACH ROW EXECUTE FUNCTION nexo_test_refuse_name();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let before = stored(&pool, DEMO_ORG_ID).await;
+    let input = SettingsInput {
+        name: "Falla a mitad".into(),
+        ..valid()
+    };
+    assert_ne!(input.time_zone, before.0[3], "the zone changes too");
+    let failed = ssr::save(&pool, &admin, &input).await;
+    assert!(failed.is_err(), "{failed:?}");
+    // Nothing at all: the zone, its change log and the rest as they were,
+    // so the form's "No se guardaron los cambios" is true.
+    assert_eq!(stored(&pool, DEMO_ORG_ID).await, before);
+    assert_eq!(
+        crate::leaves::clock::time_zone(&pool, DEMO_ORG_ID)
+            .await
+            .unwrap(),
+        "America/Argentina/Buenos_Aires"
+    );
+}
+
 /// The day it is at `at` for `tenant`, as every leave rule reads it.
 async fn day_at(pool: &sqlx::PgPool, tenant: Uuid, at: &str) -> NaiveDate {
     let at: DateTime<Utc> = DateTime::parse_from_rfc3339(at).unwrap().into();
@@ -562,4 +603,29 @@ async fn a_save_writes_the_form_and_the_zone_the_app_reads(pool: sqlx::PgPool) {
 
     // Another company is untouched.
     assert_eq!(stored(&pool, other).await, other_before);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_failed_brand_read_shows_the_defaults(pool: sqlx::PgPool) {
+    use leptos::prelude::*;
+    // A company that cannot be read (here, one that does not exist).
+    let missing = Uuid::new_v4();
+    let read = ssr::brand(&pool, missing).await;
+    assert!(read.is_err(), "{read:?}");
+    let shown = ssr::shown_brand(missing, read);
+    assert_eq!(shown, OrgBrand::default());
+    // The shells render it with the default tokens: no style at all.
+    Owner::new().with(|| {
+        let shell = super::ShellBrand::provide(shown);
+        assert_eq!(shell.style(), None);
+        assert_eq!(shell.name().get_untracked(), "");
+    });
+    // A read that works shows what is stored.
+    assert_eq!(
+        ssr::shown_brand(DEMO_ORG_ID, ssr::brand(&pool, DEMO_ORG_ID).await),
+        OrgBrand {
+            name: "Nexo Demo".into(),
+            brand_color: None,
+        }
+    );
 }

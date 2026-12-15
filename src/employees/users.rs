@@ -19,12 +19,19 @@
 //! that change and the first sign-in for an active one.
 //!
 //! The URL holds the search and the filters ([`UsersQuery`]): `buscar`, and
-//! the repeated keys `estado`, `area` and `puesto` (a puesto is free text,
-//! so it may hold a comma). The list and the CSV read the same filters and
-//! go through the same query, sorted by creation, newest first. Only RR.HH.
-//! (the admin role) reads them, always inside its company.
+//! the repeated keys `estado`, `area` and `puesto` (a puesto is the name of
+//! a position of the catalogue, so it may hold a comma). The list and the
+//! CSV read the same filters and go through the same query, sorted by
+//! creation, newest first. Only RR.HH. (the admin role) reads them, always
+//! inside its company.
+//!
+//! "Cargar más" asks for the rows after the last one shown ([`UsersCursor`],
+//! keyset on the sort key): a person created or leaving the filter
+//! meanwhile moves no row from one page to the next. The CSV refuses an
+//! `estado` or an `area` its URL cannot mean (like the list's server
+//! function), and carries up to [`MAX_CSV_ROWS`] people.
 
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use leptos::prelude::*;
 use leptos::server_fn::codec::Json;
 use leptos_router::params::ParamsMap;
@@ -47,8 +54,11 @@ pub const MAX_AREAS: usize = 50;
 pub const MAX_POSITIONS: usize = 50;
 /// The longest puesto of the filter, in characters.
 pub const MAX_POSITION_CHARS: usize = 200;
-/// The farthest row a page may start at.
-pub const MAX_OFFSET: i64 = 1_000_000;
+/// The most people one CSV carries. The file is built in memory for one
+/// request: 10.000 rows are about 1,5 MB, more than any company Nexo is
+/// sized for has today, and the cap keeps one download from holding the
+/// server for an unbounded time. Above it the filters narrow the file.
+pub const MAX_CSV_ROWS: usize = 10_000;
 /// The value of the área filter for the legajos without área.
 pub const NO_AREA: &str = "sin-area";
 
@@ -68,8 +78,9 @@ pub const TOO_MANY_AREAS: &str = "Podés filtrar por hasta 50 áreas.";
 pub const TOO_MANY_POSITIONS: &str = "Podés filtrar por hasta 50 puestos.";
 /// A puesto over [`MAX_POSITION_CHARS`].
 pub const POSITION_TOO_LONG: &str = "Cada puesto del filtro puede tener hasta 200 caracteres.";
-/// A page that starts before the first row or past [`MAX_OFFSET`].
-pub const BAD_OFFSET: &str = "La página pedida no existe.";
+/// A CSV over [`MAX_CSV_ROWS`].
+pub const CSV_TOO_MANY: &str = "La descarga puede tener hasta 10.000 personas. \
+    Usá los filtros o la búsqueda para achicarla y probá de nuevo.";
 
 const SEARCH: &str = "buscar";
 const STATE: &str = "estado";
@@ -271,6 +282,19 @@ impl UsersQuery {
     }
 }
 
+/// What a URL asks the server for, as it says it: unlike
+/// [`UsersQuery::from_params`] (the page, which drops what it cannot mean),
+/// every `estado` and `area` goes to the server, which refuses an unknown
+/// one, so a download never carries more than was asked.
+pub fn input_as_sent(params: &ParamsMap) -> UsersInput {
+    let all = |key: &str| params.get_all(key).unwrap_or_default();
+    UsersInput {
+        states: all(STATE),
+        areas: all(AREA),
+        ..UsersQuery::from_params(params).input()
+    }
+}
+
 /// The search and the filters as the server receives them (checked there).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct UsersInput {
@@ -282,10 +306,20 @@ pub struct UsersInput {
     pub positions: Vec<String>,
 }
 
+/// Where a page of the list starts: right after the row with this sort
+/// key (creation, then id, both newest first).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct UsersCursor {
+    pub created_at: DateTime<Utc>,
+    pub id: Uuid,
+}
+
 /// One row of the list and of the CSV.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserRow {
     pub id: Uuid,
+    /// When the legajo was created (the sort key, with the id).
+    pub created_at: DateTime<Utc>,
     pub first_name: String,
     pub last_name: String,
     pub email: String,
@@ -303,6 +337,14 @@ impl UserRow {
     /// "Nombre Apellido".
     pub fn full_name(&self) -> String {
         format!("{} {}", self.first_name, self.last_name)
+    }
+
+    /// The page that follows this row starts here.
+    pub fn cursor(&self) -> UsersCursor {
+        UsersCursor {
+            created_at: self.created_at,
+            id: self.id,
+        }
     }
 }
 
@@ -389,9 +431,13 @@ fn push_row(out: &mut String, fields: &[String]) {
     out.push_str("\r\n");
 }
 
-/// One page of the list (RR.HH. only): the rows from `offset` on.
+/// One page of the list (RR.HH. only): the first rows, or those right
+/// after `after`.
 #[server(input = Json)]
-pub async fn list_users(filter: UsersInput, offset: i64) -> Result<UsersPage, ServerFnError> {
+pub async fn list_users(
+    filter: UsersInput,
+    after: Option<UsersCursor>,
+) -> Result<UsersPage, ServerFnError> {
     use crate::auth::ssr::{pool, require_any_role};
     use crate::auth::Role;
 
@@ -400,7 +446,7 @@ pub async fn list_users(filter: UsersInput, offset: i64) -> Result<UsersPage, Se
     crate::leaves::failures::masked(
         "users_list",
         user.tenant_id,
-        ssr::page_at(&pool, &user, &filter, offset, chrono::Utc::now()).await,
+        ssr::page_at(&pool, &user, &filter, after, chrono::Utc::now()).await,
     )
 }
 
@@ -553,6 +599,7 @@ pub mod ssr {
     #[derive(sqlx::FromRow)]
     struct Row {
         id: Uuid,
+        created_at: DateTime<Utc>,
         first_name: String,
         last_name: String,
         email: String,
@@ -568,6 +615,7 @@ pub mod ssr {
         fn into_user(self) -> UserRow {
             UserRow {
                 id: self.id,
+                created_at: self.created_at,
                 first_name: self.first_name,
                 last_name: self.last_name,
                 email: self.email,
@@ -582,18 +630,20 @@ pub mod ssr {
         }
     }
 
-    /// The rows of `filter`, newest first, `limit` of them (all when
-    /// `None`) from `offset` on.
+    /// The rows of `filter`, newest first, `limit` of them, from the first
+    /// one or right after `after`.
     async fn rows(
         pool: &PgPool,
         tenant_id: Uuid,
         zone: &str,
         filter: &Filter,
-        limit: Option<i64>,
-        offset: i64,
+        limit: i64,
+        after: Option<UsersCursor>,
     ) -> Result<Vec<UserRow>, ServerFnError> {
         let rows = sqlx::query_as::<_, Row>(&format!(
-            "{FILTERED} ORDER BY p.created_at DESC, p.id DESC LIMIT $8 OFFSET $9"
+            "{FILTERED} \
+               AND ($8::timestamptz IS NULL OR (p.created_at, p.id) < ($8, $9::uuid)) \
+             ORDER BY p.created_at DESC, p.id DESC LIMIT $10"
         ))
         .bind(tenant_id)
         .bind(zone)
@@ -602,8 +652,9 @@ pub mod ssr {
         .bind(&filter.areas)
         .bind(filter.no_area)
         .bind(&filter.positions)
+        .bind(after.map(|after| after.created_at))
+        .bind(after.map(|after| after.id))
         .bind(limit)
-        .bind(offset)
         .fetch_all(pool)
         .await?;
         Ok(rows.into_iter().map(Row::into_user).collect())
@@ -638,38 +689,29 @@ pub mod ssr {
         }
     }
 
-    /// The page of `input` from `offset` on, for `actor` at instant `now`.
+    /// The page of `input` (the first, or the one right after `after`),
+    /// for `actor` at instant `now`.
     pub async fn page_at(
         pool: &PgPool,
         actor: &AuthUser,
         input: &UsersInput,
-        offset: i64,
+        after: Option<UsersCursor>,
         now: DateTime<Utc>,
     ) -> Result<UsersPage, ServerFnError> {
         allowed(actor)?;
         let filter = check(input).map_err(ServerFnError::new)?;
-        if !(0..=MAX_OFFSET).contains(&offset) {
-            return Err(ServerFnError::new(BAD_OFFSET));
-        }
         let zone = crate::leaves::clock::time_zone(pool, actor.tenant_id).await?;
         Ok(UsersPage {
-            rows: rows(
-                pool,
-                actor.tenant_id,
-                &zone,
-                &filter,
-                Some(PAGE_SIZE),
-                offset,
-            )
-            .await?,
+            rows: rows(pool, actor.tenant_id, &zone, &filter, PAGE_SIZE, after).await?,
             total: count(pool, actor.tenant_id, &zone, &filter).await?,
             today: crate::leaves::clock::today_at(pool, actor.tenant_id, now).await?,
         })
     }
 
     /// The options of the filters, for `actor`: every área of the company
-    /// by name, then "Sin área" when some legajo has none; every puesto
-    /// its legajos have.
+    /// by name, then "Sin área" when some legajo has none; every position
+    /// of the company's catalogue by name (S5), its name being the text the
+    /// legajos with it show, which the filter matches.
     pub async fn filters(pool: &PgPool, actor: &AuthUser) -> Result<FilterOptions, ServerFnError> {
         allowed(actor)?;
         let facets = |rows: Vec<(String, String, i64)>| {
@@ -707,8 +749,9 @@ pub mod ssr {
         }
         let positions = facets(
             sqlx::query_as(
-                "SELECT position, position, count(*) FROM employees WHERE tenant_id = $1 \
-                 GROUP BY position ORDER BY position",
+                "SELECT p.name, p.name, count(e.id) FROM positions p \
+                 LEFT JOIN employees e ON e.position_id = p.id AND e.tenant_id = p.tenant_id \
+                 WHERE p.tenant_id = $1 GROUP BY p.id, p.name ORDER BY p.name, p.id",
             )
             .bind(actor.tenant_id)
             .fetch_all(pool)
@@ -717,7 +760,8 @@ pub mod ssr {
         Ok(FilterOptions { areas, positions })
     }
 
-    /// The CSV of `input` (every page), for `actor` at instant `now`.
+    /// The CSV of `input` (every page), for `actor` at instant `now`;
+    /// refused over [`MAX_CSV_ROWS`] people.
     pub async fn export_at(
         pool: &PgPool,
         actor: &AuthUser,
@@ -727,7 +771,12 @@ pub mod ssr {
         allowed(actor)?;
         let filter = check(input).map_err(ServerFnError::new)?;
         let zone = crate::leaves::clock::time_zone(pool, actor.tenant_id).await?;
-        let rows = rows(pool, actor.tenant_id, &zone, &filter, None, 0).await?;
+        // One more than the cap tells a file over it without counting.
+        let over = MAX_CSV_ROWS as i64 + 1;
+        let rows = rows(pool, actor.tenant_id, &zone, &filter, over, None).await?;
+        if rows.len() > MAX_CSV_ROWS {
+            return Err(ServerFnError::new(CSV_TOO_MANY));
+        }
         let today = crate::leaves::clock::today_at(pool, actor.tenant_id, now).await?;
         Ok(CsvExport {
             filename: filename(today),
@@ -779,11 +828,11 @@ pub mod ssr {
             Ok(None) => return text_response(StatusCode::UNAUTHORIZED, SIGN_IN),
             Err(_) => return text_response(StatusCode::INTERNAL_SERVER_ERROR, UNEXPECTED_FAILURE),
         };
-        let query = UsersQuery::from_params(&params(raw_query.as_deref().unwrap_or_default()));
+        let input = input_as_sent(&params(raw_query.as_deref().unwrap_or_default()));
         let result = masked(
             "users_csv",
             user.tenant_id,
-            export_at(&pool, &user, &query.input(), request_now(&headers)).await,
+            export_at(&pool, &user, &input, request_now(&headers)).await,
         );
         match result {
             Ok(export) => Response::builder()

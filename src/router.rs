@@ -130,6 +130,8 @@ mod tests {
     // The general settings and the brand in both shells (T4 and T6 of
     // `odd/tasks/usuarios-roles-ajustes.md`) through HTTP.
     mod settings_http;
+    // Áreas and Puestos of the settings (T5 of
+    // `odd/tasks/usuarios-roles-ajustes.md`) through HTTP.
 
     use super::{build_router, build_router_with, build_router_with_limiter};
     use crate::auth::ssr::{hash_password, LoginRateLimiter, MAX_LOGIN_EMAIL_LEN};
