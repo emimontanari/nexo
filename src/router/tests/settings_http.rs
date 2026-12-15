@@ -301,10 +301,19 @@ async fn both_shells_and_their_pages_render_in_place(pool: sqlx::PgPool) {
     let app = test_router(pool.clone());
     let session = login(app.clone(), admin).await;
 
+    // The tabs of the settings and their full-screen form (T5) are states
+    // of the same page, in its URL: each renders in place too.
+    let settings_states = [
+        "/admin/ajustes?tab=areas",
+        "/admin/ajustes?tab=puestos",
+        "/admin/ajustes?tab=areas&area=nueva",
+        "/admin/ajustes?tab=puestos&puesto=nuevo",
+    ];
     let pages = PANEL_URLS
         .iter()
         .map(|path| (*path, SHELL_MARKER))
-        .chain(ADMIN_URLS.iter().map(|path| (*path, ADMIN_SHELL_MARKER)));
+        .chain(ADMIN_URLS.iter().map(|path| (*path, ADMIN_SHELL_MARKER)))
+        .chain(settings_states.map(|path| (path, ADMIN_SHELL_MARKER)));
     for (path, marker) in pages {
         let (status, _, body) = page_get(app.clone(), path, Some(&session)).await;
         assert_eq!(status, StatusCode::OK, "{path}");

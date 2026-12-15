@@ -349,3 +349,73 @@ fn the_draft_follows_the_rules_and_discard_restores_it() {
         assert!(!form.dirty());
     });
 }
+
+/// The name of every `pub const …: &str` of `src/settings.rs`.
+fn declared_messages() -> Vec<String> {
+    include_str!("../settings.rs")
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("pub const "))
+        .filter_map(|rest| rest.split_once(": &str").map(|(name, _)| name.to_owned()))
+        .collect()
+}
+
+#[test]
+fn every_refusal_of_the_form_is_shown_as_the_server_words_it() {
+    use super::{
+        low_contrast, COLOR_INVALID, DENIED, EMAIL_INVALID, EMAIL_TOO_LONG, LOCALE, LOCALE_LABEL,
+        NAME_TOO_LONG, PAGE_HREF, ZONE_INVALID,
+    };
+    // Every message of the module, by name: a refusal the form shows as it
+    // is, or something that is not one. A new one fails here until it is
+    // listed (and, if it is a refusal, `is_rule` maps it).
+    let refusals: Vec<(&str, String)> = vec![
+        ("DENIED", DENIED.into()),
+        ("NAME_REQUIRED", NAME_REQUIRED.into()),
+        ("NAME_TOO_LONG", NAME_TOO_LONG.into()),
+        ("EMAIL_REQUIRED", EMAIL_REQUIRED.into()),
+        ("EMAIL_TOO_LONG", EMAIL_TOO_LONG.into()),
+        ("EMAIL_INVALID", EMAIL_INVALID.into()),
+        ("COLOR_INVALID", COLOR_INVALID.into()),
+        ("LOW_CONTRAST_PREFIX", low_contrast(1.8)),
+    ];
+    let others = [
+        ("PAGE_HREF", PAGE_HREF),
+        ("LOCALE", LOCALE),
+        ("LOCALE_LABEL", LOCALE_LABEL),
+        ("SAVE_FAILED", SAVE_FAILED),
+    ];
+    let mut listed: Vec<String> = refusals
+        .iter()
+        .map(|(name, _)| (*name).to_owned())
+        .chain(others.iter().map(|(name, _)| (*name).to_owned()))
+        .collect();
+    listed.sort();
+    let mut declared = declared_messages();
+    declared.sort();
+    assert_eq!(declared, listed);
+
+    // The zone's refusal comes from its write path (the vacation
+    // policies'): shown as it is too.
+    let shown = |message: &str| {
+        Owner::new().with(|| {
+            let form = Form::new(stored(), None);
+            form.refused(&ServerFnError::new(message));
+            form.failed.get_untracked()
+        })
+    };
+    for message in refusals
+        .iter()
+        .map(|(_, message)| message.as_str())
+        .chain([ZONE_INVALID])
+    {
+        assert_eq!(shown(message).as_deref(), Some(message));
+    }
+    // Anything else (a connection or a database failure) is the design's
+    // message, never its text.
+    for failure in [
+        crate::leaves::failures::UNEXPECTED_FAILURE,
+        "error returned from database: x",
+    ] {
+        assert_eq!(shown(failure).as_deref(), Some(SAVE_FAILED), "{failure}");
+    }
+}

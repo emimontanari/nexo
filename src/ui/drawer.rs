@@ -307,8 +307,8 @@ fn outside_key(key: &str, open: bool, inside: bool) -> Option<OutsideKey> {
     }
 }
 
-/// Keeps Tab and Shift+Tab inside `panel`.
-fn trap_tab(panel: &web_sys::Element, ev: &web_sys::KeyboardEvent) {
+/// Keeps Tab and Shift+Tab inside `panel` (also [`super::dialog`]'s).
+pub(super) fn trap_tab(panel: &web_sys::Element, ev: &web_sys::KeyboardEvent) {
     let Some(first) = panel.query_selector(FOCUSABLE).ok().flatten() else {
         ev.prevent_default();
         return;
@@ -359,7 +359,7 @@ fn focus(element: &web_sys::Element) {
 /// never in reactive storage: a `StoredValue::new_local` made here during
 /// the server render is a `SendWrapper` that panics when its owner is
 /// cleaned up on another tokio worker, truncating the streamed page.
-fn manage_focus_and_scroll(open: Signal<bool>, panel: NodeRef<html::Div>) {
+pub(super) fn manage_focus_and_scroll(open: Signal<bool>, panel: NodeRef<html::Div>) {
     let locked = Arc::new(AtomicBool::new(false));
     Effect::new({
         let locked = Arc::clone(&locked);
@@ -401,7 +401,11 @@ fn manage_focus_and_scroll(open: Signal<bool>, panel: NodeRef<html::Div>) {
 /// closes on Escape and brings the focus back in on Tab. Registered from an
 /// effect, so it only exists in the browser (nothing is created during the
 /// server render), and removed with the drawer.
-fn keys_from_outside(open: Signal<bool>, panel: NodeRef<html::Div>, on_close: Callback<()>) {
+pub(super) fn keys_from_outside(
+    open: Signal<bool>,
+    panel: NodeRef<html::Div>,
+    on_close: Callback<()>,
+) {
     Effect::new(move |_| {
         let listener = window_event_listener(leptos::ev::keydown, move |ev| {
             let Some(panel) = panel.get_untracked() else {
@@ -426,12 +430,20 @@ fn keys_from_outside(open: Signal<bool>, panel: NodeRef<html::Div>, on_close: Ca
 }
 
 fn focus_initial(panel: &web_sys::Element) {
-    let in_body = panel
-        .query_selector("[data-drawer-body]")
-        .ok()
-        .flatten()
-        .and_then(|body| body.query_selector(FOCUSABLE).ok().flatten());
-    if let Some(target) = in_body.or_else(|| panel.query_selector(FOCUSABLE).ok().flatten()) {
+    // The element the panel marks (a dialog's safe answer), else the first
+    // control of the body, else the first one at all.
+    let marked = panel.query_selector("[data-autofocus]").ok().flatten();
+    let in_body = || {
+        panel
+            .query_selector("[data-drawer-body]")
+            .ok()
+            .flatten()
+            .and_then(|body| body.query_selector(FOCUSABLE).ok().flatten())
+    };
+    if let Some(target) = marked
+        .or_else(in_body)
+        .or_else(|| panel.query_selector(FOCUSABLE).ok().flatten())
+    {
         focus(&target);
     }
 }

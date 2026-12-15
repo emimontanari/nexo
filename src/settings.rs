@@ -30,8 +30,11 @@ use serde::{Deserialize, Serialize};
 
 pub mod brand;
 pub mod catalog;
+pub mod catalog_page;
 pub mod page;
 
+#[cfg(all(test, feature = "ssr"))]
+mod catalog_page_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod catalog_tests;
 #[cfg(all(test, feature = "ssr"))]

@@ -5,6 +5,7 @@ pub mod button;
 pub mod calendar;
 pub mod calendar_marks;
 pub mod card;
+pub mod dialog;
 pub mod drawer;
 pub mod feedback;
 pub mod filter;
@@ -26,6 +27,7 @@ pub use calendar::{
 };
 pub use calendar_marks::DayMark;
 pub use card::{Card, CardActions, Chip, StatusPill, StatusTone};
+pub use dialog::{Dialog, DialogFooter};
 pub use drawer::{Drawer, DrawerFooter, DrawerSection, DrawerSubmit};
 pub use feedback::{EmptyState, Skeleton, SkeletonKind, Toast, ToastRegion, Toasts};
 pub use filter::{AppliedFilter, FilterBar, SearchInput};

@@ -132,6 +132,7 @@ mod tests {
     mod settings_http;
     // Áreas and Puestos of the settings (T5 of
     // `odd/tasks/usuarios-roles-ajustes.md`) through HTTP.
+    mod catalog_http;
 
     use super::{build_router, build_router_with, build_router_with_limiter};
     use crate::auth::ssr::{hash_password, LoginRateLimiter, MAX_LOGIN_EMAIL_LEN};

@@ -1,10 +1,13 @@
-//! The screen of `/admin/ajustes` (S4, S6 and S11 of
-//! `odd/tasks/usuarios-roles-ajustes.md`, T4 and T6), after
-//! `design/usuarios-roles-ajustes/05-ajustes-generales.html` and built with
-//! [`crate::ui`]: the title, the General tab (Áreas and Puestos arrive with
-//! T5), "Información general", "Configuración predeterminada" and
-//! "Apariencia" with the recommended colours, a custom one and the live
-//! preview, and the save bar fixed at the bottom.
+//! The screen of `/admin/ajustes` (S4, S5, S6 and S11 of
+//! `odd/tasks/usuarios-roles-ajustes.md`, T4, T5 and T6), after
+//! `design/usuarios-roles-ajustes/05-ajustes-generales.html` and
+//! `06-areas-y-puestos.html`, built with [`crate::ui`]: the title and the
+//! tabs General, Áreas and Puestos, each in the URL (`?tab=`). General has
+//! "Información general", "Configuración predeterminada" and "Apariencia"
+//! with the recommended colours, a custom one and the live preview, and the
+//! save bar fixed at the bottom; Áreas and Puestos are
+//! [`super::catalog_page`], whose full-screen form replaces the whole page
+//! while the URL opens it.
 //!
 //! The form owns its draft ([`Form`]); the server's answer seeds it once
 //! (the page's resource is never read again) and a save replaces the
@@ -17,15 +20,20 @@
 use leptos::ev::SubmitEvent;
 use leptos::prelude::*;
 
+use leptos_router::hooks::use_query_map;
+
 use super::brand::{brand_style, swatch_of, DEFAULT_BRAND, SWATCHES};
+use super::catalog::Kind;
+use super::catalog_page::{form_in, CatalogForm, CatalogPanel};
 use super::{
     check_color, check_email, check_name, is_rule, load_settings, save_settings, OrgSettings,
     SettingsInput, ShellBrand, LOCALE, LOCALE_LABEL, MAX_NAME_CHARS, SAVE_FAILED,
 };
 use crate::attendance::clock::refusal_text;
 use crate::ui::{
-    Button, ButtonSize, ButtonType, ButtonVariant, Card, Icon, IconName, InputKind, PageHeader,
-    SelectField, SelectOption, Skeleton, SkeletonKind, Tab, Tabs, TextField, ToastRegion, Toasts,
+    use_active_tab, Button, ButtonSize, ButtonType, ButtonVariant, Card, Icon, IconName, InputKind,
+    PageHeader, SelectField, SelectOption, Skeleton, SkeletonKind, Tab, Tabs, TextField,
+    ToastRegion, Toasts,
 };
 
 /// What the toast says after a save.
@@ -176,16 +184,52 @@ impl Form {
 /// Classes of a section title (`<h2>`, 18/600 as in the design).
 const SECTION_TITLE: &str = "text-lg font-semibold text-ink";
 
-/// `/admin/ajustes`: the title, the General tab and the form once the
-/// settings arrive.
+/// The tabs of the page, in the design's order.
+pub fn tabs() -> Vec<Tab> {
+    vec![
+        Tab::new("general", "General"),
+        Tab::new(Kind::Area.tab(), "Áreas"),
+        Tab::new(Kind::Position.tab(), "Puestos"),
+    ]
+}
+
+/// `/admin/ajustes`: the title, the tabs and the panel of the tab in the
+/// URL; or, while the URL opens one, the full-screen form of an área or a
+/// position instead (it is the page's title then).
 #[component]
 pub fn SettingsPage() -> impl IntoView {
-    let data = Resource::new(|| (), |_| load_settings());
-    let shell = ShellBrand::current();
+    let query = use_query_map();
+    let active = use_active_tab("tab", &tabs());
+    let form = Memo::new(move |_| active.with(|tab| query.with(|query| form_in(query, tab))));
+    move || match form.get() {
+        Some((kind, target)) => view! { <CatalogForm kind target/> }.into_any(),
+        None => view! { <SettingsTabs active/> }.into_any(),
+    }
+}
+
+/// The title, the tabs and the panel of the `active` one.
+#[component]
+fn SettingsTabs(active: Memo<String>) -> impl IntoView {
+    let panel = move || match active.get().as_str() {
+        "areas" => view! { <CatalogPanel kind=Kind::Area/> }.into_any(),
+        "puestos" => view! { <CatalogPanel kind=Kind::Position/> }.into_any(),
+        _ => view! { <GeneralPanel/> }.into_any(),
+    };
     view! {
         <div class="flex flex-col gap-6">
             <PageHeader title="Ajustes" class="mb-0"/>
-            <Tabs tabs=vec![Tab::new("general", "General")] label="Ajustes" panel_id="ajustes-general"/>
+            <Tabs tabs=tabs() label="Ajustes" panel_id="ajustes-panel"/>
+            {panel}
+        </div>
+    }
+}
+
+/// The General tab: the form once the settings arrive.
+#[component]
+fn GeneralPanel() -> impl IntoView {
+    let data = Resource::new(|| (), |_| load_settings());
+    let shell = ShellBrand::current();
+    view! {
             <Transition fallback=|| view! { <Skeleton kind=SkeletonKind::Card class="h-96"/> }>
                 {move || Suspend::new(async move {
                     match data.await {
@@ -202,7 +246,6 @@ pub fn SettingsPage() -> impl IntoView {
                     }
                 })}
             </Transition>
-        </div>
     }
 }
 
@@ -232,7 +275,7 @@ pub fn SettingsForm(form: Form, zones: Vec<String>) -> impl IntoView {
     };
     view! {
         <form
-            id="ajustes-general"
+            id="ajustes-panel"
             role="tabpanel"
             aria-labelledby="tab-tab-general"
             data-ajustes="general"
