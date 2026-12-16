@@ -316,15 +316,16 @@ async fn snapshot(pool: &sqlx::PgPool, tenant: Uuid) -> Vec<String> {
     .unwrap()
 }
 
-/// Every change recorded in `tenant`, oldest first: (who, role, action,
-/// permission, member).
+/// Every change recorded in `tenant`, in the order it was recorded
+/// (`seq`; `changed_at` can step back between two writes): (who, role,
+/// action, permission, member).
 async fn changes(
     pool: &sqlx::PgPool,
     tenant: Uuid,
 ) -> Vec<(Uuid, String, String, Option<String>, Option<Uuid>)> {
     sqlx::query_as(
         "SELECT changed_by, role, action, permission, member_id FROM role_changes \
-         WHERE tenant_id = $1 ORDER BY changed_at, action, permission",
+         WHERE tenant_id = $1 ORDER BY seq",
     )
     .bind(tenant)
     .fetch_all(pool)
@@ -490,6 +491,163 @@ async fn migration_0042_seeds_the_catalogue_defaults_for_every_company(pool: sql
         .await
         .unwrap();
     assert_eq!(recorded, 0, "seeding the defaults records no change");
+}
+
+/// Applies the migrations from `first` to `last` on the database of `pool`.
+async fn migrate(pool: &sqlx::PgPool, first: i64, last: i64) {
+    let migrator = sqlx::migrate!("./migrations");
+    for migration in migrator
+        .iter()
+        .filter(|m| (first..=last).contains(&m.version))
+    {
+        sqlx::raw_sql(&migration.sql)
+            .execute(pool)
+            .await
+            .unwrap_or_else(|e| panic!("migration {} failed: {e}", migration.version));
+    }
+}
+
+/// Migration 0043 over a database at 0042 with recorded changes: every
+/// existing change is numbered in the order the roles list read it (the
+/// instant, and within one instant the lowest id shown as the last), so
+/// the list shows the same last change; a change written afterwards, even
+/// at an old instant, is the new last one.
+#[sqlx::test(migrations = false)]
+async fn migration_0043_numbers_the_existing_changes_in_their_shown_order(pool: sqlx::PgPool) {
+    migrate(&pool, 1, 42).await;
+    let mut admins = Vec::new();
+    for email in ["uno@0043.test", "dos@0043.test", "tres@0043.test"] {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (tenant_id, email, password_hash, role) \
+             VALUES ($1, $2, 'x', 'admin') RETURNING id",
+        )
+        .bind(DEMO_ORG_ID)
+        .bind(email)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        admins.push(id);
+    }
+    let (uno, dos, tres) = (admins[0], admins[1], admins[2]);
+    // Stored in an order unlike the list's: `(id, day at 10:00, author,
+    // role, action, permission, member)`.
+    let rows = [
+        (
+            "b1",
+            "02",
+            tres,
+            "leader",
+            "grant",
+            Some("turnos.publicar"),
+            None,
+        ),
+        ("b4", "03", uno, "admin", "add", None, Some(dos)),
+        (
+            "b3",
+            "01",
+            uno,
+            "leader",
+            "grant",
+            Some("turnos.asignar"),
+            None,
+        ),
+        (
+            "b2",
+            "02",
+            dos,
+            "leader",
+            "revoke",
+            Some("turnos.publicar"),
+            None,
+        ),
+    ];
+    for (id, day, by, role, action, permission, member) in rows {
+        sqlx::query(
+            "INSERT INTO role_changes \
+                 (id, tenant_id, changed_by, changed_at, role, action, permission, member_id) \
+             VALUES (('00000000-0000-0000-0000-0000000000' || $1)::uuid, $2, $3, \
+                     ('2026-12-' || $4 || ' 10:00+00')::timestamptz, $5, $6, $7, $8)",
+        )
+        .bind(id)
+        .bind(DEMO_ORG_ID)
+        .bind(by)
+        .bind(day)
+        .bind(role)
+        .bind(action)
+        .bind(permission)
+        .bind(member)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    migrate(&pool, 43, 43).await;
+    let numbered: Vec<(String, i64)> =
+        sqlx::query_as("SELECT right(id::text, 2), seq FROM role_changes ORDER BY seq")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let numbered: Vec<(&str, i64)> = numbered.iter().map(|(id, n)| (id.as_str(), *n)).collect();
+    assert_eq!(numbered, [("b3", 1), ("b2", 2), ("b1", 3), ("b4", 4)]);
+
+    let actor = AuthUser {
+        id: uno,
+        tenant_id: DEMO_ORG_ID,
+        email: "uno@0043.test".into(),
+        role: Role::Admin,
+        employee_id: None,
+        employee_full_name: None,
+    };
+    let last = |overview: Vec<roles::RoleSummary>| -> Vec<Option<(NaiveDate, String)>> {
+        overview
+            .into_iter()
+            .map(|row| row.last.map(|last| (last.on, last.by)))
+            .collect()
+    };
+    let day = |text: &str| NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap();
+    assert_eq!(
+        last(screen::overview(&pool, &actor).await.unwrap()),
+        vec![
+            Some((day("2026-12-03"), "uno@0043.test".into())),
+            Some((day("2026-12-02"), "tres@0043.test".into())),
+            None,
+        ],
+        "the list shows the last change it showed before"
+    );
+
+    // A change written now, at an old instant, is the new last one.
+    let next: i64 = sqlx::query_scalar(
+        "INSERT INTO role_changes (tenant_id, changed_by, changed_at, role, action, permission) \
+         VALUES ($1, $2, '2026-01-01 10:00+00', 'leader', 'revoke', 'turnos.asignar') \
+         RETURNING seq",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(dos)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(next, 5);
+    assert_eq!(
+        last(screen::overview(&pool, &actor).await.unwrap())[1],
+        Some((day("2026-01-01"), "dos@0043.test".into()))
+    );
+    // `seq` is the database's to give, required and unique.
+    let column: (String, String, String) = sqlx::query_as(
+        "SELECT is_nullable, is_identity, identity_generation \
+         FROM information_schema.columns \
+         WHERE table_name = 'role_changes' AND column_name = 'seq'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(column, ("NO".into(), "YES".into(), "ALWAYS".into()));
+    let unique: bool = sqlx::query_scalar(
+        "SELECT indisunique FROM pg_index WHERE indexrelid = 'role_changes_seq'::regclass",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(unique);
 }
 
 // ---------------------------------------------------------------------------
@@ -976,21 +1134,22 @@ async fn a_save_records_who_changed_what(pool: sqlx::PgPool) {
         .collect();
     assert!(granted.contains(&Permission::LeaveException));
     assert!(!granted.contains(&Permission::SchedulePublish));
+    // One save records its revocations, then its grants.
     assert_eq!(
         changes(&pool, w.a).await,
         vec![
             (
                 admin.user.id,
                 "leader".into(),
-                "grant".into(),
-                Some("vacaciones.cargar_excepcion".into()),
+                "revoke".into(),
+                Some("turnos.publicar".into()),
                 None
             ),
             (
                 admin.user.id,
                 "leader".into(),
-                "revoke".into(),
-                Some("turnos.publicar".into()),
+                "grant".into(),
+                Some("vacaciones.cargar_excepcion".into()),
                 None
             ),
         ]

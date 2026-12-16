@@ -577,7 +577,9 @@ pub mod ssr {
     }
 
     /// The three roles with what [`members`] counts and their last recorded
-    /// change, the day in the company's time zone.
+    /// change, the day in the company's time zone. "Last" is the order the
+    /// changes were recorded in (`seq`), not `changed_at`: the clock can
+    /// step back between two writes and stamp the later one earlier.
     pub async fn overview(
         pool: &PgPool,
         actor: &AuthUser,
@@ -591,7 +593,7 @@ pub mod ssr {
              JOIN users u ON u.id = c.changed_by AND u.tenant_id = c.tenant_id \
              LEFT JOIN employees e ON e.id = u.employee_id AND e.tenant_id = u.tenant_id \
              WHERE c.tenant_id = $1 \
-             ORDER BY c.role, c.changed_at DESC, c.id",
+             ORDER BY c.role, c.seq DESC",
         )
         .bind(actor.tenant_id)
         .fetch_all(pool)

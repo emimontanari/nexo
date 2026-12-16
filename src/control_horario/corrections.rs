@@ -468,6 +468,15 @@ pub mod ssr {
 
     /// The record of `date`, oldest first; the author by name, or by e-mail
     /// when they have no legajo.
+    ///
+    /// "Oldest" is the order the corrections were recorded in (`seq`), not
+    /// `created_at`: that instant is taken before the correction waits for
+    /// the person's lock, and a clock can step back, so a later correction
+    /// can carry an earlier one. The rows of one correction (one instant
+    /// and author: [`apply`] writes them all with its `now`, under the
+    /// lock, so no other correction of the person falls between them) read
+    /// in the order of the day, by the punch's time: they are applied at
+    /// once, and the order they were listed in carries no meaning.
     async fn record(
         conn: &mut PgConnection,
         tenant_id: Uuid,
@@ -484,7 +493,8 @@ pub mod ssr {
              JOIN users u ON u.tenant_id = c.tenant_id AND u.id = c.author_id \
              LEFT JOIN employees e ON e.tenant_id = u.tenant_id AND e.id = u.employee_id \
              WHERE c.tenant_id = $1 AND c.employee_id = $2 AND c.day = $3 \
-             ORDER BY c.created_at, COALESCE(c.new_at, c.previous_at), c.id",
+             ORDER BY min(c.seq) OVER (PARTITION BY c.created_at, c.author_id), \
+                      COALESCE(c.new_at, c.previous_at), c.seq",
         )
         .bind(tenant_id)
         .bind(employee)

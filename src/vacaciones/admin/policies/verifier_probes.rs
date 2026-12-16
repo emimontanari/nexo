@@ -1426,6 +1426,9 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 // `usuarios-roles-ajustes`) too: each company's grants of
                 // the editable roles and the record of their changes; its
                 // keys, CHECKs, functions and trigger add no other column.
+                // 0043 (the order of two audit records) too: the `seq` of
+                // `role_changes` and of `attendance_corrections`, under
+                // their prefixes; its unique indexes add no other column.
                 || x.starts_with("role_permissions|")
                 || x.starts_with("role_changes|")),
         "{added:?}"
