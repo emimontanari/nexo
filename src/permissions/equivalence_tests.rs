@@ -43,21 +43,11 @@ fn now() -> DateTime<Utc> {
 }
 const DAY: &str = "2026-03-02";
 
-/// Which posts of the Muro a company has: (post, its área).
-type Posts = Vec<(Uuid, Option<Uuid>)>;
-
 /// How today's answer is obtained.
 #[derive(Clone, Copy, Debug)]
 enum Oracle {
     /// `require_any_role(roles)` with the user's session.
     Gate(&'static [Role]),
-    /// `require_user()` with the user's session.
-    SignedIn,
-    /// `require_user()` and the legajo the function needs
-    /// (`linked_employee_id`).
-    Legajo,
-    /// `create_post_for` of a wall post.
-    WallPost,
     /// `report_at` of the time control answers (the page's gate).
     TimeControlGate,
     /// `approvals_at` answers (the corrections queue's gate).
@@ -72,12 +62,6 @@ enum Oracle {
     GridWrites,
     /// `turnos::grid::Viewer::of(..).repository()`.
     GridRepository,
-    /// The organigrama shows someone outside the user's área.
-    ChartBeyondArea,
-    /// The feed of `kind` shows a post addressed to another área.
-    FeedBeyondArea(&'static str),
-    /// Reacting to a post addressed to another área (toggled back).
-    ReactBeyondArea,
     /// The schedule's people of `View::of(user)` include the ids.
     ScheduleRead,
     /// The leader gate and `View::of(user).confirm_writes(ids)`.
@@ -144,7 +128,7 @@ use Oracle as O;
 
 /// The rows of the inventory compared with today's guards (the rest are
 /// characterized in `super::characterization_tests`).
-pub(super) const COMPARED: usize = 107;
+pub(super) const COMPARED: usize = 56;
 
 /// The inventory of `super` still compared with today's guards, row by
 /// row (a table, kept as written): the rows whose guard asks the resolver
@@ -152,18 +136,6 @@ pub(super) const COMPARED: usize = 107;
 #[rustfmt::skip]
 pub(super) fn inventory() -> Vec<Row> {
     let mut rows = vec![
-        // Usuarios
-        row("employees.rs:93 my_employee", P::OwnProfile, O::Legajo),
-        row("employees.rs:104 list_departments", P::OrgChart, O::SignedIn),
-        // Vacaciones: one's own
-        row("leaves.rs:197 my_leave_requests", P::LeaveRequestOwn, O::Legajo),
-        row("leaves.rs:214 create_leave_request", P::LeaveRequestOwn, O::Legajo),
-        row("leaves.rs:267 cancel_leave_request", P::LeaveRequestOwn, O::Legajo),
-        row("vacaciones/data.rs:114 my_leave_balances", P::LeaveRequestOwn, O::Legajo),
-        row("vacaciones/data.rs:137 leave_balances_in_period (own)", P::LeaveRequestOwn, O::Legajo),
-        row("vacaciones/quota.rs:48 area_quota (own)", P::LeaveRequestOwn, O::Legajo),
-        row("vacaciones/absences.rs:223 area_absences", P::LeaveArea, O::SignedIn),
-        row("vacaciones/absences.rs:245 area_overlaps", P::LeaveArea, O::SignedIn),
         // Vacaciones: the team
         row("vacaciones/team.rs:266 team_leave_requests", P::LeaveTeam, O::Gate(LEADER)),
         row("vacaciones/team.rs:277 team_requests_csv", P::LeaveTeamExport, O::Gate(LEADER)),
@@ -184,13 +156,6 @@ pub(super) fn inventory() -> Vec<Row> {
         row("vacaciones/absences.rs:610 area_quota (someone else)", P::LeaveOnBehalf, O::Managed),
         row("leaves/exception.rs:55 exception on behalf", P::LeaveException, O::Exception),
         row("leaves/create.rs:93 past start on behalf (role == Admin)", P::LeavePastDates, O::Gate(ONLY_ADMIN)),
-        // Asistencia: Reloj
-        row("attendance/clock.rs:402 clock_state", P::Clock, O::Legajo),
-        row("attendance/clock.rs:418 start_shift", P::Clock, O::Legajo),
-        row("attendance/clock.rs:433 pause_shift", P::Clock, O::Legajo),
-        row("attendance/clock.rs:448 resume_shift", P::Clock, O::Legajo),
-        row("attendance/clock.rs:463 stop_shift", P::Clock, O::Legajo),
-        row("attendance/clock.rs:479 attendance_month", P::ClockHistory, O::Legajo),
         // Asistencia: Turnos
         row("turnos/assignment.rs:48 assign_shift_entries", P::ScheduleAssign, O::Gate(LEADER)),
         row("turnos/assignment.rs:335 confirm_writes", P::ScheduleAssign, O::ScheduleWrite),
@@ -201,7 +166,6 @@ pub(super) fn inventory() -> Vec<Row> {
         row("turnos/assignment.rs:181 publish_schedule", P::SchedulePublish, O::Publish),
         row("turnos/assignment.rs:198 publish_schedule_change", P::SchedulePublish, O::ScheduleWrite),
         row("turnos/assignment.rs:216 discard_schedule_change", P::SchedulePublish, O::ScheduleWrite),
-        row("turnos/assignment.rs:236 schedule_week", P::ScheduleOwn, O::SignedIn),
         row("turnos/assignment.rs:365 confirm_repository", P::ShiftCatalogEdit, O::Repository),
         row("turnos/server.rs:28 admin_shift_templates", P::ShiftCatalogView, O::Gate(LEADER)),
         row("turnos/server.rs:101 admin_shift_patterns", P::ShiftCatalogView, O::Gate(LEADER)),
@@ -215,49 +179,11 @@ pub(super) fn inventory() -> Vec<Row> {
         row("control_horario/export.rs:647 attendance CSV's people", P::TimeControlExport, O::TimeControl),
         row("control_horario/corrections.rs:292 open_day", P::TimeControlCorrect, O::Correct),
         row("control_horario/corrections.rs:305+585 correct_day", P::TimeControlCorrect, O::TimeControlGate),
-        row("control_horario/requests.rs:222 ask_correction", P::TimeControlAsk, O::Legajo),
-        row("control_horario/requests.rs:237 cancel_request", P::TimeControlAsk, O::Legajo),
-        row("control_horario/requests.rs:250 my_requests", P::TimeControlAsk, O::Legajo),
-        row("control_horario/requests.rs:263 my_day", P::TimeControlAsk, O::Legajo),
         row("control_horario/requests.rs:276+582 approvals", P::TimeControlDecide, O::CorrectionQueue),
         row("control_horario/requests.rs:289+582 pending_requests", P::TimeControlDecide, O::CorrectionQueue),
         row("control_horario/requests.rs:302+847 decide_request", P::TimeControlDecide, O::TimeControlNotOwn),
-        // Comunicación
-        row("comms.rs:54 wall_feed", P::WallView, O::SignedIn),
-        row("comms.rs:216 wall_feed beyond one's área", P::WallView, O::FeedBeyondArea("post")),
-        row("comms.rs:66 news_feed", P::NewsView, O::SignedIn),
-        row("comms.rs:216 news_feed beyond one's área", P::NewsView, O::FeedBeyondArea("news")),
-        row("comms.rs:77 community_departments", P::WallPost, O::SignedIn),
-        row("muro/data.rs:47 audience_reach", P::WallPost, O::SignedIn),
-        row("comms.rs:96 create_post (post)", P::WallPost, O::WallPost),
-        row("comms.rs:125 toggle_reaction", P::WallReact, O::Legajo),
-        row("comms.rs:140 add_comment", P::WallReact, O::Legajo),
-        row("comms.rs:490 reacting beyond one's área", P::WallReact, O::ReactBeyondArea),
-        // Reconocimientos y celebraciones
-        row("culture.rs:78 company_values", P::RecognitionsView, O::SignedIn),
-        row("culture.rs:90 recognitions_feed", P::RecognitionsView, O::SignedIn),
-        row("culture.rs:101 recognizable_employees", P::Recognize, O::Legajo),
-        row("culture.rs:118 create_recognition", P::Recognize, O::Legajo),
-        row("culture.rs:139 my_points", P::Redeem, O::Legajo),
-        row("culture.rs:154 request_redemption", P::Redeem, O::Legajo),
-        row("culture.rs:169 my_redemptions", P::Redeem, O::Legajo),
-        row("culture.rs:214 upcoming_celebrations", P::Celebrations, O::SignedIn),
-        // Organigrama
-        row("orgchart.rs:32 org_chart", P::OrgChart, O::SignedIn),
-        row("orgchart.rs:120 org_chart beyond one's área", P::OrgChart, O::ChartBeyondArea),
-        // Navigation
-        row("shell/nav.rs Muro", P::WallView, O::Nav("Muro")),
-        row("shell/nav.rs Noticias", P::NewsView, O::Nav("Noticias")),
-        row("shell/nav.rs Reconocimientos", P::RecognitionsView, O::Nav("Reconocimientos")),
-        row("shell/nav.rs Celebraciones", P::Celebrations, O::Nav("Celebraciones")),
-        row("shell/nav.rs Canjes", P::Redeem, O::Nav("Canjes")),
-        row("shell/nav.rs Vacaciones", P::LeaveRequestOwn, O::Nav("Vacaciones")),
         row("shell/nav.rs Aprobaciones", P::LeaveTeam, O::Nav("Aprobaciones")),
-        row("shell/nav.rs Asistencia", P::Clock, O::Nav("Asistencia")),
-        row("shell/nav.rs Turnos", P::ScheduleOwn, O::Nav("Turnos")),
         row("shell/nav.rs Control horario", P::TimeControlTeam, O::Nav("Control horario")),
-        row("shell/nav.rs Mi legajo", P::OwnProfile, O::Nav("Mi legajo")),
-        row("shell/nav.rs Organigrama", P::OrgChart, O::Nav("Organigrama")),
     ];
     // The schedule's reads and the leave detail serve the team and oneself.
     rows.push(Row {
@@ -293,40 +219,14 @@ pub(super) fn inventory() -> Vec<Row> {
     rows
 }
 
-/// What the world adds for these tests: posts of each área and a pending
-/// request of every legajo of company A that has a vacation type.
+/// What the world adds for these tests: a pending request of every legajo
+/// of company A that has a vacation type.
 struct Extra {
-    /// Per company, its posts of each kind: (post, área).
-    posts: BTreeMap<(Uuid, &'static str), Posts>,
     /// The pending request of each legajo of company A.
     requests: BTreeMap<Uuid, Uuid>,
 }
 
 async fn extra(pool: &sqlx::PgPool, w: &World) -> Extra {
-    let mut posts = BTreeMap::new();
-    for (tenant, author, areas) in [
-        (w.a, w.admin_legajo, [w.sales, w.tech]),
-        (w.b, w.b_admin_legajo, [w.b_area, w.b_other_area]),
-    ] {
-        for kind in ["post", "news"] {
-            let mut list = Vec::new();
-            for area in areas {
-                let id: Uuid = sqlx::query_scalar(
-                    "INSERT INTO posts (tenant_id, author_id, kind, title, body, department_id) \
-                     VALUES ($1, $2, $3, 'Título', 'Hola', $4) RETURNING id",
-                )
-                .bind(tenant)
-                .bind(author)
-                .bind(kind)
-                .bind(area)
-                .fetch_one(pool)
-                .await
-                .unwrap();
-                list.push((id, Some(area)));
-            }
-            posts.insert((tenant, kind), list);
-        }
-    }
     let vacation: Uuid = sqlx::query_scalar(
         "SELECT id FROM leave_types WHERE tenant_id = $1 AND code = 'vacaciones'",
     )
@@ -349,17 +249,7 @@ async fn extra(pool: &sqlx::PgPool, w: &World) -> Extra {
         .unwrap();
         requests.insert(legajo, id);
     }
-    Extra { posts, requests }
-}
-
-/// The área of legajo `id`.
-async fn area_of(pool: &sqlx::PgPool, id: Option<Uuid>) -> Option<Uuid> {
-    let id = id?;
-    sqlx::query_scalar("SELECT department_id FROM employees WHERE id = $1")
-        .bind(id)
-        .fetch_one(pool)
-        .await
-        .unwrap()
+    Extra { requests }
 }
 
 /// The legajo sets each per-target row is checked over, for `user`: the
@@ -414,7 +304,7 @@ async fn today(
     oracle: Oracle,
     ids: &[Uuid],
 ) -> bool {
-    use crate::auth::ssr::{require_any_role, require_user};
+    use crate::auth::ssr::require_any_role;
     use crate::turnos::assignment::ssr::{people, View};
 
     let user = &who.user;
@@ -425,22 +315,6 @@ async fn today(
     };
     match oracle {
         Oracle::Gate(roles) => gate(roles).await,
-        Oracle::SignedIn => in_session(pool, &who.token, require_user).await.is_ok(),
-        Oracle::Legajo => {
-            in_session(pool, &who.token, require_user).await.is_ok()
-                && crate::leaves::ssr::linked_employee_id(user).is_ok()
-        }
-        Oracle::WallPost => crate::comms::ssr::create_post_for(
-            pool,
-            user,
-            "post",
-            "Hola",
-            Some("Título".into()),
-            None,
-            false,
-        )
-        .await
-        .is_ok(),
         Oracle::TimeControlGate => {
             crate::control_horario::ssr::report_at(pool, user, &control(&[]), now())
                 .await
@@ -465,41 +339,6 @@ async fn today(
         }
         Oracle::GridWrites => crate::turnos::grid::Viewer::of(Some(user)).writes(),
         Oracle::GridRepository => crate::turnos::grid::Viewer::of(Some(user)).repository(),
-        Oracle::ChartBeyondArea => {
-            let mine = area_of(pool, user.employee_id).await;
-            let (forest, _) = crate::orgchart::ssr::org_chart(pool, user).await.unwrap();
-            let mut stack: Vec<&crate::orgchart::OrgNode> = forest.iter().collect();
-            let mut beyond = false;
-            while let Some(node) = stack.pop() {
-                beyond |= node.department_id != mine;
-                stack.extend(node.children.iter());
-            }
-            beyond
-        }
-        Oracle::FeedBeyondArea(kind) => {
-            let mine = area_of(pool, user.employee_id).await;
-            let feed = crate::comms::ssr::feed_for(pool, user, kind).await.unwrap();
-            let seen: BTreeSet<Uuid> = feed.iter().map(|post| post.id).collect();
-            x.posts[&(user.tenant_id, kind)]
-                .iter()
-                .any(|(post, area)| *area != mine && seen.contains(post))
-        }
-        Oracle::ReactBeyondArea => {
-            let mine = area_of(pool, user.employee_id).await;
-            let (post, _) = *x.posts[&(user.tenant_id, "post")]
-                .iter()
-                .find(|(_, area)| *area != mine)
-                .expect("a post of another área");
-            let reacted = crate::comms::ssr::toggle_reaction_for(pool, user, post)
-                .await
-                .is_ok();
-            if reacted {
-                crate::comms::ssr::toggle_reaction_for(pool, user, post)
-                    .await
-                    .unwrap();
-            }
-            reacted
-        }
         Oracle::ScheduleRead => {
             let seen: BTreeSet<Uuid> = people(pool, user.tenant_id, View::of(user))
                 .await
@@ -595,10 +434,6 @@ fn control(ids: &[Uuid]) -> crate::control_horario::ControlInput {
 /// The resolver's answer for `row` over `ids` (or once, for a gate).
 async fn resolved(pool: &sqlx::PgPool, grants: &Grants, row: &Row, ids: &[Uuid]) -> bool {
     match row.oracle {
-        Oracle::Legajo | Oracle::WallPost => grants.can(row.permission, Target::Own),
-        Oracle::ChartBeyondArea | Oracle::FeedBeyondArea(_) | Oracle::ReactBeyondArea => {
-            grants.can(row.permission, Target::Company)
-        }
         oracle if oracle.per_target() => {
             let mut conn = pool.acquire().await.unwrap();
             let mut all = !ids.is_empty();

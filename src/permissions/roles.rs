@@ -8,7 +8,9 @@
 //! - Administrador's permissions are fixed: every one, never stored, never
 //!   saved.
 //! - A saved set is validated whole before anything is written: an unknown
-//!   key, or a permission the role may not hold, refuses it. Every grant
+//!   key, or a permission the role may not hold, refuses it. So does a
+//!   set of Colaborador without a permission it always holds
+//!   ([`super::Info::locked`]: its legajo). Every grant
 //!   and revocation it makes is recorded (`role_changes`: who, when, what).
 //! - At least one administrator able to sign in always remains and nobody
 //!   removes their own Administrador role. Both rules run under the same
@@ -52,6 +54,17 @@ pub fn not_holdable(role: SystemRole, permission: Permission) -> String {
         "{} no puede tener el permiso «{}».",
         role.label(),
         permission.info().label
+    )
+}
+
+/// The refusal of a save without a permission its role always holds
+/// ([`super::Info::locked`]).
+pub fn locked_refusal(permission: Permission) -> String {
+    let info = permission.info();
+    format!(
+        "«{}» no se puede quitar: {}",
+        info.label,
+        info.locked.unwrap_or_default()
     )
 }
 
@@ -309,11 +322,16 @@ pub mod ssr {
         .bind(role.key())
         .fetch_all(pool)
         .await?;
-        Ok(keys
+        let mut held: BTreeSet<Permission> = keys
             .iter()
             .filter_map(|key| Permission::from_key(key))
             .filter(|permission| permission.may_be_held_by(role))
-            .collect())
+            .collect();
+        // What the resolver always grants it, whatever is stored.
+        if role == SystemRole::Collaborator {
+            held.extend(Permission::all().filter(|p| p.info().locked.is_some()));
+        }
+        Ok(held)
     }
 
     /// `role`'s permissions in `actor`'s company.
@@ -354,6 +372,13 @@ pub mod ssr {
                 return Err(not_holdable(role, permission));
             }
             wanted.insert(permission);
+        }
+        if role == SystemRole::Collaborator {
+            if let Some(locked) =
+                Permission::all().find(|p| p.info().locked.is_some() && !wanted.contains(p))
+            {
+                return Err(locked_refusal(locked));
+            }
         }
         Ok(wanted.into_iter().collect())
     }

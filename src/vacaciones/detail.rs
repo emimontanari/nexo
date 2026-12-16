@@ -109,10 +109,19 @@ pub struct RequestDetail {
 /// The detail of request `id` for the session's user.
 #[server]
 pub async fn leave_request_detail(id: String) -> Result<RequestDetail, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
-    let result = async { ssr::detail(&pool().await?, &user, &id).await };
+    let (user, grants) = signed_in().await?;
+    let result = async {
+        let detail = ssr::detail(&pool().await?, &user, &id).await?;
+        // The person's own view (no requester shown) is one's own request
+        // (`vacaciones.solicitar`); the team's still decides as before.
+        if detail.requester.is_none() {
+            grants.check_own(Permission::LeaveRequestOwn)?;
+        }
+        Ok(detail)
+    };
     crate::leaves::failures::logged("leave_request_detail", user.tenant_id, result.await)
 }
 

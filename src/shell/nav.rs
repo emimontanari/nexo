@@ -136,18 +136,18 @@ pub struct NavItem {
     /// Stored roles that see the entry whatever they hold (the pages that
     /// still decide by role).
     pub roles: &'static [Role],
-    /// The permission of its page: whoever holds it sees the entry.
-    pub permission: Option<Permission>,
+    /// The permissions of its page: whoever holds any of them sees the
+    /// entry (the page offers what each one allows).
+    pub permissions: &'static [Permission],
 }
 
 impl NavItem {
     /// Whether a user stored as `role` who holds `held` sees this entry.
     pub fn visible_to(&self, role: Role, held: &Held) -> bool {
-        self.roles.contains(&role) || self.permission.is_some_and(|p| held.has(p))
+        self.roles.contains(&role) || self.permissions.iter().any(|p| held.has(*p))
     }
 }
 
-const EVERYONE: &[Role] = &[Role::Admin, Role::Leader, Role::Employee];
 const LEADERS: &[Role] = &[Role::Admin, Role::Leader];
 /// An entry only its permission shows.
 const NOBODY: &[Role] = &[];
@@ -163,48 +163,48 @@ pub const COLLAB_NAV: &[NavItem] = &[
         route: HOME_ROUTE,
         icon: IconName::House,
         group: NavGroup::Comunicacion,
-        roles: EVERYONE,
-        permission: None,
+        roles: NOBODY,
+        permissions: &[Permission::WallView],
     },
     NavItem {
         label: "Noticias",
         route: "/panel/noticias",
         icon: IconName::Newspaper,
         group: NavGroup::Comunicacion,
-        roles: EVERYONE,
-        permission: None,
+        roles: NOBODY,
+        permissions: &[Permission::NewsView],
     },
     NavItem {
         label: "Reconocimientos",
         route: "/panel/reconocimientos",
         icon: IconName::Award,
         group: NavGroup::Comunicacion,
-        roles: EVERYONE,
-        permission: None,
+        roles: NOBODY,
+        permissions: &[Permission::RecognitionsView],
     },
     NavItem {
         label: "Celebraciones",
         route: "/panel/celebraciones",
         icon: IconName::CalendarDays,
         group: NavGroup::Comunicacion,
-        roles: EVERYONE,
-        permission: None,
+        roles: NOBODY,
+        permissions: &[Permission::Celebrations],
     },
     NavItem {
         label: "Canjes",
         route: "/panel/canjes",
         icon: IconName::Gift,
         group: NavGroup::Comunicacion,
-        roles: EVERYONE,
-        permission: None,
+        roles: NOBODY,
+        permissions: &[Permission::Redeem, Permission::RedemptionsDecide],
     },
     NavItem {
         label: "Vacaciones",
         route: "/panel/vacaciones",
         icon: IconName::Calendar,
         group: NavGroup::MiTrabajo,
-        roles: EVERYONE,
-        permission: None,
+        roles: NOBODY,
+        permissions: &[Permission::LeaveRequestOwn, Permission::LeaveArea],
     },
     NavItem {
         label: "Aprobaciones",
@@ -212,23 +212,27 @@ pub const COLLAB_NAV: &[NavItem] = &[
         icon: IconName::Check,
         group: NavGroup::MiTrabajo,
         roles: LEADERS,
-        permission: None,
+        permissions: &[],
     },
     NavItem {
         label: "Asistencia",
         route: "/panel/asistencia",
         icon: IconName::Clock,
         group: NavGroup::MiTrabajo,
-        roles: EVERYONE,
-        permission: None,
+        roles: NOBODY,
+        permissions: &[
+            Permission::Clock,
+            Permission::ClockHistory,
+            Permission::TimeControlAsk,
+        ],
     },
     NavItem {
         label: "Turnos",
         route: "/panel/turnos",
         icon: IconName::CalendarClock,
         group: NavGroup::MiTrabajo,
-        roles: EVERYONE,
-        permission: None,
+        roles: LEADERS,
+        permissions: &[Permission::ScheduleOwn],
     },
     NavItem {
         label: "Control horario",
@@ -236,23 +240,23 @@ pub const COLLAB_NAV: &[NavItem] = &[
         icon: IconName::CalendarCheck,
         group: NavGroup::MiTrabajo,
         roles: LEADERS,
-        permission: None,
+        permissions: &[],
     },
     NavItem {
         label: "Mi legajo",
         route: "/panel/legajo",
         icon: IconName::User,
         group: NavGroup::Personas,
-        roles: EVERYONE,
-        permission: None,
+        roles: NOBODY,
+        permissions: &[Permission::OwnProfile],
     },
     NavItem {
         label: "Organigrama",
         route: "/panel/organigrama",
         icon: IconName::Network,
         group: NavGroup::Personas,
-        roles: EVERYONE,
-        permission: None,
+        roles: NOBODY,
+        permissions: &[Permission::OrgChart],
     },
 ];
 
@@ -269,7 +273,7 @@ pub const ADMIN_NAV: &[NavItem] = &[
         icon: IconName::Users,
         group: NavGroup::Personas,
         roles: NOBODY,
-        permission: Some(Permission::Console),
+        permissions: &[Permission::Console],
     },
     NavItem {
         label: "Roles y permisos",
@@ -277,7 +281,7 @@ pub const ADMIN_NAV: &[NavItem] = &[
         icon: IconName::ShieldCheck,
         group: NavGroup::Personas,
         roles: NOBODY,
-        permission: Some(Permission::Console),
+        permissions: &[Permission::Console],
     },
     NavItem {
         label: "Vacaciones y permisos",
@@ -285,7 +289,7 @@ pub const ADMIN_NAV: &[NavItem] = &[
         icon: IconName::Calendar,
         group: NavGroup::Tiempo,
         roles: NOBODY,
-        permission: Some(Permission::Console),
+        permissions: &[Permission::Console],
     },
     NavItem {
         label: "Turnos",
@@ -293,7 +297,7 @@ pub const ADMIN_NAV: &[NavItem] = &[
         icon: IconName::CalendarClock,
         group: NavGroup::Tiempo,
         roles: NOBODY,
-        permission: Some(Permission::Console),
+        permissions: &[Permission::Console],
     },
     NavItem {
         label: "Ajustes",
@@ -301,7 +305,7 @@ pub const ADMIN_NAV: &[NavItem] = &[
         icon: IconName::Settings,
         group: NavGroup::Organizacion,
         roles: NOBODY,
-        permission: Some(Permission::Console),
+        permissions: &[Permission::Console],
     },
 ];
 
@@ -424,35 +428,94 @@ mod tests {
     }
 
     #[test]
-    fn role_only_entries_follow_the_role() {
+    fn entries_follow_their_pages_permissions_and_the_leaders_their_role() {
         let employee = routes(Role::Employee);
         let leader = routes(Role::Leader);
         let admin = routes(Role::Admin);
-        // Sizes derived from the data: entries for everyone, plus the
-        // leader-and-admin ones. Since F0-24 the collaborator app has no
-        // admin-only entry: Legajos moved to the admin console.
-        let with_roles =
-            |roles: &[Role]| COLLAB_NAV.iter().filter(|item| item.roles == roles).count();
-        let (everyone, leaders, admins) = (
-            with_roles(EVERYONE),
-            with_roles(LEADERS),
-            COLLAB_NAV
-                .iter()
-                .filter(|item| item.permission == Some(Permission::Console))
-                .count(),
-        );
-        assert_eq!(everyone + leaders, COLLAB_NAV.len(), "no other role set");
-        assert!(leaders > 0, "leader-only entries exist");
-        assert_eq!(admins, 0, "admin-only entries live in the console");
-        assert_eq!(employee.len(), everyone);
+        // Aprobaciones and Control horario still follow the stored role (T9
+        // moves them with their modules); every other entry follows its
+        // page's permissions, which a collaborator holds by default. Since
+        // F0-24 the collaborator app has no entry of the console.
+        let by_role: Vec<&NavItem> = COLLAB_NAV
+            .iter()
+            .filter(|item| item.permissions.is_empty())
+            .collect();
+        assert!(!by_role.is_empty(), "leader-only entries exist");
+        assert!(by_role.iter().all(|item| item.roles == LEADERS));
+        assert!(COLLAB_NAV
+            .iter()
+            .all(|item| !item.permissions.contains(&Permission::Console)));
+        assert_eq!(employee.len(), COLLAB_NAV.len() - by_role.len());
         assert!(!employee.contains(&"/panel/aprobaciones"));
-        assert_eq!(leader.len(), everyone + leaders);
+        assert_eq!(leader.len(), COLLAB_NAV.len());
         assert!(leader.contains(&"/panel/aprobaciones"));
         assert_eq!(admin.len(), COLLAB_NAV.len());
-        assert!(admin.contains(&"/panel/aprobaciones"));
         for routes in [&employee, &leader, &admin] {
             assert!(!routes.contains(&LEGACY_LEGAJOS_ROUTE), "{routes:?}");
         }
+    }
+
+    /// Revoking a permission hides the entries only it shows; the
+    /// schedule stays for a leader (its team view), and an account without
+    /// a legajo sees the general reads only (S18).
+    #[test]
+    fn a_revoked_permission_hides_its_entries() {
+        let without = |role: Role, gone: &[Permission]| {
+            let held =
+                Held::of(Permission::all().filter(|p| held(role).has(*p) && !gone.contains(p)));
+            items_for(role, &held)
+                .iter()
+                .map(|item| item.label)
+                .collect::<Vec<_>>()
+        };
+        for (gone, label) in [
+            (vec![Permission::WallView], "Muro"),
+            (vec![Permission::NewsView], "Noticias"),
+            (vec![Permission::RecognitionsView], "Reconocimientos"),
+            (vec![Permission::Celebrations], "Celebraciones"),
+            (vec![Permission::Redeem], "Canjes"),
+            (
+                vec![Permission::LeaveRequestOwn, Permission::LeaveArea],
+                "Vacaciones",
+            ),
+            (
+                vec![
+                    Permission::Clock,
+                    Permission::ClockHistory,
+                    Permission::TimeControlAsk,
+                ],
+                "Asistencia",
+            ),
+            (vec![Permission::ScheduleOwn], "Turnos"),
+            (vec![Permission::OrgChart], "Organigrama"),
+        ] {
+            assert!(without(Role::Employee, &[]).contains(&label), "{label}");
+            assert!(!without(Role::Employee, &gone).contains(&label), "{label}");
+        }
+        // One of the page's permissions is enough.
+        assert!(without(Role::Employee, &[Permission::LeaveRequestOwn]).contains(&"Vacaciones"));
+        assert!(without(Role::Employee, &[Permission::Clock]).contains(&"Asistencia"));
+        // A leader keeps the schedule of the team.
+        assert!(without(Role::Leader, &[Permission::ScheduleOwn]).contains(&"Turnos"));
+        // No legajo: only the general reads (and the page of one's legajo).
+        let general = Held::of(Permission::all().filter(|p| {
+            p.default_for(crate::permissions::SystemRole::Collaborator) && p.info().general
+        }));
+        let labels: Vec<&str> = items_for(Role::Employee, &general)
+            .iter()
+            .map(|item| item.label)
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Muro",
+                "Noticias",
+                "Reconocimientos",
+                "Celebraciones",
+                "Mi legajo",
+                "Organigrama"
+            ]
+        );
     }
 
     #[test]
@@ -511,8 +574,8 @@ mod tests {
         for item in ADMIN_NAV {
             assert!(item.route.starts_with("/admin/"), "{item:?}");
             assert_eq!(
-                (item.roles, item.permission),
-                (NOBODY, Some(Permission::Console)),
+                (item.roles, item.permissions),
+                (NOBODY, &[Permission::Console][..]),
                 "{item:?}"
             );
         }
@@ -571,7 +634,7 @@ mod tests {
             assert!(group >= last_group, "{} breaks the group order", item.label);
             last_group = group;
             assert!(
-                !item.roles.is_empty() || item.permission.is_some(),
+                !item.roles.is_empty() || !item.permissions.is_empty(),
                 "{} is visible to nobody",
                 item.label
             );

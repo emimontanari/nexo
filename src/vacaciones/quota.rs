@@ -43,9 +43,15 @@ pub async fn area_quota(
     end: String,
     employee_id: String,
 ) -> Result<QuotaAnswer, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    // One's own request (no one named); someone else's is checked by
+    // `target` (`vacaciones.solicitar_por_otro`).
+    if employee_id.trim().is_empty() {
+        grants.check_own(Permission::LeaveRequestOwn)?;
+    }
     let result = async {
         let pool = pool().await?;
         let target = super::absences::ssr::target(&pool, &user, &employee_id).await?;

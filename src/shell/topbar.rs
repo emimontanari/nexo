@@ -150,9 +150,11 @@ pub fn TopBar(
     });
     // The app's bar carries the quick punch of the day: start or end the
     // shift from any screen (S4), with the counter ticking while it runs.
-    // The console keeps its own actions and does not punch.
+    // The console keeps its own actions and does not punch; nor does who
+    // does not hold `reloj.fichar`.
     let pathname = use_location().pathname;
-    let jornada = (kind == ShellKind::Collab).then(|| view! { <ShiftPunch route=pathname/> });
+    let jornada = (kind == ShellKind::Collab && held.has(Permission::Clock))
+        .then(|| view! { <ShiftPunch route=pathname/> });
 
     view! {
         <header class="sticky top-0 z-30 flex h-topbar w-full shrink-0 items-center justify-between gap-4 border-b border-line bg-surface px-4">

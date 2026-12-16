@@ -178,8 +178,6 @@ pub(super) struct Someone {
 pub(super) struct World {
     pub a: Uuid,
     pub b: Uuid,
-    pub sales: Uuid,
-    pub tech: Uuid,
     /// The admin's legajo (Tecnología).
     pub admin_legajo: Uuid,
     /// The leader's legajo (Ventas).
@@ -194,9 +192,6 @@ pub(super) struct World {
     pub boss: Uuid,
     /// Their active report (Tecnología), without an account.
     pub r3: Uuid,
-    /// The other company's área of its leader and report, and another.
-    pub b_area: Uuid,
-    pub b_other_area: Uuid,
     /// The other company's leader and their report.
     pub b_lead: Uuid,
     pub b_report: Uuid,
@@ -227,7 +222,7 @@ impl World {
         let boss = legajo(pool, a, "beto@a.dev", Some(tech), None, "active").await;
         let r3 = legajo(pool, a, "caro@a.dev", Some(tech), Some(boss), "active").await;
         let b_area = area(pool, b, "Planta").await;
-        let b_other_area = area(pool, b, "Oficina").await;
+        area(pool, b, "Oficina").await;
         let b_admin_legajo = legajo(pool, b, "olga@b.dev", None, None, "active").await;
         let b_lead = legajo(pool, b, "omar@b.dev", Some(b_area), None, "active").await;
         let b_report = legajo(pool, b, "otto@b.dev", Some(b_area), Some(b_lead), "active").await;
@@ -265,8 +260,6 @@ impl World {
         World {
             a,
             b,
-            sales,
-            tech,
             admin_legajo,
             lead,
             r1,
@@ -274,8 +267,6 @@ impl World {
             lone,
             boss,
             r3,
-            b_area,
-            b_other_area,
             b_lead,
             b_report,
             b_admin_legajo,
@@ -398,7 +389,7 @@ fn the_catalogue_is_one_entry_per_permission_with_consistent_holders() {
 /// roles screen and `ENFORCED` follow them.
 #[test]
 fn the_applied_permissions_are_the_migrated_ones() {
-    let applied: Vec<&str> = CATALOGUE
+    let applied: BTreeSet<&str> = CATALOGUE
         .iter()
         .filter(|info| info.applied)
         .map(|info| info.key)
@@ -420,14 +411,61 @@ fn the_applied_permissions_are_the_migrated_ones() {
             "comunicacion.publicar_noticias",
             "reconocimientos.decidir_canjes",
             "consola.ingresar",
+            // Step 2: every permission of Colaborador.
+            "usuarios.ver_mi_legajo",
+            "vacaciones.solicitar",
+            "vacaciones.ver_area",
+            "reloj.fichar",
+            "reloj.ver_mis_fichadas",
+            "turnos.ver_propios",
+            "control_horario.pedir_correccion",
+            "comunicacion.ver_muro",
+            "comunicacion.ver_noticias",
+            "comunicacion.publicar",
+            "comunicacion.reaccionar_y_comentar",
+            "reconocimientos.ver",
+            "reconocimientos.reconocer",
+            "reconocimientos.canjear",
+            "reconocimientos.ver_celebraciones",
+            "organigrama.ver",
         ]
+        .into_iter()
+        .collect::<BTreeSet<_>>()
     );
     let enforced = super::ENFORCED;
     assert_eq!(enforced, CATALOGUE.iter().all(|info| info.applied));
     assert!(!enforced, "steps 3 to 5 are not migrated");
-    // No Líder permission is migrated yet; Colaborador's come with step 2.
+    // No Líder permission is migrated yet (steps 3 to 5); all of
+    // Colaborador's are.
     assert!(!SystemRole::Leader.applied());
-    assert!(!SystemRole::Collaborator.applied());
+    assert!(SystemRole::Collaborator.applied());
+    // The general reads (S18) and the floor.
+    let general: BTreeSet<&str> = CATALOGUE
+        .iter()
+        .filter(|info| info.general)
+        .map(|info| info.key)
+        .collect();
+    assert_eq!(
+        general,
+        BTreeSet::from([
+            "usuarios.ver_mi_legajo",
+            "comunicacion.ver_muro",
+            "comunicacion.ver_noticias",
+            "reconocimientos.ver",
+            "reconocimientos.ver_celebraciones",
+            "organigrama.ver",
+        ])
+    );
+    for info in CATALOGUE
+        .iter()
+        .filter(|info| info.general || info.locked.is_some())
+    {
+        assert!(
+            info.defaults.contains(&SystemRole::Collaborator),
+            "{}",
+            info.label
+        );
+    }
 }
 
 #[sqlx::test]
@@ -484,13 +522,17 @@ async fn roles_accumulate_and_are_read_from_data(pool: sqlx::PgPool) {
         .await
         .unwrap();
     assert_eq!(boss.roles(), vec![Collaborator]);
-    // Without a legajo: an admin is only Administrador, anyone else nothing.
+    // Without a legajo: an admin is only Administrador, anyone else has no
+    // role and keeps only Colaborador's general reads (S18).
     let (admin, _) = account(&pool, w.a, "sin-legajo@a.dev", "admin", None).await;
     let (leader, _) = account(&pool, w.a, "nadie@a.dev", "leader", None).await;
     assert_eq!(resolve(&pool, &admin).await.unwrap().roles(), vec![Admin]);
     let nobody = resolve(&pool, &leader).await.unwrap();
     assert_eq!(nobody.roles(), Vec::<SystemRole>::new());
-    assert!(Permission::all().all(|p| !nobody.holds(p)));
+    for p in Permission::all() {
+        let general = p.default_for(Collaborator) && p.info().general;
+        assert_eq!(nobody.holds(p), general, "{}", p.info().label);
+    }
     let admin = resolve(&pool, &admin).await.unwrap();
     assert!(Permission::all().all(|p| admin.holds(p)));
 }
@@ -669,7 +711,8 @@ async fn revoking_a_default_flips_exactly_that_permission(pool: sqlx::PgPool) {
         let user = &w.get(situation).user;
         let before = resolve(&pool, user).await.unwrap();
         let defaults: Vec<Permission> = Permission::all().filter(|p| p.default_for(role)).collect();
-        for revoked in &defaults {
+        // The locked one is never revoked (`a_revoked_collaborator_...`).
+        for revoked in defaults.iter().filter(|p| p.info().locked.is_none()) {
             let keys: Vec<String> = defaults
                 .iter()
                 .filter(|p| *p != revoked)
@@ -737,7 +780,12 @@ async fn grants_and_reach_stay_within_the_company(pool: sqlx::PgPool) {
     screen::save(&pool, admin, SystemRole::Leader, &[])
         .await
         .unwrap();
-    screen::save(&pool, admin, SystemRole::Collaborator, &[])
+    // (all but what Colaborador always holds)
+    let floor: Vec<String> = Permission::all()
+        .filter(|p| p.info().locked.is_some())
+        .map(|p| p.info().key.to_owned())
+        .collect();
+    screen::save(&pool, admin, SystemRole::Collaborator, &floor)
         .await
         .unwrap();
     assert_eq!(resolve(&pool, b_leader).await.unwrap(), before);

@@ -852,8 +852,12 @@ impl Draft {
         self.picking.set(Some(set));
     }
 
-    /// Checks or unchecks `permission` in the picker.
+    /// Checks or unchecks `permission` in the picker; a locked one
+    /// ([`super::Info::locked`]) stays as it is.
     pub fn toggle(self, permission: Permission) {
+        if locked(self.role, permission) {
+            return;
+        }
         self.pick(|set| {
             if !set.remove(&permission) {
                 set.insert(permission);
@@ -862,12 +866,13 @@ impl Draft {
     }
 
     /// "Seleccionar todo" of `module` in the picker: all of it, or none
-    /// when all of it was chosen.
+    /// (but the locked ones) when all of it was chosen.
     pub fn toggle_module(self, module: Module) {
         let all = module_permissions(self.role, module);
+        let role = self.role;
         self.pick(|set| {
             if all.iter().all(|p| set.contains(p)) {
-                for permission in &all {
+                for permission in all.iter().filter(|p| !locked(role, **p)) {
                     set.remove(permission);
                 }
             } else {
@@ -903,6 +908,12 @@ impl Draft {
                 .collect()
         })
     }
+}
+
+/// Whether `role` always holds `permission`: Colaborador's locked ones
+/// ([`super::Info::locked`]), shown checked and disabled.
+pub fn locked(role: SystemRole, permission: Permission) -> bool {
+    role == SystemRole::Collaborator && permission.info().locked.is_some()
 }
 
 /// The permissions of `module` that `role` may hold, in catalogue order.
@@ -1324,6 +1335,8 @@ pub fn PermissionPicker(draft: Draft) -> impl IntoView {
                         view! { <span class="ml-2"><StatusPill tone=StatusTone::Warning>"Sin aplicar"</StatusPill></span> }
                     })
                 };
+                // Always held: checked, disabled, with why (the floor).
+                let fixed = locked(role, permission).then_some(info.locked).flatten();
                 view! {
                     <label class="flex cursor-pointer items-start gap-3 rounded-card border border-line bg-surface p-4 has-[:checked]:border-brand-600">
                         <input
@@ -1331,12 +1344,19 @@ pub fn PermissionPicker(draft: Draft) -> impl IntoView {
                             class="mt-0.5 size-4.5 shrink-0 accent-brand-600"
                             checked=checked
                             prop:checked=checked
+                            disabled=fixed.is_some()
                             on:change=move |_| draft.toggle(permission)
                         />
                         <span class="min-w-0 flex-1 text-ink">
                             {info.label}
                             {pending}
                             <small class="block text-sm text-ink-muted">{info.description}</small>
+                            {fixed.map(|reason| view! {
+                                <small data-roles="fijo" class="mt-1 flex items-center gap-1.5 text-sm text-ink-muted">
+                                    <Icon name=IconName::Lock size=14 class="shrink-0"/>
+                                    {reason}
+                                </small>
+                            })}
                         </span>
                         <span class="shrink-0 pt-1 text-xs text-ink-muted">{info.surface.label()}</span>
                     </label>

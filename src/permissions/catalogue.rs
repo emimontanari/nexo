@@ -236,12 +236,36 @@ pub struct Info {
     /// Whether every guard of it decides with this model (T9 migrates them
     /// module by module): what the roles screen saves for it applies.
     pub applied: bool,
+    /// A read every signed-in account keeps, with or without a legajo,
+    /// while Colaborador holds it (S18: 'Que sigan viendo lo general, como
+    /// hoy'): Colaborador's grant of it applies to an account without a
+    /// legajo too. Exactly what `require_user` let such an account see
+    /// before: the Muro, Noticias, the values and recognitions, the
+    /// celebrations, the organigrama and the page of one's legajo (which
+    /// explains there is none).
+    pub general: bool,
+    /// Why Colaborador always holds it: it may not be revoked, so a person
+    /// always reaches a page of their own (the floor of the product). The
+    /// roles screen shows it locked with this reason.
+    pub locked: Option<&'static str>,
 }
 
 impl Info {
     /// Its guards decide with this model.
     const fn applied(mut self) -> Self {
         self.applied = true;
+        self
+    }
+
+    /// A read of every signed-in account (S18).
+    const fn general(mut self) -> Self {
+        self.general = true;
+        self
+    }
+
+    /// Colaborador always holds it, for `reason`.
+    const fn locked(mut self, reason: &'static str) -> Self {
+        self.locked = Some(reason);
         self
     }
 }
@@ -277,6 +301,8 @@ const fn info(
         holders,
         defaults,
         applied: false,
+        general: false,
+        locked: None,
     }
 }
 
@@ -284,6 +310,12 @@ use Module as M;
 use Permission as P;
 use Reach as R;
 use Surface as S;
+
+/// Why Colaborador always sees their legajo (the floor: after signing in,
+/// there is always a page of one's own, which also says when there is no
+/// legajo yet).
+pub const LEGAJO_FLOOR: &str =
+    "Cada persona siempre puede ver su legajo: es lo mínimo que la app le muestra.";
 
 /// The catalogue, in [`Permission`] order (a table: one entry per line
 /// group, kept as written).
@@ -304,7 +336,7 @@ pub const CATALOGUE: &[Info] = &[
         "Les quita o les devuelve el acceso; al desactivar se cancelan sus solicitudes futuras.").applied(),
     info(P::OwnProfile, "usuarios.ver_mi_legajo", M::Usuarios, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Ver su legajo",
-        "Sus propios datos personales y de trabajo."),
+        "Sus propios datos personales y de trabajo.").applied().general().locked(LEGAJO_FLOOR),
     // Ajustes
     info(P::SettingsGeneral, "ajustes.generales", M::Ajustes, S::Consola, R::Company, ADMIN, NONE,
         "Editar los ajustes de la empresa",
@@ -315,10 +347,10 @@ pub const CATALOGUE: &[Info] = &[
     // Vacaciones y licencias
     info(P::LeaveRequestOwn, "vacaciones.solicitar", M::Vacaciones, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Pedir vacaciones y licencias",
-        "Sus propias solicitudes, sus saldos y la cancelación de lo que todavía está pendiente."),
+        "Sus propias solicitudes, sus saldos y la cancelación de lo que todavía está pendiente.").applied(),
     info(P::LeaveArea, "vacaciones.ver_area", M::Vacaciones, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Ver las ausencias de su área",
-        "El calendario y las superposiciones de su área, sin el detalle de los demás."),
+        "El calendario y las superposiciones de su área, sin el detalle de los demás.").applied(),
     info(P::LeaveTeam, "vacaciones.ver_equipo", M::Vacaciones, S::App, R::Team, LEADER, BY_LEADER,
         "Ver solicitudes y saldos del equipo",
         "Las solicitudes, los saldos y el calendario de las personas a cargo."),
@@ -358,14 +390,14 @@ pub const CATALOGUE: &[Info] = &[
     // Asistencia: Reloj
     info(P::Clock, "reloj.fichar", M::Reloj, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Fichar",
-        "Marca la entrada, las pausas y la salida de su jornada."),
+        "Marca la entrada, las pausas y la salida de su jornada.").applied(),
     info(P::ClockHistory, "reloj.ver_mis_fichadas", M::Reloj, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Ver sus fichadas",
-        "El mes de sus propias marcas."),
+        "El mes de sus propias marcas.").applied(),
     // Asistencia: Turnos
     info(P::ScheduleOwn, "turnos.ver_propios", M::Turnos, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Ver sus turnos",
-        "Su propio cronograma, lo publicado."),
+        "Su propio cronograma, lo publicado.").applied(),
     info(P::ScheduleTeam, "turnos.ver_equipo", M::Turnos, S::App, R::Team, LEADER, BY_LEADER,
         "Ver los turnos del equipo",
         "El cronograma del equipo, con los cambios sin publicar."),
@@ -396,43 +428,43 @@ pub const CATALOGUE: &[Info] = &[
         "Aprueba o rechaza lo que pide el equipo sobre sus propias marcas."),
     info(P::TimeControlAsk, "control_horario.pedir_correccion", M::ControlHorario, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Pedir una corrección propia",
-        "Pide cambios en sus propias marcas y sigue sus pedidos."),
+        "Pide cambios en sus propias marcas y sigue sus pedidos.").applied(),
     // Comunicación
     info(P::WallView, "comunicacion.ver_muro", M::Comunicacion, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Ver el muro",
-        "Lo publicado para toda la empresa y para su área."),
+        "Lo publicado para toda la empresa y para su área.").applied().general(),
     info(P::NewsView, "comunicacion.ver_noticias", M::Comunicacion, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Ver las noticias",
-        "Las noticias para toda la empresa y para su área."),
+        "Las noticias para toda la empresa y para su área.").applied().general(),
     info(P::WallPost, "comunicacion.publicar", M::Comunicacion, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Publicar en el muro",
-        "Escribe en el muro, para toda la empresa o para un área."),
+        "Escribe en el muro, para toda la empresa o para un área.").applied(),
     info(P::WallReact, "comunicacion.reaccionar_y_comentar", M::Comunicacion, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Reaccionar y comentar",
-        "Reacciona y comenta lo que puede ver."),
+        "Reacciona y comenta lo que puede ver.").applied(),
     info(P::NewsPublish, "comunicacion.publicar_noticias", M::Comunicacion, S::App, R::Company, ADMIN, NONE,
         "Publicar noticias",
         "Noticias institucionales, fijadas o no.").applied(),
     // Reconocimientos y celebraciones
     info(P::RecognitionsView, "reconocimientos.ver", M::Reconocimientos, S::App, R::Company, COLLABORATOR, BY_COLLABORATOR,
         "Ver reconocimientos y valores",
-        "Los valores de la empresa y los reconocimientos de todos."),
+        "Los valores de la empresa y los reconocimientos de todos.").applied().general(),
     info(P::Recognize, "reconocimientos.reconocer", M::Reconocimientos, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Reconocer a alguien",
-        "Da un reconocimiento con un valor, un mensaje y puntos."),
+        "Da un reconocimiento con un valor, un mensaje y puntos.").applied(),
     info(P::Redeem, "reconocimientos.canjear", M::Reconocimientos, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Canjear puntos",
-        "Sus puntos, sus pedidos de canje y su estado."),
+        "Sus puntos, sus pedidos de canje y su estado.").applied(),
     info(P::RedemptionsDecide, "reconocimientos.decidir_canjes", M::Reconocimientos, S::App, R::Company, ADMIN, NONE,
         "Decidir canjes",
         "Aprueba o rechaza los pedidos de canje de la empresa.").applied(),
     info(P::Celebrations, "reconocimientos.ver_celebraciones", M::Reconocimientos, S::App, R::Company, COLLABORATOR, BY_COLLABORATOR,
         "Ver celebraciones",
-        "Los cumpleaños y aniversarios que se vienen."),
+        "Los cumpleaños y aniversarios que se vienen.").applied().general(),
     // Organigrama
     info(P::OrgChart, "organigrama.ver", M::Organigrama, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Ver el organigrama",
-        "La estructura de su área y la lista de áreas."),
+        "La estructura de su área y la lista de áreas.").applied().general(),
     // Consola
     info(P::Console, "consola.ingresar", M::Consola, S::Consola, R::Company, ADMIN, NONE,
         "Entrar a la consola",

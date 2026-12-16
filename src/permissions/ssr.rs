@@ -14,6 +14,12 @@
 //!   themselves) with `status = 'active'`;
 //! - **Administrador**: `users.role = 'admin'`, exactly as before.
 //!
+//! An account without a legajo has no role, but keeps the reads every
+//! signed-in account had (S18, [`super::Info::general`]): Colaborador's
+//! grants of those apply to it too, so revoking one for Colaborador takes
+//! it from such an account as well. Colaborador always holds the locked
+//! permissions ([`super::Info::locked`]), whatever is stored.
+//!
 //! The stored value `'leader'` is legacy: it no longer makes anyone a
 //! leader here. T9 migrates the guards to this resolver module by module
 //! (the inventory of `super` says which sites already ask it).
@@ -138,8 +144,11 @@ impl Grants {
         if self.admin {
             return Some(Reach::Company);
         }
+        // Colaborador is whoever has a legajo; its general reads apply to an
+        // account without one too (S18).
+        let collaborator = self.legajo.is_some() || permission.info().general;
         let granted = (self.leader && self.leader_grants.contains(&permission))
-            || (self.legajo.is_some() && self.collaborator_grants.contains(&permission));
+            || (collaborator && self.collaborator_grants.contains(&permission));
         granted.then_some(permission.info().reach)
     }
 
@@ -158,6 +167,18 @@ impl Grants {
         } else {
             Err(ServerFnError::new(DENIED))
         }
+    }
+
+    /// The guard of a permission of one's own (reach `Own`): as
+    /// [`Self::check`] for an account with a legajo. An account without one
+    /// has nothing of its own to use it on (S18): it goes on to the site's
+    /// own legajo check, which answers exactly as before ('Tu usuario no
+    /// tiene un legajo asociado.', or an empty answer).
+    pub fn check_own(&self, permission: Permission) -> Result<(), ServerFnError> {
+        if self.legajo.is_none() {
+            return Ok(());
+        }
+        self.check(permission)
     }
 
     /// Every permission the user holds, for the screens.
@@ -226,7 +247,10 @@ pub async fn resolve(pool: &PgPool, user: &AuthUser) -> Result<Grants, ServerFnE
     .fetch_one(pool)
     .await?;
     let mut leader_grants = BTreeSet::new();
-    let mut collaborator_grants = BTreeSet::new();
+    // What Colaborador may not lose (the floor), whatever is stored.
+    let mut collaborator_grants: BTreeSet<Permission> = Permission::all()
+        .filter(|permission| permission.info().locked.is_some())
+        .collect();
     for row in &rows {
         let Some((role, key)) = row.split_once(':') else {
             continue;
@@ -278,6 +302,17 @@ pub async fn require(permission: Permission) -> Result<(AuthUser, Grants), Serve
     let (user, grants) = signed_in().await?;
     grants.check(permission)?;
     Ok((user, grants))
+}
+
+/// Whether `user` uses `permission` over the whole company, for a
+/// permission whose reach is one's own (and one's área) for anyone but
+/// Administrador: exactly Administrador ([`Grants::can`] over
+/// [`Target::Company`], without the query; Administrador holds every
+/// permission). For functions that receive a user rather than grants: the
+/// Muro's feeds and reactions, the organigrama.
+pub fn over_company(user: &AuthUser, permission: Permission) -> bool {
+    debug_assert_eq!(permission.info().reach, Reach::Own, "{}", permission.key());
+    user.role == Role::Admin
 }
 
 /// A permission only Administrador may hold ([`super::Info::holders`]),

@@ -26,6 +26,7 @@ use super::format;
 use super::marks::{ClockPhase, Mark};
 use super::requests::CorrectionRequests;
 use crate::control_horario::editor::time_on;
+use crate::permissions::Permission;
 use crate::ui::{
     Button, ButtonSize, ButtonVariant, Icon, IconButton, IconName, PageHeader, Skeleton,
     SkeletonKind, StatusPill, StatusTone, ToastRegion, Toasts,
@@ -50,14 +51,16 @@ pub fn AsistenciaPage() -> impl IntoView {
     // Resources, not bare server-fn futures: the server streams their
     // values with the HTML, so the client hydrates the same content. Their
     // data key carries the shared revision, as the chip of the bar does.
-    let clock = Resource::new(move || revision.revision(), |_| clock_state());
-    let history = Resource::new(
-        move || (revision.revision(), month.get()),
-        |(_, month_req)| attendance_month(month_req),
-    );
-
-    view! {
-        <div class="mx-auto flex max-w-3xl flex-col gap-8">
+    // Each section for who holds its permission (what the shell brought):
+    // the clock `reloj.fichar`, the history `reloj.ver_mis_fichadas`, the
+    // requests of correction `control_horario.pedir_correccion`.
+    let held = crate::permissions::held();
+    let clocks = held.has(Permission::Clock);
+    let reads_history = held.has(Permission::ClockHistory);
+    let asks = held.has(Permission::TimeControlAsk);
+    let timer = clocks.then(|| {
+        let clock = Resource::new(move || revision.revision(), |_| clock_state());
+        view! {
             <Suspense fallback=move || {
                 view! {
                     <div class="flex flex-col gap-8">
@@ -90,7 +93,14 @@ pub fn AsistenciaPage() -> impl IntoView {
                     .into_any()
                 }}
             </Suspense>
-
+        }
+    });
+    let history = reads_history.then(|| {
+        let history = Resource::new(
+            move || (revision.revision(), month.get()),
+            |(_, month_req)| attendance_month(month_req),
+        );
+        view! {
             <Suspense fallback=move || {
                 view! {
                     <div class="flex flex-col gap-3">
@@ -117,9 +127,18 @@ pub fn AsistenciaPage() -> impl IntoView {
                     .into_any()
                 }}
             </Suspense>
+        }
+    });
+    let requests = asks.then(|| view! { <CorrectionRequests toasts/> });
+    // Without the clock, the title still heads the page.
+    let title = (!clocks).then(|| view! { <PageHeader title="Asistencia"/> });
 
-            <CorrectionRequests toasts/>
-
+    view! {
+        <div class="mx-auto flex max-w-3xl flex-col gap-8">
+            {title}
+            {timer}
+            {history}
+            {requests}
             <ToastRegion toasts/>
         </div>
     }

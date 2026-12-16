@@ -217,9 +217,11 @@ pub fn checked_note(raw: &str, approve: bool) -> Result<Option<String>, &'static
 /// Asks for the changes of `input` to the caller's own day.
 #[server(input = Json)]
 pub async fn ask_correction(input: CorrectionInput) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::TimeControlAsk)?;
     let result = async {
         let pool = pool().await?;
         ssr::ask_at(&pool, &user, &input, chrono::Utc::now())
@@ -232,9 +234,11 @@ pub async fn ask_correction(input: CorrectionInput) -> Result<(), ServerFnError>
 /// Withdraws the caller's pending request `request`.
 #[server]
 pub async fn cancel_request(request: String) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::TimeControlAsk)?;
     let result = async {
         let pool = pool().await?;
         ssr::cancel_at(&pool, &user, &request, chrono::Utc::now()).await
@@ -245,9 +249,11 @@ pub async fn cancel_request(request: String) -> Result<(), ServerFnError> {
 /// The caller's own requests.
 #[server]
 pub async fn my_requests() -> Result<OwnRequests, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::TimeControlAsk)?;
     let result = async {
         let pool = pool().await?;
         ssr::mine_at(&pool, &user, chrono::Utc::now()).await
@@ -258,9 +264,11 @@ pub async fn my_requests() -> Result<OwnRequests, ServerFnError> {
 /// The caller's own punches of `date` (`AAAA-MM-DD`), for their request.
 #[server]
 pub async fn my_day(date: String) -> Result<OwnDay, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::TimeControlAsk)?;
     let result = async {
         let pool = pool().await?;
         ssr::own_day_at(&pool, &user, &date, chrono::Utc::now()).await

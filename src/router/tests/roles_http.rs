@@ -192,6 +192,14 @@ async fn each_state_shows_what_its_artboard_shows(pool: sqlx::PgPool) {
     assert!(body.contains(">Asistencia: Turnos</h3>"), "{body}");
     let body = page("/admin/roles?editar=colaborador&tab=permisos").await;
     assert!(body.contains("Generales"), "{body}");
+    // Its legajo is always on: checked, disabled, with why.
+    let body = page("/admin/roles?editar=colaborador&tab=permisos&elegir=usuarios").await;
+    assert!(
+        body.contains(crate::permissions::catalogue::LEGAJO_FLOOR),
+        "{body}"
+    );
+    assert!(body.contains(r#"data-roles="fijo""#), "{body}");
+    let body = page("/admin/roles?editar=colaborador&tab=permisos").await;
     // The notice only where a permission of the role is not applied yet.
     assert_eq!(
         body.contains(NOT_ENFORCED),

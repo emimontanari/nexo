@@ -17,6 +17,7 @@ use super::request::error_text;
 use super::requests::MyRequestsTable;
 use super::types_panel::TypesDrawer;
 use crate::leaves::my_leave_requests;
+use crate::permissions::{Held, Permission};
 use crate::ui::{use_active_tab, Skeleton, SkeletonKind, Tab, Tabs};
 
 /// Query parameter of the active tab.
@@ -26,21 +27,38 @@ const PANEL_ID: &str = "vacaciones-panel";
 /// Key of the Calendario tab.
 const CALENDAR: &str = "calendario";
 
-fn tabs() -> Vec<Tab> {
-    vec![
-        Tab::new("solicitudes", "Solicitudes"),
-        Tab::new(CALENDAR, "Calendario"),
-    ]
+/// The tabs `held` offers: Solicitudes with `vacaciones.solicitar`,
+/// Calendario with `vacaciones.ver_area`.
+fn tabs(held: &Held) -> Vec<Tab> {
+    let mut tabs = Vec::new();
+    if held.has(Permission::LeaveRequestOwn) {
+        tabs.push(Tab::new("solicitudes", "Solicitudes"));
+    }
+    if held.has(Permission::LeaveArea) {
+        tabs.push(Tab::new(CALENDAR, "Calendario"));
+    }
+    tabs
 }
 
-/// "Mis vacaciones" (`/panel/vacaciones`).
+/// "Mis vacaciones" (`/panel/vacaciones`): the tabs the user holds (what
+/// the shell brought); without either, the refusal every guard gives.
 #[component]
 pub fn VacacionesPage() -> impl IntoView {
-    let active = use_active_tab(TAB_PARAM, &tabs());
+    let offered = tabs(&crate::permissions::held());
+    if offered.is_empty() {
+        return view! {
+            <div data-vacaciones="page" class="pb-6">
+                <h1 class="sr-only">"Vacaciones y permisos"</h1>
+                {load_error(ServerFnError::new(crate::permissions::roles::DENIED))}
+            </div>
+        }
+        .into_any();
+    }
+    let active = use_active_tab(TAB_PARAM, &offered);
     view! {
         <div data-vacaciones="page" class="pb-6">
             <h1 class="sr-only">"Vacaciones y permisos"</h1>
-            <Tabs tabs=tabs() label="Vacaciones y permisos" param=TAB_PARAM panel_id=PANEL_ID/>
+            <Tabs tabs=offered label="Vacaciones y permisos" param=TAB_PARAM panel_id=PANEL_ID/>
             <div
                 id=PANEL_ID
                 role="tabpanel"
@@ -56,6 +74,7 @@ pub fn VacacionesPage() -> impl IntoView {
             </div>
         </div>
     }
+    .into_any()
 }
 
 /// Solicitudes: "Mis saldos" and "Mis solicitudes". A sent request bumps

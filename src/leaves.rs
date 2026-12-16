@@ -190,11 +190,13 @@ pub struct LeaveRequestInput {
 /// The signed-in employee's own requests, newest first.
 #[server]
 pub async fn my_leave_requests() -> Result<Vec<LeaveRequestView>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::leaves::failures::logged;
     use crate::leaves::ssr as db;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::LeaveRequestOwn)?;
     let result = async {
         let pool = pool().await?;
         let employee_id = db::linked_employee_id(&user)?;
@@ -207,11 +209,13 @@ pub async fn my_leave_requests() -> Result<Vec<LeaveRequestView>, ServerFnError>
 /// (S3 of `odd/tasks/vacaciones-cierre.md`).
 #[server]
 pub async fn create_leave_request(input: LeaveRequestInput) -> Result<Uuid, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::leaves::failures::logged;
     use crate::leaves::ssr as db;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::LeaveRequestOwn)?;
     let result = async {
         let pool = pool().await?;
         let employee_id = db::linked_employee_id(&user)?;
@@ -260,11 +264,13 @@ pub async fn decide_leave(
 /// error as any other request lookup.
 #[server]
 pub async fn cancel_leave_request(id: String) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::leaves::failures::logged;
     use crate::leaves::ssr as db;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::LeaveRequestOwn)?;
     let result = async {
         let pool = pool().await?;
         db::cancel(&pool, &user, &id).await

@@ -136,6 +136,9 @@ mod tests {
     // The roles screen (T8 of `odd/tasks/usuarios-roles-ajustes.md`)
     // through HTTP.
     mod roles_http;
+    // A revoked permission leaves the collaborator's screens (T9 of
+    // `odd/tasks/usuarios-roles-ajustes.md`) through HTTP.
+    mod permissions_http;
 
     use super::{build_router, build_router_with, build_router_with_limiter};
     use crate::auth::ssr::{hash_password, LoginRateLimiter, MAX_LOGIN_EMAIL_LEN};
@@ -1402,25 +1405,60 @@ mod tests {
         seed_user(&pool, "admin@nexo.test", "admin").await;
         seed_user(&pool, "lider@nexo.test", "leader").await;
         seed_user(&pool, "colabora@nexo.test", "employee").await;
+        seed_user(&pool, "con-legajo@nexo.test", "employee").await;
+        let legajo: Uuid = sqlx::query_scalar(
+            "INSERT INTO employees (tenant_id, first_name, last_name, email, position, hire_date) \
+             VALUES ($1, 'Ana', 'Prueba', 'con-legajo@nexo.test', 'Analista', '2024-03-01') \
+             RETURNING id",
+        )
+        .bind(DEMO_ORG_ID)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE users SET employee_id = $1 WHERE email = 'con-legajo@nexo.test'")
+            .bind(legajo)
+            .execute(&pool)
+            .await
+            .unwrap();
         let app = test_router(pool.clone());
+        // What an account without a legajo keeps (S18 of
+        // `odd/tasks/usuarios-roles-ajustes.md`): the general reads and the
+        // page of its legajo, which says there is none.
+        const GENERAL: [&str; 6] = [
+            "/panel/legajo",
+            "/panel/organigrama",
+            "/panel/muro",
+            "/panel/noticias",
+            "/panel/reconocimientos",
+            "/panel/celebraciones",
+        ];
 
-        for (email, extra) in [
+        for (email, base, extra) in [
             // Legajos (`/panel/colaboradores`) moved to the admin console
             // (F0-24): admins reach it through the shell switcher. Control
             // horario (T6 of `odd/tasks/asistencia.md`) is RR.HH.'s and the
             // leaders'.
             (
                 "admin@nexo.test",
+                &EMPLOYEE_NAV[..],
                 &["/panel/aprobaciones", "/panel/control-horario"][..],
             ),
+            // A stored leader without a legajo: the general reads, and the
+            // leader's pages that still follow the stored role.
             (
                 "lider@nexo.test",
-                &["/panel/aprobaciones", "/panel/control-horario"][..],
+                &GENERAL[..],
+                &[
+                    "/panel/aprobaciones",
+                    "/panel/control-horario",
+                    "/panel/turnos",
+                ][..],
             ),
-            ("colabora@nexo.test", &[][..]),
+            ("colabora@nexo.test", &GENERAL[..], &[][..]),
+            ("con-legajo@nexo.test", &EMPLOYEE_NAV[..], &[][..]),
         ] {
             let session = login(app.clone(), email).await;
-            let mut expected: Vec<&str> = EMPLOYEE_NAV.iter().chain(extra).copied().collect();
+            let mut expected: Vec<&str> = base.iter().chain(extra).copied().collect();
             expected.sort_unstable();
 
             for path in ["/panel/legajo", "/panel/noticias"] {
@@ -1688,8 +1726,11 @@ mod tests {
 
         for (email, path, home, shows_jornada, shows_invite) in [
             (admin, "/panel/noticias", "/panel", true, true),
-            (leader, "/panel/noticias", "/panel", true, false),
-            (employee, "/panel/noticias", "/panel", true, false),
+            // Without a legajo there is nothing to punch for: only who holds
+            // `reloj.fichar` (an admin holds every permission) gets the
+            // link (S18 of `odd/tasks/usuarios-roles-ajustes.md`).
+            (leader, "/panel/noticias", "/panel", false, false),
+            (employee, "/panel/noticias", "/panel", false, false),
             (admin, "/admin", "/admin", false, true),
             (admin, "/admin/usuarios", "/admin", false, true),
             (admin, "/admin/vacaciones", "/admin", false, true),

@@ -86,10 +86,12 @@ pub async fn list_employees() -> Result<Vec<Employee>, ServerFnError> {
 /// The current user's own record, if linked to one.
 #[server]
 pub async fn my_employee() -> Result<Option<Employee>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::employees::ssr as db;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check(Permission::OwnProfile)?;
     let pool = pool().await?;
     db::my_record(&pool, &user).await
 }
@@ -97,10 +99,12 @@ pub async fn my_employee() -> Result<Option<Employee>, ServerFnError> {
 /// Departments for the form's `<select>`.
 #[server]
 pub async fn list_departments() -> Result<Vec<Department>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::employees::ssr as db;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check(Permission::OrgChart)?;
     let pool = pool().await?;
     db::list_departments_in_tenant(&pool, user.tenant_id).await
 }

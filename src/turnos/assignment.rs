@@ -230,10 +230,10 @@ pub async fn discard_schedule_change(id: String) -> Result<i64, ServerFnError> {
 /// the people the caller may see.
 #[server]
 pub async fn schedule_week(start_date: String) -> Result<ScheduleRange, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::turnos::schedule::{parse_date, DATE_INVALID};
 
-    let user = require_user().await?;
+    let user = ssr::own_view_allowed().await?;
     let start = match start_date.trim() {
         "" => None,
         raw => Some(parse_date(raw).map_err(|_| ServerFnError::new(DATE_INVALID))?),
@@ -249,10 +249,10 @@ pub async fn schedule_week(start_date: String) -> Result<ScheduleRange, ServerFn
 /// the people the caller may see.
 #[server]
 pub async fn schedule_month(month: String) -> Result<ScheduleRange, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::turnos::schedule::parse_month;
 
-    let user = require_user().await?;
+    let user = ssr::own_view_allowed().await?;
     let bounds = match month.trim() {
         "" => None,
         raw => Some(parse_month(raw).map_err(ServerFnError::new)?),
@@ -297,6 +297,20 @@ pub mod ssr {
     /// permission model reuses it ([`crate::permissions::ssr`]): who is a
     /// leader and who their reports are is this same set.
     pub(crate) const TEAM: &str = "e.manager_id = $2 AND e.id <> $2";
+
+    /// The guard of the schedule's reads for the signed-in user: one's own
+    /// published schedule ([`View::Person`]) asks for `turnos.ver_propios`
+    /// (T9 of `odd/tasks/usuarios-roles-ajustes.md`, step 2); the views of
+    /// RR.HH. and of a leader still decide by the stored role (step 3).
+    pub async fn own_view_allowed() -> Result<AuthUser, ServerFnError> {
+        use crate::permissions::{ssr::signed_in, Permission};
+
+        let (user, grants) = signed_in().await?;
+        if matches!(View::of(&user), View::Person(_)) {
+            grants.check(Permission::ScheduleOwn)?;
+        }
+        Ok(user)
+    }
 
     /// Which people a reader sees, and whether the drafts reach them.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
