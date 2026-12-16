@@ -18,7 +18,7 @@ use leptos_router::hooks::{use_navigate, use_query_map};
 use leptos_router::params::ParamsMap;
 
 use super::catalogue::{Module, Permission, SystemRole, CATALOGUE};
-use super::editor::RoleEditor;
+use super::editor::{Pending, RoleEditor};
 use super::roles::{
     role_people, role_permissions, roles_overview, Person, RoleGrants, RoleSummary,
 };
@@ -381,9 +381,11 @@ pub fn granted(grants: &RoleGrants) -> Vec<Permission> {
 // ---------------------------------------------------------------------------
 
 /// `/admin/roles`: the list (and its drawer), or the editor while the URL
-/// opens it.
+/// opens it. The page keeps each role's unsaved permissions ([`Pending`]):
+/// the editor is rebuilt for every role it opens.
 #[component]
 pub fn RolesPage() -> impl IntoView {
+    let pending = Pending::default();
     let query = use_query_map();
     let screen = Memo::new(move |_| query.with(screen_in));
     let editing = Memo::new(move |_| match screen.get() {
@@ -391,7 +393,7 @@ pub fn RolesPage() -> impl IntoView {
         _ => None,
     });
     move || match editing.get() {
-        Some(role) => view! { <RoleEditor role/> }.into_any(),
+        Some(role) => view! { <RoleEditor role pending/> }.into_any(),
         None => view! { <RolesList screen/> }.into_any(),
     }
 }

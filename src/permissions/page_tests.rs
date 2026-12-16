@@ -15,9 +15,10 @@ use uuid::Uuid;
 
 use super::catalogue::{Module, Permission, SystemRole, CATALOGUE};
 use super::editor::{
-    automatic, candidate_options, enforcement_notice, fixed_permissions, info_panel, unsaved,
-    AdminAssignment, AdminUi, Draft, EditablePermissions, RemoveDialog, NOT_ENFORCED, NOT_YOURSELF,
-    NO_CHANGES,
+    add_outcome, automatic, candidate_options, enforcement_notice, fixed_permissions, info_panel,
+    leave_text, may_write, members_of, remove_outcome, save_outcome, still_asked, unsaved,
+    AdminAssignment, AdminUi, Draft, EditablePermissions, Leave, LeaveDialog, Outcome, Pending,
+    RemoveDialog, LEAVE_TITLE, NOT_ENFORCED, NOT_YOURSELF, NO_CHANGES,
 };
 use super::page::{
     detail_assignment, detail_href, detail_permissions, edit_href, editor_href, picker_href,
@@ -552,7 +553,7 @@ fn permissions_at(
     setup: impl FnOnce(Draft) + Send + Sync + 'static,
 ) -> String {
     render_at(url, move || {
-        let draft = Draft::new(&defaults(role), 9);
+        let draft = Draft::new(&defaults(role), Some(9), Pending::default());
         setup(draft);
         view! { <EditablePermissions draft refresh=RwSignal::new(0) toasts=Toasts::new()/> }
     })
@@ -627,11 +628,11 @@ fn permisos_cambios_lists_what_is_not_saved_and_enables_the_save() {
             "Cargar una excepción a las reglas (Vacaciones y licencias), sin guardar.",
             "Se quita: ",
             "Publicar o descartar cambios (Asistencia: Turnos), sin guardar.",
-            &unsaved(SystemRole::Leader, 9),
+            &unsaved(SystemRole::Leader, Some(9)),
         ],
     );
     assert_eq!(
-        unsaved(SystemRole::Leader, 9),
+        unsaved(SystemRole::Leader, Some(9)),
         "Cambios sin guardar: afectan a las 9 personas con el rol Líder."
     );
     assert!(
@@ -743,7 +744,7 @@ fn selector_marks_what_is_not_applied_yet() {
 #[test]
 fn the_picker_draft_applies_and_selects_a_whole_module() {
     Owner::new().with(|| {
-        let draft = Draft::new(&defaults(SystemRole::Leader), 9);
+        let draft = Draft::new(&defaults(SystemRole::Leader), Some(9), Pending::default());
         draft.toggle_module(Module::Turnos);
         assert!(
             !draft.picked().contains(&Permission::ScheduleAssign),
@@ -871,4 +872,276 @@ fn the_url_round_trips_every_state() {
         screen_in(&query_of("x?ver=lider&editar=colaborador")),
         Screen::Editor(SystemRole::Collaborator)
     );
+}
+
+// ---------------------------------------------------------------------------
+// Unsaved permissions are never lost silently
+// ---------------------------------------------------------------------------
+
+/// A Líder draft over the defaults, in `pending`, with "Cargar una
+/// excepción" chosen and applied.
+fn changed_draft(pending: Pending) -> Draft {
+    let draft = Draft::new(&defaults(SystemRole::Leader), Some(9), pending);
+    draft.toggle(Permission::LeaveException);
+    draft.apply();
+    draft
+}
+
+#[test]
+fn switching_tabs_or_roles_keeps_the_unsaved_permissions() {
+    Owner::new().with(|| {
+        let pending = Pending::default();
+        let first = changed_draft(pending);
+        assert!(pending.has(SystemRole::Leader));
+        assert!(!pending.has(SystemRole::Collaborator));
+
+        // The Permisos tab is rebuilt after a tab switch (or Back and
+        // Forward into the editor): the new draft starts with the change.
+        let rebuilt = Draft::new(&defaults(SystemRole::Leader), Some(9), pending);
+        assert!(rebuilt.dirty());
+        assert_eq!(rebuilt.added(), [Permission::LeaveException]);
+        assert_eq!(rebuilt.chosen.get_untracked(), first.chosen.get_untracked());
+
+        // Another role opens without it, and keeps its own.
+        let other = Draft::new(&defaults(SystemRole::Collaborator), Some(51), pending);
+        assert!(!other.dirty());
+        other.toggle(
+            Permission::all()
+                .find(|p| p.default_for(SystemRole::Collaborator))
+                .unwrap(),
+        );
+        other.apply();
+        assert!(pending.has(SystemRole::Collaborator));
+        assert!(pending.has(SystemRole::Leader));
+
+        // Choosing back what is stored, or "Descartar", leaves nothing.
+        rebuilt.toggle(Permission::LeaveException);
+        rebuilt.apply();
+        assert!(!pending.has(SystemRole::Leader));
+        other.discard();
+        assert!(!pending.has(SystemRole::Collaborator));
+        let fresh = Draft::new(&defaults(SystemRole::Collaborator), Some(51), pending);
+        assert!(!fresh.dirty());
+    });
+
+    // Rendered: the rebuilt tab lists the change and offers the save.
+    let html = render_at(&editor_href(SystemRole::Leader, "permisos"), || {
+        let pending = Pending::default();
+        changed_draft(pending);
+        let draft = Draft::new(&defaults(SystemRole::Leader), Some(9), pending);
+        view! { <EditablePermissions draft refresh=RwSignal::new(0) toasts=Toasts::new()/> }
+    });
+    assert!(
+        html.contains("Cargar una excepción a las reglas (Vacaciones y licencias), sin guardar."),
+        "{html}"
+    );
+    assert!(
+        html.contains(&unsaved(SystemRole::Leader, Some(9))),
+        "{html}"
+    );
+    assert!(
+        !button(&html, "Guardar cambios").contains(" disabled"),
+        "{html}"
+    );
+}
+
+#[test]
+fn a_save_clears_what_it_stored_but_not_a_later_choice() {
+    Owner::new().with(|| {
+        let pending = Pending::default();
+        let draft = changed_draft(pending);
+        let sent = draft.chosen.get_untracked();
+        pending.stored(SystemRole::Leader, &sent);
+        assert!(!pending.has(SystemRole::Leader));
+
+        // Chosen again while the save was under way: still pending.
+        let draft = changed_draft(pending);
+        let sent = draft.chosen.get_untracked();
+        draft.toggle(Permission::SchedulePublish);
+        draft.apply();
+        pending.stored(SystemRole::Leader, &sent);
+        assert!(pending.has(SystemRole::Leader));
+    });
+}
+
+#[test]
+fn closing_the_editor_with_unsaved_changes_asks_first() {
+    Owner::new().with(|| {
+        let pending = Pending::default();
+        let leave = Leave::new(SystemRole::Leader, pending);
+        // Nothing pending: the close button goes.
+        assert!(leave.closing());
+        assert!(!leave.asking.get_untracked());
+
+        changed_draft(pending);
+        // Pending: it stays and asks.
+        assert!(!leave.closing());
+        assert!(leave.asking.get_untracked());
+        // "Seguir editando": nothing lost.
+        leave.keep_editing();
+        assert!(!leave.asking.get_untracked());
+        assert!(pending.has(SystemRole::Leader));
+        // "Descartar cambios": dropped, and back to the list.
+        assert!(!leave.closing());
+        assert_eq!(leave.discard(), PAGE_HREF);
+        assert!(!leave.asking.get_untracked());
+        assert!(!pending.has(SystemRole::Leader));
+        assert!(leave.closing());
+        // Another role's changes do not hold this editor.
+        let collaborator = Draft::new(&defaults(SystemRole::Collaborator), Some(51), pending);
+        collaborator.toggle(
+            Permission::all()
+                .find(|p| p.default_for(SystemRole::Collaborator))
+                .unwrap(),
+        );
+        collaborator.apply();
+        assert!(pending.has(SystemRole::Collaborator));
+        assert!(leave.closing());
+    });
+}
+
+#[test]
+fn the_question_offers_to_keep_editing_or_discard() {
+    let html = render_at(&editor_href(SystemRole::Leader, "permisos"), || {
+        let leave = Leave::new(SystemRole::Leader, Pending::default());
+        leave.asking.set(true);
+        view! { <LeaveDialog leave on_discard=|()| ()/> }
+    });
+    in_order(
+        &html,
+        &[
+            &format!(">{LEAVE_TITLE}</h2>"),
+            &leave_text(SystemRole::Leader),
+            ">Seguir editando<",
+            ">Descartar cambios<",
+        ],
+    );
+    assert_eq!(
+        leave_text(SystemRole::Leader),
+        "Los cambios en los permisos del rol Líder todavía no se guardaron. Si cerrás el \
+         editor, se pierden."
+    );
+    assert!(
+        button(&html, "Seguir editando").contains("data-autofocus"),
+        "the safe answer: {html}"
+    );
+    let closed = render_at(PAGE_HREF, || {
+        view! { <LeaveDialog leave=Leave::new(SystemRole::Leader, Pending::default()) on_discard=|()| ()/> }
+    });
+    assert!(!closed.contains(LEAVE_TITLE), "{closed}");
+}
+
+// ---------------------------------------------------------------------------
+// The answers of the writes
+// ---------------------------------------------------------------------------
+
+#[test]
+fn typing_clears_the_last_refusal_of_an_add() {
+    Owner::new().with(|| {
+        let ui = ui();
+        // Another search: the refusal goes, the server is asked.
+        ui.add_failed.set(Some(LAST_ADMIN.to_owned()));
+        assert!(ui.typed("ana"));
+        assert_eq!(ui.add_failed.get_untracked(), None);
+
+        // Emptied: the refusal and the options go, nothing is asked.
+        ui.add_failed.set(Some(LAST_ADMIN.to_owned()));
+        ui.candidates.set(Some(Ok(Vec::new())));
+        assert!(!ui.typed("   "));
+        assert_eq!(ui.add_failed.get_untracked(), None);
+        assert_eq!(ui.candidates.get_untracked(), None);
+    });
+    let html = render_at(&editor_href(SystemRole::Admin, "asignacion"), || {
+        let ui = ui();
+        ui.add_failed.set(Some(LAST_ADMIN.to_owned()));
+        ui.typed("sergio");
+        view! { <AdminAssignment people=admins() ui/> }
+    });
+    assert!(!html.contains(LAST_ADMIN), "{html}");
+}
+
+#[test]
+fn a_write_starts_only_when_none_is_under_way_and_it_is_ready() {
+    assert!(may_write(false, true));
+    assert!(!may_write(true, true), "busy");
+    assert!(!may_write(false, false), "nothing to write");
+    assert!(!may_write(true, false));
+}
+
+#[test]
+fn only_the_answer_for_what_is_still_typed_is_shown() {
+    assert!(still_asked(Some("luc"), "luc"));
+    assert!(!still_asked(Some("luci"), "luc"), "typed on");
+    assert!(!still_asked(Some(""), "luc"), "emptied");
+    assert!(!still_asked(None, "luc"), "the editor is gone");
+}
+
+#[test]
+fn each_answer_says_its_own_message() {
+    let refused: Result<(), ServerFnError> = Err(ServerFnError::ServerError(LAST_ADMIN.into()));
+    assert_eq!(
+        add_outcome("Ana Prueba", &Ok(())),
+        Outcome::Toast("Ana Prueba ahora es Administrador.".into())
+    );
+    assert_eq!(
+        add_outcome("Ana Prueba", &refused),
+        Outcome::Refusal(LAST_ADMIN.into())
+    );
+    assert_eq!(
+        remove_outcome("Ana Prueba", &Ok(())),
+        Outcome::Toast("Ana Prueba ya no es Administrador.".into())
+    );
+    assert_eq!(
+        remove_outcome("Ana Prueba", &refused),
+        Outcome::Refusal(LAST_ADMIN.into())
+    );
+    assert_eq!(
+        save_outcome(SystemRole::Leader, &Ok(defaults(SystemRole::Leader))),
+        Outcome::Toast("Guardamos los permisos de Líder.".into())
+    );
+    assert_eq!(
+        save_outcome::<RoleGrants>(
+            SystemRole::Leader,
+            &Err(ServerFnError::ServerError(DENIED.into()))
+        ),
+        Outcome::Refusal(DENIED.into())
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The count of the unsaved-changes line
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_members_count_comes_from_the_overview_when_it_loads() {
+    let members = members_of(Ok(summaries()), SystemRole::Leader);
+    assert_eq!(members, Some(9));
+    assert_eq!(
+        unsaved(SystemRole::Leader, members),
+        "Cambios sin guardar: afectan a las 9 personas con el rol Líder."
+    );
+    assert_eq!(
+        unsaved(SystemRole::Leader, Some(1)),
+        "Cambios sin guardar: afectan a la persona con el rol Líder."
+    );
+}
+
+#[test]
+fn a_failed_overview_only_drops_the_count() {
+    let members = members_of(
+        Err(ServerFnError::ServerError(DENIED.into())),
+        SystemRole::Leader,
+    );
+    assert_eq!(members, None);
+    assert_eq!(unsaved(SystemRole::Leader, members), "Cambios sin guardar.");
+    // The permissions still show, with the line without a count.
+    let html = render_at(&editor_href(SystemRole::Leader, "permisos"), || {
+        let draft = Draft::new(&defaults(SystemRole::Leader), None, Pending::default());
+        draft.toggle(Permission::LeaveException);
+        draft.apply();
+        view! { <EditablePermissions draft refresh=RwSignal::new(0) toasts=Toasts::new()/> }
+    });
+    assert!(html.contains("Seleccioná los permisos"), "{html}");
+    assert!(html.contains("Cambios sin guardar."), "{html}");
+    assert!(!html.contains("afectan"), "{html}");
 }

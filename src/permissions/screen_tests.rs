@@ -4,7 +4,7 @@
 //! Administrador. RR.HH. only, always within its own company. The world is
 //! the one of `super::tests`.
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 
 use super::catalogue::{Permission, SystemRole};
 use super::roles::{self, ssr as screen, Person, CANDIDATES_LIMIT, DENIED};
@@ -250,8 +250,9 @@ async fn the_overview_counts_members_and_shows_the_last_change(pool: sqlx::PgPoo
     in_session(&pool, &admin.token, || roles::add_administrator(ana))
         .await
         .unwrap();
-    let today = Utc::now().with_timezone(&buenos_aires()).date_naive();
     let overview = screen::overview(&pool, &admin.user).await.unwrap();
+    let admin_day = stored_day(&pool, w.a, SystemRole::Admin).await;
+    let leader_day = stored_day(&pool, w.a, SystemRole::Leader).await;
     type Row = (SystemRole, u64, Option<(chrono::NaiveDate, String)>);
     let rows: Vec<Row> = overview
         .iter()
@@ -266,8 +267,16 @@ async fn the_overview_counts_members_and_shows_the_last_change(pool: sqlx::PgPoo
     assert_eq!(
         rows,
         vec![
-            (SystemRole::Admin, 2, Some((today, named("paula@a.dev")))),
-            (SystemRole::Leader, 2, Some((today, named("paula@a.dev")))),
+            (
+                SystemRole::Admin,
+                2,
+                Some((admin_day, named("paula@a.dev")))
+            ),
+            (
+                SystemRole::Leader,
+                2,
+                Some((leader_day, named("paula@a.dev")))
+            ),
             (SystemRole::Collaborator, 5, None),
         ]
     );
@@ -279,8 +288,23 @@ async fn the_overview_counts_members_and_shows_the_last_change(pool: sqlx::PgPoo
     assert_eq!(theirs[0].members, 1);
 }
 
-/// Buenos Aires (the demo company's zone, UTC−3 all year): the day a
-/// change made now is shown on.
-fn buenos_aires() -> chrono::FixedOffset {
-    chrono::FixedOffset::west_opt(3 * 3600).expect("a valid offset")
+/// The day `tenant`'s last change of `role` was stored on, in the
+/// company's zone (read through [`crate::leaves::clock::today_at`], never
+/// the machine's clock or a fixed offset).
+async fn stored_day(
+    pool: &sqlx::PgPool,
+    tenant: uuid::Uuid,
+    role: SystemRole,
+) -> chrono::NaiveDate {
+    let at: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT max(changed_at) FROM role_changes WHERE tenant_id = $1 AND role = $2",
+    )
+    .bind(tenant)
+    .bind(role.key())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    crate::leaves::clock::today_at(pool, tenant, at)
+        .await
+        .unwrap()
 }

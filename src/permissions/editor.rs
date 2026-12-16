@@ -22,9 +22,17 @@
 //! messages, the search and the dialogs); the drafts are built from each
 //! answer and write nothing when they mount. After every write the tab's
 //! data is read again.
+//!
+//! Unsaved permissions are never dropped silently. The page keeps them per
+//! role ([`Pending`]), so switching tabs, Back and Forward (between tabs,
+//! between roles, or out of the editor and in again) lose nothing; the
+//! close button asks first while there are any ([`Leave`]: "Seguir
+//! editando" or "Descartar cambios"). The kit and the settings form have
+//! no pattern that stops Back, so the history is never intercepted.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use leptos::ev::MouseEvent;
 use leptos::prelude::*;
 use leptos_router::hooks::{use_navigate, use_query_map};
 
@@ -36,7 +44,7 @@ use super::page::{
 };
 use super::roles::{
     add_administrator, admin_candidates, remove_administrator, role_people, role_permissions,
-    roles_overview, save_role_permissions, PeopleWithRole, Person, RoleGrants,
+    roles_overview, save_role_permissions, PeopleWithRole, Person, RoleGrants, RoleSummary,
 };
 use super::ENFORCED;
 use crate::attendance::clock::refusal_text;
@@ -85,19 +93,158 @@ pub fn enforcement_notice(enforced: bool) -> Option<AnyView> {
     })
 }
 
+/// The permissions chosen and not saved yet, per role. The roles page owns
+/// it, so neither a tab switch (which rebuilds the Permisos tab) nor Back
+/// and Forward lose them; only "Descartar", a save and "Descartar cambios"
+/// do. Written by those actions and "Aplicar", never when a tab mounts.
+#[derive(Clone, Copy)]
+pub struct Pending(RwSignal<BTreeMap<SystemRole, BTreeSet<Permission>>>);
+
+impl Default for Pending {
+    fn default() -> Self {
+        Self(RwSignal::new(BTreeMap::new()))
+    }
+}
+
+impl Pending {
+    /// What `role` has chosen and not saved, if anything.
+    pub fn get(self, role: SystemRole) -> Option<BTreeSet<Permission>> {
+        self.0.with_untracked(|pending| pending.get(&role).cloned())
+    }
+
+    /// Whether `role` has unsaved changes.
+    pub fn has(self, role: SystemRole) -> bool {
+        self.0.with_untracked(|pending| pending.contains_key(&role))
+    }
+
+    /// `chosen` is what `role` would save over `saved`: pending unless
+    /// they are the same.
+    fn keep(self, role: SystemRole, chosen: &BTreeSet<Permission>, saved: &BTreeSet<Permission>) {
+        self.0.update(|pending| {
+            if chosen == saved {
+                pending.remove(&role);
+            } else {
+                pending.insert(role, chosen.clone());
+            }
+        });
+    }
+
+    /// `role`'s changes are dropped.
+    pub fn forget(self, role: SystemRole) {
+        self.0.try_update(|pending| {
+            pending.remove(&role);
+        });
+    }
+
+    /// `sent` was stored for `role`: no longer pending, unless the choice
+    /// changed meanwhile.
+    pub fn stored(self, role: SystemRole, sent: &BTreeSet<Permission>) {
+        self.0.try_update(|pending| {
+            if pending.get(&role) == Some(sent) {
+                pending.remove(&role);
+            }
+        });
+    }
+}
+
+/// The title of the question before closing with unsaved changes.
+pub const LEAVE_TITLE: &str = "Tenés cambios sin guardar";
+
+/// What the question says of `role`.
+pub fn leave_text(role: SystemRole) -> String {
+    format!(
+        "Los cambios en los permisos del rol {} todavía no se guardaron. Si cerrás el editor, \
+         se pierden.",
+        role.label()
+    )
+}
+
+/// Closing the editor of `role`: with unsaved changes it asks first.
+#[derive(Clone, Copy)]
+pub struct Leave {
+    pub role: SystemRole,
+    pub pending: Pending,
+    /// "Tenés cambios sin guardar" is asking.
+    pub asking: RwSignal<bool>,
+}
+
+impl Leave {
+    pub fn new(role: SystemRole, pending: Pending) -> Self {
+        Self {
+            role,
+            pending,
+            asking: RwSignal::new(false),
+        }
+    }
+
+    /// The close button was pressed: whether it may close now. With
+    /// unsaved changes the editor stays and asks.
+    pub fn closing(self) -> bool {
+        if self.pending.has(self.role) {
+            self.asking.set(true);
+            false
+        } else {
+            true
+        }
+    }
+
+    /// "Seguir editando": the editor stays as it was.
+    pub fn keep_editing(self) {
+        self.asking.set(false);
+    }
+
+    /// "Descartar cambios": the changes are dropped; where the editor goes.
+    pub fn discard(self) -> &'static str {
+        self.pending.forget(self.role);
+        self.asking.set(false);
+        PAGE_HREF
+    }
+}
+
+/// "Tenés cambios sin guardar": "Seguir editando" (the safe answer) or
+/// "Descartar cambios".
+#[component]
+pub fn LeaveDialog(leave: Leave, #[prop(into)] on_discard: Callback<()>) -> impl IntoView {
+    view! {
+        <Dialog
+            open=Signal::derive(move || leave.asking.get())
+            on_close=move |()| leave.keep_editing()
+            title=LEAVE_TITLE.to_owned()
+            id="rol-salir"
+        >
+            <p>{leave_text(leave.role)}</p>
+            <DialogFooter slot>
+                <Button
+                    variant=ButtonVariant::Text
+                    attr:data-autofocus=""
+                    on:click=move |_| leave.keep_editing()
+                >
+                    "Seguir editando"
+                </Button>
+                <Button variant=ButtonVariant::Danger on:click=move |_| on_discard.run(())>
+                    "Descartar cambios"
+                </Button>
+            </DialogFooter>
+        </Dialog>
+    }
+}
+
 /// The editor of `role`, over the shell: its header, the tabs and the
 /// panel of the tab in the URL.
 #[component]
-pub fn RoleEditor(role: SystemRole) -> impl IntoView {
+pub fn RoleEditor(role: SystemRole, pending: Pending) -> impl IntoView {
     keep_shell_inert();
     let active = use_active_tab("tab", &editor_tabs());
     let toasts = Toasts::new();
     // Bumped after every write: the tab reads its data again.
     let refresh = RwSignal::new(0u64);
     let admin = AdminUi::new(refresh, toasts);
+    let leave = Leave::new(role, pending);
+    let navigate = use_navigate();
+    let discard = Callback::new(move |()| navigate(leave.discard(), Default::default()));
     let panel = move || match active.get().as_str() {
         TAB_ASSIGNMENT => view! { <AssignmentPanel role refresh admin/> }.into_any(),
-        TAB_PERMISSIONS => view! { <PermissionsPanel role refresh toasts/> }.into_any(),
+        TAB_PERMISSIONS => view! { <PermissionsPanel role refresh toasts pending/> }.into_any(),
         _ => info_panel(role),
     };
     view! {
@@ -115,6 +262,11 @@ pub fn RoleEditor(role: SystemRole) -> impl IntoView {
                     label="Cerrar el editor"
                     variant=ButtonVariant::Text
                     href=PAGE_HREF
+                    on:click=move |ev: MouseEvent| {
+                        if !leave.closing() {
+                            ev.prevent_default();
+                        }
+                    }
                 />
             </header>
             <div class="flex-1 px-6 pt-6 pb-28">
@@ -131,6 +283,7 @@ pub fn RoleEditor(role: SystemRole) -> impl IntoView {
                 </div>
             </div>
             <RemoveDialog ui=admin/>
+            <LeaveDialog leave on_discard=discard/>
             <ToastRegion toasts/>
         </section>
     }
@@ -195,6 +348,50 @@ pub struct AdminUi {
     pub toasts: Toasts,
 }
 
+/// Whether a write may start: none is under way and it has what it needs.
+pub fn may_write(busy: bool, ready: bool) -> bool {
+    !busy && ready
+}
+
+/// Whether the candidates answered for `asked` are still the ones to show:
+/// the search (`None` once the editor is gone) still holds it.
+pub fn still_asked(now: Option<&str>, asked: &str) -> bool {
+    now == Some(asked)
+}
+
+/// What the answer of a write shows.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// It went through: the toast.
+    Toast(String),
+    /// Why not, shown where it was asked.
+    Refusal(String),
+}
+
+fn outcome<T>(result: &Result<T, ServerFnError>, done: impl FnOnce() -> String) -> Outcome {
+    match result {
+        Ok(_) => Outcome::Toast(done()),
+        Err(err) => Outcome::Refusal(refusal_text(err)),
+    }
+}
+
+/// The answer of making `name` an administrator.
+pub fn add_outcome(name: &str, result: &Result<(), ServerFnError>) -> Outcome {
+    outcome(result, || format!("{name} ahora es Administrador."))
+}
+
+/// The answer of taking the role from `name`.
+pub fn remove_outcome(name: &str, result: &Result<(), ServerFnError>) -> Outcome {
+    outcome(result, || format!("{name} ya no es Administrador."))
+}
+
+/// The answer of saving `role`'s permissions.
+pub fn save_outcome<T>(role: SystemRole, result: &Result<T, ServerFnError>) -> Outcome {
+    outcome(result, || {
+        format!("Guardamos los permisos de {}.", role.label())
+    })
+}
+
 impl AdminUi {
     pub fn new(refresh: RwSignal<u64>, toasts: Toasts) -> Self {
         Self {
@@ -210,18 +407,29 @@ impl AdminUi {
         }
     }
 
+    /// `text` was typed: the last add's refusal no longer applies, and an
+    /// empty search closes the options. Whether to ask who matches it.
+    pub fn typed(self, text: &str) -> bool {
+        self.add_failed.set(None);
+        if text.trim().is_empty() {
+            self.candidates.set(None);
+            false
+        } else {
+            true
+        }
+    }
+
     /// `text` was typed (the input wrote it to `search`): who may be added
     /// for it (only the answer for what is still typed is kept).
     fn look_up(self, text: String) {
-        if text.trim().is_empty() {
-            self.candidates.set(None);
+        if !self.typed(&text) {
             return;
         }
         leptos::task::spawn_local(async move {
             let answer = admin_candidates(text.clone())
                 .await
                 .map_err(|err| refusal_text(&err));
-            if self.search.try_with_untracked(|now| *now == text) == Some(true) {
+            if still_asked(self.search.try_get_untracked().as_deref(), &text) {
                 self.candidates.try_set(Some(answer));
             }
         });
@@ -229,7 +437,7 @@ impl AdminUi {
 
     /// Makes `person` an administrator; the list is read again.
     fn add(self, person: Person) {
-        if self.busy.get_untracked() {
+        if !may_write(self.busy.get_untracked(), true) {
             return;
         }
         self.busy.set(true);
@@ -240,15 +448,14 @@ impl AdminUi {
             if self.busy.try_set(false).is_some() {
                 return;
             }
-            match result {
-                Ok(()) => {
+            match add_outcome(&person.name, &result) {
+                Outcome::Toast(text) => {
                     self.search.set(String::new());
                     self.candidates.set(None);
-                    self.toasts
-                        .push(format!("{} ahora es Administrador.", person.name), None);
+                    self.toasts.push(text, None);
                     self.refresh.update(|n| *n += 1);
                 }
-                Err(err) => self.add_failed.set(Some(refusal_text(&err))),
+                Outcome::Refusal(text) => self.add_failed.set(Some(text)),
             }
         });
     }
@@ -267,12 +474,13 @@ impl AdminUi {
 
     /// Takes the role from the one being asked; the list is read again.
     fn remove(self) {
-        let Some(person) = self.removing.get_untracked() else {
-            return;
-        };
-        if self.busy.get_untracked() {
+        let asked = self.removing.get_untracked();
+        if !may_write(self.busy.get_untracked(), asked.is_some()) {
             return;
         }
+        let Some(person) = asked else {
+            return;
+        };
         self.busy.set(true);
         self.remove_failed.set(None);
         leptos::task::spawn_local(async move {
@@ -280,14 +488,13 @@ impl AdminUi {
             if self.busy.try_set(false).is_some() {
                 return;
             }
-            match result {
-                Ok(()) => {
+            match remove_outcome(&person.name, &result) {
+                Outcome::Toast(text) => {
                     self.removing.set(None);
-                    self.toasts
-                        .push(format!("{} ya no es Administrador.", person.name), None);
+                    self.toasts.push(text, None);
                     self.refresh.update(|n| *n += 1);
                 }
-                Err(err) => self.remove_failed.set(Some(refusal_text(&err))),
+                Outcome::Refusal(text) => self.remove_failed.set(Some(text)),
             }
         });
     }
@@ -582,25 +789,30 @@ pub struct Draft {
     pub chosen: RwSignal<BTreeSet<Permission>>,
     /// The picker's choice while it is open; `None` is "as `chosen`".
     pub picking: RwSignal<Option<BTreeSet<Permission>>>,
-    /// How many people have the role.
-    pub members: u64,
+    /// How many people have the role (`None` when it could not be read).
+    pub members: Option<u64>,
     pub busy: RwSignal<bool>,
     /// Why the last save did not go through.
     pub failed: RwSignal<Option<String>>,
+    /// The page's unsaved changes, which outlive this draft.
+    pub pending: Pending,
 }
 
 impl Draft {
-    /// A draft with no changes over `grants`.
-    pub fn new(grants: &RoleGrants, members: u64) -> Self {
+    /// A draft over `grants` with the role's unsaved changes in `pending`
+    /// (read, not written).
+    pub fn new(grants: &RoleGrants, members: Option<u64>, pending: Pending) -> Self {
         let saved: BTreeSet<Permission> = granted(grants).into_iter().collect();
+        let chosen = pending.get(grants.role).unwrap_or_else(|| saved.clone());
         Self {
             role: grants.role,
-            chosen: RwSignal::new(saved.clone()),
+            chosen: RwSignal::new(chosen),
             saved: StoredValue::new(saved),
             picking: RwSignal::new(None),
             members,
             busy: RwSignal::new(false),
             failed: RwSignal::new(None),
+            pending,
         }
     }
 
@@ -668,6 +880,8 @@ impl Draft {
     /// "Aplicar": the picker's choice becomes the draft (not saved yet).
     pub fn apply(self) {
         if let Some(set) = self.picking.get_untracked() {
+            self.saved
+                .with_value(|saved| self.pending.keep(self.role, &set, saved));
             self.chosen.set(set);
         }
         self.picking.set(None);
@@ -675,6 +889,7 @@ impl Draft {
 
     /// "Descartar": back to what is stored.
     pub fn discard(self) {
+        self.pending.forget(self.role);
         self.chosen.set(self.saved.get_value());
         self.picking.set(None);
         self.failed.set(None);
@@ -698,15 +913,16 @@ pub fn module_permissions(role: SystemRole, module: Module) -> Vec<Permission> {
         .collect()
 }
 
-/// "Cambios sin guardar: afectan a las 9 personas con el rol Líder."
-pub fn unsaved(role: SystemRole, members: u64) -> String {
+/// "Cambios sin guardar: afectan a las 9 personas con el rol Líder."; with
+/// no count (`None`, it could not be read) or nobody, only the first words.
+pub fn unsaved(role: SystemRole, members: Option<u64>) -> String {
     match members {
-        0 => "Cambios sin guardar.".to_owned(),
-        1 => format!(
+        None | Some(0) => "Cambios sin guardar.".to_owned(),
+        Some(1) => format!(
             "Cambios sin guardar: afectan a la persona con el rol {}.",
             role.label()
         ),
-        n => format!(
+        Some(n) => format!(
             "Cambios sin guardar: afectan a las {n} personas con el rol {}.",
             role.label()
         ),
@@ -715,42 +931,62 @@ pub fn unsaved(role: SystemRole, members: u64) -> String {
 
 /// Saves the draft; the tab reads its data again.
 fn save(draft: Draft, refresh: RwSignal<u64>, toasts: Toasts) {
-    if draft.busy.get_untracked() || !untrack(|| draft.dirty()) {
+    if !may_write(draft.busy.get_untracked(), untrack(|| draft.dirty())) {
         return;
     }
+    let sent = draft.chosen.get_untracked();
     let keys = draft.keys();
     let role = draft.role;
     draft.busy.set(true);
     draft.failed.set(None);
     leptos::task::spawn_local(async move {
         let result = save_role_permissions(role, keys).await;
+        if result.is_ok() {
+            // The page outlives the tab: what was stored is not pending.
+            draft.pending.stored(role, &sent);
+        }
         // The tab may be gone when the answer arrives.
         if draft.busy.try_set(false).is_some() {
             return;
         }
-        match result {
-            Ok(_) => {
-                toasts.push(format!("Guardamos los permisos de {}.", role.label()), None);
+        match save_outcome(role, &result) {
+            Outcome::Toast(text) => {
+                toasts.push(text, None);
                 refresh.update(|n| *n += 1);
             }
-            Err(err) => draft.failed.set(Some(refusal_text(&err))),
+            Outcome::Refusal(text) => draft.failed.set(Some(text)),
         }
     });
+}
+
+/// How many people have `role`, from the roles' overview (`None` when it
+/// could not be read: only the unsaved-changes line uses it).
+pub fn members_of(
+    overview: Result<Vec<RoleSummary>, ServerFnError>,
+    role: SystemRole,
+) -> Option<u64> {
+    overview
+        .ok()?
+        .into_iter()
+        .find(|row| row.role == role)
+        .map(|row| row.members)
 }
 
 /// The Permisos tab: the notice, the title and the role's permissions once
 /// they arrive.
 #[component]
-fn PermissionsPanel(role: SystemRole, refresh: RwSignal<u64>, toasts: Toasts) -> impl IntoView {
+fn PermissionsPanel(
+    role: SystemRole,
+    refresh: RwSignal<u64>,
+    toasts: Toasts,
+    pending: Pending,
+) -> impl IntoView {
     let data = Resource::new(
         move || refresh.get(),
         move |_| async move {
             let grants = role_permissions(role).await?;
-            let members = roles_overview()
-                .await?
-                .into_iter()
-                .find(|row| row.role == role)
-                .map_or(0, |row| row.members);
+            // Read on its own: a failure only drops the count.
+            let members = members_of(roles_overview().await, role);
             Ok::<_, ServerFnError>((grants, members))
         },
     );
@@ -762,7 +998,7 @@ fn PermissionsPanel(role: SystemRole, refresh: RwSignal<u64>, toasts: Toasts) ->
             {move || Suspend::new(async move {
                 match data.await {
                     Ok((grants, members)) if grants.editable => {
-                        let draft = Draft::new(&grants, members);
+                        let draft = Draft::new(&grants, members, pending);
                         view! { <EditablePermissions draft refresh toasts/> }.into_any()
                     }
                     Ok((grants, _)) => fixed_permissions(&grants),
