@@ -52,20 +52,8 @@ enum Oracle {
     TimeControlGate,
     /// `approvals_at` answers (the corrections queue's gate).
     CorrectionQueue,
-    /// The leader gate and `View::of(..).drafts()` (`publishes`' match).
-    Publish,
-    /// The leader gate and `View::of(..).confirm_repository()`.
-    Repository,
     /// The navigation entry `label` is visible to the stored role.
     Nav(&'static str),
-    /// `turnos::grid::Viewer::of(..).writes()`.
-    GridWrites,
-    /// `turnos::grid::Viewer::of(..).repository()`.
-    GridRepository,
-    /// The schedule's people of `View::of(user)` include the ids.
-    ScheduleRead,
-    /// The leader gate and `View::of(user).confirm_writes(ids)`.
-    ScheduleWrite,
     /// `report_at` with the ids as filter returns a row for each.
     TimeControl,
     /// Same, never one's own (deciding one's own request).
@@ -88,9 +76,7 @@ impl Oracle {
     fn per_target(self) -> bool {
         matches!(
             self,
-            Oracle::ScheduleRead
-                | Oracle::ScheduleWrite
-                | Oracle::TimeControl
+            Oracle::TimeControl
                 | Oracle::TimeControlNotOwn
                 | Oracle::Correct
                 | Oracle::Managed
@@ -128,7 +114,7 @@ use Oracle as O;
 
 /// The rows of the inventory compared with today's guards (the rest are
 /// characterized in `super::characterization_tests`).
-pub(super) const COMPARED: usize = 56;
+pub(super) const COMPARED: usize = 32;
 
 /// The inventory of `super` still compared with today's guards, row by
 /// row (a table, kept as written): the rows whose guard asks the resolver
@@ -156,21 +142,6 @@ pub(super) fn inventory() -> Vec<Row> {
         row("vacaciones/absences.rs:610 area_quota (someone else)", P::LeaveOnBehalf, O::Managed),
         row("leaves/exception.rs:55 exception on behalf", P::LeaveException, O::Exception),
         row("leaves/create.rs:93 past start on behalf (role == Admin)", P::LeavePastDates, O::Gate(ONLY_ADMIN)),
-        // Asistencia: Turnos
-        row("turnos/assignment.rs:48 assign_shift_entries", P::ScheduleAssign, O::Gate(LEADER)),
-        row("turnos/assignment.rs:335 confirm_writes", P::ScheduleAssign, O::ScheduleWrite),
-        row("turnos/copy.rs:78 paste_schedule", P::ScheduleAssign, O::Gate(LEADER)),
-        row("turnos/copy.rs:94 preview_duplicate", P::ScheduleAssign, O::Gate(LEADER)),
-        row("turnos/copy.rs:110 duplicate_schedule", P::ScheduleAssign, O::Gate(LEADER)),
-        row("turnos/copy.rs:246 confirm_writes of a copy", P::ScheduleAssign, O::ScheduleWrite),
-        row("turnos/assignment.rs:181 publish_schedule", P::SchedulePublish, O::Publish),
-        row("turnos/assignment.rs:198 publish_schedule_change", P::SchedulePublish, O::ScheduleWrite),
-        row("turnos/assignment.rs:216 discard_schedule_change", P::SchedulePublish, O::ScheduleWrite),
-        row("turnos/assignment.rs:365 confirm_repository", P::ShiftCatalogEdit, O::Repository),
-        row("turnos/server.rs:28 admin_shift_templates", P::ShiftCatalogView, O::Gate(LEADER)),
-        row("turnos/server.rs:101 admin_shift_patterns", P::ShiftCatalogView, O::Gate(LEADER)),
-        row("turnos/grid.rs:107 Viewer::writes", P::ScheduleAssign, O::GridWrites),
-        row("turnos/grid.rs:107 Viewer::repository", P::ShiftCatalogEdit, O::GridRepository),
         // Asistencia: Control horario
         row("control_horario.rs:404+482 time_control", P::TimeControlTeam, O::TimeControlGate),
         row("control_horario.rs:482 time_control's people", P::TimeControlTeam, O::TimeControl),
@@ -185,37 +156,13 @@ pub(super) fn inventory() -> Vec<Row> {
         row("shell/nav.rs Aprobaciones", P::LeaveTeam, O::Nav("Aprobaciones")),
         row("shell/nav.rs Control horario", P::TimeControlTeam, O::Nav("Control horario")),
     ];
-    // The schedule's reads and the leave detail serve the team and oneself.
-    rows.push(Row {
-        site: "turnos/assignment.rs:236+319 schedule_week's people (View::of)",
-        permission: P::ScheduleTeam,
-        own: Some(P::ScheduleOwn),
-        oracle: O::ScheduleRead,
-    });
+    // The leave detail serves the team and oneself.
     rows.push(Row {
         site: "vacaciones/detail.rs:114+210 leave_request_detail",
         permission: P::LeaveTeam,
         own: Some(P::LeaveRequestOwn),
         oracle: O::Detail,
     });
-    // The schedule's writes behind the leader gate, one row each.
-    for site in [
-        "turnos/assignment.rs:63 assign_rest_day",
-        "turnos/assignment.rs:79 clear_scheduled_day",
-        "turnos/assignment.rs:95 assign_pattern",
-        "turnos/assignment.rs:111 update_shift_entry",
-        "turnos/assignment.rs:130 update_pattern_assignment",
-        "turnos/assignment.rs:146 save_schedule_edit",
-        "turnos/assignment.rs:163 delete_shift_entry",
-    ] {
-        rows.push(row(site, P::ScheduleAssign, O::Gate(LEADER)));
-    }
-    for site in [
-        "turnos/assignment.rs:198 publish_schedule_change (gate)",
-        "turnos/assignment.rs:216 discard_schedule_change (gate)",
-    ] {
-        rows.push(row(site, P::SchedulePublish, O::Gate(LEADER)));
-    }
     rows
 }
 
@@ -305,7 +252,6 @@ async fn today(
     ids: &[Uuid],
 ) -> bool {
     use crate::auth::ssr::require_any_role;
-    use crate::turnos::assignment::ssr::{people, View};
 
     let user = &who.user;
     let gate = |roles: &'static [Role]| async move {
@@ -323,8 +269,6 @@ async fn today(
         Oracle::CorrectionQueue => crate::control_horario::requests::ssr::approvals_at(pool, user)
             .await
             .is_ok(),
-        Oracle::Publish => gate(LEADER).await && View::of(user).drafts(),
-        Oracle::Repository => gate(LEADER).await && View::of(user).confirm_repository().is_ok(),
         Oracle::Nav(label) => {
             use crate::shell::nav::{ADMIN_NAV, COLLAB_NAV};
             let item = match label.strip_suffix(" (consola)") {
@@ -336,25 +280,6 @@ async fn today(
             };
             item.unwrap_or_else(|| panic!("no entry {label}"))
                 .visible_to(user.role, &crate::permissions::Held::default())
-        }
-        Oracle::GridWrites => crate::turnos::grid::Viewer::of(Some(user)).writes(),
-        Oracle::GridRepository => crate::turnos::grid::Viewer::of(Some(user)).repository(),
-        Oracle::ScheduleRead => {
-            let seen: BTreeSet<Uuid> = people(pool, user.tenant_id, View::of(user))
-                .await
-                .unwrap()
-                .into_iter()
-                .map(|person| person.id)
-                .collect();
-            ids.iter().all(|id| seen.contains(id))
-        }
-        Oracle::ScheduleWrite => {
-            let mut conn = pool.acquire().await.unwrap();
-            gate(LEADER).await
-                && View::of(user)
-                    .confirm_writes(&mut conn, user.tenant_id, ids)
-                    .await
-                    .is_ok()
         }
         Oracle::TimeControl | Oracle::TimeControlNotOwn => {
             match crate::control_horario::ssr::report_at(pool, user, &control(ids), now()).await {
@@ -550,7 +475,7 @@ async fn default_grants_decide_as_todays_guards(pool: sqlx::PgPool) {
         count("b"),
         count("c")
     );
-    assert!(count("a") > 0 && count("b") > 0 && count("c") > 0);
+    assert!(count("a") > 0 && count("b") > 0);
     // (a) is every Líder gate of the stored leader without reports, and
     // (b) every one of the employee with reports: whole, not partial.
     for (name, situation) in [

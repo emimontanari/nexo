@@ -231,8 +231,8 @@ pub const COLLAB_NAV: &[NavItem] = &[
         route: "/panel/turnos",
         icon: IconName::CalendarClock,
         group: NavGroup::MiTrabajo,
-        roles: LEADERS,
-        permissions: &[Permission::ScheduleOwn],
+        roles: NOBODY,
+        permissions: &[Permission::ScheduleOwn, Permission::ScheduleTeam],
     },
     NavItem {
         label: "Control horario",
@@ -495,8 +495,15 @@ mod tests {
         // One of the page's permissions is enough.
         assert!(without(Role::Employee, &[Permission::LeaveRequestOwn]).contains(&"Vacaciones"));
         assert!(without(Role::Employee, &[Permission::Clock]).contains(&"Asistencia"));
-        // A leader keeps the schedule of the team.
+        // A leader keeps the schedule of the team, and loses the entry
+        // only without both.
         assert!(without(Role::Leader, &[Permission::ScheduleOwn]).contains(&"Turnos"));
+        assert!(without(Role::Leader, &[Permission::ScheduleTeam]).contains(&"Turnos"));
+        assert!(!without(
+            Role::Leader,
+            &[Permission::ScheduleOwn, Permission::ScheduleTeam]
+        )
+        .contains(&"Turnos"));
         // No legajo: only the general reads (and the page of one's legajo).
         let general = Held::of(Permission::all().filter(|p| {
             p.default_for(crate::permissions::SystemRole::Collaborator) && p.info().general

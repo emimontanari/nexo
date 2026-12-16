@@ -22,10 +22,10 @@ use super::types::{PatternInput, Removal, ShiftInput};
 /// writes it.
 #[server]
 pub async fn admin_shift_templates() -> Result<Vec<super::types::ShiftTemplate>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let user = require_any_role(&[Role::Leader]).await?;
+    let (user, _) = require(Permission::ShiftCatalogView).await?;
     let result = async {
         let pool = pool().await?;
         ssr::list(&pool, user.tenant_id).await
@@ -95,10 +95,10 @@ pub async fn restore_shift_template(id: String) -> Result<(), ServerFnError> {
 /// writes it.
 #[server]
 pub async fn admin_shift_patterns() -> Result<Vec<super::types::ShiftPattern>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let user = require_any_role(&[Role::Leader]).await?;
+    let (user, _) = require(Permission::ShiftCatalogView).await?;
     let result = async {
         let pool = pool().await?;
         ssr::list_patterns(&pool, user.tenant_id).await

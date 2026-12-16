@@ -139,6 +139,9 @@ mod tests {
     // A revoked permission leaves the collaborator's screens (T9 of
     // `odd/tasks/usuarios-roles-ajustes.md`) through HTTP.
     mod permissions_http;
+    // A revoked Líder permission leaves the leader's screens (T9, second
+    // part) through HTTP.
+    mod leader_http;
 
     use super::{build_router, build_router_with, build_router_with_limiter};
     use crate::auth::ssr::{hash_password, LoginRateLimiter, MAX_LOGIN_EMAIL_LEN};
@@ -1444,15 +1447,13 @@ mod tests {
                 &["/panel/aprobaciones", "/panel/control-horario"][..],
             ),
             // A stored leader without a legajo: the general reads, and the
-            // leader's pages that still follow the stored role.
+            // leader pages the stored role still governs (Aprobaciones and
+            // Control horario, not yet migrated); Turnos follows its
+            // permissions now (T9, step 3).
             (
                 "lider@nexo.test",
                 &GENERAL[..],
-                &[
-                    "/panel/aprobaciones",
-                    "/panel/control-horario",
-                    "/panel/turnos",
-                ][..],
+                &["/panel/aprobaciones", "/panel/control-horario"][..],
             ),
             ("colabora@nexo.test", &GENERAL[..], &[][..]),
             ("con-legajo@nexo.test", &EMPLOYEE_NAV[..], &[][..]),

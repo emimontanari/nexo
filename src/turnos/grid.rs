@@ -89,44 +89,97 @@ pub const WEEK_PARAM: &str = "semana";
 // Who is looking
 // ---------------------------------------------------------------------------
 
-/// What the signed-in user may see and do here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Viewer {
-    /// RR.HH.: everybody, drafts included, and every control that writes.
-    Admin,
-    /// A leader: their team, drafts included, and the controls that write
-    /// its schedule (S15), not the repository.
-    Leader,
-    /// A collaborator (or anybody else): their own published week.
-    Person,
+/// What the signed-in user may see and do here: the permissions of the
+/// schedule they hold, as their shell brought them (the server decides the
+/// same with the resolver; T9 of `odd/tasks/usuarios-roles-ajustes.md`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Viewer {
+    /// `turnos.ver_equipo`: the team, its drafts and the counters.
+    team: bool,
+    /// `turnos.asignar`: the controls that write the team's schedule.
+    assign: bool,
+    /// `turnos.publicar`: publishing or discarding the team's changes.
+    publish: bool,
+    /// `turnos.ver_catalogo`: the repository to choose from.
+    catalog: bool,
+    /// `turnos.administrar_catalogo`: the repository written from here.
+    repository: bool,
 }
 
 impl Viewer {
-    /// The viewer `user` is; signed out reads as [`Viewer::Person`] (the
-    /// server answers nobody's week anyway).
-    pub fn of(user: Option<&crate::auth::AuthUser>) -> Self {
-        match user.map(|user| user.role) {
-            Some(crate::auth::Role::Admin) => Viewer::Admin,
-            Some(crate::auth::Role::Leader) => Viewer::Leader,
-            _ => Viewer::Person,
+    /// RR.HH.: everybody, drafts included, and every control.
+    pub const ADMIN: Viewer = Viewer {
+        team: true,
+        assign: true,
+        publish: true,
+        catalog: true,
+        repository: true,
+    };
+    /// A leader with Líder's default permissions: their team, drafts
+    /// included, and the controls that write its schedule (S15), not the
+    /// repository.
+    pub const LEADER: Viewer = Viewer {
+        repository: false,
+        ..Viewer::ADMIN
+    };
+    /// A collaborator (or anybody else): their own published week.
+    pub const PERSON: Viewer = Viewer {
+        team: false,
+        assign: false,
+        publish: false,
+        catalog: false,
+        repository: false,
+    };
+
+    /// The viewer who holds `held`. One writes or publishes only what one
+    /// sees: without the team there is nothing of it on screen.
+    pub fn of(held: &crate::permissions::Held) -> Self {
+        use crate::permissions::Permission as P;
+        let team = held.has(P::ScheduleTeam);
+        Viewer {
+            team,
+            assign: team && held.has(P::ScheduleAssign),
+            publish: team && held.has(P::SchedulePublish),
+            catalog: held.has(P::ShiftCatalogView),
+            repository: held.has(P::ShiftCatalogEdit),
+        }
+    }
+
+    /// The same viewer on their own row: they read it, they never write
+    /// it (the server refuses a leader's own schedule).
+    pub fn read_only(self) -> Self {
+        Viewer {
+            assign: false,
+            publish: false,
+            ..self
         }
     }
 
     /// Whether the controls that write the schedule are offered (the
     /// server checks whose: [`super::assignment::ssr::View::confirm_writes`]).
     pub fn writes(self) -> bool {
-        matches!(self, Viewer::Admin | Viewer::Leader)
+        self.assign
+    }
+
+    /// Whether "Publicar" and "Publicar turno" are offered.
+    pub fn publishes(self) -> bool {
+        self.publish
+    }
+
+    /// Whether the assign panels read the repository to choose from.
+    pub fn catalog(self) -> bool {
+        self.catalog
     }
 
     /// Whether the repository is written from here: a shift from scratch,
     /// a shift's own fields, "Crear plantilla" and the repository's link.
     pub fn repository(self) -> bool {
-        self == Viewer::Admin
+        self.repository
     }
 
     /// Whether the drafts and the counters are shown.
     pub fn drafts(self) -> bool {
-        self != Viewer::Person
+        self.team
     }
 }
 
@@ -823,18 +876,19 @@ pub fn TurnosPage() -> impl IntoView {
     let period = Memo::new(move |_| query.with(period_of));
     let filters = Memo::new(move |_| query.with(Filters::from_query));
     let state = GridState::new();
+    // What the user may do here, as their shell brought it.
+    let viewer = Viewer::of(&crate::permissions::held());
     // A resource: the server streams the period with the HTML, so the
     // browser hydrates what it received. The filters are not part of its
     // key: they narrow what was already read.
     let data = Resource::new(
         move || (state.refresh.get(), period.get()),
         |(_, (period, raw))| async move {
-            let user = crate::auth::current_user().await.ok().flatten();
             let range = match period {
                 Period::Week => schedule_week(raw).await,
                 Period::Month => schedule_month(raw).await,
             };
-            (Viewer::of(user.as_ref()), period, range)
+            (period, range)
         },
     );
     view! {
@@ -844,7 +898,7 @@ pub fn TurnosPage() -> impl IntoView {
                 <Skeleton kind=SkeletonKind::Table rows=6/>
             }>
                 {move || Suspend::new(async move {
-                    let (viewer, period, range) = data.await;
+                    let (period, range) = data.await;
                     match range {
                         Ok(range) => {
                             view! { <ScheduleGrid viewer period range filters state/> }.into_any()
@@ -921,7 +975,7 @@ fn ScheduleGrid(
                     </span>
                 })}
                 {conflict_button}
-                {viewer.writes().then(|| view! {
+                {viewer.publishes().then(|| view! {
                     <Button
                         attr:data-turnos="publicar"
                         disabled=drafts == 0
@@ -935,8 +989,8 @@ fn ScheduleGrid(
     };
     // The repository the assign panels offer: the company's shifts and
     // patterns, read only while one of those panels is open and only by
-    // who assigns (the server refuses them to a collaborator).
-    let writes = viewer.writes();
+    // who assigns and may read it (`turnos.ver_catalogo`).
+    let writes = viewer.writes() && viewer.catalog();
     let catalog = Resource::new(
         move || {
             (
@@ -1001,6 +1055,12 @@ fn ScheduleGrid(
                         .cloned()
                         .collect();
                     let minutes = range.minutes_of(person.id);
+                    // One's own row is read-only.
+                    let viewer = if range.own == Some(person.id) {
+                        viewer.read_only()
+                    } else {
+                        viewer
+                    };
                     view! { <PersonRow viewer person days minutes compact state/> }
                 })
                 .collect_view()
@@ -1241,11 +1301,7 @@ fn Toolbar(
         MenuItem::new("mensual", Period::Month.label()),
     ];
     let assign = viewer.writes().then(|| {
-        let items = vec![
-            MenuItem::new("turno", "Asignar turno").with_icon(IconName::CalendarDays),
-            MenuItem::new("descanso", "Asignar descanso").with_icon(IconName::Bed),
-            MenuItem::new("plantilla", "Asignar plantilla").with_icon(IconName::LayoutList),
-        ];
+        let items = assign_items(viewer);
         let on_select = Callback::new(move |key: String| match key.as_str() {
             "turno" => state.open_shift(Vec::new(), start),
             "descanso" => state.open_rest(Vec::new(), start),
@@ -1370,6 +1426,20 @@ fn Toolbar(
             />
         </div>
     }
+}
+
+/// The "Asignar" menu: a shift and a pattern come from the repository
+/// (`turnos.ver_catalogo`), a rest day does not.
+pub(crate) fn assign_items(viewer: Viewer) -> Vec<MenuItem> {
+    let mut items = Vec::new();
+    if viewer.catalog() {
+        items.push(MenuItem::new("turno", "Asignar turno").with_icon(IconName::CalendarDays));
+    }
+    items.push(MenuItem::new("descanso", "Asignar descanso").with_icon(IconName::Bed));
+    if viewer.catalog() {
+        items.push(MenuItem::new("plantilla", "Asignar plantilla").with_icon(IconName::LayoutList));
+    }
+    items
 }
 
 /// Classes of an icon-only control of the toolbar.
@@ -1513,21 +1583,22 @@ fn face(kind: CellKind, day: &DaySchedule, compact: bool) -> AnyView {
 /// The menu of a filled cell (who writes): ver detalle, editar its one shift,
 /// publicar turno while something is pending, and eliminar while something
 /// is scheduled.
-fn cell_menu(day: &DaySchedule, can_paste: bool) -> Vec<MenuItem> {
+fn cell_menu(viewer: Viewer, day: &DaySchedule, can_paste: bool) -> Vec<MenuItem> {
     let mut items = vec![MenuItem::new("detalle", "Ver detalle").with_icon(IconName::Eye)];
-    if super::grid_panels::editable_rule(day).is_some() {
+    let writes = viewer.writes();
+    if writes && super::grid_panels::editable_rule(day).is_some() {
         items.push(MenuItem::new("editar", "Editar").with_icon(IconName::Pencil));
     }
-    if !pending_ids(day).is_empty() {
+    if viewer.publishes() && !pending_ids(day).is_empty() {
         items.push(MenuItem::new("publicar", "Publicar turno").with_icon(IconName::CalendarCheck));
     }
-    if !day.is_empty() {
+    if writes && !day.is_empty() {
         items.push(MenuItem::new("copiar", "Copiar").with_icon(IconName::Copy));
     }
-    if can_paste {
+    if writes && can_paste {
         items.push(MenuItem::new("pegar", "Pegar").with_icon(IconName::Clipboard));
     }
-    if !day.rules.is_empty() {
+    if writes && !day.rules.is_empty() {
         items.push(
             MenuItem::new("eliminar", "Eliminar")
                 .with_icon(IconName::Trash)
@@ -1597,7 +1668,7 @@ fn DayCell(
         }
         .into_any(),
         CellKind::Empty => ().into_any(),
-        _ if viewer.writes() => {
+        _ if viewer.writes() || viewer.publishes() => {
             let pending = pending_ids(&day);
             let editable = day.clone();
             let on_select = Callback::new(move |item: String| match item.as_str() {
@@ -1623,7 +1694,7 @@ fn DayCell(
                 let inside = face(kind, &day, compact);
                 view! {
                     <MenuButton
-                        items=cell_menu(&day, can_paste)
+                        items=cell_menu(viewer, &day, can_paste)
                         on_select
                         label=label.clone()
                         id=format!("celda-{}-{}", day.employee_id, day.date)
@@ -1934,7 +2005,7 @@ mod tests {
                 <table>
                     <tbody>
                         <tr>
-                            <DayCell viewer=Viewer::Admin name="Ana Prueba".to_owned() day state/>
+                            <DayCell viewer=Viewer::ADMIN name="Ana Prueba".to_owned() day state/>
                         </tr>
                     </tbody>
                 </table>
@@ -2015,7 +2086,7 @@ mod tests {
     #[test]
     fn a_filled_cell_offers_detail_edit_publish_copy_and_delete() {
         let keys = |day: &DaySchedule| -> Vec<String> {
-            cell_menu(day, false)
+            cell_menu(Viewer::LEADER, day, false)
                 .into_iter()
                 .map(|item| item.key)
                 .collect()
@@ -2208,7 +2279,7 @@ mod tests {
         published.shift = Some(shift("Mañana", &[("09:00", "17:00")]));
         monday.shifts = vec![published.shift.clone().unwrap()];
         monday.rules.push(published);
-        let keys: Vec<String> = cell_menu(&monday, true)
+        let keys: Vec<String> = cell_menu(Viewer::LEADER, &monday, true)
             .into_iter()
             .map(|item| item.key)
             .collect();
@@ -2329,11 +2400,49 @@ mod tests {
 
     #[test]
     fn a_leader_writes_the_schedule_but_only_rrhh_the_repository() {
-        assert!(Viewer::Admin.writes() && Viewer::Admin.drafts() && Viewer::Admin.repository());
-        assert!(Viewer::Leader.writes() && Viewer::Leader.drafts());
-        assert!(!Viewer::Leader.repository());
-        assert!(!Viewer::Person.writes() && !Viewer::Person.drafts());
-        assert!(!Viewer::Person.repository());
-        assert_eq!(Viewer::of(None), Viewer::Person);
+        use crate::permissions::{Held, Permission as P};
+        assert!(Viewer::ADMIN.writes() && Viewer::ADMIN.drafts() && Viewer::ADMIN.repository());
+        assert!(Viewer::LEADER.writes() && Viewer::LEADER.drafts());
+        assert!(Viewer::LEADER.publishes() && Viewer::LEADER.catalog());
+        assert!(!Viewer::LEADER.repository());
+        assert!(!Viewer::PERSON.writes() && !Viewer::PERSON.drafts());
+        assert!(!Viewer::PERSON.repository());
+        assert_eq!(Viewer::of(&Held::default()), Viewer::PERSON);
+        assert_eq!(Viewer::of(&Held::of(P::all())), Viewer::ADMIN);
+        // Each control follows its permission; nobody writes what they do
+        // not see, nor their own row.
+        let leader = [
+            P::ScheduleTeam,
+            P::ScheduleAssign,
+            P::SchedulePublish,
+            P::ShiftCatalogView,
+        ];
+        assert_eq!(Viewer::of(&Held::of(leader)), Viewer::LEADER);
+        let without = |gone: P| Viewer::of(&Held::of(leader.into_iter().filter(|p| *p != gone)));
+        assert!(!without(P::ScheduleAssign).writes() && without(P::ScheduleAssign).publishes());
+        assert!(!without(P::SchedulePublish).publishes() && without(P::SchedulePublish).writes());
+        assert!(!without(P::ShiftCatalogView).catalog());
+        let blind = without(P::ScheduleTeam);
+        assert!(!blind.drafts() && !blind.writes() && !blind.publishes());
+        assert!(!Viewer::LEADER.read_only().writes() && !Viewer::LEADER.read_only().publishes());
+        assert!(Viewer::LEADER.read_only().drafts());
+    }
+
+    #[test]
+    fn without_the_catalog_the_assign_menu_offers_only_rest_days() {
+        use crate::permissions::{Held, Permission as P};
+        let keys = |viewer: Viewer| -> Vec<String> {
+            assign_items(viewer)
+                .into_iter()
+                .map(|item| item.key)
+                .collect()
+        };
+        assert_eq!(keys(Viewer::LEADER), ["turno", "descanso", "plantilla"]);
+        let without = Viewer::of(&Held::of([
+            P::ScheduleTeam,
+            P::ScheduleAssign,
+            P::SchedulePublish,
+        ]));
+        assert_eq!(keys(without), ["descanso"]);
     }
 }

@@ -109,14 +109,14 @@
 //! | `vacaciones/admin/sheets/server.rs:17`, `:35`, `:50` + `sheets/db.rs:161`, `:301` | sheet preview, import, history | Admin | company | `vacaciones.importar` · **migrated** |
 //! | `attendance/clock.rs:402`, `:418`, `:433`, `:448`, `:463` | clock state, start, pause, resume, stop | require_user + legajo | self | `reloj.fichar` · **migrated** |
 //! | `attendance/clock.rs:479` | `attendance_month` | require_user + legajo | self | `reloj.ver_mis_fichadas` · **migrated** |
-//! | `turnos/assignment.rs:48`, `:63`, `:79`, `:95`, `:111`, `:130`, `:146`, `:163` + `:335` | assign shift / rest / clear / pattern, update entry / pattern, edit, delete | Admin, Líder (`confirm_writes`) | company / direct reports (any status), never self | `turnos.asignar` |
-//! | `turnos/copy.rs:78`, `:94`, `:110` | paste, preview and duplicate a schedule | Admin, Líder (`confirm_writes`) | company / direct reports | `turnos.asignar` |
-//! | `turnos/assignment.rs:181`, `:198`, `:216` + `:375` | publish all / one, discard one | Admin, Líder (`publishes`) | company / direct reports | `turnos.publicar` |
-//! | `turnos/assignment.rs:236`, `:255` + `:319` | `schedule_week`, `schedule_month` | require_user, by `View::of` | Admin company; Líder direct reports with drafts; Employee self, published | `turnos.ver_equipo`, `turnos.ver_propios` · **own view (`View::Person`) migrated** |
-//! | `turnos/assignment.rs:365` | `confirm_repository` (shift from scratch, shift fields) | Admin | company | `turnos.administrar_catalogo` |
-//! | `turnos/server.rs:28`, `:101` | `admin_shift_templates`, `admin_shift_patterns` | Admin, Líder | company | `turnos.ver_catalogo` |
+//! | `turnos/assignment.rs:48`, `:63`, `:79`, `:95`, `:111`, `:130`, `:146`, `:163` + `:335` | assign shift / rest / clear / pattern, update entry / pattern, edit, delete | Admin, Líder (`confirm_writes`) | company / direct reports (any status), never self | `turnos.asignar` · **migrated** |
+//! | `turnos/copy.rs:78`, `:94`, `:110` | paste, preview and duplicate a schedule | Admin, Líder (`confirm_writes`) | company / direct reports | `turnos.asignar` · **migrated** |
+//! | `turnos/assignment.rs:181`, `:198`, `:216` + `:375` | publish all / one, discard one | Admin, Líder (`publishes`) | company / direct reports | `turnos.publicar` · **migrated** |
+//! | `turnos/assignment.rs:236`, `:255` + `:319` | `schedule_week`, `schedule_month` | require_user, by `View::of` | Admin company; Líder direct reports with drafts; Employee self, published | `turnos.ver_equipo`, `turnos.ver_propios` · **migrated** (a leader reads both: (c)) |
+//! | `turnos/assignment.rs:365` | `confirm_repository` (shift from scratch, shift fields) | Admin | company | `turnos.administrar_catalogo` · **migrated** |
+//! | `turnos/server.rs:28`, `:101` | `admin_shift_templates`, `admin_shift_patterns` | Admin, Líder | company | `turnos.ver_catalogo` · **migrated** |
 //! | `turnos/server.rs:42`, `:56`, `:71`, `:85`, `:118`, `:133`, `:149`, `:163` | create, update, delete, restore templates and patterns | Admin | company | `turnos.administrar_catalogo` · **migrated** |
-//! | `turnos/grid.rs:107` | `Viewer::of` (grid controls, UI) | Admin, Líder | — | `turnos.asignar`, `turnos.administrar_catalogo` |
+//! | `turnos/grid.rs:107` | `Viewer::of` (grid controls, UI) | Admin, Líder | — | `turnos.ver_equipo`, `turnos.asignar`, `turnos.publicar`, `turnos.ver_catalogo`, `turnos.administrar_catalogo` · **migrated** |
 //! | `control_horario.rs:404` + `:482` | `time_control` | Admin, Líder (`View::of`) | company / direct reports | `control_horario.ver_equipo` |
 //! | `control_horario/timesheet.rs:66` | `person_timesheet` | Admin, Líder | company / direct reports | `control_horario.ver_equipo` |
 //! | `control_horario/export.rs:647` | attendance CSV route | Admin, Líder | company / direct reports | `control_horario.exportar` |
@@ -143,7 +143,7 @@
 //! | `shell/admin.rs:47` (+ `shell/session.rs` `admin_session`) | the console gate | Admin | — | `consola.ingresar` · **migrated** |
 //! | `showcase.rs:42` | `components_access` (internal component page) | Admin | — | `consola.ingresar` · **migrated** |
 //! | `permissions/roles.rs` (T8: every server function and `ssr::allowed`) | the roles screen | Admin | — | `consola.ingresar` · **migrated** |
-//! | `shell/nav.rs:138`-`:140` | navigation: Aprobaciones, Control horario (LEADERS), ADMIN_NAV (ADMINS), the rest (EVERYONE) | by entry | — | the permission of each entry's page · ADMIN_NAV **migrated** (`consola.ingresar`); the rest **migrated** (any of the page's permissions; Turnos also LEADERS) |
+//! | `shell/nav.rs:138`-`:140` | navigation: Aprobaciones, Control horario (LEADERS), ADMIN_NAV (ADMINS), the rest (EVERYONE) | by entry | — | the permission of each entry's page · ADMIN_NAV **migrated** (`consola.ingresar`); the rest **migrated** (any of the page's permissions; Turnos: `turnos.ver_propios` or `turnos.ver_equipo`) |
 //! | `shell/nav.rs:304`, `shell/topbar.rs:130` | the console switcher | Admin | — | `consola.ingresar` · **migrated** |
 //! | `auth.rs` `current_user`/`login`/`logout`, `shell/session.rs:20`, `notifications.rs:126`-`:166`, `muro/data.rs:26` | session and one's own notifications | any account | self | none (session plumbing) |
 
@@ -173,6 +173,8 @@ pub fn held() -> Held {
 mod characterization_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod equivalence_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod leader_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod page_tests;
 #[cfg(all(test, feature = "ssr"))]
