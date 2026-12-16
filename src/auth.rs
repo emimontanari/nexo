@@ -140,18 +140,6 @@ pub mod ssr {
             .ok_or_else(|| ServerFnError::new("Necesitás iniciar sesión."))
     }
 
-    /// Requires one of the given roles; admins always pass. So an empty
-    /// list means admin-only (`&[]` and `&[Role::Admin]` are equivalent),
-    /// never "any role": use [`require_user`] for that.
-    pub async fn require_any_role(roles: &[Role]) -> Result<AuthUser, ServerFnError> {
-        let user = require_user().await?;
-        if user.role == Role::Admin || roles.contains(&user.role) {
-            Ok(user)
-        } else {
-            Err(ServerFnError::new("No tenés permisos para esta acción."))
-        }
-    }
-
     /// Error shown when credentials are wrong or the email does not exist.
     pub const INVALID_CREDENTIALS: &str = "Credenciales inválidas.";
     /// Error shown, only to whoever gave the right password, when the

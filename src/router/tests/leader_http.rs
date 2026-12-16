@@ -14,11 +14,14 @@ use crate::control_horario::export::EXPORT_PATH;
 use crate::control_horario::filters::{PAGE_HREF, SHEET_HREF};
 use crate::control_horario::requests::Approvals;
 use crate::control_horario::TimeControl;
+use crate::leaves::annul::AnnulLeave;
+use crate::leaves::DecideLeave;
 use crate::permissions::roles::{SaveRolePermissions, DENIED};
 use crate::permissions::{Permission, SystemRole};
 use crate::test_support::sidebar;
 use crate::turnos::assignment::{AssignRestDay, PublishSchedule, ScheduleWeek};
 use crate::turnos::server::AdminShiftTemplates;
+use crate::vacaciones::team::{CreateLeaveRequestFor, TeamLeaveBalances, TeamRequestsCsv};
 
 /// Saves Líder's permissions as the roles screen does (JSON).
 async fn save_leader(app: axum::Router, session: &str, granted: &[Permission]) {
@@ -168,6 +171,19 @@ async fn a_revoked_leader_permission_leaves_the_leaders_screens_until_granted_ba
         .filter(|p| p.default_for(SystemRole::Leader))
         .collect();
     let rest_day = format!("input[employee_ids][0]={report}&input[date]=2026-12-11");
+    // A pending request of the report, to decide and to try to annul.
+    let leave: Uuid = sqlx::query_scalar(
+        "INSERT INTO leave_requests \
+             (tenant_id, employee_id, leave_type_id, start_date, end_date, status) \
+         SELECT $1, $2, id, '2030-05-06', '2030-05-07', 'pending' FROM leave_types \
+         WHERE tenant_id = $1 AND code = 'vacaciones' RETURNING id",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(report)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
     let cases = vec![
         Case {
             permission: Permission::ScheduleTeam,
@@ -235,6 +251,53 @@ async fn a_revoked_leader_permission_leaves_the_leaders_screens_until_granted_ba
             marker: Some(r#"href="/panel/control-horario/aprobaciones""#),
             revoked_marker: None,
             endpoint: Endpoint::Form(Approvals::PATH, String::new()),
+            refused: Refused::Denied,
+        },
+        // Vacaciones (step 5).
+        Case {
+            permission: Permission::LeaveTeam,
+            path: "/panel/aprobaciones".into(),
+            marker: Some("tab=saldos"),
+            revoked_marker: None,
+            endpoint: Endpoint::Form(TeamLeaveBalances::PATH, String::new()),
+            refused: Refused::Denied,
+        },
+        Case {
+            permission: Permission::LeaveTeamExport,
+            path: "/panel/aprobaciones".into(),
+            marker: Some(">Descargar CSV<"),
+            revoked_marker: None,
+            endpoint: Endpoint::Form(TeamRequestsCsv::PATH, "query[search]=".into()),
+            refused: Refused::Denied,
+        },
+        Case {
+            permission: Permission::LeaveDecide,
+            path: "/panel/aprobaciones".into(),
+            marker: None,
+            revoked_marker: Some(r#"title="No se puede decidir esta solicitud""#),
+            endpoint: Endpoint::Form(DecideLeave::PATH, format!("id={leave}&approve=false")),
+            refused: Refused::Denied,
+        },
+        Case {
+            permission: Permission::LeaveAnnul,
+            path: "/panel/aprobaciones".into(),
+            marker: None,
+            revoked_marker: None,
+            endpoint: Endpoint::Form(AnnulLeave::PATH, format!("id={leave}")),
+            refused: Refused::Denied,
+        },
+        Case {
+            permission: Permission::LeaveOnBehalf,
+            path: "/panel/aprobaciones".into(),
+            marker: Some(r#"data-gestion="por-alguien""#),
+            revoked_marker: None,
+            endpoint: Endpoint::Form(
+                CreateLeaveRequestFor::PATH,
+                format!(
+                    "employee_id={report}&input[leave_type_code]=&input[start_date]=\
+                     &input[end_date]="
+                ),
+            ),
             refused: Refused::Denied,
         },
     ];

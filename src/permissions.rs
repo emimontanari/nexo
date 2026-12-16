@@ -5,19 +5,20 @@
 //! editable roles (`role_permissions`, migration 0042), the resolver
 //! ([`ssr`]) and the server side of the roles screen ([`roles`]).
 //!
-//! T9 migrates the guards of the inventory below one module at a time
+//! T9 migrated the guards of the inventory below one module at a time
 //! (L22 of the task: the console first, then the Colaborador reads and
-//! actions, then Turnos, Control horario and Vacaciones). A row marked
-//! **migrated** asks the resolver: its server function resolves the grants
-//! once per request ([`ssr::require`]) and the screens show what the shell
-//! brought ([`Held`]); its permission is applied ([`Info::applied`]) once
-//! all its rows are. The others still decide exactly as before.
+//! actions, then Turnos, Control horario and Vacaciones). Every row is
+//! **migrated**: its server function resolves the grants once per request
+//! ([`ssr::require`], or the module's own function that receives the
+//! user) and the screens show what the shell brought ([`Held`]). Every
+//! permission is applied ([`Info::applied`]), so [`ENFORCED`] holds.
 //!
-//! # What changes once a guard migrates
+//! # What changed once the guards migrated
 //!
-//! Líder stops being the stored `users.role = 'leader'` and becomes "has
+//! Líder stopped being the stored `users.role = 'leader'` and became "has
 //! at least one active direct report". With the default grants every row
-//! below decides as today except:
+//! below decides as before except (S16 and S17, confirmed by the user on
+//! 15/12; pinned in `leader_tests`):
 //!
 //! - (a) an account stored as `'leader'` without an active direct report
 //!   loses every Líder permission (the rows with "Líder" under "Who"): the
@@ -26,12 +27,17 @@
 //!   catalogue's reads;
 //! - (b) an account stored as `'employee'` with an active direct report
 //!   gains them, over those reports — including step 3 of the leave
-//!   approver chain (`leaves/approver.rs:144`, which today only names a
+//!   approver chain (`leaves/approver.rs:144`, which before only named a
 //!   manager stored as `'leader'`);
 //! - (c) a leader also sees their own published schedule (Colaborador's
-//!   `turnos.ver_propios`): today the schedule's `View::Team` replaces the
-//!   person's own view (`turnos/assignment.rs:320`), so a leader sees only
-//!   their reports.
+//!   `turnos.ver_propios`): before, the schedule's `View::Team` replaced
+//!   the person's own view (`turnos/assignment.rs:320`), so a leader saw
+//!   only their reports.
+//!
+//! A person RR.HH. names leave approver (of a person or an área) or
+//! substitute decides the requests the chain assigns them whether or not
+//! they are Líder (S19, «Estar nombrado alcanza para aprobar»), and that
+//! opens nothing else ([`ssr`] says how).
 //!
 //! An account without a legajo that is not an admin has no role (S18, the
 //! user's decision of 15/12: «Que sigan viendo lo general, como hoy»): it
@@ -45,16 +51,18 @@
 //!
 //! What stays at the call site (it is not a permission): never deciding or
 //! annulling one's own request, nor loading an exception for oneself; the
-//! leave approver chain (rules per person and área, substitutes) as the
-//! per-request authority of `vacaciones.decidir` / `vacaciones.anular`; the
-//! company of every id a client sends (loaded with `tenant_id = $1`, or
+//! leave approver chain (rules per person and área, substitutes, and the
+//! direct leader while Líder holds `vacaciones.decidir`) as the per-request
+//! authority of `vacaciones.decidir` / `vacaciones.anular`; the company of
+//! every id a client sends (loaded with `tenant_id = $1`, or
 //! [`ssr::reaches`]); an active legajo to post, react or comment.
 //!
-//! # Inventory of today's guards
+//! # Inventory of the guards (as of T7)
 //!
-//! Line numbers are those of T7 (the base of the migration).
+//! Line numbers are those of T7 (the base of the migration); the
+//! characterization of each row is in `characterization_tests`.
 //!
-//! "Who": who passes today (Admin always passes `require_any_role`).
+//! "Who": who passed at T7 (Admin always passed `require_any_role`).
 //! "Over": everyone of the company / direct reports (`TEAM`:
 //! `e.manager_id = me AND e.id <> me`) / self. `require_user` = any
 //! signed-in account.
@@ -83,24 +91,24 @@
 //! | `leaves.rs:267` | `cancel_leave_request` | require_user, own request | self | `vacaciones.solicitar` · **migrated** |
 //! | `vacaciones/data.rs:114` | `my_leave_balances` | require_user + legajo | self | `vacaciones.solicitar` · **migrated** |
 //! | `vacaciones/data.rs:137` | `leave_balances_in_period` (own) | require_user + legajo | self | `vacaciones.solicitar` · **migrated** |
-//! | `vacaciones/data.rs:209` | `leave_balances_in_period` (someone else) | Admin; Líder/stored-employee refused by role | company / active reports (`managed_people`) | `vacaciones.solicitar_por_otro` |
+//! | `vacaciones/data.rs:209` | `leave_balances_in_period` (someone else) | Admin; Líder/stored-employee refused by role | company / active reports (`managed_people`) | `vacaciones.solicitar_por_otro` · **migrated** |
 //! | `vacaciones/quota.rs:48` | `area_quota` (own) | require_user + legajo | self | `vacaciones.solicitar` · **migrated** |
-//! | `vacaciones/absences.rs:610` | `area_quota` (someone else, `managed`) | Admin, Líder | company / active reports | `vacaciones.solicitar_por_otro` |
+//! | `vacaciones/absences.rs:610` | `area_quota` (someone else, `managed`) | Admin, Líder | company / active reports | `vacaciones.solicitar_por_otro` · **migrated** |
 //! | `vacaciones/absences.rs:223` | `area_absences` | require_user | own área (Admin sees every type) | `vacaciones.ver_area` · **migrated** |
 //! | `vacaciones/absences.rs:245` | `area_overlaps` | require_user | own área | `vacaciones.ver_area` · **migrated** |
-//! | `vacaciones/absences.rs:265` + `:379`, `:408` | `team_absence_calendar` | Admin, Líder | company (or an área) / active reports | `vacaciones.ver_equipo` |
-//! | `vacaciones/absences.rs:417` | the calendar's "open detail" flag | not Employee, or own | reports / self | `vacaciones.ver_equipo`, `vacaciones.solicitar` |
-//! | `vacaciones/detail.rs:114` + `:210`-`:213` | `leave_request_detail` | the requester; stored Líder who manages them; Admin; resolved deciders | self / direct report / company | `vacaciones.solicitar`, `vacaciones.ver_equipo` (+ approver chain) · **own view migrated (`requester` absent)** |
-//! | `vacaciones/team.rs:266` + `leaves.rs:744` | `team_leave_requests` | Admin, Líder | company / direct reports (+ approver chain) | `vacaciones.ver_equipo` |
-//! | `vacaciones/team.rs:277` | `team_requests_csv` | Admin, Líder | as above | `vacaciones.exportar_equipo` |
-//! | `vacaciones/team.rs:319` + `:375`, `:599` | `team_leave_balances` | Admin, Líder | company / active reports | `vacaciones.ver_equipo` |
-//! | `vacaciones/team.rs:299` | `bulk_decide_leaves` | Admin, Líder (+ `decides` per row) | approver chain | `vacaciones.decidir` |
-//! | `leaves.rs:241` + `leaves/approver.rs:92` | `decide_leave` | Admin, Líder (+ `decides`) | approver chain, never own | `vacaciones.decidir` |
-//! | `leaves/annul.rs:24` + `:58` | `annul_leave` | Admin, Líder (+ `can_annul`) | approver chain, never own | `vacaciones.anular` |
-//! | `leaves/approver.rs:144` | chain step 3 (data rule) | the manager's account stored as `'leader'` | direct report | (b) above |
-//! | `vacaciones/team.rs:342` + `:662` | `create_leave_request_for` | Admin, Líder | company / direct reports (any status) | `vacaciones.solicitar_por_otro` |
-//! | `leaves/exception.rs:55` | exception grant on behalf | Admin, someone else | company | `vacaciones.cargar_excepcion` |
-//! | `leaves/create.rs:93` | a request on behalf starting in the past | Admin | company | `vacaciones.cargar_fechas_pasadas` |
+//! | `vacaciones/absences.rs:265` + `:379`, `:408` | `team_absence_calendar` | Admin, Líder | company (or an área) / active reports | `vacaciones.ver_equipo` · **migrated** |
+//! | `vacaciones/absences.rs:417` | the calendar's "open detail" flag | not Employee, or own | reports / self | `vacaciones.ver_equipo`, `vacaciones.solicitar` · **migrated** |
+//! | `vacaciones/detail.rs:114` + `:210`-`:213` | `leave_request_detail` | the requester; stored Líder who manages them; Admin; resolved deciders | self / direct report / company | `vacaciones.solicitar`, `vacaciones.ver_equipo` (+ approver chain) · **own view migrated (`requester` absent)** · **migrated** |
+//! | `vacaciones/team.rs:266` + `leaves.rs:744` | `team_leave_requests` | Admin, Líder | company / direct reports (+ approver chain) | `vacaciones.ver_equipo` · **migrated** |
+//! | `vacaciones/team.rs:277` | `team_requests_csv` | Admin, Líder | as above | `vacaciones.exportar_equipo` · **migrated** |
+//! | `vacaciones/team.rs:319` + `:375`, `:599` | `team_leave_balances` | Admin, Líder | company / active reports | `vacaciones.ver_equipo` · **migrated** |
+//! | `vacaciones/team.rs:299` | `bulk_decide_leaves` | Admin, Líder (+ `decides` per row) | approver chain | `vacaciones.decidir` · **migrated** |
+//! | `leaves.rs:241` + `leaves/approver.rs:92` | `decide_leave` | Admin, Líder (+ `decides`) | approver chain, never own | `vacaciones.decidir` · **migrated** |
+//! | `leaves/annul.rs:24` + `:58` | `annul_leave` | Admin, Líder (+ `can_annul`) | approver chain, never own | `vacaciones.anular` · **migrated** |
+//! | `leaves/approver.rs:144` | chain step 3 (data rule) | the manager's account stored as `'leader'` | direct report | `vacaciones.decidir` (step 3 while Líder holds it; (b) above) · **migrated** |
+//! | `vacaciones/team.rs:342` + `:662` | `create_leave_request_for` | Admin, Líder | company / direct reports (any status) | `vacaciones.solicitar_por_otro` · **migrated** |
+//! | `leaves/exception.rs:55` | exception grant on behalf | Admin, someone else | company | `vacaciones.cargar_excepcion` · **migrated** |
+//! | `leaves/create.rs:93` | a request on behalf starting in the past | Admin | company | `vacaciones.cargar_fechas_pasadas` · **migrated** |
 //! | `vacaciones/admin/server.rs:17`, `:31`, `:45`, `:59`, `:73`, `:87`, `:102`, `:117` | leave types: list, create, update, archive, unarchive, delete, visible, move | Admin | company | `vacaciones.tipos` · **migrated** |
 //! | `vacaciones/types_panel.rs:51` | "Administrar" of the types (UI) | Admin | company | `vacaciones.tipos` · **migrated** |
 //! | `vacaciones/admin/policies/server.rs:17`, `:34`, `:48`, `:62`, `:76`, `:90`, `:104`, `:118`, `:133` | policy, balance policy, request rules, área quotas, blocked dates, holidays, national holidays | Admin | company | `vacaciones.politicas` · **migrated** |

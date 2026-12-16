@@ -342,17 +342,6 @@ pub mod ssr {
     }
 
     impl View {
-        /// The view of `user`: RR.HH. sees everybody, a leader their reports
-        /// and everybody else only themselves. Legacy while Control horario
-        /// and Vacaciones still ask it (T9 migrates them in the next steps).
-        pub fn of(user: &AuthUser) -> Self {
-            match user.role {
-                crate::auth::Role::Admin => View::Admin,
-                crate::auth::Role::Leader => user.employee_id.map_or(View::Nobody, View::Team),
-                crate::auth::Role::Employee => user.employee_id.map_or(View::Nobody, View::Person),
-            }
-        }
-
         /// Over whom `grants` use `permission`, a permission over people
         /// (a write of the schedule, the time control's): RR.HH. the
         /// company, a leader their direct reports ([`Grants::people`]: the

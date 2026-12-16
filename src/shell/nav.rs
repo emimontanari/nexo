@@ -2,10 +2,9 @@
 //! [`COLLAB_NAV`]) and the admin console (`/admin/*`, [`ADMIN_NAV`], F0-24).
 //!
 //! Each entry carries its label, route, Lucide icon, sidebar group and who
-//! sees it: whoever holds its page's permission (the resolver's answer the
-//! shell brought, [`Held`]), or, for the pages that still decide by the
-//! stored role (T9 of `odd/tasks/usuarios-roles-ajustes.md` migrates them),
-//! the roles that see it. The desktop sidebar (see [`super::Sidebar`]) and the
+//! sees it: whoever holds one of its page's permissions (the resolver's
+//! answer the shell brought, [`Held`]; T9 of
+//! `odd/tasks/usuarios-roles-ajustes.md` moved every entry to them). The desktop sidebar (see [`super::Sidebar`]) and the
 //! mobile navigation drawer (see [`super::MobileNav`]) render from
 //! [`ShellKind::items_for`], and the current entry comes from
 //! [`active_route`], so a new module only adds one [`NavItem`] here.
@@ -133,8 +132,9 @@ pub struct NavItem {
     pub icon: IconName,
     /// Sidebar section.
     pub group: NavGroup,
-    /// Stored roles that see the entry whatever they hold (the pages that
-    /// still decide by role).
+    /// Stored roles that see the entry whatever they hold. No entry uses it
+    /// since T9 (every one follows its permissions); it stays because the
+    /// shells' callers pass the stored role along.
     pub roles: &'static [Role],
     /// The permissions of its page: whoever holds any of them sees the
     /// entry (the page offers what each one allows).
@@ -148,7 +148,6 @@ impl NavItem {
     }
 }
 
-const LEADERS: &[Role] = &[Role::Admin, Role::Leader];
 /// An entry only its permission shows.
 const NOBODY: &[Role] = &[];
 
@@ -211,8 +210,8 @@ pub const COLLAB_NAV: &[NavItem] = &[
         route: "/panel/aprobaciones",
         icon: IconName::Check,
         group: NavGroup::MiTrabajo,
-        roles: LEADERS,
-        permissions: &[],
+        roles: NOBODY,
+        permissions: &[Permission::LeaveTeam, Permission::LeaveDecide],
     },
     NavItem {
         label: "Asistencia",
@@ -432,9 +431,13 @@ mod tests {
         let employee = routes(Role::Employee);
         let leader = routes(Role::Leader);
         let admin = routes(Role::Admin);
-        // Aprobaciones still follows the stored role until step 5; every
-        // other entry follows its page's permissions (T9). Since F0-24 the
-        // collaborator app has no entry of the console.
+        // Every entry follows its page's permissions (T9): Aprobaciones and
+        // Control horario Líder's, the rest Colaborador's by default; none
+        // follows the stored role any more. Since F0-24 the collaborator app
+        // has no entry of the console.
+        assert!(COLLAB_NAV
+            .iter()
+            .all(|item| item.roles.is_empty() && !item.permissions.is_empty()));
         assert!(COLLAB_NAV
             .iter()
             .all(|item| !item.permissions.contains(&Permission::Console)));

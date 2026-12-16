@@ -872,6 +872,181 @@ pub(super) fn control_rows() -> Vec<Row> {
     ]
 }
 
+/// The pending request of `legajo` (May 2026, the company's vacations),
+/// created the first time it is asked for, in either company (company B
+/// gets the type first): what deciding, annulling and the detail name.
+/// Every call names it without changing it (a rejection without its
+/// reason, an annulment of a request that is not approved).
+pub(super) async fn pending_leave(pool: &sqlx::PgPool, legajo: Uuid) -> Uuid {
+    let existing: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM leave_requests WHERE employee_id = $1")
+            .bind(legajo)
+            .fetch_optional(pool)
+            .await
+            .unwrap();
+    if let Some(id) = existing {
+        return id;
+    }
+    // Company B has no catalogue: it gets a copy of A's vacation type.
+    sqlx::query(
+        "INSERT INTO leave_types \
+         SELECT (jsonb_populate_record(NULL::leave_types, \
+                    to_jsonb(t) || jsonb_build_object('id', gen_random_uuid(), \
+                                                      'tenant_id', e.tenant_id))).* \
+         FROM leave_types t, employees e \
+         WHERE e.id = $1 AND t.tenant_id = $2 AND t.code = 'vacaciones' \
+           AND NOT EXISTS (SELECT 1 FROM leave_types o \
+                           WHERE o.tenant_id = e.tenant_id AND o.code = 'vacaciones')",
+    )
+    .bind(legajo)
+    .bind(crate::tenant::DEMO_ORG_ID)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO leave_requests \
+             (tenant_id, employee_id, leave_type_id, start_date, end_date, status) \
+         SELECT e.tenant_id, e.id, t.id, '2026-05-04', '2026-05-05', 'pending' \
+         FROM employees e JOIN leave_types t ON t.tenant_id = e.tenant_id \
+         WHERE e.id = $1 AND t.code = 'vacaciones' RETURNING id",
+    )
+    .bind(legajo)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// The verdict of a call that, once authorized, fails for one of `past`
+/// (the reason of the call's own made-up input): let through for those or
+/// a success, refused for anything else (the permission error, one's own
+/// request, an unknown request of another company).
+pub(super) fn past_the_guard<T>(result: Result<T, ServerFnError>, past: &[&str]) -> Verdict {
+    match result {
+        Ok(_) => Verdict::Passed,
+        Err(err) => offered(past.contains(&crate::attendance::clock::refusal_text(&err).as_str())),
+    }
+}
+
+/// What `create_leave_request_for` adds over `ids` for the caller: `None`
+/// when they do not request for them at all.
+async fn on_behalf(c: &Ctx, ids: &[Uuid]) -> Option<crate::vacaciones::team::ssr::BehalfExtras> {
+    use crate::permissions::ssr::{reaches, resolve};
+    let grants = resolve(&c.pool, &c.user).await.unwrap();
+    let mut conn = c.pool.acquire().await.unwrap();
+    let reached = grants.holds(P::LeaveOnBehalf)
+        && reaches(&mut conn, &grants, P::LeaveOnBehalf, ids)
+            .await
+            .unwrap();
+    reached.then(|| crate::vacaciones::team::ssr::behalf_extras(&grants, ids[0]))
+}
+
+/// Step 5 of the plan (L22): Vacaciones, the team and its decisions. With
+/// the default grants they answer Administrador and whoever has an active
+/// direct report, over that report ((a) and (b) of `super`; (b) includes
+/// step 3 of the approver chain). The two permissions Líder does not hold
+/// by default answer Administrador only.
+#[rustfmt::skip]
+pub(super) fn vacaciones_rows() -> Vec<Row> {
+    use crate::leaves::annul::{annul_leave, ssr::NOT_APPROVED};
+    use crate::leaves::reasons::REJECTION_REQUIRED;
+    use crate::leaves::{decide_leave, LeaveRequestInput};
+    use crate::vacaciones::absences::team_absence_calendar;
+    use crate::vacaciones::data::leave_balances_in_period;
+    use crate::vacaciones::detail::leave_request_detail;
+    use crate::vacaciones::team::{
+        bulk_decide_leaves, create_leave_request_for, team_leave_balances, team_leave_requests,
+        team_requests_csv,
+    };
+    use Expect::{AdminOnly as A, Leader as L};
+
+    /// What a request on behalf without a type answers past the guard.
+    const NO_TYPE: &str = "Elegí un tipo de permiso.";
+    vec![
+        row("vacaciones/team.rs:266 team_leave_requests", P::LeaveTeam, L, call!(|c| verdict(team_leave_requests().await))),
+        row("vacaciones/team.rs:277 team_requests_csv", P::LeaveTeamExport, L, call!(|c| verdict(
+            team_requests_csv(Default::default()).await))),
+        row("vacaciones/team.rs:319 team_leave_balances", P::LeaveTeam, L, call!(|c| verdict(team_leave_balances().await))),
+        row("vacaciones/team.rs:375 team_leave_balances' people", P::LeaveTeam, L, call!(|c| over!(c, Oneself::AdminOnly, true, |c, ids| {
+            match team_leave_balances().await {
+                Ok(team) => offered(ids.iter().all(|id| team.members.iter().any(|m| m.id == *id))),
+                Err(_) => Verdict::Denied,
+            }
+        }))),
+        row("vacaciones/absences.rs:265 team_absence_calendar", P::LeaveTeam, L, call!(|c| verdict(
+            team_absence_calendar(String::new(), String::new()).await))),
+        row("vacaciones/absences.rs:265+379 team_absence_calendar's people", P::LeaveTeam, L, call!(|c| over!(c, Oneself::AdminOnly, true, |c, ids| {
+            match team_absence_calendar("2026-05".into(), String::new()).await {
+                Ok(calendar) => offered(ids.iter().all(|id| calendar.people.iter().any(|p| p.id == *id))),
+                Err(_) => Verdict::Denied,
+            }
+        }))),
+        row("vacaciones/team.rs:299 bulk_decide_leaves", P::LeaveDecide, L, call!(|c| verdict(
+            bulk_decide_leaves(Vec::new(), "true".into(), None).await))),
+        // A rejection without its reason: refused for that, after the
+        // authority of each row.
+        row("vacaciones/team.rs:299 bulk_decide_leaves per row", P::LeaveDecide, L, call!(|c| over!(c, Oneself::Never, false, |c, ids| {
+            let request = pending_leave(&c.pool, ids[0]).await;
+            match bulk_decide_leaves(vec![request.to_string()], "false".into(), None).await {
+                Ok(outcome) => offered(outcome.rows.iter().all(|row| row.error.as_deref() == Some(REJECTION_REQUIRED))),
+                Err(_) => Verdict::Denied,
+            }
+        }))),
+        row("leaves.rs:241 decide_leave", P::LeaveDecide, L, call!(|c| verdict(decide_leave(nobody(), "true".into(), None).await))),
+        row("leaves.rs:241+approver.rs:92 decide_leave per request", P::LeaveDecide, L, call!(|c| over!(c, Oneself::Never, false, |c, ids| {
+            let request = pending_leave(&c.pool, ids[0]).await;
+            past_the_guard(decide_leave(request.to_string(), "false".into(), None).await, &[REJECTION_REQUIRED])
+        }))),
+        // Who the chain names: of the company, never oneself.
+        row("leaves/approver.rs:144 chain step 3", P::LeaveDecide, L, call!(|c| over!(c, Oneself::Never, false, |c, ids| {
+            let id = ids[0];
+            let ours: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM employees WHERE id = $1 AND tenant_id = $2)",
+            )
+            .bind(id)
+            .bind(c.user.tenant_id)
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+            let deciders = crate::leaves::approver::ssr::resolve_at(&c.pool, c.user.tenant_id, id).await.unwrap();
+            offered(ours && crate::leaves::approver::ssr::decides(&c.user, id, &deciders))
+        }))),
+        row("leaves/annul.rs:24 annul_leave", P::LeaveAnnul, L, call!(|c| verdict(annul_leave(nobody(), None).await))),
+        // The request is pending: refused for that, after the authority.
+        row("leaves/annul.rs:24+58 annul_leave per request", P::LeaveAnnul, L, call!(|c| over!(c, Oneself::Never, false, |c, ids| {
+            let request = pending_leave(&c.pool, ids[0]).await;
+            past_the_guard(annul_leave(request.to_string(), None).await, &[NOT_APPROVED])
+        }))),
+        row("vacaciones/team.rs:342 create_leave_request_for", P::LeaveOnBehalf, L, call!(|c| past_the_guard(
+            create_leave_request_for(c.targets.report.to_string(), LeaveRequestInput::default(), None).await, &[NO_TYPE]))),
+        // One's own legajo is one's own request, under its rules.
+        row("vacaciones/team.rs:342+662 create_leave_request_for per person", P::LeaveOnBehalf, L, call!(|c| over!(c, Oneself::AdminOnly, false, |c, ids| {
+            past_the_guard(create_leave_request_for(ids[0].to_string(), LeaveRequestInput::default(), None).await, &[NO_TYPE])
+        }))),
+        // One's own id is one's own balances.
+        row("vacaciones/data.rs:209 leave_balances_in_period (someone else)", P::LeaveOnBehalf, L, call!(|c| over!(c, Oneself::Anyone, false, |c, ids| {
+            strict(leave_balances_in_period(ids[0].to_string(), "2026".into()).await)
+        }))),
+        row("vacaciones/absences.rs:610 area_quota (someone else)", P::LeaveOnBehalf, L, call!(|c| over!(c, Oneself::Anyone, false, |c, ids| {
+            strict(crate::vacaciones::quota::area_quota("2026-05-04".into(), "2026-05-05".into(), ids[0].to_string()).await)
+        }))),
+        // Off for Líder by default: Administrador only, over someone of the
+        // company who is not themselves (their own request has no
+        // exception and starts when it may).
+        row("leaves/exception.rs:55 exception on behalf", P::LeaveException, A, call!(|c| over!(c, Oneself::Never, false, |c, ids| {
+            offered(on_behalf(&c, &ids).await.is_some_and(|extras| extras.exception))
+        }))),
+        row("leaves/create.rs:93 past start on behalf (role == Admin)", P::LeavePastDates, A, call!(|c| over!(c, Oneself::Never, false, |c, ids| {
+            offered(on_behalf(&c, &ids).await.is_some_and(|extras| extras.past))
+        }))),
+        row("shell/nav.rs Aprobaciones", P::LeaveTeam, L, call!(|c| nav(&c, "Aprobaciones", P::LeaveTeam))),
+        // One's own request is one's own view.
+        row("vacaciones/detail.rs:114+210 leave_request_detail", P::LeaveTeam, L, call!(|c| over!(c, Oneself::Anyone, false, |c, ids| {
+            let request = pending_leave(&c.pool, ids[0]).await;
+            strict(leave_request_detail(request.to_string()).await)
+        }))),
+    ]
+}
+
 /// Every characterized row of the inventory of `super` (the step 2 rows
 /// with an empty fixture: only their sites and permissions are read).
 pub(super) fn characterized() -> Vec<Row> {
@@ -881,6 +1056,7 @@ pub(super) fn characterized() -> Vec<Row> {
     }));
     rows.extend(turnos_rows());
     rows.extend(control_rows());
+    rows.extend(vacaciones_rows());
     rows
 }
 
@@ -1128,6 +1304,19 @@ async fn a_revoked_time_control_permission_is_refused_until_granted_back(pool: s
     revoke_each_leader_permission(&pool, &w, &control_rows()).await;
 }
 
+#[sqlx::test]
+async fn the_leave_guards_answer_the_leaders_over_their_reports(pool: sqlx::PgPool) {
+    let w = World::build(&pool).await;
+    let callers = callers(&pool, &w).await;
+    check(&pool, &vacaciones_rows(), &callers).await;
+}
+
+#[sqlx::test]
+async fn a_revoked_leave_permission_is_refused_until_granted_back(pool: sqlx::PgPool) {
+    let w = World::build(&pool).await;
+    revoke_each_leader_permission(&pool, &w, &vacaciones_rows()).await;
+}
+
 /// Rule 7 of T9: revoking a Colaborador permission in the roles screen
 /// refuses every guard of it and hides its navigation and its part of the
 /// page (the screens read what the shell brings); granting it back
@@ -1307,31 +1496,67 @@ async fn an_own_id_does_not_skip_the_permission(pool: sqlx::PgPool) {
     save_collaborator(&pool, &admin, &defaults).await;
 }
 
-/// No row of the inventory silently disappears: each one is compared with
-/// today's guard or characterized here, never both.
+/// The rows of the inventory of `super` that protect no permission:
+/// session plumbing (signing in and out, the shell's session, one's own
+/// notifications), which every signed-in account keeps.
+const EXCLUDED: [&str; 1] = ["`auth.rs` `current_user`/`login`/`logout`"];
+
+/// No row of the inventory silently disappears (rule 6 of the second part
+/// of T9): the 171 rows of the proof of T7 are all characterized here (115
+/// in steps 1 and 2, 56 in steps 3 to 5; no row is compared with the old
+/// guards any more), and every row of the table of `super` is either
+/// excluded ([`EXCLUDED`]) or migrated with each permission it names
+/// characterized by some row.
 #[test]
-fn every_inventory_row_is_compared_or_characterized() {
+fn every_inventory_row_is_characterized_or_excluded() {
     use std::collections::BTreeSet;
 
-    let compared: Vec<&str> = super::equivalence_tests::inventory()
-        .iter()
-        .map(|row| row.site)
+    let rows = characterized();
+    let sites: BTreeSet<&str> = rows.iter().map(|row| row.site).collect();
+    assert_eq!(sites.len(), rows.len(), "a row is characterized twice");
+    assert_eq!(rows.len(), CHARACTERIZED, "the reconciliation changed");
+    assert_eq!(CHARACTERIZED, 115 + 56);
+    assert_eq!(CHARACTERIZED, 171);
+    let pinned: BTreeSet<P> = rows.iter().map(|row| row.permission).collect();
+    let missing: Vec<P> = P::all().filter(|p| !pinned.contains(p)).collect();
+    assert!(missing.is_empty(), "permissions without a row: {missing:?}");
+
+    let table: Vec<&str> = include_str!("../permissions.rs")
+        .lines()
+        .filter(|line| line.starts_with("//! | `"))
         .collect();
-    let characterized: Vec<&str> = characterized().iter().map(|row| row.site).collect();
-    let all: BTreeSet<&str> = compared.iter().chain(&characterized).copied().collect();
-    assert_eq!(
-        all.len(),
-        compared.len() + characterized.len(),
-        "a row is in both"
-    );
-    assert_eq!(
-        (compared.len(), characterized.len()),
-        (super::equivalence_tests::COMPARED, CHARACTERIZED),
-        "the reconciliation of the 171 rows changed"
-    );
-    assert_eq!(compared.len() + characterized.len(), 171);
+    assert!(table.len() > 50, "the inventory table is read");
+    for excluded in EXCLUDED {
+        assert_eq!(
+            table.iter().filter(|line| line.contains(excluded)).count(),
+            1,
+            "{excluded}"
+        );
+    }
+    for line in table {
+        if EXCLUDED.iter().any(|excluded| line.contains(excluded)) {
+            continue;
+        }
+        assert!(line.contains("**migrated**"), "not migrated: {line}");
+        let cell = line
+            .trim_end_matches('|')
+            .rsplit('|')
+            .next()
+            .expect("a permission column");
+        let named: Vec<&str> = cell
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|token| token.contains('.') && !token.starts_with('.'))
+            .collect();
+        assert!(!named.is_empty(), "no permission: {line}");
+        for name in named {
+            let permission = P::from_key(name).unwrap_or_else(|| panic!("{name}: {line}"));
+            assert!(pinned.contains(&permission), "{name} has no row: {line}");
+        }
+    }
 }
 
-/// The rows characterized here: 64 of step 1, 51 of step 2, 24 of the
-/// schedule (step 3) and 11 of Control horario (step 4).
-const CHARACTERIZED: usize = 150;
+/// The rows characterized here: 64 of step 1, 51 of step 2, 24 of step 3
+/// (Turnos), 11 of step 4 (Control horario) and 21 of step 5 (Vacaciones).
+const CHARACTERIZED: usize = 171;

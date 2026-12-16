@@ -386,66 +386,23 @@ fn the_catalogue_is_one_entry_per_permission_with_consistent_holders() {
     }
 }
 
-/// The permissions whose guards T9 migrated are the applied ones; the
-/// roles screen and `ENFORCED` follow them (steps 1 to 4).
+/// T9 migrated every guard of the inventory: every permission is applied,
+/// so `ENFORCED` holds and every role's screen saves what the app applies
+/// (the notice of a role whose permissions are not applied keeps its own
+/// test in `super::page_tests`).
 #[test]
-fn the_applied_permissions_are_the_migrated_ones() {
-    let applied: BTreeSet<&str> = CATALOGUE
+fn every_permission_is_applied_once_t9_migrated_every_guard() {
+    let pending: Vec<&str> = CATALOGUE
         .iter()
-        .filter(|e| e.applied)
-        .map(|e| e.key)
+        .filter(|info| !info.applied)
+        .map(|info| info.key)
         .collect();
-    assert_eq!(
-        applied,
-        [
-            "usuarios.ver",
-            "usuarios.exportar",
-            "usuarios.editar",
-            "usuarios.desactivar",
-            "ajustes.generales",
-            "ajustes.areas_y_puestos",
-            "vacaciones.tipos",
-            "vacaciones.politicas",
-            "vacaciones.aprobadores",
-            "vacaciones.banco_de_horas",
-            "vacaciones.importar",
-            "comunicacion.publicar_noticias",
-            "reconocimientos.decidir_canjes",
-            "consola.ingresar",
-            "usuarios.ver_mi_legajo",
-            "vacaciones.solicitar",
-            "vacaciones.ver_area",
-            "reloj.fichar",
-            "reloj.ver_mis_fichadas",
-            "turnos.ver_propios",
-            "control_horario.pedir_correccion",
-            "comunicacion.ver_muro",
-            "comunicacion.ver_noticias",
-            "comunicacion.publicar",
-            "comunicacion.reaccionar_y_comentar",
-            "reconocimientos.ver",
-            "reconocimientos.reconocer",
-            "reconocimientos.canjear",
-            "reconocimientos.ver_celebraciones",
-            "organigrama.ver",
-            "turnos.ver_equipo",
-            "turnos.asignar",
-            "turnos.publicar",
-            "turnos.ver_catalogo",
-            "turnos.administrar_catalogo",
-            "control_horario.ver_equipo",
-            "control_horario.exportar",
-            "control_horario.corregir",
-            "control_horario.decidir_correcciones",
-        ]
-        .into_iter()
-        .collect::<BTreeSet<_>>()
-    );
-    let enforced = super::ENFORCED;
-    assert_eq!(enforced, CATALOGUE.iter().all(|e| e.applied));
-    assert!(!enforced, "Líder is not fully migrated yet");
-    assert!(!SystemRole::Leader.applied());
-    assert!(SystemRole::Collaborator.applied());
+    assert!(pending.is_empty(), "not applied: {pending:?}");
+    // `ENFORCED` is derived: true exactly when nothing is pending.
+    assert_eq!(super::ENFORCED, pending.is_empty());
+    for role in SystemRole::ALL {
+        assert!(role.applied(), "{role:?}");
+    }
     // The general reads (S18) and the floor.
     let general: BTreeSet<&str> = CATALOGUE
         .iter()

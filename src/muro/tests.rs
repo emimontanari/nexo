@@ -755,7 +755,15 @@ async fn celebrations_card_has_filters_dates_and_rows(pool: sqlx::PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn quick_access_follows_the_role(pool: sqlx::PgPool) {
     user_with_legajo(&pool, "ana@nexo.test", "Ana", Role::Employee, None).await;
-    user_with_legajo(&pool, "lider@nexo.test", "Lía", Role::Leader, None).await;
+    let leader = user_with_legajo(&pool, "lider@nexo.test", "Lía", Role::Leader, None).await;
+    // A stored leader is a Líder while they have an active direct report
+    // (S16, T9 of `odd/tasks/usuarios-roles-ajustes.md`).
+    let mut report = employee_input("Reporte", "reporte@nexo.test", None);
+    report.manager_id = Some(leader.to_string());
+    legajo::save(&pool, DEMO_ORG_ID, None, &report)
+        .await
+        .unwrap();
+    user_with_legajo(&pool, "sola@nexo.test", "Sola", Role::Leader, None).await;
     let app = app(pool.clone());
     let base = [
         "/panel/vacaciones",
@@ -790,6 +798,17 @@ async fn quick_access_follows_the_role(pool: sqlx::PgPool) {
             );
         }
     }
+    // A stored leader with no active direct report is no Líder any more: no
+    // approvals tile.
+    let session = login(&app, "sola@nexo.test").await;
+    let (_, body) = page(&app, "/panel", &session).await;
+    let card = region(&body, r#"data-muro="accesos""#);
+    assert!(
+        !links(card)
+            .iter()
+            .any(|(href, _)| href == "/panel/aprobaciones"),
+        "a stored leader without reports has no approvals tile: {card}"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]

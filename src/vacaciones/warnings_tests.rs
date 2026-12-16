@@ -113,7 +113,7 @@ fn drawer(behalf: bool, values: [&'static str; 3]) -> String {
                 period_end: date(2027, 9, 30),
                 members: vec![member],
                 warning_rules: rules(),
-                viewer_is_admin: false,
+                may_except: false,
                 viewer_legajo: None,
             };
             let data = data(Vec::new());

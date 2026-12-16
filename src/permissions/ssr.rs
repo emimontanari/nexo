@@ -21,12 +21,31 @@
 //! permissions ([`super::Info::locked`]), whatever is stored.
 //!
 //! The stored value `'leader'` is legacy: it no longer makes anyone a
-//! leader here. T9 migrates the guards to this resolver module by module
-//! (the inventory of `super` says which sites already ask it).
+//! leader. Every guard of the inventory of `super` asks this resolver
+//! (T9).
+//!
+//! **A named leave approver (S19, the user's decision of 15/12: «Estar
+//! nombrado alcanza para aprobar»).** RR.HH. may name anyone approver of a
+//! person or an área, or substitute of an approver for a range
+//! (`vacaciones.aprobadores`, Administrador's alone). Being named is its
+//! own, explicit grant: whoever is named approver by a rule, or substitute
+//! in a range that has not ended ([`Grants::named_approver`]), holds
+//! `vacaciones.decidir` whatever their roles — but only that, and only as
+//! the gate: which requests they decide is always the approver chain's
+//! answer per request (`crate::leaves::approver`, steps 1 and 2 and the
+//! substitutes in force), never a reach over people ([`Grants::can`] and
+//! [`Grants::people`] stay Líder's: their direct reports). So a named
+//! approver decides exactly the requests the chain assigns them and sees
+//! what deciding them needs (those requests in the list and their detail),
+//! and nothing else: no team list, no balances, no calendar, no other
+//! request, nothing of another module. Líder's own `vacaciones.decidir`
+//! is step 3 of the chain (the direct leader decides their reports' requests
+//! while Líder holds it); revoking it from Líder takes step 3 away and
+//! leaves the nominations as RR.HH. made them.
 //!
 //! One query per resolution ([`resolve`]), whatever the size of the team
 //! or of the grants table: whether the user leads, their direct reports,
-//! and every grant of their company. [`Grants::can`] is pure. A server
+//! every grant of their company and whether they are a named approver. [`Grants::can`] is pure. A server
 //! function resolves once ([`require`] or [`signed_in`]) and reuses the
 //! answer for every check of its request.
 //!
@@ -107,6 +126,9 @@ pub struct Grants {
     leader_grants: BTreeSet<Permission>,
     /// What the company granted to Colaborador, among what it may hold.
     collaborator_grants: BTreeSet<Permission>,
+    /// Named leave approver by a rule, or substitute in a range that has
+    /// not ended (S19, [`Self::named_approver`]).
+    approver: bool,
 }
 
 impl Grants {
@@ -153,9 +175,19 @@ impl Grants {
     }
 
     /// Whether the user holds `permission` at all (the gate of a page or
-    /// of a list, which then shows [`Self::people`]).
+    /// of a list, which then shows [`Self::people`]). A named approver
+    /// holds `vacaciones.decidir` (S19, see the module docs).
     pub fn holds(&self, permission: Permission) -> bool {
-        self.reach(permission).is_some()
+        self.reach(permission).is_some() || (permission == Permission::LeaveDecide && self.approver)
+    }
+
+    /// Whether RR.HH. named the user leave approver: of a person or an área
+    /// (`leave_approver_rules`), or substitute of an approver in a range
+    /// that has not ended (`leave_approver_substitutes`; the day before
+    /// counts too, so no company's zone ends it early). It is the gate of
+    /// deciding (S19); which requests is the chain's, per request.
+    pub fn named_approver(&self) -> bool {
+        self.approver
     }
 
     /// The guard of `permission`: `Ok` when the user holds it, the
@@ -234,18 +266,25 @@ impl Grants {
 /// (a removed permission) or of a permission its role may not hold is
 /// ignored, so a stale row never breaks a sign-in.
 pub async fn resolve(pool: &PgPool, user: &AuthUser) -> Result<Grants, ServerFnError> {
-    let (leads, reports, rows): (bool, Vec<Uuid>, Vec<String>) = sqlx::query_as(&format!(
-        "SELECT EXISTS (SELECT 1 FROM employees e \
-                        WHERE e.tenant_id = $1 AND {TEAM} AND e.status = 'active'), \
-                ARRAY(SELECT e.id FROM employees e \
-                      WHERE e.tenant_id = $1 AND {TEAM} ORDER BY e.id), \
-                ARRAY(SELECT g.role || ':' || g.permission FROM role_permissions g \
-                      WHERE g.tenant_id = $1 ORDER BY 1)"
-    ))
-    .bind(user.tenant_id)
-    .bind(user.employee_id)
-    .fetch_one(pool)
-    .await?;
+    let (leads, reports, rows, approver): (bool, Vec<Uuid>, Vec<String>, bool) =
+        sqlx::query_as(&format!(
+            "SELECT EXISTS (SELECT 1 FROM employees e \
+                            WHERE e.tenant_id = $1 AND {TEAM} AND e.status = 'active'), \
+                    ARRAY(SELECT e.id FROM employees e \
+                          WHERE e.tenant_id = $1 AND {TEAM} ORDER BY e.id), \
+                    ARRAY(SELECT g.role || ':' || g.permission FROM role_permissions g \
+                          WHERE g.tenant_id = $1 ORDER BY 1), \
+                    EXISTS (SELECT 1 FROM leave_approver_rules r \
+                            WHERE r.tenant_id = $1 AND r.approver_user_id = $3) \
+                    OR EXISTS (SELECT 1 FROM leave_approver_substitutes s \
+                               WHERE s.tenant_id = $1 AND s.substitute_user_id = $3 \
+                                 AND s.to_date >= CURRENT_DATE - 1)"
+        ))
+        .bind(user.tenant_id)
+        .bind(user.employee_id)
+        .bind(user.id)
+        .fetch_one(pool)
+        .await?;
     let mut leader_grants = BTreeSet::new();
     // What Colaborador may not lose (the floor), whatever is stored.
     let mut collaborator_grants: BTreeSet<Permission> = Permission::all()
@@ -277,6 +316,7 @@ pub async fn resolve(pool: &PgPool, user: &AuthUser) -> Result<Grants, ServerFnE
         reports: reports.into_iter().collect(),
         leader_grants,
         collaborator_grants,
+        approver,
     })
 }
 

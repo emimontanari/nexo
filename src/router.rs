@@ -444,7 +444,8 @@ mod tests {
             "an anonymous write must hit the session guard, got: {text}"
         );
 
-        // Signed in as an employee: `require_any_role(&[Admin])` rejects it.
+        // Signed in as an employee: the permission guard
+        // (`usuarios.editar`, Administrador's alone) rejects it.
         let employee_session = login(app.clone(), "empleado@nexo.test").await;
         let response = form_post(
             app.clone(),
@@ -1119,7 +1120,8 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn an_empty_role_list_admits_only_admins(pool: sqlx::PgPool) {
-        // `pending_redemptions` guards with `require_any_role(&[])`.
+        // `pending_redemptions` guards with `reconocimientos.decidir_canjes`,
+        // Administrador's alone.
         for (email, role) in [
             ("colabora@nexo.test", "employee"),
             ("lider@nexo.test", "leader"),
@@ -1446,15 +1448,11 @@ mod tests {
                 &EMPLOYEE_NAV[..],
                 &["/panel/aprobaciones", "/panel/control-horario"][..],
             ),
-            // A stored leader without a legajo: the general reads, and the
-            // leader page the stored role still governs (Aprobaciones, not
-            // yet migrated); Turnos and Control horario follow their
-            // permissions now (T9, steps 3 and 4).
-            (
-                "lider@nexo.test",
-                &GENERAL[..],
-                &["/panel/aprobaciones"][..],
-            ),
+            // A stored leader without a legajo: the general reads only.
+            // Without a legajo nobody reports to them, so they are no Líder
+            // ((a) of `crate::permissions`, T9): Turnos, Control horario and
+            // Aprobaciones left with their modules.
+            ("lider@nexo.test", &GENERAL[..], &[][..]),
             ("colabora@nexo.test", &GENERAL[..], &[][..]),
             ("con-legajo@nexo.test", &EMPLOYEE_NAV[..], &[][..]),
         ] {

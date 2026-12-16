@@ -60,7 +60,7 @@ pub async fn area_quota(
         let target = if own {
             user.employee_id
         } else {
-            super::absences::ssr::target(&pool, &user, &employee_id).await?
+            super::absences::ssr::target(&pool, &user, &grants, &employee_id).await?
         };
         let (from, to) = super::absences::ssr::range(&start, &end)?;
         let warning = match target {
