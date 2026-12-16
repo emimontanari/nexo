@@ -264,10 +264,10 @@ pub fn in_use_text(kind: Kind, entry: &Entry) -> Option<String> {
 /// The list `kind` of the caller's company (RR.HH. only).
 #[server(input = Json)]
 pub async fn list_catalog(kind: Kind) -> Result<Catalog, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::SettingsCatalog).await?;
     let pool = pool().await?;
     crate::leaves::failures::masked(
         "list_catalog",
@@ -284,10 +284,10 @@ pub async fn save_catalog_entry(
     id: Option<Uuid>,
     input: EntryInput,
 ) -> Result<Entry, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::SettingsCatalog).await?;
     let pool = pool().await?;
     crate::leaves::failures::masked(
         "save_catalog_entry",
@@ -299,10 +299,10 @@ pub async fn save_catalog_entry(
 /// Deletes one área or position nothing uses (RR.HH. only).
 #[server(input = Json)]
 pub async fn delete_catalog_entry(kind: Kind, id: Uuid) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::SettingsCatalog).await?;
     let pool = pool().await?;
     crate::leaves::failures::masked(
         "delete_catalog_entry",
@@ -318,15 +318,12 @@ pub mod ssr {
     use uuid::Uuid;
 
     use super::*;
-    use crate::auth::{AuthUser, Role};
+    use crate::auth::AuthUser;
+    use crate::permissions::{ssr::AdminOnly, Permission};
 
-    /// RR.HH. only.
-    fn allowed(actor: &AuthUser) -> Result<(), ServerFnError> {
-        if actor.role == Role::Admin {
-            Ok(())
-        } else {
-            Err(ServerFnError::new(DENIED))
-        }
+    /// RR.HH. only: `permission`, which only Administrador holds.
+    fn allowed(actor: &AuthUser, permission: AdminOnly) -> Result<(), ServerFnError> {
+        permission.check(actor)
     }
 
     /// The table of `kind`.
@@ -408,7 +405,7 @@ pub mod ssr {
         actor: &AuthUser,
         kind: Kind,
     ) -> Result<Catalog, ServerFnError> {
-        allowed(actor)?;
+        allowed(actor, const { AdminOnly::new(Permission::SettingsCatalog) })?;
         let mut conn = pool.acquire().await?;
         let entries = entries(&mut conn, kind, actor.tenant_id, None).await?;
         let column = match kind {
@@ -487,7 +484,7 @@ pub mod ssr {
         id: Option<Uuid>,
         input: &EntryInput,
     ) -> Result<Entry, ServerFnError> {
-        allowed(actor)?;
+        allowed(actor, const { AdminOnly::new(Permission::SettingsCatalog) })?;
         let checked = check(kind, input).map_err(ServerFnError::new)?;
         let tenant_id = actor.tenant_id;
         let table = table(kind);
@@ -566,7 +563,7 @@ pub mod ssr {
         kind: Kind,
         id: Uuid,
     ) -> Result<(), ServerFnError> {
-        allowed(actor)?;
+        allowed(actor, const { AdminOnly::new(Permission::SettingsCatalog) })?;
         let tenant_id = actor.tenant_id;
         let mut tx = pool.begin().await?;
         if !lock_entry(&mut tx, kind, tenant_id, id).await? {

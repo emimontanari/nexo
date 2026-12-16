@@ -19,7 +19,8 @@ use super::types::{
     rows_text, ImportedRow, SheetImport, SheetKind, SheetReport, IMPORTS_MAX,
     NOTHING_IMPORTED_ERRORS, NOTHING_VALID,
 };
-use crate::auth::{AuthUser, Role};
+use crate::auth::AuthUser;
+use crate::permissions::{ssr::AdminOnly, Permission};
 
 pub const DENIED: &str = "No tenés permisos para esta acción.";
 pub const EMAIL_REQUIRED: &str = "Falta el correo.";
@@ -158,9 +159,7 @@ pub async fn recent_imports(
     pool: &PgPool,
     user: &AuthUser,
 ) -> Result<Vec<SheetImport>, ServerFnError> {
-    if user.role != Role::Admin {
-        return Err(ServerFnError::new(DENIED));
-    }
+    const { AdminOnly::new(Permission::LeaveImport) }.check(user)?;
     let tenant_id = user.tenant_id;
     let mut conn = pool.acquire().await?;
     let zone = crate::leaves::clock::time_zone_in(&mut conn, tenant_id).await?;
@@ -298,9 +297,7 @@ pub async fn run(
     content: &str,
     mode: Mode,
 ) -> Result<SheetReport, ServerFnError> {
-    if user.role != Role::Admin {
-        return Err(ServerFnError::new(DENIED));
-    }
+    const { AdminOnly::new(Permission::LeaveImport) }.check(user)?;
     let records = parse(content).map_err(ServerFnError::new)?;
     let (header, rows) = records
         .split_first()

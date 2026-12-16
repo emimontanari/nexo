@@ -1,8 +1,6 @@
 //! Legajo digital: employee records — CRUD for admins (no physical deletes),
 //! self-view for every collaborator, and a manager-cycle guard.
 
-#[cfg(feature = "ssr")]
-use crate::auth::Role;
 use chrono::NaiveDate;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -76,10 +74,11 @@ pub struct EmployeeInput {
 /// Lists all employees (admin only).
 #[server]
 pub async fn list_employees() -> Result<Vec<Employee>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::ssr::pool;
     use crate::employees::ssr as db;
+    use crate::permissions::{ssr::require, Permission};
 
-    let user = require_any_role(&[Role::Admin]).await?;
+    let (user, _) = require(Permission::UsersView).await?;
     let pool = pool().await?;
     db::list(&pool, user.tenant_id).await
 }
@@ -217,10 +216,11 @@ impl EmployeeInput {
 /// only ([`ssr::form_data`]).
 #[server]
 pub async fn employee_form(id: Option<String>) -> Result<EmployeeFormData, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::employees::ssr as db;
+    use crate::permissions::{ssr::require, Permission};
 
-    let user = require_user().await?;
+    let (user, _) = require(Permission::UsersEdit).await?;
     let pool = pool().await?;
     let id = parse_id(id)?;
     let today = crate::leaves::clock::today(&pool, user.tenant_id).await?;
@@ -237,10 +237,11 @@ pub async fn save_employee(
     #[server(default)] opening_leave_days: SentField,
     #[server(default)] position_id: SentField,
 ) -> Result<Uuid, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::ssr::pool;
     use crate::employees::ssr as db;
+    use crate::permissions::{ssr::require, Permission};
 
-    let user = require_any_role(&[Role::Admin]).await?;
+    let (user, _) = require(Permission::UsersEdit).await?;
     let pool = pool().await?;
     let id = parse_id(id)?;
     db::save_legajo(
@@ -259,10 +260,11 @@ pub async fn save_employee(
 /// open sessions; returns how many requests (`ssr::deactivate`).
 #[server]
 pub async fn deactivate_employee(id: String) -> Result<u64, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::ssr::pool;
     use crate::employees::ssr as db;
+    use crate::permissions::{ssr::require, Permission};
 
-    let user = require_any_role(&[Role::Admin]).await?;
+    let (user, _) = require(Permission::UsersDeactivate).await?;
     let pool = pool().await?;
     let Some(id) = parse_id(Some(id))? else {
         return Err(ServerFnError::new("Id inválido."));
@@ -277,10 +279,11 @@ pub async fn deactivate_employee(id: String) -> Result<u64, ServerFnError> {
 /// `odd/tasks/vacaciones-cierre.md`).
 #[server]
 pub async fn reactivate_employee(id: String) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::ssr::pool;
     use crate::employees::ssr as db;
+    use crate::permissions::{ssr::require, Permission};
 
-    let user = require_any_role(&[Role::Admin]).await?;
+    let (user, _) = require(Permission::UsersDeactivate).await?;
     let pool = pool().await?;
     let Some(id) = parse_id(Some(id))? else {
         return Err(ServerFnError::new("Id inválido."));
@@ -295,10 +298,11 @@ pub async fn reactivate_employee(id: String) -> Result<(), ServerFnError> {
 pub async fn future_leave_to_cancel(
     id: String,
 ) -> Result<crate::leaves::offboarding::FutureLeave, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::ssr::pool;
     use crate::employees::ssr as db;
+    use crate::permissions::{ssr::require, Permission};
 
-    let user = require_any_role(&[Role::Admin]).await?;
+    let (user, _) = require(Permission::UsersDeactivate).await?;
     let pool = pool().await?;
     let Some(id) = parse_id(Some(id))? else {
         return Err(ServerFnError::new("Id inválido."));
@@ -328,6 +332,7 @@ fn parse_id(id: Option<String>) -> Result<Option<Uuid>, ServerFnError> {
 pub mod ssr {
     use super::{Department, Employee, EmployeeInput, Position};
     use crate::auth::{AuthUser, Role};
+    use crate::permissions::{ssr::AdminOnly, Permission};
     use crate::settings::catalog::ssr::{resolve_position, PositionChoice};
     use chrono::NaiveDate;
     use leptos::prelude::*;
@@ -398,9 +403,7 @@ pub mod ssr {
         id: Option<Uuid>,
         today: NaiveDate,
     ) -> Result<super::EmployeeFormData, ServerFnError> {
-        if actor.role != Role::Admin {
-            return Err(ServerFnError::new("No tenés permisos para esta acción."));
-        }
+        const { AdminOnly::new(Permission::UsersEdit) }.check(actor)?;
         let employee = match id {
             None => None,
             Some(id) => Some(
@@ -716,9 +719,7 @@ pub mod ssr {
         id: Uuid,
         today: NaiveDate,
     ) -> Result<crate::leaves::offboarding::FutureLeave, ServerFnError> {
-        if actor.role != Role::Admin {
-            return Err(ServerFnError::new("No tenés permisos para esta acción."));
-        }
+        const { AdminOnly::new(Permission::UsersDeactivate) }.check(actor)?;
         let status: Option<String> =
             sqlx::query_scalar("SELECT status FROM employees WHERE id = $1 AND tenant_id = $2")
                 .bind(id)
@@ -814,9 +815,7 @@ pub mod ssr {
         id: Uuid,
         today: NaiveDate,
     ) -> Result<u64, ServerFnError> {
-        if actor.role != Role::Admin {
-            return Err(ServerFnError::new("No tenés permisos para esta acción."));
-        }
+        const { AdminOnly::new(Permission::UsersDeactivate) }.check(actor)?;
         let tenant_id = actor.tenant_id;
         let mut tx = pool.begin().await?;
         // The tenant's deactivation lock first (only deactivations take it),
@@ -879,9 +878,7 @@ pub mod ssr {
         actor: &AuthUser,
         id: Uuid,
     ) -> Result<(), ServerFnError> {
-        if actor.role != Role::Admin {
-            return Err(ServerFnError::new("No tenés permisos para esta acción."));
-        }
+        const { AdminOnly::new(Permission::UsersDeactivate) }.check(actor)?;
         let tenant_id = actor.tenant_id;
         let mut tx = pool.begin().await?;
         // The same lock the deactivations take: a reactivation and a

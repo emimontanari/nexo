@@ -1675,8 +1675,8 @@ pub fn WithAuth(children: ChildrenFn) -> impl IntoView {
     view! {
         <Await future=panel_session() blocking=true let:session>
             {match session.clone() {
-                Ok(Some((user, brand))) => view! {
-                    <PanelShell user brand>{children()}</PanelShell>
+                Ok(Some((user, brand, held))) => view! {
+                    <PanelShell user brand held>{children()}</PanelShell>
                 }
                 .into_any(),
                 _ => view! { <Redirect path="/acceso"/> }.into_any(),

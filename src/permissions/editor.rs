@@ -15,8 +15,8 @@
 //!   the picker (`&elegir=<módulo>`), with the unsaved changes and the bar
 //!   to discard or save them; Líder's group of people is shown, fixed to
 //!   direct reports (S14). Administrador's are all of them, read-only.
-//!   While the guards do not read the model yet ([`super::ENFORCED`]) the
-//!   tab says so.
+//!   While a permission the role may hold is not applied yet (its guards
+//!   do not read the model, [`super::Info::applied`]) the tab says so.
 //!
 //! The editor owns what a refetch must not rebuild (the tab's answers, the
 //! messages, the search and the dialogs); the drafts are built from each
@@ -46,7 +46,6 @@ use super::roles::{
     add_administrator, admin_candidates, remove_administrator, role_people, role_permissions,
     roles_overview, save_role_permissions, PeopleWithRole, Person, RoleGrants, RoleSummary,
 };
-use super::ENFORCED;
 use crate::attendance::clock::refusal_text;
 use crate::ui::drawer::DrawerSide;
 use crate::ui::{
@@ -79,8 +78,8 @@ pub fn editor_tabs() -> Vec<Tab> {
     ]
 }
 
-/// The notice of the Permisos tab, unless the guards already decide with
-/// the model.
+/// The notice of the Permisos tab, unless every permission of the role is
+/// applied ([`SystemRole::applied`]).
 pub fn enforcement_notice(enforced: bool) -> Option<AnyView> {
     (!enforced).then(|| {
         view! {
@@ -990,7 +989,7 @@ fn PermissionsPanel(
             Ok::<_, ServerFnError>((grants, members))
         },
     );
-    let notice = role.editable().then(|| enforcement_notice(ENFORCED));
+    let notice = role.editable().then(|| enforcement_notice(role.applied()));
     view! {
         {notice}
         <h2 class=TITLE>"Permisos"</h2>

@@ -157,6 +157,7 @@ const FIELD_CLASS: &str =
 pub mod ssr {
     use super::{CommentView, PostView};
     use crate::auth::{AuthUser, Role};
+    use crate::permissions::{ssr::AdminOnly, Permission};
     use leptos::prelude::*;
     use sqlx::{PgConnection, PgExecutor, PgPool};
     use std::collections::BTreeMap;
@@ -332,8 +333,8 @@ pub mod ssr {
             return Err(ServerFnError::new("Tipo de publicación inválido."));
         }
         // The institutional channel is admin-only.
-        if kind == "news" && actor.role != Role::Admin {
-            return Err(ServerFnError::new("No tenés permisos para esta acción."));
+        if kind == "news" {
+            const { AdminOnly::new(Permission::NewsPublish) }.check(actor)?;
         }
         let author_id = active_employee_id(&mut *conn, actor).await?;
         let body = validated_body(
@@ -529,12 +530,13 @@ pub fn NoticiasPage() -> impl IntoView {
     // A resource, not a bare server-fn future: the server streams its value
     // with the HTML, so the client hydrates the same content it received:
     // `(is_admin, departments, feed)`.
+    // The composer exists only for who publishes news
+    // (`comunicacion.publicar_noticias`, as the shell brought it).
+    let publishes = crate::permissions::held().has(crate::permissions::Permission::NewsPublish);
     let data = Resource::new(
         move || refresh.get(),
-        |_| async move {
-            // The composer exists only for admins.
-            let me = crate::auth::current_user().await.ok().flatten();
-            let is_admin = me.is_some_and(|user| user.role == crate::auth::Role::Admin);
+        move |_| async move {
+            let is_admin = publishes;
             let departments = if is_admin {
                 community_departments().await.ok().unwrap_or_default()
             } else {

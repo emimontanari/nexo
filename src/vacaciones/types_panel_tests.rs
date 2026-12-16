@@ -23,7 +23,7 @@ use super::data::{ssr as data, LeaveBalance};
 use super::format::days;
 use super::tests::{app, has_flag, login, page, region, user_with_legajo};
 use super::types_panel::{manages, ManageList, TypeSummaryList, HELP};
-use crate::auth::{AuthUser, Role};
+use crate::auth::Role;
 use crate::leaves::hours::hours_text;
 use crate::tenant::DEMO_ORG_ID;
 use crate::test_support::{attr, nesting_violations, open_tags};
@@ -70,24 +70,14 @@ async fn ver_mas_sits_next_to_solicitar_for_every_role(pool: sqlx::PgPool) {
     }
 }
 
-/// `user` with `role`.
-fn user(role: Role) -> AuthUser {
-    AuthUser {
-        id: Uuid::nil(),
-        tenant_id: DEMO_ORG_ID,
-        email: "x@nexo.test".into(),
-        role,
-        employee_id: None,
-        employee_full_name: None,
-    }
-}
-
 #[test]
-fn only_admins_manage_the_types() {
-    assert!(manages(Some(&user(Role::Admin))));
-    assert!(!manages(Some(&user(Role::Leader))));
-    assert!(!manages(Some(&user(Role::Employee))));
-    assert!(!manages(None));
+fn only_who_holds_the_types_permission_manages_them() {
+    use crate::permissions::{Held, Permission};
+    assert!(manages(&Held::of(Permission::all())));
+    assert!(manages(&Held::of([Permission::LeaveTypes])));
+    let others = Held::of(Permission::all().filter(|p| *p != Permission::LeaveTypes));
+    assert!(!manages(&others));
+    assert!(!manages(&Held::default()));
 }
 
 fn summary(balances: Vec<LeaveBalance>) -> String {

@@ -15,12 +15,19 @@
 //! - **Administrador**: `users.role = 'admin'`, exactly as before.
 //!
 //! The stored value `'leader'` is legacy: it no longer makes anyone a
-//! leader here. Nothing reads this resolver yet (T9 migrates the guards),
-//! so no behaviour changes in this unit.
+//! leader here. T9 migrates the guards to this resolver module by module
+//! (the inventory of `super` says which sites already ask it).
 //!
 //! One query per resolution ([`resolve`]), whatever the size of the team
 //! or of the grants table: whether the user leads, their direct reports,
-//! and every grant of their company. [`Grants::can`] is pure.
+//! and every grant of their company. [`Grants::can`] is pure. A server
+//! function resolves once ([`require`] or [`signed_in`]) and reuses the
+//! answer for every check of its request.
+//!
+//! Functions that receive a user rather than grants (the inner checks of
+//! the console's writes, which tests also call directly) check an
+//! Administrador-only permission with [`AdminOnly`]: the same answer
+//! without the query.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -28,7 +35,8 @@ use leptos::prelude::ServerFnError;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::catalogue::{Permission, Reach, SystemRole};
+use super::catalogue::{Held, Permission, Reach, SystemRole, CATALOGUE};
+use super::roles::DENIED;
 use crate::auth::{AuthUser, Role};
 use crate::turnos::assignment::ssr::TEAM;
 
@@ -141,6 +149,22 @@ impl Grants {
         self.reach(permission).is_some()
     }
 
+    /// The guard of `permission`: `Ok` when the user holds it, the
+    /// refusal every guard gives otherwise ("No tenés permisos para esta
+    /// acción.").
+    pub fn check(&self, permission: Permission) -> Result<(), ServerFnError> {
+        if self.holds(permission) {
+            Ok(())
+        } else {
+            Err(ServerFnError::new(DENIED))
+        }
+    }
+
+    /// Every permission the user holds, for the screens.
+    pub fn held(&self) -> Held {
+        Held::of(Permission::all().filter(|permission| self.holds(*permission)))
+    }
+
     /// Whether the user may use `permission` over `target`: Administrador
     /// over anything of the company; a Líder permission over direct
     /// reports only, never oneself; a Colaborador permission over oneself,
@@ -237,6 +261,62 @@ pub async fn resolve(pool: &PgPool, user: &AuthUser) -> Result<Grants, ServerFnE
 pub async fn grants(user: &AuthUser) -> Result<Grants, ServerFnError> {
     let pool = crate::auth::ssr::pool().await?;
     resolve(&pool, user).await
+}
+
+/// The signed-in user of the request and their grants (signed out: the
+/// sign-in refusal of `require_user`).
+pub async fn signed_in() -> Result<(AuthUser, Grants), ServerFnError> {
+    let user = crate::auth::ssr::require_user().await?;
+    let grants = grants(&user).await?;
+    Ok((user, grants))
+}
+
+/// The guard of a server function protected by `permission`: the
+/// signed-in user and their grants when they hold it; otherwise the
+/// refusal of [`Grants::check`] (signed out: the sign-in refusal).
+pub async fn require(permission: Permission) -> Result<(AuthUser, Grants), ServerFnError> {
+    let (user, grants) = signed_in().await?;
+    grants.check(permission)?;
+    Ok((user, grants))
+}
+
+/// A permission only Administrador may hold ([`super::Info::holders`]),
+/// checked when it is built: `const { AdminOnly::new(P::UsersEdit) }`
+/// does not compile for any other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AdminOnly(Permission);
+
+impl AdminOnly {
+    /// `permission`, which only Administrador may hold.
+    pub const fn new(permission: Permission) -> Self {
+        let holders = CATALOGUE[permission as usize].holders;
+        assert!(
+            holders.len() == 1 && matches!(holders[0], SystemRole::Admin),
+            "a permission other roles may hold needs the resolver's grants"
+        );
+        Self(permission)
+    }
+
+    /// The permission.
+    pub fn permission(self) -> Permission {
+        self.0
+    }
+
+    /// [`Grants::holds`] for `user`, without the resolver's query: only
+    /// Administrador (`users.role = 'admin'`) holds it and no grant gives
+    /// it to anyone else.
+    pub fn held_by(self, user: &AuthUser) -> bool {
+        user.role == Role::Admin
+    }
+
+    /// [`Grants::check`] for `user`, without the resolver's query.
+    pub fn check(self, user: &AuthUser) -> Result<(), ServerFnError> {
+        if self.held_by(user) {
+            Ok(())
+        } else {
+            Err(ServerFnError::new(DENIED))
+        }
+    }
 }
 
 /// [`Grants::can`] over `People(ids)` that also checks every id is a

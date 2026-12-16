@@ -12,7 +12,7 @@ use crate::permissions::roles::{
     AddAdministrator, AdminCandidates, RemoveAdministrator, RoleMembers, RolePeople,
     RolePermissions, RolesOverview, SaveRolePermissions, ADMIN_FIXED, OWN_ADMIN, USER_NOT_FOUND,
 };
-use crate::permissions::{Permission, SystemRole, ENFORCED};
+use crate::permissions::{Permission, SystemRole};
 
 /// POSTs a roles server function as the page does (JSON).
 async fn call(
@@ -178,7 +178,11 @@ async fn each_state_shows_what_its_artboard_shows(pool: sqlx::PgPool) {
     assert!(body.contains("Agregar administrador"), "{body}");
     assert!(body.contains(NOT_YOURSELF), "{body}");
     let body = page("/admin/roles?editar=lider&tab=permisos").await;
-    assert_eq!(body.contains(NOT_ENFORCED), !ENFORCED, "{body}");
+    assert_eq!(
+        body.contains(NOT_ENFORCED),
+        !SystemRole::Leader.applied(),
+        "{body}"
+    );
     for text in ["Específicos", "Reportes directos", "Guardar cambios"] {
         assert!(body.contains(text), "{text}: {body}");
     }
@@ -188,6 +192,12 @@ async fn each_state_shows_what_its_artboard_shows(pool: sqlx::PgPool) {
     assert!(body.contains(">Asistencia: Turnos</h3>"), "{body}");
     let body = page("/admin/roles?editar=colaborador&tab=permisos").await;
     assert!(body.contains("Generales"), "{body}");
+    // The notice only where a permission of the role is not applied yet.
+    assert_eq!(
+        body.contains(NOT_ENFORCED),
+        !SystemRole::Collaborator.applied(),
+        "{body}"
+    );
     // Administrador's permissions: all of them, nothing to save.
     let body = page("/admin/roles?editar=administrador&tab=permisos").await;
     assert!(

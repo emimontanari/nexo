@@ -18,6 +18,8 @@
 //! direct reports, Colaborador over their own legajo (and, for the reads
 //! that are the company's, the company).
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 /// The three system roles.
@@ -78,6 +80,14 @@ impl SystemRole {
     /// Whether its permissions can be edited (Administrador's cannot).
     pub const fn editable(self) -> bool {
         !matches!(self, SystemRole::Admin)
+    }
+
+    /// Whether every permission it may hold is applied ([`Info::applied`]):
+    /// what the roles screen saves for it already decides in the app.
+    pub fn applied(self) -> bool {
+        Permission::all()
+            .filter(|permission| permission.may_be_held_by(self))
+            .all(|permission| permission.info().applied)
     }
 }
 
@@ -223,6 +233,17 @@ pub struct Info {
     /// The editable roles that hold it by default: exactly who may do it
     /// in Nexo before this model (the default grants of migration 0042).
     pub defaults: &'static [SystemRole],
+    /// Whether every guard of it decides with this model (T9 migrates them
+    /// module by module): what the roles screen saves for it applies.
+    pub applied: bool,
+}
+
+impl Info {
+    /// Its guards decide with this model.
+    const fn applied(mut self) -> Self {
+        self.applied = true;
+        self
+    }
 }
 
 const ADMIN: &[SystemRole] = &[SystemRole::Admin];
@@ -255,6 +276,7 @@ const fn info(
         reach,
         holders,
         defaults,
+        applied: false,
     }
 }
 
@@ -270,26 +292,26 @@ pub const CATALOGUE: &[Info] = &[
     // Usuarios
     info(P::UsersView, "usuarios.ver", M::Usuarios, S::Consola, R::Company, ADMIN, NONE,
         "Ver usuarios y legajos",
-        "La lista de personas de la empresa, con sus filtros y sus datos de trabajo."),
+        "La lista de personas de la empresa, con sus filtros y sus datos de trabajo.").applied(),
     info(P::UsersExport, "usuarios.exportar", M::Usuarios, S::Consola, R::Company, ADMIN, NONE,
         "Descargar el padrón",
-        "Baja un CSV de las personas con los filtros aplicados."),
+        "Baja un CSV de las personas con los filtros aplicados.").applied(),
     info(P::UsersEdit, "usuarios.editar", M::Usuarios, S::Consola, R::Company, ADMIN, NONE,
         "Crear y editar legajos",
-        "Da de alta personas y cambia sus datos, su jefe, su área y su puesto."),
+        "Da de alta personas y cambia sus datos, su jefe, su área y su puesto.").applied(),
     info(P::UsersDeactivate, "usuarios.desactivar", M::Usuarios, S::Consola, R::Company, ADMIN, NONE,
         "Desactivar y reactivar personas",
-        "Les quita o les devuelve el acceso; al desactivar se cancelan sus solicitudes futuras."),
+        "Les quita o les devuelve el acceso; al desactivar se cancelan sus solicitudes futuras.").applied(),
     info(P::OwnProfile, "usuarios.ver_mi_legajo", M::Usuarios, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Ver su legajo",
         "Sus propios datos personales y de trabajo."),
     // Ajustes
     info(P::SettingsGeneral, "ajustes.generales", M::Ajustes, S::Consola, R::Company, ADMIN, NONE,
         "Editar los ajustes de la empresa",
-        "Nombre, email de soporte, idioma, zona horaria y color de marca."),
+        "Nombre, email de soporte, idioma, zona horaria y color de marca.").applied(),
     info(P::SettingsCatalog, "ajustes.areas_y_puestos", M::Ajustes, S::Consola, R::Company, ADMIN, NONE,
         "Administrar áreas y puestos",
-        "Alta, cambios y baja de las áreas y del catálogo de puestos."),
+        "Alta, cambios y baja de las áreas y del catálogo de puestos.").applied(),
     // Vacaciones y licencias
     info(P::LeaveRequestOwn, "vacaciones.solicitar", M::Vacaciones, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Pedir vacaciones y licencias",
@@ -320,19 +342,19 @@ pub const CATALOGUE: &[Info] = &[
         "Al pedir por otra persona, la solicitud puede empezar antes de hoy."),
     info(P::LeaveTypes, "vacaciones.tipos", M::Vacaciones, S::Consola, R::Company, ADMIN, NONE,
         "Administrar tipos de licencia",
-        "Crea, edita, ordena, oculta, archiva y borra los tipos."),
+        "Crea, edita, ordena, oculta, archiva y borra los tipos.").applied(),
     info(P::LeavePolicies, "vacaciones.politicas", M::Vacaciones, S::Consola, R::Company, ADMIN, NONE,
         "Configurar las políticas",
-        "Saldos, reglas de las solicitudes, cupos por área, fechas bloqueadas y feriados."),
+        "Saldos, reglas de las solicitudes, cupos por área, fechas bloqueadas y feriados.").applied(),
     info(P::LeaveApprovers, "vacaciones.aprobadores", M::Vacaciones, S::Consola, R::Company, ADMIN, NONE,
         "Configurar aprobadores y reemplazos",
-        "Quién aprueba a cada persona o área y quién lo reemplaza por un tiempo."),
+        "Quién aprueba a cada persona o área y quién lo reemplaza por un tiempo.").applied(),
     info(P::HoursBank, "vacaciones.banco_de_horas", M::Vacaciones, S::Consola, R::Company, ADMIN, NONE,
         "Administrar el banco de horas",
-        "Lo prende o lo apaga y carga horas extra a una persona, con motivo."),
+        "Lo prende o lo apaga y carga horas extra a una persona, con motivo.").applied(),
     info(P::LeaveImport, "vacaciones.importar", M::Vacaciones, S::Consola, R::Company, ADMIN, NONE,
         "Importar planillas",
-        "Carga saldos y ausencias desde una planilla, con vista previa."),
+        "Carga saldos y ausencias desde una planilla, con vista previa.").applied(),
     // Asistencia: Reloj
     info(P::Clock, "reloj.fichar", M::Reloj, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Fichar",
@@ -390,7 +412,7 @@ pub const CATALOGUE: &[Info] = &[
         "Reacciona y comenta lo que puede ver."),
     info(P::NewsPublish, "comunicacion.publicar_noticias", M::Comunicacion, S::App, R::Company, ADMIN, NONE,
         "Publicar noticias",
-        "Noticias institucionales, fijadas o no."),
+        "Noticias institucionales, fijadas o no.").applied(),
     // Reconocimientos y celebraciones
     info(P::RecognitionsView, "reconocimientos.ver", M::Reconocimientos, S::App, R::Company, COLLABORATOR, BY_COLLABORATOR,
         "Ver reconocimientos y valores",
@@ -403,7 +425,7 @@ pub const CATALOGUE: &[Info] = &[
         "Sus puntos, sus pedidos de canje y su estado."),
     info(P::RedemptionsDecide, "reconocimientos.decidir_canjes", M::Reconocimientos, S::App, R::Company, ADMIN, NONE,
         "Decidir canjes",
-        "Aprueba o rechaza los pedidos de canje de la empresa."),
+        "Aprueba o rechaza los pedidos de canje de la empresa.").applied(),
     info(P::Celebrations, "reconocimientos.ver_celebraciones", M::Reconocimientos, S::App, R::Company, COLLABORATOR, BY_COLLABORATOR,
         "Ver celebraciones",
         "Los cumpleaños y aniversarios que se vienen."),
@@ -414,8 +436,38 @@ pub const CATALOGUE: &[Info] = &[
     // Consola
     info(P::Console, "consola.ingresar", M::Consola, S::Consola, R::Company, ADMIN, NONE,
         "Entrar a la consola",
-        "La consola de administración y sus páginas internas."),
+        "La consola de administración y sus páginas internas.").applied(),
 ];
+
+/// Whether every permission's guards decide with this model.
+pub const fn all_applied() -> bool {
+    let mut i = 0;
+    while i < CATALOGUE.len() {
+        if !CATALOGUE[i].applied {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The permissions one signed-in user holds, as the shells bring them
+/// (the resolver's answer for each): the screens offer only what the
+/// server allows.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held(BTreeSet<Permission>);
+
+impl Held {
+    /// The set of `permissions`.
+    pub fn of(permissions: impl IntoIterator<Item = Permission>) -> Self {
+        Self(permissions.into_iter().collect())
+    }
+
+    /// Whether `permission` is held.
+    pub fn has(&self, permission: Permission) -> bool {
+        self.0.contains(&permission)
+    }
+}
 
 impl Permission {
     /// Every permission, in catalogue order.

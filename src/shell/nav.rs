@@ -1,13 +1,17 @@
 //! Navigation of both shells as data: the collaborator app (`/panel/*`,
 //! [`COLLAB_NAV`]) and the admin console (`/admin/*`, [`ADMIN_NAV`], F0-24).
 //!
-//! Each entry carries its label, route, Lucide icon, sidebar group and the
-//! roles that see it. The desktop sidebar (see [`super::Sidebar`]) and the
+//! Each entry carries its label, route, Lucide icon, sidebar group and who
+//! sees it: whoever holds its page's permission (the resolver's answer the
+//! shell brought, [`Held`]), or, for the pages that still decide by the
+//! stored role (T9 of `odd/tasks/usuarios-roles-ajustes.md` migrates them),
+//! the roles that see it. The desktop sidebar (see [`super::Sidebar`]) and the
 //! mobile navigation drawer (see [`super::MobileNav`]) render from
 //! [`ShellKind::items_for`], and the current entry comes from
 //! [`active_route`], so a new module only adds one [`NavItem`] here.
 
 use crate::auth::Role;
+use crate::permissions::{Held, Permission};
 use crate::ui::IconName;
 
 /// Absolute path under the panel, built from one literal so every panel
@@ -129,20 +133,24 @@ pub struct NavItem {
     pub icon: IconName,
     /// Sidebar section.
     pub group: NavGroup,
-    /// Roles that see the entry.
+    /// Stored roles that see the entry whatever they hold (the pages that
+    /// still decide by role).
     pub roles: &'static [Role],
+    /// The permission of its page: whoever holds it sees the entry.
+    pub permission: Option<Permission>,
 }
 
 impl NavItem {
-    /// Whether `role` sees this entry.
-    pub fn visible_to(&self, role: Role) -> bool {
-        self.roles.contains(&role)
+    /// Whether a user stored as `role` who holds `held` sees this entry.
+    pub fn visible_to(&self, role: Role, held: &Held) -> bool {
+        self.roles.contains(&role) || self.permission.is_some_and(|p| held.has(p))
     }
 }
 
 const EVERYONE: &[Role] = &[Role::Admin, Role::Leader, Role::Employee];
 const LEADERS: &[Role] = &[Role::Admin, Role::Leader];
-const ADMINS: &[Role] = &[Role::Admin];
+/// An entry only its permission shows.
+const NOBODY: &[Role] = &[];
 
 /// The collaborator navigation, in display order (grouped by [`NavGroup`]).
 /// Lists only modules that are built; role visibility matches the flat list
@@ -156,6 +164,7 @@ pub const COLLAB_NAV: &[NavItem] = &[
         icon: IconName::House,
         group: NavGroup::Comunicacion,
         roles: EVERYONE,
+        permission: None,
     },
     NavItem {
         label: "Noticias",
@@ -163,6 +172,7 @@ pub const COLLAB_NAV: &[NavItem] = &[
         icon: IconName::Newspaper,
         group: NavGroup::Comunicacion,
         roles: EVERYONE,
+        permission: None,
     },
     NavItem {
         label: "Reconocimientos",
@@ -170,6 +180,7 @@ pub const COLLAB_NAV: &[NavItem] = &[
         icon: IconName::Award,
         group: NavGroup::Comunicacion,
         roles: EVERYONE,
+        permission: None,
     },
     NavItem {
         label: "Celebraciones",
@@ -177,6 +188,7 @@ pub const COLLAB_NAV: &[NavItem] = &[
         icon: IconName::CalendarDays,
         group: NavGroup::Comunicacion,
         roles: EVERYONE,
+        permission: None,
     },
     NavItem {
         label: "Canjes",
@@ -184,6 +196,7 @@ pub const COLLAB_NAV: &[NavItem] = &[
         icon: IconName::Gift,
         group: NavGroup::Comunicacion,
         roles: EVERYONE,
+        permission: None,
     },
     NavItem {
         label: "Vacaciones",
@@ -191,6 +204,7 @@ pub const COLLAB_NAV: &[NavItem] = &[
         icon: IconName::Calendar,
         group: NavGroup::MiTrabajo,
         roles: EVERYONE,
+        permission: None,
     },
     NavItem {
         label: "Aprobaciones",
@@ -198,6 +212,7 @@ pub const COLLAB_NAV: &[NavItem] = &[
         icon: IconName::Check,
         group: NavGroup::MiTrabajo,
         roles: LEADERS,
+        permission: None,
     },
     NavItem {
         label: "Asistencia",
@@ -205,6 +220,7 @@ pub const COLLAB_NAV: &[NavItem] = &[
         icon: IconName::Clock,
         group: NavGroup::MiTrabajo,
         roles: EVERYONE,
+        permission: None,
     },
     NavItem {
         label: "Turnos",
@@ -212,6 +228,7 @@ pub const COLLAB_NAV: &[NavItem] = &[
         icon: IconName::CalendarClock,
         group: NavGroup::MiTrabajo,
         roles: EVERYONE,
+        permission: None,
     },
     NavItem {
         label: "Control horario",
@@ -219,6 +236,7 @@ pub const COLLAB_NAV: &[NavItem] = &[
         icon: IconName::CalendarCheck,
         group: NavGroup::MiTrabajo,
         roles: LEADERS,
+        permission: None,
     },
     NavItem {
         label: "Mi legajo",
@@ -226,6 +244,7 @@ pub const COLLAB_NAV: &[NavItem] = &[
         icon: IconName::User,
         group: NavGroup::Personas,
         roles: EVERYONE,
+        permission: None,
     },
     NavItem {
         label: "Organigrama",
@@ -233,6 +252,7 @@ pub const COLLAB_NAV: &[NavItem] = &[
         icon: IconName::Network,
         group: NavGroup::Personas,
         roles: EVERYONE,
+        permission: None,
     },
 ];
 
@@ -248,35 +268,40 @@ pub const ADMIN_NAV: &[NavItem] = &[
         route: ADMIN_USERS_ROUTE,
         icon: IconName::Users,
         group: NavGroup::Personas,
-        roles: ADMINS,
+        roles: NOBODY,
+        permission: Some(Permission::Console),
     },
     NavItem {
         label: "Roles y permisos",
         route: ADMIN_ROLES_ROUTE,
         icon: IconName::ShieldCheck,
         group: NavGroup::Personas,
-        roles: ADMINS,
+        roles: NOBODY,
+        permission: Some(Permission::Console),
     },
     NavItem {
         label: "Vacaciones y permisos",
         route: ADMIN_LEAVE_ROUTE,
         icon: IconName::Calendar,
         group: NavGroup::Tiempo,
-        roles: ADMINS,
+        roles: NOBODY,
+        permission: Some(Permission::Console),
     },
     NavItem {
         label: "Turnos",
         route: ADMIN_SHIFTS_ROUTE,
         icon: IconName::CalendarClock,
         group: NavGroup::Tiempo,
-        roles: ADMINS,
+        roles: NOBODY,
+        permission: Some(Permission::Console),
     },
     NavItem {
         label: "Ajustes",
         route: ADMIN_SETTINGS_ROUTE,
         icon: IconName::Settings,
         group: NavGroup::Organizacion,
-        roles: ADMINS,
+        roles: NOBODY,
+        permission: Some(Permission::Console),
     },
 ];
 
@@ -301,28 +326,31 @@ impl ShellKind {
         }
     }
 
-    /// The entries of this shell `role` sees, in display order.
-    pub fn items_for(self, role: Role) -> Vec<NavItem> {
+    /// The entries of this shell a user stored as `role` who holds `held`
+    /// sees, in display order.
+    pub fn items_for(self, role: Role, held: &Held) -> Vec<NavItem> {
         self.nav()
             .iter()
-            .filter(|item| item.visible_to(role))
+            .filter(|item| item.visible_to(role, held))
             .copied()
             .collect()
     }
 
-    /// Link of the top bar to the other shell, for `role`: `(href, label,
-    /// icon)`. Only admins have two shells, so only they get one.
-    pub fn switcher(self, role: Role) -> Option<(&'static str, &'static str, IconName)> {
-        (role == Role::Admin).then_some(match self {
+    /// Link of the top bar to the other shell, for whoever holds `held`:
+    /// `(href, label, icon)`. Only who enters the console
+    /// (`consola.ingresar`) has two shells, so only they get one.
+    pub fn switcher(self, held: &Held) -> Option<(&'static str, &'static str, IconName)> {
+        held.has(Permission::Console).then_some(match self {
             ShellKind::Collab => (ADMIN_HOME, "Consola admin", IconName::Shield),
             ShellKind::Admin => (PANEL_HOME, "Ir a la app", IconName::ArrowLeft),
         })
     }
 }
 
-/// The collaborator entries `role` sees, in display order.
-pub fn items_for(role: Role) -> Vec<NavItem> {
-    ShellKind::Collab.items_for(role)
+/// The collaborator entries a user stored as `role` who holds `held` sees,
+/// in display order.
+pub fn items_for(role: Role, held: &Held) -> Vec<NavItem> {
+    ShellKind::Collab.items_for(role, held)
 }
 
 /// Route of the entry that `path` (a URL pathname) belongs to, among
@@ -355,8 +383,24 @@ pub fn active_route<'a>(
 mod tests {
     use super::*;
 
+    /// What a user stored as `role` holds with the default grants (a
+    /// stored leader with reports).
+    fn held(role: Role) -> Held {
+        use crate::permissions::SystemRole;
+        Held::of(Permission::all().filter(|p| match role {
+            Role::Admin => true,
+            Role::Leader => {
+                p.default_for(SystemRole::Leader) || p.default_for(SystemRole::Collaborator)
+            }
+            Role::Employee => p.default_for(SystemRole::Collaborator),
+        }))
+    }
+
     fn routes(role: Role) -> Vec<&'static str> {
-        items_for(role).iter().map(|item| item.route).collect()
+        items_for(role, &held(role))
+            .iter()
+            .map(|item| item.route)
+            .collect()
     }
 
     #[test]
@@ -392,7 +436,10 @@ mod tests {
         let (everyone, leaders, admins) = (
             with_roles(EVERYONE),
             with_roles(LEADERS),
-            with_roles(ADMINS),
+            COLLAB_NAV
+                .iter()
+                .filter(|item| item.permission == Some(Permission::Console))
+                .count(),
         );
         assert_eq!(everyone + leaders, COLLAB_NAV.len(), "no other role set");
         assert!(leaders > 0, "leader-only entries exist");
@@ -443,7 +490,7 @@ mod tests {
     fn admin_console_lists_only_built_sections_for_admins_only() {
         assert_eq!(
             ShellKind::Admin
-                .items_for(Role::Admin)
+                .items_for(Role::Admin, &held(Role::Admin))
                 .iter()
                 .map(|item| (item.label, item.route, item.group))
                 .collect::<Vec<_>>(),
@@ -455,11 +502,19 @@ mod tests {
                 ("Ajustes", ADMIN_SETTINGS_ROUTE, NavGroup::Organizacion),
             ]
         );
-        assert!(ShellKind::Admin.items_for(Role::Leader).is_empty());
-        assert!(ShellKind::Admin.items_for(Role::Employee).is_empty());
+        assert!(ShellKind::Admin
+            .items_for(Role::Leader, &held(Role::Leader))
+            .is_empty());
+        assert!(ShellKind::Admin
+            .items_for(Role::Employee, &held(Role::Employee))
+            .is_empty());
         for item in ADMIN_NAV {
             assert!(item.route.starts_with("/admin/"), "{item:?}");
-            assert_eq!(item.roles, ADMINS, "{item:?}");
+            assert_eq!(
+                (item.roles, item.permission),
+                (NOBODY, Some(Permission::Console)),
+                "{item:?}"
+            );
         }
         assert_eq!(ADMIN_USERS_ROUTE, "/admin/usuarios");
         assert_eq!(ADMIN_ROLES_ROUTE, "/admin/roles");
@@ -484,19 +539,19 @@ mod tests {
     fn switcher_goes_to_the_other_shell_for_admins_only() {
         assert_eq!(
             ShellKind::Collab
-                .switcher(Role::Admin)
+                .switcher(&held(Role::Admin))
                 .map(|(href, ..)| href),
             Some(ADMIN_HOME)
         );
         assert_eq!(
             ShellKind::Admin
-                .switcher(Role::Admin)
+                .switcher(&held(Role::Admin))
                 .map(|(href, ..)| href),
             Some(PANEL_HOME)
         );
         for role in [Role::Leader, Role::Employee] {
             for kind in [ShellKind::Collab, ShellKind::Admin] {
-                assert_eq!(kind.switcher(role), None, "{kind:?} {role:?}");
+                assert_eq!(kind.switcher(&held(role)), None, "{kind:?} {role:?}");
             }
         }
     }
@@ -516,7 +571,7 @@ mod tests {
             assert!(group >= last_group, "{} breaks the group order", item.label);
             last_group = group;
             assert!(
-                !item.roles.is_empty(),
+                !item.roles.is_empty() || item.permission.is_some(),
                 "{} is visible to nobody",
                 item.label
             );
@@ -552,21 +607,21 @@ mod tests {
 
     #[test]
     fn hidden_entries_are_never_active() {
-        let employee = items_for(Role::Employee);
+        let employee = items_for(Role::Employee, &held(Role::Employee));
         assert_eq!(active_route(&employee, "/panel/aprobaciones"), None);
-        let leader = items_for(Role::Leader);
+        let leader = items_for(Role::Leader, &held(Role::Leader));
         assert_eq!(
             active_route(&leader, "/panel/aprobaciones"),
             Some("/panel/aprobaciones")
         );
         // Legajos left the panel: nothing there is current at its old URL.
-        let admin = items_for(Role::Admin);
+        let admin = items_for(Role::Admin, &held(Role::Admin));
         assert_eq!(active_route(&admin, LEGACY_LEGAJOS_ROUTE), None);
     }
 
     #[test]
     fn admin_entries_match_their_own_routes_only() {
-        let admin = ShellKind::Admin.items_for(Role::Admin);
+        let admin = ShellKind::Admin.items_for(Role::Admin, &held(Role::Admin));
         assert_eq!(
             active_route(&admin, "/admin/usuarios"),
             Some(ADMIN_USERS_ROUTE)

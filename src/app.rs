@@ -133,14 +133,14 @@ fn AdminLayout() -> impl IntoView {
     view! {
         <Await future=admin_session() blocking=true let:session>
             {match session.clone() {
-                Ok((AdminAccess::Admin(user), brand)) => view! {
-                    <AdminShell user brand>
+                Ok((AdminAccess::Admin(user), brand, held)) => view! {
+                    <AdminShell user brand held>
                         <Outlet/>
                     </AdminShell>
                 }
                 .into_any(),
-                Ok((AdminAccess::Denied { user, notice }, brand)) => view! {
-                    <PanelShell user brand>
+                Ok((AdminAccess::Denied { user, notice }, brand, held)) => view! {
+                    <PanelShell user brand held>
                         <AdminDenied notice/>
                     </PanelShell>
                 }
@@ -160,9 +160,9 @@ fn LegacyLegajos() -> impl IntoView {
     view! {
         <Await future=admin_session() blocking=true let:session>
             {match session.clone() {
-                Ok((AdminAccess::Admin(_), _)) => view! { <Redirect path=ADMIN_USERS_ROUTE/> }.into_any(),
-                Ok((AdminAccess::Denied { user, notice }, brand)) => view! {
-                    <PanelShell user brand>
+                Ok((AdminAccess::Admin(_), ..)) => view! { <Redirect path=ADMIN_USERS_ROUTE/> }.into_any(),
+                Ok((AdminAccess::Denied { user, notice }, brand, held)) => view! {
+                    <PanelShell user brand held>
                         <AdminDenied notice/>
                     </PanelShell>
                 }

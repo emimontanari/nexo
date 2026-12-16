@@ -394,6 +394,42 @@ fn the_catalogue_is_one_entry_per_permission_with_consistent_holders() {
     }
 }
 
+/// The permissions whose guards T9 migrated are the applied ones; the
+/// roles screen and `ENFORCED` follow them.
+#[test]
+fn the_applied_permissions_are_the_migrated_ones() {
+    let applied: Vec<&str> = CATALOGUE
+        .iter()
+        .filter(|info| info.applied)
+        .map(|info| info.key)
+        .collect();
+    assert_eq!(
+        applied,
+        [
+            "usuarios.ver",
+            "usuarios.exportar",
+            "usuarios.editar",
+            "usuarios.desactivar",
+            "ajustes.generales",
+            "ajustes.areas_y_puestos",
+            "vacaciones.tipos",
+            "vacaciones.politicas",
+            "vacaciones.aprobadores",
+            "vacaciones.banco_de_horas",
+            "vacaciones.importar",
+            "comunicacion.publicar_noticias",
+            "reconocimientos.decidir_canjes",
+            "consola.ingresar",
+        ]
+    );
+    let enforced = super::ENFORCED;
+    assert_eq!(enforced, CATALOGUE.iter().all(|info| info.applied));
+    assert!(!enforced, "steps 3 to 5 are not migrated");
+    // No Líder permission is migrated yet; Colaborador's come with step 2.
+    assert!(!SystemRole::Leader.applied());
+    assert!(!SystemRole::Collaborator.applied());
+}
+
 #[sqlx::test]
 async fn migration_0042_seeds_the_catalogue_defaults_for_every_company(pool: sqlx::PgPool) {
     let defaults = catalogue_defaults();

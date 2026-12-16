@@ -176,12 +176,11 @@ pub async fn my_redemptions() -> Result<Vec<RedemptionView>, ServerFnError> {
 /// matter: leaders never intervene (unlike leave requests).
 #[server]
 pub async fn pending_redemptions() -> Result<Vec<RedemptionView>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::ssr::pool;
     use crate::culture::ssr as db;
+    use crate::permissions::{ssr::require, Permission};
 
-    // Admins always pass the role guard; an empty list means no other
-    // role does.
-    let user = require_any_role(&[]).await?;
+    let (user, _) = require(Permission::RedemptionsDecide).await?;
     let pool = pool().await?;
     db::pending_queue(&pool, user.tenant_id).await
 }
@@ -189,10 +188,11 @@ pub async fn pending_redemptions() -> Result<Vec<RedemptionView>, ServerFnError>
 /// Approves or rejects a redemption request; admin-only.
 #[server]
 pub async fn decide_redemption(id: String, approve: String) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::ssr::pool;
     use crate::culture::ssr as db;
+    use crate::permissions::{ssr::require, Permission};
 
-    let user = require_any_role(&[]).await?;
+    let (user, _) = require(Permission::RedemptionsDecide).await?;
     let pool = pool().await?;
     let Some(id) = Uuid::parse_str(id.trim()).ok() else {
         return Err(ServerFnError::new("Id inválido."));
@@ -282,8 +282,9 @@ pub mod ssr {
         CelebrationView, CompanyValueView, PointsSummary, RecognitionView, RedemptionView,
     };
     use crate::attendance::EmployeeOption;
-    use crate::auth::{AuthUser, Role};
+    use crate::auth::AuthUser;
     use crate::leaves::ssr::lock_balance;
+    use crate::permissions::{ssr::AdminOnly, Permission};
     use chrono::{Datelike, Days, NaiveDate};
     use leptos::prelude::*;
     use sqlx::{PgExecutor, PgPool};
@@ -568,9 +569,7 @@ pub mod ssr {
     ) -> Result<(), ServerFnError> {
         // Redemptions are an HR/prize matter: only admins decide (a
         // leader never intervenes, unlike leave requests).
-        if actor.role != Role::Admin {
-            return Err(ServerFnError::new("No tenés permisos para esta acción."));
-        }
+        const { AdminOnly::new(Permission::RedemptionsDecide) }.check(actor)?;
         // Another tenant's request is reported exactly like a
         // nonexistent one and never touched.
         let Some((status, employee_id)): Option<(String, Uuid)> = sqlx::query_as(
@@ -800,14 +799,15 @@ pub fn CanjesPage() -> impl IntoView {
     let refresh = RwSignal::new(0i64);
     // Streamed with the HTML (see ReconocimientosPage):
     // `(points, history, is_admin, queue)`.
+    // The pending queue section exists only for who decides redemptions
+    // (`reconocimientos.decidir_canjes`, as the shell brought it).
+    let decides = crate::permissions::held().has(crate::permissions::Permission::RedemptionsDecide);
     let data = Resource::new(
         move || refresh.get(),
-        |_| async move {
+        move |_| async move {
             let points = my_points().await;
             let history = my_redemptions().await;
-            // The pending queue section exists only for admins.
-            let me = crate::auth::current_user().await.ok().flatten();
-            let is_admin = me.is_some_and(|user| user.role == crate::auth::Role::Admin);
+            let is_admin = decides;
             let queue = if is_admin {
                 pending_redemptions().await.ok().unwrap_or_default()
             } else {

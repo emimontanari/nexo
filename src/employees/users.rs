@@ -438,10 +438,10 @@ pub async fn list_users(
     filter: UsersInput,
     after: Option<UsersCursor>,
 ) -> Result<UsersPage, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let user = require_any_role(&[Role::Admin]).await?;
+    let (user, _) = require(Permission::UsersView).await?;
     let pool = pool().await?;
     crate::leaves::failures::masked(
         "users_list",
@@ -453,10 +453,10 @@ pub async fn list_users(
 /// The options of the Área and Puesto filters (RR.HH. only).
 #[server]
 pub async fn user_filters() -> Result<FilterOptions, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let user = require_any_role(&[Role::Admin]).await?;
+    let (user, _) = require(Permission::UsersView).await?;
     let pool = pool().await?;
     crate::leaves::failures::masked(
         "users_filters",
@@ -484,8 +484,9 @@ pub mod ssr {
 
     use super::*;
     use crate::auth::ssr::{session_user_by_token, SESSION_COOKIE};
-    use crate::auth::{AuthUser, Role};
+    use crate::auth::AuthUser;
     use crate::leaves::failures::{masked, UNEXPECTED_FAILURE};
+    use crate::permissions::{ssr::AdminOnly, Permission};
 
     /// A CSV ready to send.
     #[derive(Debug)]
@@ -680,13 +681,9 @@ pub mod ssr {
         Ok(total.max(0) as u64)
     }
 
-    /// RR.HH. only.
-    fn allowed(actor: &AuthUser) -> Result<(), ServerFnError> {
-        if actor.role == Role::Admin {
-            Ok(())
-        } else {
-            Err(ServerFnError::new(DENIED))
-        }
+    /// RR.HH. only: `permission`, which only Administrador holds.
+    fn allowed(actor: &AuthUser, permission: AdminOnly) -> Result<(), ServerFnError> {
+        permission.check(actor)
     }
 
     /// The page of `input` (the first, or the one right after `after`),
@@ -698,7 +695,7 @@ pub mod ssr {
         after: Option<UsersCursor>,
         now: DateTime<Utc>,
     ) -> Result<UsersPage, ServerFnError> {
-        allowed(actor)?;
+        allowed(actor, const { AdminOnly::new(Permission::UsersView) })?;
         let filter = check(input).map_err(ServerFnError::new)?;
         let zone = crate::leaves::clock::time_zone(pool, actor.tenant_id).await?;
         Ok(UsersPage {
@@ -713,7 +710,7 @@ pub mod ssr {
     /// of the company's catalogue by name (S5), its name being the text the
     /// legajos with it show, which the filter matches.
     pub async fn filters(pool: &PgPool, actor: &AuthUser) -> Result<FilterOptions, ServerFnError> {
-        allowed(actor)?;
+        allowed(actor, const { AdminOnly::new(Permission::UsersView) })?;
         let facets = |rows: Vec<(String, String, i64)>| {
             rows.into_iter()
                 .map(|(value, label, count)| Facet {
@@ -768,7 +765,7 @@ pub mod ssr {
         input: &UsersInput,
         now: DateTime<Utc>,
     ) -> Result<CsvExport, ServerFnError> {
-        allowed(actor)?;
+        allowed(actor, const { AdminOnly::new(Permission::UsersExport) })?;
         let filter = check(input).map_err(ServerFnError::new)?;
         let zone = crate::leaves::clock::time_zone(pool, actor.tenant_id).await?;
         // One more than the cap tells a file over it without counting.

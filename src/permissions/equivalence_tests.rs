@@ -7,6 +7,11 @@
 //! the time control's own report, the day editor, the approver chain, the
 //! leave detail, the Muro's feed, the organigrama, the navigation...).
 //!
+//! T9 moves a row out of this comparison once its guard asks the resolver
+//! (the comparison would be the resolver against itself): it is pinned
+//! per situation in `super::characterization_tests`, which also checks
+//! that every row of the inventory is in exactly one of the two.
+//!
 //! The only differences are the named ones of `super`:
 //!
 //! - (a) a stored leader without an active direct report loses the Líder
@@ -53,10 +58,6 @@ enum Oracle {
     Legajo,
     /// `create_post_for` of a wall post.
     WallPost,
-    /// `create_post_for` of a news item.
-    NewsPost,
-    /// `decide_redemption_for`: refused with the permission error or not.
-    RedemptionDecide,
     /// `report_at` of the time control answers (the page's gate).
     TimeControlGate,
     /// `approvals_at` answers (the corrections queue's gate).
@@ -67,8 +68,6 @@ enum Oracle {
     Repository,
     /// The navigation entry `label` is visible to the stored role.
     Nav(&'static str),
-    /// The console switcher of the top bar.
-    Switcher,
     /// `turnos::grid::Viewer::of(..).writes()`.
     GridWrites,
     /// `turnos::grid::Viewer::of(..).repository()`.
@@ -119,8 +118,8 @@ impl Oracle {
 }
 
 /// One row of the inventory.
-struct Row {
-    site: &'static str,
+pub(super) struct Row {
+    pub(super) site: &'static str,
     permission: P,
     /// The Colaborador permission that covers the user's own legajo on
     /// this row, when the row serves both (the schedule, the detail).
@@ -137,36 +136,25 @@ const fn row(site: &'static str, permission: P, oracle: Oracle) -> Row {
     }
 }
 
-const ADMIN: &[Role] = &[Role::Admin];
 const LEADER: &[Role] = &[Role::Leader];
 /// `role == Admin`: `require_any_role(&[])`.
 const ONLY_ADMIN: &[Role] = &[];
 
 use Oracle as O;
 
-/// The inventory of `super`, row by row (a table, kept as written).
+/// The rows of the inventory compared with today's guards (the rest are
+/// characterized in `super::characterization_tests`).
+pub(super) const COMPARED: usize = 107;
+
+/// The inventory of `super` still compared with today's guards, row by
+/// row (a table, kept as written): the rows whose guard asks the resolver
+/// are characterized in `super::characterization_tests` instead.
 #[rustfmt::skip]
-fn inventory() -> Vec<Row> {
+pub(super) fn inventory() -> Vec<Row> {
     let mut rows = vec![
         // Usuarios
-        row("employees.rs:82 list_employees", P::UsersView, O::Gate(ADMIN)),
         row("employees.rs:93 my_employee", P::OwnProfile, O::Legajo),
         row("employees.rs:104 list_departments", P::OrgChart, O::SignedIn),
-        row("employees.rs:223+401 employee_form", P::UsersEdit, O::Gate(ONLY_ADMIN)),
-        row("employees.rs:243 save_employee", P::UsersEdit, O::Gate(ADMIN)),
-        row("employees.rs:265+817 deactivate_employee", P::UsersDeactivate, O::Gate(ADMIN)),
-        row("employees.rs:283+882 reactivate_employee", P::UsersDeactivate, O::Gate(ADMIN)),
-        row("employees.rs:301+719 future_leave_to_cancel", P::UsersDeactivate, O::Gate(ADMIN)),
-        row("employees/users.rs:444+685 list_users", P::UsersView, O::Gate(ADMIN)),
-        row("employees/users.rs:459 user_filters", P::UsersView, O::Gate(ADMIN)),
-        row("employees/users.rs:826+685 users CSV (role == Admin)", P::UsersExport, O::Gate(ONLY_ADMIN)),
-        // Ajustes
-        row("settings.rs:233 load_settings", P::SettingsGeneral, O::Gate(ADMIN)),
-        row("settings.rs:249 save_settings", P::SettingsGeneral, O::Gate(ADMIN)),
-        row("vacaciones/admin/policies/server.rs:147 save_time_zone", P::SettingsGeneral, O::Gate(ADMIN)),
-        row("settings/catalog.rs:270 list_catalog", P::SettingsCatalog, O::Gate(ADMIN)),
-        row("settings/catalog.rs:290 save_catalog_entry", P::SettingsCatalog, O::Gate(ADMIN)),
-        row("settings/catalog.rs:305 delete_catalog_entry", P::SettingsCatalog, O::Gate(ADMIN)),
         // Vacaciones: one's own
         row("leaves.rs:197 my_leave_requests", P::LeaveRequestOwn, O::Legajo),
         row("leaves.rs:214 create_leave_request", P::LeaveRequestOwn, O::Legajo),
@@ -196,10 +184,6 @@ fn inventory() -> Vec<Row> {
         row("vacaciones/absences.rs:610 area_quota (someone else)", P::LeaveOnBehalf, O::Managed),
         row("leaves/exception.rs:55 exception on behalf", P::LeaveException, O::Exception),
         row("leaves/create.rs:93 past start on behalf (role == Admin)", P::LeavePastDates, O::Gate(ONLY_ADMIN)),
-        row("vacaciones/types_panel.rs:51 Administrar (role == Admin)", P::LeaveTypes, O::Gate(ONLY_ADMIN)),
-        row("vacaciones/admin/sheets/server.rs:17 preview_sheet", P::LeaveImport, O::Gate(ADMIN)),
-        row("vacaciones/admin/sheets/server.rs:35 import_sheet", P::LeaveImport, O::Gate(ADMIN)),
-        row("vacaciones/admin/sheets/server.rs:50 sheet_imports", P::LeaveImport, O::Gate(ADMIN)),
         // Asistencia: Reloj
         row("attendance/clock.rs:402 clock_state", P::Clock, O::Legajo),
         row("attendance/clock.rs:418 start_shift", P::Clock, O::Legajo),
@@ -246,8 +230,6 @@ fn inventory() -> Vec<Row> {
         row("comms.rs:77 community_departments", P::WallPost, O::SignedIn),
         row("muro/data.rs:47 audience_reach", P::WallPost, O::SignedIn),
         row("comms.rs:96 create_post (post)", P::WallPost, O::WallPost),
-        row("comms.rs:335 create_post (news)", P::NewsPublish, O::NewsPost),
-        row("comms.rs:537 news composer (role == Admin)", P::NewsPublish, O::Gate(ONLY_ADMIN)),
         row("comms.rs:125 toggle_reaction", P::WallReact, O::Legajo),
         row("comms.rs:140 add_comment", P::WallReact, O::Legajo),
         row("comms.rs:490 reacting beyond one's área", P::WallReact, O::ReactBeyondArea),
@@ -259,19 +241,11 @@ fn inventory() -> Vec<Row> {
         row("culture.rs:139 my_points", P::Redeem, O::Legajo),
         row("culture.rs:154 request_redemption", P::Redeem, O::Legajo),
         row("culture.rs:169 my_redemptions", P::Redeem, O::Legajo),
-        row("culture.rs:184 pending_redemptions", P::RedemptionsDecide, O::Gate(ONLY_ADMIN)),
-        row("culture.rs:195 decide_redemption", P::RedemptionsDecide, O::Gate(ONLY_ADMIN)),
-        row("culture.rs:571 decide_redemption_for", P::RedemptionsDecide, O::RedemptionDecide),
-        row("culture.rs:810 redemption queue (role == Admin)", P::RedemptionsDecide, O::Gate(ONLY_ADMIN)),
         row("culture.rs:214 upcoming_celebrations", P::Celebrations, O::SignedIn),
         // Organigrama
         row("orgchart.rs:32 org_chart", P::OrgChart, O::SignedIn),
         row("orgchart.rs:120 org_chart beyond one's área", P::OrgChart, O::ChartBeyondArea),
-        // Consola and navigation
-        row("shell/admin.rs:47 console gate", P::Console, O::Gate(ADMIN)),
-        row("showcase.rs:42 components_access", P::Console, O::Gate(ADMIN)),
-        row("shell/nav.rs:304 switcher", P::Console, O::Switcher),
-        row("shell/topbar.rs:130 is_admin (role == Admin)", P::Console, O::Gate(ONLY_ADMIN)),
+        // Navigation
         row("shell/nav.rs Muro", P::WallView, O::Nav("Muro")),
         row("shell/nav.rs Noticias", P::NewsView, O::Nav("Noticias")),
         row("shell/nav.rs Reconocimientos", P::RecognitionsView, O::Nav("Reconocimientos")),
@@ -284,10 +258,6 @@ fn inventory() -> Vec<Row> {
         row("shell/nav.rs Control horario", P::TimeControlTeam, O::Nav("Control horario")),
         row("shell/nav.rs Mi legajo", P::OwnProfile, O::Nav("Mi legajo")),
         row("shell/nav.rs Organigrama", P::OrgChart, O::Nav("Organigrama")),
-        row("shell/nav.rs ADMIN_NAV Usuarios", P::Console, O::Nav("Usuarios")),
-        row("shell/nav.rs ADMIN_NAV Vacaciones y permisos", P::Console, O::Nav("Vacaciones y permisos")),
-        row("shell/nav.rs ADMIN_NAV Turnos", P::Console, O::Nav("Turnos (consola)")),
-        row("shell/nav.rs ADMIN_NAV Ajustes", P::Console, O::Nav("Ajustes")),
     ];
     // The schedule's reads and the leave detail serve the team and oneself.
     rows.push(Row {
@@ -302,42 +272,6 @@ fn inventory() -> Vec<Row> {
         own: Some(P::LeaveRequestOwn),
         oracle: O::Detail,
     });
-    // The admin-only server functions of the console, one row each.
-    for (site, permission) in [
-        ("vacaciones/admin/server.rs:17 admin_leave_types", P::LeaveTypes),
-        ("vacaciones/admin/server.rs:31 create_leave_type", P::LeaveTypes),
-        ("vacaciones/admin/server.rs:45 update_leave_type", P::LeaveTypes),
-        ("vacaciones/admin/server.rs:59 archive_leave_type", P::LeaveTypes),
-        ("vacaciones/admin/server.rs:73 unarchive_leave_type", P::LeaveTypes),
-        ("vacaciones/admin/server.rs:87 delete_leave_type", P::LeaveTypes),
-        ("vacaciones/admin/server.rs:102 set_leave_type_visible", P::LeaveTypes),
-        ("vacaciones/admin/server.rs:117 move_leave_type", P::LeaveTypes),
-        ("vacaciones/admin/policies/server.rs:17 admin_leave_policy", P::LeavePolicies),
-        ("vacaciones/admin/policies/server.rs:34 save_balance_policy", P::LeavePolicies),
-        ("vacaciones/admin/policies/server.rs:48 save_request_rules", P::LeavePolicies),
-        ("vacaciones/admin/policies/server.rs:62 save_area_quotas", P::LeavePolicies),
-        ("vacaciones/admin/policies/server.rs:76 save_blocked_date", P::LeavePolicies),
-        ("vacaciones/admin/policies/server.rs:90 delete_blocked_date", P::LeavePolicies),
-        ("vacaciones/admin/policies/server.rs:104 save_holiday", P::LeavePolicies),
-        ("vacaciones/admin/policies/server.rs:118 delete_holiday", P::LeavePolicies),
-        ("vacaciones/admin/policies/server.rs:133 load_national_holidays", P::LeavePolicies),
-        ("vacaciones/admin/policies/server.rs:164 save_approver_rule", P::LeaveApprovers),
-        ("vacaciones/admin/policies/server.rs:178 delete_approver_rule", P::LeaveApprovers),
-        ("vacaciones/admin/policies/server.rs:194 save_approver_substitute", P::LeaveApprovers),
-        ("vacaciones/admin/policies/server.rs:208 delete_approver_substitute", P::LeaveApprovers),
-        ("vacaciones/admin/policies/server.rs:223+hours.rs:452 save_hours_bank", P::HoursBank),
-        ("vacaciones/admin/policies/server.rs:242+hours.rs:403 add_hours_extra", P::HoursBank),
-        ("turnos/server.rs:42 create_shift_template", P::ShiftCatalogEdit),
-        ("turnos/server.rs:56 update_shift_template", P::ShiftCatalogEdit),
-        ("turnos/server.rs:71 delete_shift_template", P::ShiftCatalogEdit),
-        ("turnos/server.rs:85 restore_shift_template", P::ShiftCatalogEdit),
-        ("turnos/server.rs:118 create_shift_pattern", P::ShiftCatalogEdit),
-        ("turnos/server.rs:133 update_shift_pattern", P::ShiftCatalogEdit),
-        ("turnos/server.rs:149 delete_shift_pattern", P::ShiftCatalogEdit),
-        ("turnos/server.rs:163 restore_shift_pattern", P::ShiftCatalogEdit),
-    ] {
-        rows.push(row(site, permission, O::Gate(ADMIN)));
-    }
     // The schedule's writes behind the leader gate, one row each.
     for site in [
         "turnos/assignment.rs:63 assign_rest_day",
@@ -496,30 +430,17 @@ async fn today(
             in_session(pool, &who.token, require_user).await.is_ok()
                 && crate::leaves::ssr::linked_employee_id(user).is_ok()
         }
-        Oracle::WallPost | Oracle::NewsPost => {
-            let kind = if matches!(oracle, Oracle::WallPost) {
-                "post"
-            } else {
-                "news"
-            };
-            crate::comms::ssr::create_post_for(
-                pool,
-                user,
-                kind,
-                "Hola",
-                Some("Título".into()),
-                None,
-                false,
-            )
-            .await
-            .is_ok()
-        }
-        Oracle::RedemptionDecide => {
-            let result =
-                crate::culture::ssr::decide_redemption_for(pool, user, Uuid::new_v4(), true).await;
-            !matches!(result, Err(ref err)
-                if crate::attendance::clock::refusal_text(err) == super::roles::DENIED)
-        }
+        Oracle::WallPost => crate::comms::ssr::create_post_for(
+            pool,
+            user,
+            "post",
+            "Hola",
+            Some("Título".into()),
+            None,
+            false,
+        )
+        .await
+        .is_ok(),
         Oracle::TimeControlGate => {
             crate::control_horario::ssr::report_at(pool, user, &control(&[]), now())
                 .await
@@ -540,11 +461,8 @@ async fn today(
                     .find(|item| item.label == label),
             };
             item.unwrap_or_else(|| panic!("no entry {label}"))
-                .visible_to(user.role)
+                .visible_to(user.role, &crate::permissions::Held::default())
         }
-        Oracle::Switcher => crate::shell::nav::ShellKind::Collab
-            .switcher(user.role)
-            .is_some(),
         Oracle::GridWrites => crate::turnos::grid::Viewer::of(Some(user)).writes(),
         Oracle::GridRepository => crate::turnos::grid::Viewer::of(Some(user)).repository(),
         Oracle::ChartBeyondArea => {
@@ -738,8 +656,17 @@ async fn default_grants_decide_as_todays_guards(pool: sqlx::PgPool) {
     let w = World::build(&pool).await;
     let x = extra(&pool, &w).await;
     let rows = inventory();
-    // Every permission of the catalogue is some row's.
-    let covered: BTreeSet<P> = rows.iter().map(|row| row.permission).collect();
+    // Every permission of the catalogue is some row's, compared here or
+    // characterized.
+    let covered: BTreeSet<P> = rows
+        .iter()
+        .map(|row| row.permission)
+        .chain(
+            super::characterization_tests::characterized()
+                .iter()
+                .map(|row| row.permission),
+        )
+        .collect();
     let missing: Vec<&str> = P::all()
         .filter(|p| !covered.contains(p))
         .map(|p| p.key())

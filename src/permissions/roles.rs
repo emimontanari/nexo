@@ -2,8 +2,8 @@
 //! parent's defaults of L8 of `odd/tasks/usuarios-roles-ajustes.md`): a
 //! role's permissions with the catalogue, saving those of Líder or
 //! Colaborador, who has each role, and adding or removing an
-//! Administrador. RR.HH. (`users.role = 'admin'`) only, always within its
-//! own company.
+//! Administrador. RR.HH. only (`consola.ingresar`, which only Administrador,
+//! `users.role = 'admin'`, holds), always within its own company.
 //!
 //! - Administrador's permissions are fixed: every one, never stored, never
 //!   saved.
@@ -145,10 +145,10 @@ pub struct RoleSummary {
 /// last change (RR.HH. only).
 #[server(input = Json)]
 pub async fn roles_overview() -> Result<Vec<RoleSummary>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::ssr::require;
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::Console).await?;
     let pool = pool().await?;
     crate::leaves::failures::masked(
         "roles_overview",
@@ -160,10 +160,10 @@ pub async fn roles_overview() -> Result<Vec<RoleSummary>, ServerFnError> {
 /// The people who have `role` in the caller's company (RR.HH. only).
 #[server(input = Json)]
 pub async fn role_people(role: SystemRole) -> Result<PeopleWithRole, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::ssr::require;
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::Console).await?;
     let pool = pool().await?;
     crate::leaves::failures::masked(
         "role_people",
@@ -177,10 +177,10 @@ pub async fn role_people(role: SystemRole) -> Result<PeopleWithRole, ServerFnErr
 /// `search` (RR.HH. only; at most [`CANDIDATES_LIMIT`]).
 #[server(input = Json)]
 pub async fn admin_candidates(search: String) -> Result<Vec<Person>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::ssr::require;
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::Console).await?;
     let pool = pool().await?;
     crate::leaves::failures::masked(
         "admin_candidates",
@@ -192,10 +192,10 @@ pub async fn admin_candidates(search: String) -> Result<Vec<Person>, ServerFnErr
 /// `role`'s permissions in the caller's company (RR.HH. only).
 #[server(input = Json)]
 pub async fn role_permissions(role: SystemRole) -> Result<RoleGrants, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::ssr::require;
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::Console).await?;
     let pool = pool().await?;
     crate::leaves::failures::masked(
         "role_permissions",
@@ -211,10 +211,10 @@ pub async fn save_role_permissions(
     role: SystemRole,
     keys: Vec<String>,
 ) -> Result<RoleGrants, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::ssr::require;
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::Console).await?;
     let pool = pool().await?;
     crate::leaves::failures::masked(
         "save_role_permissions",
@@ -226,10 +226,10 @@ pub async fn save_role_permissions(
 /// Who has each role in the caller's company (RR.HH. only).
 #[server(input = Json)]
 pub async fn role_members() -> Result<RoleHolders, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::ssr::require;
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::Console).await?;
     let pool = pool().await?;
     crate::leaves::failures::masked(
         "role_members",
@@ -241,10 +241,10 @@ pub async fn role_members() -> Result<RoleHolders, ServerFnError> {
 /// Makes `user` an administrator (RR.HH. only).
 #[server(input = Json)]
 pub async fn add_administrator(user: Uuid) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::ssr::require;
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::Console).await?;
     let pool = pool().await?;
     crate::leaves::failures::masked(
         "add_administrator",
@@ -257,10 +257,10 @@ pub async fn add_administrator(user: Uuid) -> Result<(), ServerFnError> {
 /// never the last one).
 #[server(input = Json)]
 pub async fn remove_administrator(user: Uuid) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::ssr::require;
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::Console).await?;
     let pool = pool().await?;
     crate::leaves::failures::masked(
         "remove_administrator",
@@ -281,15 +281,13 @@ pub mod ssr {
     use super::*;
     use crate::auth::ssr::LEGAJO_ALLOWS_SIGN_IN;
     use crate::auth::{AuthUser, Role};
+    use crate::permissions::ssr::AdminOnly;
     use crate::turnos::assignment::ssr::TEAM;
 
-    /// RR.HH. only.
+    /// RR.HH. only: the console's permission (`consola.ingresar`), which
+    /// only Administrador holds.
     fn allowed(actor: &AuthUser) -> Result<(), ServerFnError> {
-        if actor.role == Role::Admin {
-            Ok(())
-        } else {
-            Err(ServerFnError::new(DENIED))
-        }
+        const { AdminOnly::new(Permission::Console) }.check(actor)
     }
 
     /// [`TEAM`] for the legajo `column` instead of the bound `$2`.
