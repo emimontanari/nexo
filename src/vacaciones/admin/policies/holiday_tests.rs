@@ -39,12 +39,12 @@ async fn rows(pool: &sqlx::PgPool, tenant: Uuid) -> Vec<String> {
     .unwrap()
 }
 
-/// `(field, old, new)` of `tenant`'s log, oldest first: `seq` (the
-/// insertion order) breaks the ties of a shared `changed_at`.
+/// `(field, old, new)` of `tenant`'s log, oldest first: by `seq` (the
+/// insertion order), never `changed_at`, which can tie or step back.
 async fn log(pool: &sqlx::PgPool, tenant: Uuid) -> Vec<(String, String, String)> {
     sqlx::query_as(
         "SELECT field, old_value, new_value FROM leave_policy_changes WHERE tenant_id = $1 \
-         ORDER BY changed_at, seq",
+         ORDER BY seq",
     )
     .bind(tenant)
     .fetch_all(pool)
@@ -590,11 +590,11 @@ async fn the_history_keeps_the_insertion_order_of_a_tied_instant(pool: sqlx::PgP
 }
 
 /// `(field, new, seq)` of the demo log as the history reads it: newest
-/// first, `seq` breaking the ties of an instant.
+/// recorded first (`seq`).
 async fn shown_log(pool: &sqlx::PgPool) -> Vec<(String, String, i64)> {
     sqlx::query_as(
         "SELECT field, new_value, seq FROM leave_policy_changes WHERE tenant_id = $1 \
-         ORDER BY changed_at DESC, seq DESC",
+         ORDER BY seq DESC",
     )
     .bind(DEMO_ORG_ID)
     .fetch_all(pool)
@@ -678,8 +678,8 @@ async fn the_history_tiebreaker_reaches_an_existing_log(pool: sqlx::PgPool) {
     seqs.dedup();
     assert_eq!(seqs, [1, 2, 3, 4, 5, 6], "one seq per row: {shown:?}");
 
-    // A change written after the migration, at an old instant, sorts first
-    // within it: its seq is above every backfilled one.
+    // A change written after the migration, even stamped at an old instant,
+    // shows first: its seq is above every backfilled one.
     sqlx::query(
         "INSERT INTO leave_policy_changes (tenant_id, changed_at, field, old_value, new_value) \
          VALUES ($1, '2026-01-01 10:00:00+00', 'd', '', 'D')",
@@ -689,8 +689,8 @@ async fn the_history_tiebreaker_reaches_an_existing_log(pool: sqlx::PgPool) {
     .await
     .unwrap();
     let shown = shown_log(&pool).await;
-    assert_eq!(shown[2].0, "d", "{shown:?}");
-    assert_eq!(shown[2].2, 7, "{shown:?}");
+    assert_eq!(shown[0].0, "d", "{shown:?}");
+    assert_eq!(shown[0].2, 7, "{shown:?}");
     // `seq` is the database's to give, and it is required and unique.
     let column: (String, String, String) = sqlx::query_as(
         "SELECT is_nullable, is_identity, identity_generation \
