@@ -36,17 +36,50 @@ pub fn MuroPage() -> impl IntoView {
     let posts = held.has(Permission::WallPost);
     let celebrates = held.has(Permission::Celebrations);
 
+    // Every resource is created unconditionally (hooks never sit behind a
+    // conditional); what the user does not hold is not asked or rendered.
     let viewer = Resource::new(|| (), |_| muro_viewer());
-    let departments = posts.then(|| Resource::new(|| (), |_| community_departments()));
-    let news = reads_news.then(|| Resource::new(|| (), |_| news_feed()));
-    let celebrations = celebrates.then(|| Resource::new(|| (), |_| upcoming_celebrations()));
+    let departments = Resource::new(
+        || (),
+        move |_| async move {
+            if posts {
+                community_departments().await.map(Some)
+            } else {
+                Ok(None)
+            }
+        },
+    );
+    let news = Resource::new(
+        || (),
+        move |_| async move {
+            if reads_news {
+                news_feed().await.map(Some)
+            } else {
+                Ok(None)
+            }
+        },
+    );
+    let celebrations = Resource::new(
+        || (),
+        move |_| async move {
+            if celebrates {
+                upcoming_celebrations().await.map(Some)
+            } else {
+                Ok(None)
+            }
+        },
+    );
     let feed = Resource::new(move || refresh.get(), |_| wall_feed());
-    let reach = posts.then(|| {
-        Resource::new(
-            move || audience.get(),
-            |department| audience_reach((!department.is_empty()).then_some(department)),
-        )
-    });
+    let reach = Resource::new(
+        move || audience.get(),
+        move |department| async move {
+            if posts {
+                audience_reach((!department.is_empty()).then_some(department)).await
+            } else {
+                Ok(0)
+            }
+        },
+    );
 
     // Open comment lists, expanded bodies and "Ver todas" survive the
     // feed re-fetch.
@@ -58,13 +91,13 @@ pub fn MuroPage() -> impl IntoView {
             class="flex flex-col items-center gap-6 pt-6 pb-10 xl:flex-row xl:items-start xl:justify-center"
         >
             <div data-muro="main" class="flex w-full min-w-0 max-w-150 flex-col xl:w-150">
-                {news.map(|news| view! {
+                {reads_news.then(|| view! {
                     <Suspense fallback=|| ()>
                         {move || Suspend::new(async move {
                             match news.await {
-                                Ok(posts) => view! { <NoticeBanner posts/> }.into_any(),
+                                Ok(Some(posts)) => view! { <NoticeBanner posts/> }.into_any(),
                                 // The banner is a shortcut: Noticias shows the error.
-                                Err(_) => ().into_any(),
+                                _ => ().into_any(),
                             }
                         })}
                     </Suspense>
@@ -72,15 +105,16 @@ pub fn MuroPage() -> impl IntoView {
                 <div class="flex items-center justify-between">
                     <h1 class="text-[2rem] leading-[2.6rem] font-semibold text-ink">"Muro"</h1>
                 </div>
-                {departments.zip(reach).map(|(departments, reach)| view! {
+                {posts.then(|| view! {
                     <Suspense fallback=|| view! { <Skeleton kind=SkeletonKind::Card class="mt-6"/> }>
                         {move || Suspend::new(async move {
                             match (viewer.await, departments.await) {
-                                (Ok(viewer), Ok(departments)) => view! {
+                                (Ok(viewer), Ok(Some(departments))) => view! {
                                     <Composer viewer departments audience reach refresh/>
                                 }
                                 .into_any(),
                                 (Err(err), _) | (_, Err(err)) => load_error(err).into_any(),
+                                _ => ().into_any(),
                             }
                         })}
                     </Suspense>
@@ -106,12 +140,10 @@ pub fn MuroPage() -> impl IntoView {
                             Ok(viewer) => viewer,
                             Err(err) => return load_error(err).into_any(),
                         };
-                        let celebrations = match celebrations {
-                            Some(celebrations) => match celebrations.await {
-                                Ok(celebrations) => Some(celebrations),
-                                Err(err) => return load_error(err).into_any(),
-                            },
-                            None => None,
+                        let celebrations = match celebrations.await {
+                            Ok(Some(celebrations)) => Some(celebrations),
+                            Ok(None) => None,
+                            Err(err) => return load_error(err).into_any(),
                         };
                         view! {
                             {celebrations.map(|celebrations| view! {

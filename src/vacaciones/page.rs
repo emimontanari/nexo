@@ -45,33 +45,34 @@ fn tabs(held: &Held) -> Vec<Tab> {
 #[component]
 pub fn VacacionesPage() -> impl IntoView {
     let offered = tabs(&crate::permissions::held());
-    if offered.is_empty() {
-        return view! {
-            <div data-vacaciones="page" class="pb-6">
-                <h1 class="sr-only">"Vacaciones y permisos"</h1>
-                {load_error(ServerFnError::new(crate::permissions::roles::DENIED))}
-            </div>
-        }
-        .into_any();
-    }
+    // Hooks are established before any conditional render: the denial is a
+    // branch of the view, never an early return.
     let active = use_active_tab(TAB_PARAM, &offered);
+    let denied = offered.is_empty();
     view! {
         <div data-vacaciones="page" class="pb-6">
             <h1 class="sr-only">"Vacaciones y permisos"</h1>
-            <Tabs tabs=offered label="Vacaciones y permisos" param=TAB_PARAM panel_id=PANEL_ID/>
-            <div
-                id=PANEL_ID
-                role="tabpanel"
-                aria-labelledby=move || format!("{TAB_PARAM}-tab-{}", active.get())
-            >
-                {move || {
-                    if active.get() == CALENDAR {
-                        view! { <CalendarPanel/> }.into_any()
-                    } else {
-                        view! { <RequestsPanel/> }.into_any()
-                    }
-                }}
-            </div>
+            {if denied {
+                load_error(ServerFnError::new(crate::permissions::roles::DENIED)).into_any()
+            } else {
+                view! {
+                    <Tabs tabs=offered label="Vacaciones y permisos" param=TAB_PARAM panel_id=PANEL_ID/>
+                    <div
+                        id=PANEL_ID
+                        role="tabpanel"
+                        aria-labelledby=move || format!("{TAB_PARAM}-tab-{}", active.get())
+                    >
+                        {move || {
+                            if active.get() == CALENDAR {
+                                view! { <CalendarPanel/> }.into_any()
+                            } else {
+                                view! { <RequestsPanel/> }.into_any()
+                            }
+                        }}
+                    </div>
+                }
+                .into_any()
+            }}
         </div>
     }
     .into_any()

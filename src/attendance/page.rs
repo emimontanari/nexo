@@ -58,8 +58,29 @@ pub fn AsistenciaPage() -> impl IntoView {
     let clocks = held.has(Permission::Clock);
     let reads_history = held.has(Permission::ClockHistory);
     let asks = held.has(Permission::TimeControlAsk);
+    // The resources are created unconditionally (hooks never sit behind a
+    // conditional); what the user does not hold is not asked or rendered.
+    let clock = Resource::new(
+        move || revision.revision(),
+        move |_| async move {
+            if clocks {
+                clock_state().await.map(Some)
+            } else {
+                Ok(None)
+            }
+        },
+    );
+    let history = Resource::new(
+        move || (revision.revision(), month.get()),
+        move |(_, month_req)| async move {
+            if reads_history {
+                attendance_month(month_req).await.map(Some)
+            } else {
+                Ok(None)
+            }
+        },
+    );
     let timer = clocks.then(|| {
-        let clock = Resource::new(move || revision.revision(), |_| clock_state());
         view! {
             <Suspense fallback=move || {
                 view! {
@@ -72,7 +93,7 @@ pub fn AsistenciaPage() -> impl IntoView {
                 {move || {
                     Suspend::new(async move {
                         match clock.await {
-                            Ok(today) => view! {
+                            Ok(Some(today)) => view! {
                                 <div class="flex flex-col gap-8">
                                     <PageHeader
                                         title="Asistencia"
@@ -82,6 +103,7 @@ pub fn AsistenciaPage() -> impl IntoView {
                                 </div>
                             }
                             .into_any(),
+                            Ok(None) => ().into_any(),
                             Err(err) => view! {
                                 <p role="alert" class="rounded-card bg-danger-subtle px-4 py-3 text-sm text-danger-fg">
                                     {refusal_text(&err)}
@@ -96,10 +118,6 @@ pub fn AsistenciaPage() -> impl IntoView {
         }
     });
     let history = reads_history.then(|| {
-        let history = Resource::new(
-            move || (revision.revision(), month.get()),
-            |(_, month_req)| attendance_month(month_req),
-        );
         view! {
             <Suspense fallback=move || {
                 view! {
@@ -112,10 +130,11 @@ pub fn AsistenciaPage() -> impl IntoView {
                 {move || {
                     Suspend::new(async move {
                         match history.await {
-                            Ok(history) => view! {
+                            Ok(Some(history)) => view! {
                                 <HistorySection month open history/>
                             }
                             .into_any(),
+                            Ok(None) => ().into_any(),
                             Err(err) => view! {
                                 <p role="alert" class="rounded-card bg-danger-subtle px-4 py-3 text-sm text-danger-fg">
                                     {refusal_text(&err)}

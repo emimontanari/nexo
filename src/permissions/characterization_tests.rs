@@ -698,6 +698,125 @@ async fn a_revoked_collaborator_permission_is_refused_until_granted_back(pool: s
     check_by(&pool, &mine, &callers, |row, who| row.expect.of(who)).await;
 }
 
+/// Naming one's own legajo id is asking for oneself, not for someone else:
+/// it never skips the permission of the action, and with the permission
+/// revoked it is refused (R1-001 of the review of 898c35d).
+#[sqlx::test]
+async fn an_own_id_does_not_skip_the_permission(pool: sqlx::PgPool) {
+    use super::catalogue::SystemRole;
+    use crate::vacaciones::leave_balances_in_period;
+
+    let w = World::build(&pool).await;
+    let admin = w.get(Situation::Admin).user.clone();
+    let defaults: Vec<P> = P::all()
+        .filter(|g| g.default_for(SystemRole::Collaborator))
+        .collect();
+    let own_id = |situation: Situation| {
+        w.get(situation)
+            .user
+            .employee_id
+            .expect("the situation has a legajo")
+            .to_string()
+    };
+    let situations = [
+        Situation::Leader,
+        Situation::EmployeeWithReports,
+        Situation::Plain,
+    ];
+
+    // Granted: an explicit own id answers like the empty one (it is the
+    // requester, not someone else) for both reads of one's own.
+    for situation in situations {
+        let who = w.get(situation);
+        let own = own_id(situation);
+        let quota = in_session(&pool, &who.token, || {
+            crate::vacaciones::quota::area_quota(
+                "2026-05-04".into(),
+                "2026-05-05".into(),
+                own.clone(),
+            )
+        })
+        .await;
+        assert_eq!(
+            verdict(quota),
+            Verdict::Passed,
+            "{situation:?}: own id is oneself in area_quota"
+        );
+        let balances = in_session(&pool, &who.token, || {
+            leave_balances_in_period(own.clone(), "2026".into())
+        })
+        .await;
+        assert_eq!(
+            verdict(balances),
+            Verdict::Passed,
+            "{situation:?}: own id is oneself in leave_balances_in_period"
+        );
+    }
+
+    // Revoked: naming one's own id is refused like the empty one, never
+    // let through to the target logic.
+    let rest: Vec<P> = defaults
+        .iter()
+        .copied()
+        .filter(|g| *g != P::LeaveRequestOwn)
+        .collect();
+    save_collaborator(&pool, &admin, &rest).await;
+    for situation in situations {
+        let who = w.get(situation);
+        let own = own_id(situation);
+        let quota = in_session(&pool, &who.token, || {
+            crate::vacaciones::quota::area_quota(
+                "2026-05-04".into(),
+                "2026-05-05".into(),
+                own.clone(),
+            )
+        })
+        .await;
+        assert_eq!(
+            verdict(quota),
+            Verdict::Denied,
+            "{situation:?}: revoked area_quota with own id"
+        );
+        let balances = in_session(&pool, &who.token, || {
+            leave_balances_in_period(own.clone(), "2026".into())
+        })
+        .await;
+        assert_eq!(
+            verdict(balances),
+            Verdict::Denied,
+            "{situation:?}: revoked leave_balances_in_period with own id"
+        );
+    }
+    save_collaborator(&pool, &admin, &defaults).await;
+
+    // The other own target that takes a named id (área overlaps) also keeps
+    // its permission: revoked, naming one's own id is refused.
+    let rest: Vec<P> = defaults
+        .iter()
+        .copied()
+        .filter(|g| *g != P::LeaveArea)
+        .collect();
+    save_collaborator(&pool, &admin, &rest).await;
+    for situation in situations {
+        let who = w.get(situation);
+        let own = own_id(situation);
+        let overlaps = in_session(&pool, &who.token, || {
+            crate::vacaciones::absences::area_overlaps(
+                "2026-05-04".into(),
+                "2026-05-05".into(),
+                own.clone(),
+            )
+        })
+        .await;
+        assert_eq!(
+            verdict(overlaps),
+            Verdict::Denied,
+            "{situation:?}: revoked area_overlaps with own id"
+        );
+    }
+    save_collaborator(&pool, &admin, &defaults).await;
+}
+
 /// No row of the inventory silently disappears: each one is compared with
 /// today's guard or characterized here, never both.
 #[test]
