@@ -29,7 +29,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, TimeZone, Utc};
 use uuid::Uuid;
 
 use super::catalogue::{Permission as P, Reach, SystemRole};
@@ -37,29 +36,13 @@ use super::ssr::{reaches, resolve, Grants, Target};
 use super::tests::{in_session, Situation, Someone, World};
 use crate::auth::{AuthUser, Role};
 
-/// The instant every time-based read runs at (no wall clock).
-fn now() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 3, 4, 15, 0, 0).unwrap()
-}
-const DAY: &str = "2026-03-02";
-
 /// How today's answer is obtained.
 #[derive(Clone, Copy, Debug)]
 enum Oracle {
     /// `require_any_role(roles)` with the user's session.
     Gate(&'static [Role]),
-    /// `report_at` of the time control answers (the page's gate).
-    TimeControlGate,
-    /// `approvals_at` answers (the corrections queue's gate).
-    CorrectionQueue,
     /// The navigation entry `label` is visible to the stored role.
     Nav(&'static str),
-    /// `report_at` with the ids as filter returns a row for each.
-    TimeControl,
-    /// Same, never one's own (deciding one's own request).
-    TimeControlNotOwn,
-    /// `editor_at` opens the day of the id.
-    Correct,
     /// The leader gate and `managed_people` includes the ids.
     Managed,
     /// The leader gate, the id is of the company (the request's lookup) and
@@ -76,13 +59,7 @@ impl Oracle {
     fn per_target(self) -> bool {
         matches!(
             self,
-            Oracle::TimeControl
-                | Oracle::TimeControlNotOwn
-                | Oracle::Correct
-                | Oracle::Managed
-                | Oracle::Decides
-                | Oracle::Exception
-                | Oracle::Detail
+            Oracle::Managed | Oracle::Decides | Oracle::Exception | Oracle::Detail
         )
     }
 }
@@ -114,7 +91,7 @@ use Oracle as O;
 
 /// The rows of the inventory compared with today's guards (the rest are
 /// characterized in `super::characterization_tests`).
-pub(super) const COMPARED: usize = 32;
+pub(super) const COMPARED: usize = 21;
 
 /// The inventory of `super` still compared with today's guards, row by
 /// row (a table, kept as written): the rows whose guard asks the resolver
@@ -142,19 +119,7 @@ pub(super) fn inventory() -> Vec<Row> {
         row("vacaciones/absences.rs:610 area_quota (someone else)", P::LeaveOnBehalf, O::Managed),
         row("leaves/exception.rs:55 exception on behalf", P::LeaveException, O::Exception),
         row("leaves/create.rs:93 past start on behalf (role == Admin)", P::LeavePastDates, O::Gate(ONLY_ADMIN)),
-        // Asistencia: Control horario
-        row("control_horario.rs:404+482 time_control", P::TimeControlTeam, O::TimeControlGate),
-        row("control_horario.rs:482 time_control's people", P::TimeControlTeam, O::TimeControl),
-        row("control_horario/timesheet.rs:66 person_timesheet", P::TimeControlTeam, O::TimeControl),
-        row("control_horario/export.rs:647 attendance CSV", P::TimeControlExport, O::TimeControlGate),
-        row("control_horario/export.rs:647 attendance CSV's people", P::TimeControlExport, O::TimeControl),
-        row("control_horario/corrections.rs:292 open_day", P::TimeControlCorrect, O::Correct),
-        row("control_horario/corrections.rs:305+585 correct_day", P::TimeControlCorrect, O::TimeControlGate),
-        row("control_horario/requests.rs:276+582 approvals", P::TimeControlDecide, O::CorrectionQueue),
-        row("control_horario/requests.rs:289+582 pending_requests", P::TimeControlDecide, O::CorrectionQueue),
-        row("control_horario/requests.rs:302+847 decide_request", P::TimeControlDecide, O::TimeControlNotOwn),
         row("shell/nav.rs Aprobaciones", P::LeaveTeam, O::Nav("Aprobaciones")),
-        row("shell/nav.rs Control horario", P::TimeControlTeam, O::Nav("Control horario")),
     ];
     // The leave detail serves the team and oneself.
     rows.push(Row {
@@ -221,17 +186,11 @@ fn targets(w: &World, user: &AuthUser, oracle: Oracle) -> Vec<Vec<Uuid>> {
         sets.retain(|set| !set.contains(&w.r1x));
     }
     // Nobody decides or excepts their own request (a call-site rule).
-    if matches!(
-        oracle,
-        Oracle::Decides | Oracle::Exception | Oracle::TimeControlNotOwn
-    ) {
+    if matches!(oracle, Oracle::Decides | Oracle::Exception) {
         sets.retain(|set| !set.contains(&me));
     }
     // One person at a time.
-    if matches!(
-        oracle,
-        Oracle::Correct | Oracle::Decides | Oracle::Exception | Oracle::Detail
-    ) {
+    if matches!(oracle, Oracle::Decides | Oracle::Exception | Oracle::Detail) {
         sets.retain(|set| set.len() == 1);
     }
     // The detail needs a request: company B has no vacation type, so only
@@ -261,14 +220,6 @@ async fn today(
     };
     match oracle {
         Oracle::Gate(roles) => gate(roles).await,
-        Oracle::TimeControlGate => {
-            crate::control_horario::ssr::report_at(pool, user, &control(&[]), now())
-                .await
-                .is_ok()
-        }
-        Oracle::CorrectionQueue => crate::control_horario::requests::ssr::approvals_at(pool, user)
-            .await
-            .is_ok(),
         Oracle::Nav(label) => {
             use crate::shell::nav::{ADMIN_NAV, COLLAB_NAV};
             let item = match label.strip_suffix(" (consola)") {
@@ -280,25 +231,6 @@ async fn today(
             };
             item.unwrap_or_else(|| panic!("no entry {label}"))
                 .visible_to(user.role, &crate::permissions::Held::default())
-        }
-        Oracle::TimeControl | Oracle::TimeControlNotOwn => {
-            match crate::control_horario::ssr::report_at(pool, user, &control(ids), now()).await {
-                Ok(report) => {
-                    let rows: BTreeSet<Uuid> =
-                        report.rows.iter().map(|row| row.person.id).collect();
-                    ids.iter().all(|id| rows.contains(id))
-                }
-                Err(_) => false,
-            }
-        }
-        Oracle::Correct => {
-            let day = crate::control_horario::corrections::DayRef {
-                employee: ids[0].to_string(),
-                date: DAY.into(),
-            };
-            crate::control_horario::corrections::ssr::editor_at(pool, user, &day, now())
-                .await
-                .is_ok()
         }
         Oracle::Managed => {
             let managed: BTreeSet<Uuid> = crate::vacaciones::team::ssr::managed_people(pool, user)
@@ -345,14 +277,6 @@ async fn today(
                 .await
                 .is_ok()
         }
-    }
-}
-
-fn control(ids: &[Uuid]) -> crate::control_horario::ControlInput {
-    crate::control_horario::ControlInput {
-        date: DAY.into(),
-        people: ids.iter().map(Uuid::to_string).collect(),
-        ..Default::default()
     }
 }
 

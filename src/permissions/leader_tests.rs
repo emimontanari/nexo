@@ -175,3 +175,97 @@ async fn b_a_stored_employee_with_a_report_gains_the_schedule_of_the_team(pool: 
         .await
         .has(P::ShiftCatalogView));
 }
+
+// ---------------------------------------------------------------------------
+// Control horario (step 4)
+// ---------------------------------------------------------------------------
+
+/// The labels of the collaborator navigation `situation` sees.
+async fn nav(pool: &sqlx::PgPool, w: &World, situation: Situation) -> Vec<&'static str> {
+    let held = held(pool, w, situation).await;
+    crate::shell::items_for(w.get(situation).user.role, &held)
+        .iter()
+        .map(|item| item.label)
+        .collect()
+}
+
+/// The time control of 2026-03-02 for `situation`.
+async fn time_control(
+    pool: &sqlx::PgPool,
+    w: &World,
+    situation: Situation,
+) -> Result<crate::control_horario::ControlReport, leptos::prelude::ServerFnError> {
+    in_session(pool, &w.get(situation).token, || {
+        crate::control_horario::time_control(crate::control_horario::ControlInput {
+            date: "2026-03-02".into(),
+            ..Default::default()
+        })
+    })
+    .await
+}
+
+/// (a) in Control horario: the stored leader without an active report is
+/// refused the page, the day editor and the corrections to decide, and the
+/// entry is gone from their navigation.
+#[sqlx::test]
+async fn a_a_stored_leader_without_reports_loses_the_time_control(pool: sqlx::PgPool) {
+    let w = World::build(&pool).await;
+    let lone = w.get(Situation::StoredLeaderWithoutReports);
+    assert_eq!(
+        refusal(time_control(&pool, &w, Situation::StoredLeaderWithoutReports).await),
+        DENIED
+    );
+    let opened = in_session(&pool, &lone.token, || {
+        crate::control_horario::corrections::open_day(crate::control_horario::corrections::DayRef {
+            employee: w.r1.to_string(),
+            date: "2026-03-02".into(),
+        })
+    })
+    .await;
+    assert_eq!(refusal(opened), DENIED);
+    let queue = in_session(
+        &pool,
+        &lone.token,
+        crate::control_horario::requests::approvals,
+    )
+    .await;
+    assert_eq!(refusal(queue), DENIED);
+    assert!(!nav(&pool, &w, Situation::StoredLeaderWithoutReports)
+        .await
+        .contains(&"Control horario"));
+}
+
+/// (b) in Control horario: the stored employee with an active report sees
+/// that report's time control (never themselves nor anybody else), opens
+/// their day and decides their corrections, and has the entry.
+#[sqlx::test]
+async fn b_a_stored_employee_with_a_report_gains_the_time_control(pool: sqlx::PgPool) {
+    let w = World::build(&pool).await;
+    let boss = w.get(Situation::EmployeeWithReports);
+    let report = time_control(&pool, &w, Situation::EmployeeWithReports)
+        .await
+        .unwrap();
+    let rows: Vec<Uuid> = report.rows.iter().map(|row| row.person.id).collect();
+    assert_eq!(rows, [w.r3]);
+    let open = |legajo: Uuid| {
+        crate::control_horario::corrections::open_day(crate::control_horario::corrections::DayRef {
+            employee: legajo.to_string(),
+            date: "2026-03-02".into(),
+        })
+    };
+    assert!(in_session(&pool, &boss.token, || open(w.r3)).await.is_ok());
+    assert_eq!(
+        refusal(in_session(&pool, &boss.token, || open(w.r1)).await),
+        DENIED
+    );
+    let queue = in_session(
+        &pool,
+        &boss.token,
+        crate::control_horario::requests::approvals,
+    )
+    .await;
+    assert!(queue.is_ok());
+    assert!(nav(&pool, &w, Situation::EmployeeWithReports)
+        .await
+        .contains(&"Control horario"));
+}

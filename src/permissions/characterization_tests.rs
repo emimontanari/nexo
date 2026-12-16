@@ -197,6 +197,8 @@ fn nobody() -> String {
 /// Whether a call over people may name oneself.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Oneself {
+    /// Never, not even Administrador (one's own request).
+    Never,
     /// Only Administrador, who reaches the whole company.
     AdminOnly,
     /// Anyone who reaches the rest (one's own row of a list).
@@ -229,6 +231,7 @@ pub(super) async fn over_team(c: &Ctx, oneself: Oneself, sets: bool, reached: Ov
     }
     if let Some(me) = c.user.employee_id {
         let allowed = match oneself {
+            Oneself::Never => false,
             Oneself::AdminOnly => admin,
             Oneself::Anyone => true,
         };
@@ -773,6 +776,102 @@ pub(super) fn turnos_rows() -> Vec<Row> {
     rows
 }
 
+/// A pending request of correction of `legajo` (asked by an account of
+/// its company), created the first time it is asked for: what deciding
+/// names. It asks for no change, so approving it applies nothing and it
+/// stays pending ("ya no se puede aplicar"): every caller finds it as
+/// built.
+async fn pending_correction(pool: &sqlx::PgPool, legajo: Uuid) -> Uuid {
+    let existing: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM attendance_requests WHERE employee_id = $1")
+            .bind(legajo)
+            .fetch_optional(pool)
+            .await
+            .unwrap();
+    if let Some(id) = existing {
+        return id;
+    }
+    sqlx::query_scalar(
+        "INSERT INTO attendance_requests \
+             (tenant_id, employee_id, day, reason, requested_by, created_at) \
+         SELECT e.tenant_id, e.id, '2026-03-02', 'Motivo', \
+                (SELECT u.id FROM users u WHERE u.tenant_id = e.tenant_id ORDER BY u.id LIMIT 1), \
+                '2026-03-03T12:00:00Z' \
+         FROM employees e WHERE e.id = $1 RETURNING id",
+    )
+    .bind(legajo)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Step 4 of the plan (L22): the time control's Líder guards. With the
+/// default grants they answer Administrador and whoever has an active
+/// direct report, over that report ((a) and (b) of `super`).
+#[rustfmt::skip]
+pub(super) fn control_rows() -> Vec<Row> {
+    use crate::control_horario::corrections::{correct_day, open_day, CorrectionInput, DayRef};
+    use crate::control_horario::export::{ssr::export_at, ReportKind};
+    use crate::control_horario::requests::{approvals, decide_request, pending_requests, Decision};
+    use crate::control_horario::timesheet::{person_timesheet, SheetInput};
+    use crate::control_horario::{ssr::evaluate_at, time_control, ControlInput};
+    use Expect::Leader as L;
+
+    let now = Utc.with_ymd_and_hms(2026, 3, 4, 15, 0, 0).unwrap();
+    let day = |ids: &[Uuid]| ControlInput {
+        date: "2026-03-02".into(),
+        people: ids.iter().map(Uuid::to_string).collect(),
+        ..Default::default()
+    };
+    let shows = |report: &crate::control_horario::ControlReport, ids: &[Uuid]| {
+        offered(ids.iter().all(|id| report.rows.iter().any(|row| row.person.id == *id)))
+    };
+    vec![
+        row("control_horario.rs:404+482 time_control", P::TimeControlTeam, L, call!(|c| verdict(
+            time_control(day(&[])).await))),
+        row("control_horario.rs:482 time_control's people", P::TimeControlTeam, L, call!(|c| over!(c, Oneself::AdminOnly, true, |c, ids| {
+            match time_control(day(&ids)).await {
+                Ok(report) => shows(&report, &ids),
+                Err(_) => Verdict::Denied,
+            }
+        }))),
+        row("control_horario/timesheet.rs:66 person_timesheet", P::TimeControlTeam, L, call!(|c| over!(c, Oneself::AdminOnly, false, |c, ids| {
+            strict(person_timesheet(SheetInput {
+                employee: ids[0].to_string(),
+                date: "2026-03-02".into(),
+                ..Default::default()
+            }).await)
+        }))),
+        row("control_horario/export.rs:647 attendance CSV", P::TimeControlExport, L, call!(|c| verdict(
+            export_at(&c.pool, &c.user, &Default::default(), ReportKind::Consolidated, now).await))),
+        // The CSV is the page's own computation over the export's scope.
+        row("control_horario/export.rs:647 attendance CSV's people", P::TimeControlExport, L, call!(|c| over!(c, Oneself::AdminOnly, true, |c, ids| {
+            match evaluate_at(&c.pool, &c.user, P::TimeControlExport, &day(&ids), now).await {
+                Ok(evaluated) => shows(&evaluated.report, &ids),
+                Err(_) => Verdict::Denied,
+            }
+        }))),
+        row("control_horario/corrections.rs:292 open_day", P::TimeControlCorrect, L, call!(|c| over!(c, Oneself::AdminOnly, false, |c, ids| {
+            strict(open_day(DayRef { employee: ids[0].to_string(), date: "2026-03-02".into() }).await)
+        }))),
+        // Without a reason: refused for that, past the guard.
+        row("control_horario/corrections.rs:305+585 correct_day", P::TimeControlCorrect, L, call!(|c| verdict(
+            correct_day(CorrectionInput {
+                day: DayRef { employee: c.targets.report.to_string(), date: "2026-03-02".into() },
+                ..Default::default()
+            }).await))),
+        row("control_horario/requests.rs:276+582 approvals", P::TimeControlDecide, L, call!(|c| verdict(approvals().await))),
+        row("control_horario/requests.rs:289+582 pending_requests", P::TimeControlDecide, L, call!(|c| verdict(
+            pending_requests().await))),
+        // Past the guard a request without changes stays pending.
+        row("control_horario/requests.rs:302+847 decide_request", P::TimeControlDecide, L, call!(|c| over!(c, Oneself::Never, false, |c, ids| {
+            let request = pending_correction(&c.pool, ids[0]).await;
+            verdict(decide_request(Decision { request: request.to_string(), approve: true, note: String::new() }).await)
+        }))),
+        row("shell/nav.rs Control horario", P::TimeControlTeam, L, call!(|c| nav(&c, "Control horario", P::TimeControlTeam))),
+    ]
+}
+
 /// Every characterized row of the inventory of `super` (the step 2 rows
 /// with an empty fixture: only their sites and permissions are read).
 pub(super) fn characterized() -> Vec<Row> {
@@ -781,6 +880,7 @@ pub(super) fn characterized() -> Vec<Row> {
         of: Default::default(),
     }));
     rows.extend(turnos_rows());
+    rows.extend(control_rows());
     rows
 }
 
@@ -1015,6 +1115,19 @@ async fn a_revoked_schedule_permission_is_refused_until_granted_back(pool: sqlx:
     revoke_each_leader_permission(&pool, &w, &turnos_rows()).await;
 }
 
+#[sqlx::test]
+async fn the_time_control_guards_answer_the_leaders_over_their_reports(pool: sqlx::PgPool) {
+    let w = World::build(&pool).await;
+    let callers = callers(&pool, &w).await;
+    check(&pool, &control_rows(), &callers).await;
+}
+
+#[sqlx::test]
+async fn a_revoked_time_control_permission_is_refused_until_granted_back(pool: sqlx::PgPool) {
+    let w = World::build(&pool).await;
+    revoke_each_leader_permission(&pool, &w, &control_rows()).await;
+}
+
 /// Rule 7 of T9: revoking a Colaborador permission in the roles screen
 /// refuses every guard of it and hides its navigation and its part of the
 /// page (the screens read what the shell brings); granting it back
@@ -1220,5 +1333,5 @@ fn every_inventory_row_is_compared_or_characterized() {
 }
 
 /// The rows characterized here: 64 of step 1, 51 of step 2, 24 of the
-/// schedule (step 3).
-const CHARACTERIZED: usize = 139;
+/// schedule (step 3) and 11 of Control horario (step 4).
+const CHARACTERIZED: usize = 150;

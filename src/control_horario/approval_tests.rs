@@ -98,6 +98,10 @@ fn render(
     let path = path.to_owned();
     Owner::new().with(move || {
         provide_context(RequestUrl::new(&path));
+        // RR.HH.'s screens: every permission, as the shell brings it.
+        provide_context(crate::permissions::Held::of(
+            crate::permissions::Permission::all(),
+        ));
         view! {
             <Router>
                 <Harness list expanded deciding/>

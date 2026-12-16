@@ -339,7 +339,8 @@ pub fn ReportesPage() -> impl IntoView {
     let url = Memo::new(move |_| query.with(Query::from_params));
     let input = Memo::new(move |_| url.with(Query::input));
     // The same data call as the listing decides whether the reader may see
-    // the reports at all.
+    // the reports at all, and they are `control_horario.exportar`'s.
+    let exports = crate::permissions::held().has(crate::permissions::Permission::TimeControlExport);
     let data = Resource::new(move || input.get(), super::time_control);
     view! {
         <div data-control="reportes" class="pb-6">
@@ -359,15 +360,17 @@ pub fn ReportesPage() -> impl IntoView {
             </header>
             <Transition fallback=|| ().into_view()>
                 {move || Suspend::new(async move {
-                    match data.await {
-                        Ok(_) => view! { <ReportsBody url/> }.into_any(),
-                        Err(err) => view! {
-                            <p role="alert" class="mx-auto mt-4 w-full max-w-250 rounded-card bg-danger-subtle px-4 py-3 text-sm text-danger-fg">
-                                {crate::attendance::clock::refusal_text(&err)}
-                            </p>
-                        }
-                        .into_any(),
+                    let refusal = match data.await {
+                        Ok(_) if exports => return view! { <ReportsBody url/> }.into_any(),
+                        Ok(_) => super::DENIED.to_owned(),
+                        Err(err) => crate::attendance::clock::refusal_text(&err),
+                    };
+                    view! {
+                        <p role="alert" class="mx-auto mt-4 w-full max-w-250 rounded-card bg-danger-subtle px-4 py-3 text-sm text-danger-fg">
+                            {refusal}
+                        </p>
                     }
+                    .into_any()
                 })}
             </Transition>
         </div>
@@ -562,7 +565,14 @@ pub mod ssr {
         kind: ReportKind,
         now: DateTime<Utc>,
     ) -> Result<CsvReport, ServerFnError> {
-        let evaluated = evaluate_at(pool, user, &query.input(), now).await?;
+        let evaluated = evaluate_at(
+            pool,
+            user,
+            crate::permissions::Permission::TimeControlExport,
+            &query.input(),
+            now,
+        )
+        .await?;
         let report = &evaluated.report;
         Ok(CsvReport {
             filename: filename(kind, report.period, report.start, report.end),

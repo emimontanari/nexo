@@ -327,9 +327,10 @@ pub mod ssr {
     };
     use crate::attendance::clock::ssr::lock_clock;
     use crate::attendance::marks::{ClockPhase, MarkKind};
-    use crate::auth::{AuthUser, Role};
+    use crate::auth::AuthUser;
     use crate::control_horario::ssr::evaluate_at;
     use crate::control_horario::{ControlInput, DENIED};
+    use crate::permissions::Permission;
     use crate::turnos::assignment::ssr::View;
     use crate::turnos::schedule::{parse_date, EMPLOYEE_NOT_FOUND};
 
@@ -355,7 +356,14 @@ pub mod ssr {
             people: vec![employee.to_string()],
             ..ControlInput::default()
         };
-        let mut evaluated = evaluate_at(pool, user, &input, now).await?;
+        let mut evaluated = evaluate_at(
+            pool,
+            user,
+            crate::permissions::Permission::TimeControlCorrect,
+            &input,
+            now,
+        )
+        .await?;
         let person = evaluated
             .report
             .rows
@@ -592,11 +600,12 @@ pub mod ssr {
         input: &CorrectionInput,
         now: DateTime<Utc>,
     ) -> Result<(), ServerFnError> {
-        if user.role == Role::Employee {
-            return Err(ServerFnError::new(DENIED));
-        }
+        // `control_horario.corregir`, over the people it reaches.
+        let grants = crate::permissions::ssr::resolve(pool, user).await?;
+        grants.check(Permission::TimeControlCorrect)?;
+        let view = View::over(&grants, Permission::TimeControlCorrect);
         let mut tx = pool.begin().await?;
-        apply(&mut tx, user, View::of(user), input, now, None).await?;
+        apply(&mut tx, user, view, input, now, None).await?;
         tx.commit().await?;
         Ok(())
     }

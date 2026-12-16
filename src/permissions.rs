@@ -117,14 +117,14 @@
 //! | `turnos/server.rs:28`, `:101` | `admin_shift_templates`, `admin_shift_patterns` | Admin, Líder | company | `turnos.ver_catalogo` · **migrated** |
 //! | `turnos/server.rs:42`, `:56`, `:71`, `:85`, `:118`, `:133`, `:149`, `:163` | create, update, delete, restore templates and patterns | Admin | company | `turnos.administrar_catalogo` · **migrated** |
 //! | `turnos/grid.rs:107` | `Viewer::of` (grid controls, UI) | Admin, Líder | — | `turnos.ver_equipo`, `turnos.asignar`, `turnos.publicar`, `turnos.ver_catalogo`, `turnos.administrar_catalogo` · **migrated** |
-//! | `control_horario.rs:404` + `:482` | `time_control` | Admin, Líder (`View::of`) | company / direct reports | `control_horario.ver_equipo` |
-//! | `control_horario/timesheet.rs:66` | `person_timesheet` | Admin, Líder | company / direct reports | `control_horario.ver_equipo` |
-//! | `control_horario/export.rs:647` | attendance CSV route | Admin, Líder | company / direct reports | `control_horario.exportar` |
-//! | `control_horario/corrections.rs:292` | `open_day` | Admin, Líder | company / direct reports | `control_horario.corregir` |
-//! | `control_horario/corrections.rs:305` + `:585` | `correct_day` | Admin, Líder | company / direct reports | `control_horario.corregir` |
+//! | `control_horario.rs:404` + `:482` | `time_control` | Admin, Líder (`View::of`) | company / direct reports | `control_horario.ver_equipo` · **migrated** |
+//! | `control_horario/timesheet.rs:66` | `person_timesheet` | Admin, Líder | company / direct reports | `control_horario.ver_equipo` · **migrated** |
+//! | `control_horario/export.rs:647` | attendance CSV route | Admin, Líder | company / direct reports | `control_horario.exportar` · **migrated** |
+//! | `control_horario/corrections.rs:292` | `open_day` | Admin, Líder | company / direct reports | `control_horario.corregir` · **migrated** |
+//! | `control_horario/corrections.rs:305` + `:585` | `correct_day` | Admin, Líder | company / direct reports | `control_horario.corregir` · **migrated** |
 //! | `control_horario/requests.rs:222`, `:237`, `:250`, `:263` | ask, cancel, list own requests, own day | require_user + legajo | self | `control_horario.pedir_correccion` · **migrated** |
-//! | `control_horario/requests.rs:276`, `:289` + `:582` | `approvals`, `pending_requests` | Admin, Líder | company / direct reports, never own | `control_horario.decidir_correcciones` |
-//! | `control_horario/requests.rs:302` + `:847` | `decide_request` | Admin, Líder | company / direct reports, never own | `control_horario.decidir_correcciones` |
+//! | `control_horario/requests.rs:276`, `:289` + `:582` | `approvals`, `pending_requests` | Admin, Líder | company / direct reports, never own | `control_horario.decidir_correcciones` · **migrated** |
+//! | `control_horario/requests.rs:302` + `:847` | `decide_request` | Admin, Líder | company / direct reports, never own | `control_horario.decidir_correcciones` · **migrated** |
 //! | `comms.rs:54` + `:216`, `:230` | `wall_feed` | require_user | community + own área; Admin every área | `comunicacion.ver_muro` · **migrated** |
 //! | `comms.rs:66` | `news_feed` | require_user | as above | `comunicacion.ver_noticias` · **migrated** |
 //! | `comms.rs:77` | `community_departments` | require_user | company | `comunicacion.publicar` · **migrated** |
@@ -143,7 +143,7 @@
 //! | `shell/admin.rs:47` (+ `shell/session.rs` `admin_session`) | the console gate | Admin | — | `consola.ingresar` · **migrated** |
 //! | `showcase.rs:42` | `components_access` (internal component page) | Admin | — | `consola.ingresar` · **migrated** |
 //! | `permissions/roles.rs` (T8: every server function and `ssr::allowed`) | the roles screen | Admin | — | `consola.ingresar` · **migrated** |
-//! | `shell/nav.rs:138`-`:140` | navigation: Aprobaciones, Control horario (LEADERS), ADMIN_NAV (ADMINS), the rest (EVERYONE) | by entry | — | the permission of each entry's page · ADMIN_NAV **migrated** (`consola.ingresar`); the rest **migrated** (any of the page's permissions; Turnos: `turnos.ver_propios` or `turnos.ver_equipo`) |
+//! | `shell/nav.rs:138`-`:140` | navigation: Aprobaciones, Control horario (LEADERS), ADMIN_NAV (ADMINS), the rest (EVERYONE) | by entry | — | the permission of each entry's page · ADMIN_NAV **migrated** (`consola.ingresar`); the rest **migrated** (any of the page's permissions; Turnos: `turnos.ver_propios` or `turnos.ver_equipo`; Control horario: `control_horario.ver_equipo` or `.decidir_correcciones`) |
 //! | `shell/nav.rs:304`, `shell/topbar.rs:130` | the console switcher | Admin | — | `consola.ingresar` · **migrated** |
 //! | `auth.rs` `current_user`/`login`/`logout`, `shell/session.rs:20`, `notifications.rs:126`-`:166`, `muro/data.rs:26` | session and one's own notifications | any account | self | none (session plumbing) |
 

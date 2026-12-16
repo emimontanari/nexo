@@ -1447,13 +1447,13 @@ mod tests {
                 &["/panel/aprobaciones", "/panel/control-horario"][..],
             ),
             // A stored leader without a legajo: the general reads, and the
-            // leader pages the stored role still governs (Aprobaciones and
-            // Control horario, not yet migrated); Turnos follows its
-            // permissions now (T9, step 3).
+            // leader page the stored role still governs (Aprobaciones, not
+            // yet migrated); Turnos and Control horario follow their
+            // permissions now (T9, steps 3 and 4).
             (
                 "lider@nexo.test",
                 &GENERAL[..],
-                &["/panel/aprobaciones", "/panel/control-horario"][..],
+                &["/panel/aprobaciones"][..],
             ),
             ("colabora@nexo.test", &GENERAL[..], &[][..]),
             ("con-legajo@nexo.test", &EMPLOYEE_NAV[..], &[][..]),

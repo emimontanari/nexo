@@ -498,9 +498,15 @@ async fn both_reports_equal_the_computation_of_the_page_with_its_filters(pool: s
         ..Query::default()
     };
     let auth = super::tests::admin();
-    let evaluated = super::ssr::evaluate_at(&pool, &auth, &query.input(), now)
-        .await
-        .unwrap();
+    let evaluated = super::ssr::evaluate_at(
+        &pool,
+        &auth,
+        crate::permissions::Permission::TimeControlExport,
+        &query.input(),
+        now,
+    )
+    .await
+    .unwrap();
     let visible: Vec<&super::PersonLine> = evaluated
         .report
         .rows

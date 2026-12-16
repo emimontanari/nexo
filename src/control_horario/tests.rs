@@ -796,12 +796,19 @@ async fn rrhh_sees_the_company_a_leader_only_their_reports_a_collaborator_nothin
             == 2
     );
 
-    // A leader without a legajo has no team.
-    let nobody = report(&pool, &as_user(Role::Leader, None), &daily(D), D, "12:00").await;
-    assert!(nobody.rows.is_empty() && nobody.scope.is_empty());
+    // A stored leader without a legajo has nobody reporting to them, so
+    // they are no Líder and are refused ((a) of T9 of
+    // `odd/tasks/usuarios-roles-ajustes.md`).
+    let now = instant(&pool, D, "12:00").await;
+    let nobody = ssr::report_at(&pool, &as_user(Role::Leader, None), &daily(D), now).await;
+    assert_eq!(
+        nobody
+            .map(|_| ())
+            .map_err(|err| crate::attendance::clock::refusal_text(&err)),
+        Err(DENIED.to_owned())
+    );
 
     // A collaborator is refused.
-    let now = instant(&pool, D, "12:00").await;
     let refused =
         ssr::report_at(&pool, &as_user(Role::Employee, Some(c.ana)), &daily(D), now).await;
     assert_eq!(

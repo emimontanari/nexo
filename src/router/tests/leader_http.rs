@@ -9,6 +9,11 @@
 //! pinned in `crate::permissions::characterization_tests`.
 
 use super::*;
+use crate::control_horario::corrections::OpenDay;
+use crate::control_horario::export::EXPORT_PATH;
+use crate::control_horario::filters::{PAGE_HREF, SHEET_HREF};
+use crate::control_horario::requests::Approvals;
+use crate::control_horario::TimeControl;
 use crate::permissions::roles::{SaveRolePermissions, DENIED};
 use crate::permissions::{Permission, SystemRole};
 use crate::test_support::sidebar;
@@ -83,13 +88,18 @@ enum Refused {
 enum Endpoint {
     /// A server function with a form body.
     Form(&'static str, String),
+    /// A server function with a JSON body.
+    Json(&'static str, String),
+    /// A plain GET route.
+    Get(String),
 }
 
 impl Endpoint {
     /// Where it is.
     fn path(&self) -> &str {
         match self {
-            Endpoint::Form(path, _) => path,
+            Endpoint::Form(path, _) | Endpoint::Json(path, _) => path,
+            Endpoint::Get(path) => path,
         }
     }
 
@@ -97,6 +107,8 @@ impl Endpoint {
     async fn call(&self, app: axum::Router, session: &str) -> (StatusCode, String) {
         let (method, content_type, body) = match self {
             Endpoint::Form(_, body) => ("POST", "application/x-www-form-urlencoded", body.clone()),
+            Endpoint::Json(_, body) => ("POST", "application/json", body.clone()),
+            Endpoint::Get(_) => ("GET", "text/plain", String::new()),
         };
         let request = Request::builder()
             .method(method)
@@ -187,6 +199,42 @@ async fn a_revoked_leader_permission_leaves_the_leaders_screens_until_granted_ba
             marker: None,
             revoked_marker: None,
             endpoint: Endpoint::Form(AdminShiftTemplates::PATH, String::new()),
+            refused: Refused::Denied,
+        },
+        // Control horario (step 4).
+        Case {
+            permission: Permission::TimeControlTeam,
+            path: PAGE_HREF.into(),
+            marker: Some(r#"data-control="tabla""#),
+            revoked_marker: None,
+            endpoint: Endpoint::Json(TimeControl::PATH, r#"{"input":{}}"#.into()),
+            refused: Refused::Denied,
+        },
+        Case {
+            permission: Permission::TimeControlExport,
+            path: PAGE_HREF.into(),
+            marker: Some(r#"aria-label="Descargar reporte""#),
+            revoked_marker: None,
+            endpoint: Endpoint::Get(EXPORT_PATH.into()),
+            refused: Refused::Denied,
+        },
+        Case {
+            permission: Permission::TimeControlCorrect,
+            path: format!("{SHEET_HREF}?persona={report}"),
+            marker: Some(r#"aria-label="Abrir el "#),
+            revoked_marker: None,
+            endpoint: Endpoint::Json(
+                OpenDay::PATH,
+                format!(r#"{{"day":{{"employee":"{report}","date":"2026-12-10"}}}}"#),
+            ),
+            refused: Refused::Denied,
+        },
+        Case {
+            permission: Permission::TimeControlDecide,
+            path: PAGE_HREF.into(),
+            marker: Some(r#"href="/panel/control-horario/aprobaciones""#),
+            revoked_marker: None,
+            endpoint: Endpoint::Form(Approvals::PATH, String::new()),
             refused: Refused::Denied,
         },
     ];

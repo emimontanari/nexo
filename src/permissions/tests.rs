@@ -387,7 +387,7 @@ fn the_catalogue_is_one_entry_per_permission_with_consistent_holders() {
 }
 
 /// The permissions whose guards T9 migrated are the applied ones; the
-/// roles screen and `ENFORCED` follow them (steps 1 to 3).
+/// roles screen and `ENFORCED` follow them (steps 1 to 4).
 #[test]
 fn the_applied_permissions_are_the_migrated_ones() {
     let applied: BTreeSet<&str> = CATALOGUE
@@ -433,6 +433,10 @@ fn the_applied_permissions_are_the_migrated_ones() {
             "turnos.publicar",
             "turnos.ver_catalogo",
             "turnos.administrar_catalogo",
+            "control_horario.ver_equipo",
+            "control_horario.exportar",
+            "control_horario.corregir",
+            "control_horario.decidir_correcciones",
         ]
         .into_iter()
         .collect::<BTreeSet<_>>()

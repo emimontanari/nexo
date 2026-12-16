@@ -239,8 +239,8 @@ pub const COLLAB_NAV: &[NavItem] = &[
         route: "/panel/control-horario",
         icon: IconName::CalendarCheck,
         group: NavGroup::MiTrabajo,
-        roles: LEADERS,
-        permissions: &[],
+        roles: NOBODY,
+        permissions: &[Permission::TimeControlTeam, Permission::TimeControlDecide],
     },
     NavItem {
         label: "Mi legajo",
@@ -432,21 +432,17 @@ mod tests {
         let employee = routes(Role::Employee);
         let leader = routes(Role::Leader);
         let admin = routes(Role::Admin);
-        // Aprobaciones and Control horario still follow the stored role (T9
-        // moves them with their modules); every other entry follows its
-        // page's permissions, which a collaborator holds by default. Since
-        // F0-24 the collaborator app has no entry of the console.
-        let by_role: Vec<&NavItem> = COLLAB_NAV
-            .iter()
-            .filter(|item| item.permissions.is_empty())
-            .collect();
-        assert!(!by_role.is_empty(), "leader-only entries exist");
-        assert!(by_role.iter().all(|item| item.roles == LEADERS));
+        // Aprobaciones still follows the stored role until step 5; every
+        // other entry follows its page's permissions (T9). Since F0-24 the
+        // collaborator app has no entry of the console.
         assert!(COLLAB_NAV
             .iter()
             .all(|item| !item.permissions.contains(&Permission::Console)));
-        assert_eq!(employee.len(), COLLAB_NAV.len() - by_role.len());
-        assert!(!employee.contains(&"/panel/aprobaciones"));
+        let leaders_only = ["/panel/aprobaciones", "/panel/control-horario"];
+        assert_eq!(employee.len(), COLLAB_NAV.len() - leaders_only.len());
+        for route in leaders_only {
+            assert!(!employee.contains(&route), "{route}");
+        }
         assert_eq!(leader.len(), COLLAB_NAV.len());
         assert!(leader.contains(&"/panel/aprobaciones"));
         assert_eq!(admin.len(), COLLAB_NAV.len());
@@ -504,6 +500,11 @@ mod tests {
             &[Permission::ScheduleOwn, Permission::ScheduleTeam]
         )
         .contains(&"Turnos"));
+        // Control horario: the team's table or the queue of its requests.
+        let both = [Permission::TimeControlTeam, Permission::TimeControlDecide];
+        assert!(without(Role::Leader, &both[..1]).contains(&"Control horario"));
+        assert!(without(Role::Leader, &both[1..]).contains(&"Control horario"));
+        assert!(!without(Role::Leader, &both).contains(&"Control horario"));
         // No legajo: only the general reads (and the page of one's legajo).
         let general = Held::of(Permission::all().filter(|p| {
             p.default_for(crate::permissions::SystemRole::Collaborator) && p.info().general

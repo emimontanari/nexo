@@ -332,13 +332,14 @@ pub mod ssr {
     };
     use crate::attendance::clock::refusal_text;
     use crate::attendance::marks::MarkKind;
-    use crate::auth::{AuthUser, Role};
+    use crate::auth::AuthUser;
     use crate::control_horario::corrections::ssr::{apply, listed};
     use crate::control_horario::corrections::{
         checked_reason, parse_time, ChangeAction, CorrectionInput, DayRef, PunchChange,
         PUNCH_UNKNOWN,
     };
     use crate::control_horario::DENIED;
+    use crate::permissions::Permission;
     use crate::turnos::assignment::ssr::{people, View};
     use crate::turnos::schedule::{parse_date, EMPLOYEE_NOT_FOUND};
 
@@ -583,14 +584,15 @@ pub mod ssr {
         })
     }
 
-    /// The legajos whose requests `user` decides: the time control's own
-    /// people of the reader ([`people`]: RR.HH. everybody, a leader their
-    /// direct reports), never the reader. Refused to a collaborator.
+    /// The legajos whose requests `user` decides: the people
+    /// `control_horario.decidir_correcciones` reaches ([`people`]: RR.HH.
+    /// everybody, a leader their direct reports), never the reader.
+    /// Refused to whoever does not hold it.
     async fn decided_by(pool: &PgPool, user: &AuthUser) -> Result<Vec<Uuid>, ServerFnError> {
-        if user.role == Role::Employee {
-            return Err(ServerFnError::new(DENIED));
-        }
-        let scope = people(pool, user.tenant_id, View::of(user)).await?;
+        let grants = crate::permissions::ssr::resolve(pool, user).await?;
+        grants.check(Permission::TimeControlDecide)?;
+        let view = View::over(&grants, Permission::TimeControlDecide);
+        let scope = people(pool, user.tenant_id, view).await?;
         Ok(scope
             .into_iter()
             .map(|person| person.id)
@@ -840,6 +842,11 @@ pub mod ssr {
         let id = id_of(&decision.request)?;
         let note = checked_note(&decision.note, decision.approve).map_err(ServerFnError::new)?;
         let tenant_id = user.tenant_id;
+        // `control_horario.decidir_correcciones`, over the people it
+        // reaches; an approval applies the changes over the same people.
+        let grants = crate::permissions::ssr::resolve(pool, user).await?;
+        grants.check(Permission::TimeControlDecide)?;
+        let view = View::over(&grants, Permission::TimeControlDecide);
         let mut tx = pool.begin().await?;
         let row: Option<(Uuid, NaiveDate, String, String)> = sqlx::query_as(
             "SELECT employee_id, day, reason, status FROM attendance_requests \
@@ -852,10 +859,9 @@ pub mod ssr {
         let Some((employee, date, reason, status)) = row else {
             return Err(ServerFnError::new(DENIED));
         };
-        if user.role == Role::Employee || user.employee_id == Some(employee) {
+        if user.employee_id == Some(employee) {
             return Err(ServerFnError::new(DENIED));
         }
-        let view = View::of(user);
         view.confirm_writes(&mut tx, tenant_id, &[employee])
             .await
             .map_err(|err| {
