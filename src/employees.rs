@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub mod access;
+pub mod access_page;
 pub mod users;
 pub mod users_page;
 
@@ -356,7 +357,7 @@ pub mod ssr {
 
     /// Generic duplicate-email error, shared by the in-tenant pre-check and
     /// the global `employees_email_key` constraint (see [`save`]).
-    const DUPLICATE_EMAIL: &str = "Ya existe un legajo con ese email.";
+    pub(crate) const DUPLICATE_EMAIL: &str = "Ya existe un legajo con ese email.";
 
     /// The single error for writing to an unknown employee id; another
     /// tenant's id gets exactly this one too.
@@ -596,7 +597,7 @@ pub mod ssr {
                 return Err(ServerFnError::new(EMPLOYEE_NOT_FOUND));
             }
         }
-        let email = input.email.trim().to_lowercase();
+        let email = normalized_email(&input.email);
         let hire_date = NaiveDate::parse_from_str(&input.hire_date, "%Y-%m-%d")
             .map_err(|_| ServerFnError::new("La fecha de ingreso debe ser AAAA-MM-DD."))?;
         // Optional birth date: empty means "sin fecha" (NULL).
@@ -1010,7 +1011,7 @@ pub mod ssr {
         if input.first_name.trim().is_empty() || input.last_name.trim().is_empty() {
             return Err(ServerFnError::new("Nombre y apellido son obligatorios."));
         }
-        let email = input.email.trim().to_lowercase();
+        let email = normalized_email(&input.email);
         if !email.contains('@') || email.len() < 5 {
             return Err(ServerFnError::new("El email no parece válido."));
         }
@@ -1020,6 +1021,11 @@ pub mod ssr {
             ));
         }
         Ok(())
+    }
+
+    /// An e-mail as legajos and accounts store it: trimmed, in lower case.
+    pub(crate) fn normalized_email(raw: &str) -> String {
+        raw.trim().to_lowercase()
     }
 
     fn normalize_optional(value: &Option<String>) -> Option<String> {
@@ -1051,12 +1057,15 @@ pub mod ssr {
 // ---------------------------------------------------------------------------
 
 /// Admin page `/admin/usuarios`: the user list
-/// ([`users_page::UsersDirectory`]) and the legajo form that "Nuevo
-/// usuario" (a new legajo) and "Ver perfil" (that legajo) open.
+/// ([`users_page::UsersDirectory`]), the legajo form that "Ver perfil"
+/// (that legajo) and "Nuevo usuario › Crear usuario" (a new legajo) open,
+/// and the dialogs of the access links ([`access_page`]: "Invitar
+/// usuario", "Recordar ingreso", "Restablecer contraseña").
 #[component]
 pub fn LegajosPage() -> impl IntoView {
     let creating = RwSignal::new(false);
     let editing_id = RwSignal::new(None::<Uuid>);
+    let access = access_page::AccessUi::new();
 
     view! {
         <div class="mx-auto max-w-content">
@@ -1065,12 +1074,7 @@ pub fn LegajosPage() -> impl IntoView {
                 subtitle="Mirá a todas las personas de la organización, sumá nuevas y cambiá su estado."
             >
                 <PageActions slot>
-                    <Button
-                        icon=IconName::Plus
-                        on:click=move |_| creating.set(true)
-                    >
-                        "Nuevo usuario"
-                    </Button>
+                    <access_page::NewUserActions access creating/>
                 </PageActions>
             </PageHeader>
 
@@ -1119,15 +1123,16 @@ pub fn LegajosPage() -> impl IntoView {
                     .into_any()
                 } else {
                     // The list has its own boundary: it streams its rows.
-                    view! { <users_page::UsersDirectory editing=editing_id/> }.into_any()
+                    view! { <users_page::UsersDirectory editing=editing_id access/> }.into_any()
                 }
             }}
+            <access_page::AccessDialogs access/>
         </div>
     }
 }
 
 use crate::leaves::offboarding_view::DeactivateLegajo;
-use crate::ui::{Button, IconName, PageActions, PageHeader};
+use crate::ui::{PageActions, PageHeader};
 
 /// One option of a select: `(value, label)`.
 type Choice = (String, String);
@@ -1563,6 +1568,9 @@ pub(crate) mod users_tests;
 
 #[cfg(all(test, feature = "ssr"))]
 mod users_page_tests;
+
+#[cfg(all(test, feature = "ssr"))]
+mod access_page_tests;
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {

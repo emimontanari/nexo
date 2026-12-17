@@ -7,6 +7,9 @@
 //! - [`MenuButton`]: the same menu behind any content as its trigger (a
 //!   cell of a grid, an icon of a toolbar).
 //!
+//! An item may carry a line under its label that says what it does
+//! ([`MenuItem::with_detail`]).
+//!
 //! Both follow the WAI-ARIA menu button pattern. The trigger has
 //! `aria-haspopup="menu"`, `aria-expanded` and, while open,
 //! `aria-controls`; the menu is `role="menu"`, labelled by the trigger, and
@@ -20,6 +23,7 @@
 //!
 //! Styling only uses the design tokens in `style/tailwind.css`.
 
+use leptos::either::Either;
 use leptos::html;
 use leptos::prelude::*;
 use leptos::wasm_bindgen::JsCast;
@@ -42,6 +46,8 @@ pub struct MenuItem {
     pub danger: bool,
     /// Shown but not selectable (skipped by the keyboard).
     pub disabled: bool,
+    /// A line under the label that says what the item does.
+    pub detail: Option<String>,
 }
 
 impl MenuItem {
@@ -53,7 +59,14 @@ impl MenuItem {
             icon: None,
             danger: false,
             disabled: false,
+            detail: None,
         }
+    }
+
+    /// Adds a line under the label that says what the item does.
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
     }
 
     /// Adds a decorative icon before the label.
@@ -441,7 +454,17 @@ fn menu_list(menu: Menu, items: Vec<MenuItem>, on_select: Callback<String>) -> i
                     }
                 >
                     {item.icon.map(|name| view! { <Icon name=name size=16 class="shrink-0"/> })}
-                    {item.label}
+                    {match item.detail {
+                        None => Either::Left(item.label),
+                        Some(detail) => Either::Right(view! {
+                            <span class="flex flex-col">
+                                <span>{item.label}</span>
+                                <small class="text-xs font-normal whitespace-normal text-ink-muted">
+                                    {detail}
+                                </small>
+                            </span>
+                        }),
+                    }}
                 </button>
             }
         })
@@ -699,6 +722,39 @@ mod tests {
         });
         let wrapper = tags_with(&html, "<div")[0];
         assert_has_classes(attr(wrapper, "class").unwrap(), "relative inline-flex");
+    }
+
+    #[test]
+    fn an_item_may_explain_itself_under_its_label() {
+        let items = vec![
+            MenuItem::new("invitar", "Invitar usuario")
+                .with_icon(IconName::Link)
+                .with_detail("Generás un enlace para que elija su contraseña."),
+            MenuItem::new("perfil", "Ver perfil"),
+        ];
+        assert_eq!(
+            items[0].detail.as_deref(),
+            Some("Generás un enlace para que elija su contraseña.")
+        );
+        assert_eq!(items[1].detail, None);
+        let html = render(move || {
+            let menu = Menu::new(Some("nuevo".into()), &items);
+            menu_list(menu, items.clone(), Callback::new(|_: String| {}))
+        });
+        let entries = tags_with(&html, r#"role="menuitem""#);
+        assert_eq!(entries.len(), 2, "{html}");
+        let label = html.find("Invitar usuario").unwrap();
+        let detail = html
+            .find("<small")
+            .unwrap_or_else(|| panic!("no detail: {html}"));
+        assert!(label < detail, "{html}");
+        assert!(
+            html[detail..].starts_with("<small")
+                && html[detail..]
+                    .contains(">Generás un enlace para que elija su contraseña.</small>"),
+            "{html}"
+        );
+        assert_eq!(html.matches("<small").count(), 1, "{html}");
     }
 
     #[test]

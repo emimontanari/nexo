@@ -24,7 +24,8 @@
 //! Lucide sprite of the approved artboards in `design/turnos/`, and the
 //! timesheet's `scale` and the approvals' `square-pen` from the one of
 //! `design/control-horario/`, and the settings' `palette` and the roles
-//! screen's `shield-check`, `lock` and `user-x` from the one of
+//! screen's `shield-check`, `lock` and `user-x`, and the access links'
+//! `link`, `key` and `circle-check`, from the one of
 //! `design/usuarios-roles-ajustes/`, with the same caveat.
 
 use leptos::prelude::*;
@@ -217,6 +218,12 @@ lucide_icons! {
     ShieldCheck => "shield-check", r#"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>"#;
     /// What cannot be changed: a system role's name, Administrador's permissions.
     Lock => "lock", r#"<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>"#;
+    /// "Invitar usuario" and "Generar enlace" (access links, T10b).
+    Link => "link", r#"<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>"#;
+    /// "Restablecer contraseña".
+    Key => "key", r#"<path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/>"#;
+    /// "Listo: … quedó invitada".
+    CircleCheck => "circle-check", r#"<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>"#;
     /// "Quitar" an administrator.
     UserX => "user-x", r#"<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="17" x2="22" y1="8" y2="13"/><line x1="22" x2="17" y1="8" y2="13"/>"#;
 }
@@ -341,7 +348,7 @@ mod tests {
 
     #[test]
     fn every_icon_renders_non_empty_shapes() {
-        assert_eq!(IconName::ALL.len(), 79);
+        assert_eq!(IconName::ALL.len(), 82);
         assert!(IconName::ALL.contains(&IconName::ArrowRight));
         assert_eq!(IconName::ArrowRight.slug(), "arrow-right");
         let mut slugs = std::collections::HashSet::new();

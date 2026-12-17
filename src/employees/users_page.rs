@@ -15,8 +15,10 @@
 //! ([`super::users::UsersCursor`]), and the download of a list over
 //! [`super::users::MAX_CSV_ROWS`] people says to narrow it instead.
 //!
-//! The row menu offers what exists today: "Ver perfil" (the legajo form),
-//! and "Desactivar usuario" or "Reactivar usuario", which ask first and go
+//! The row menu offers "Ver perfil" (the legajo form), an access link where
+//! the server issues one ([`row_actions`]: "Restablecer contraseña" or
+//! "Copiar enlace de nuevo", T10b, [`super::access_page`]), and
+//! "Desactivar usuario" or "Reactivar usuario", which ask first and go
 //! through the existing server functions with their own rules.
 
 use chrono::NaiveDate;
@@ -26,6 +28,7 @@ use leptos_router::hooks::{use_navigate, use_query_map};
 use leptos_router::NavigateOptions;
 use uuid::Uuid;
 
+use super::access_page::{invitation_text, AccessDialog, AccessUi};
 use super::users::{
     filename, list_users, user_filters, FilterOptions, UserRow, UserState, UsersInput, UsersPage,
     UsersQuery, CSV_TOO_MANY, MAX_CSV_ROWS, PAGE_HREF,
@@ -33,6 +36,7 @@ use super::users::{
 use super::{deactivate_employee, future_leave_to_cancel, reactivate_employee};
 use crate::attendance::clock::refusal_text;
 use crate::leaves::offboarding::{confirmation_text, FutureLeave};
+use crate::permissions::{held, Permission};
 use crate::ui::{
     Button, ButtonSize, ButtonVariant, Column, DataTable, EmptyState, Icon, IconButton, IconName,
     LoadMoreFooter, MenuItem, PersonCell, RowActions, SearchInput, Skeleton, SkeletonKind,
@@ -69,7 +73,8 @@ pub struct Ui {
     pub more: RwSignal<Vec<UserRow>>,
     pub loading_more: RwSignal<bool>,
     pub more_failed: RwSignal<Option<String>>,
-    /// Bumped after a deactivation or a reactivation: the list is read again.
+    /// Bumped after a deactivation, a reactivation or an invitation: the
+    /// list is read again.
     pub refresh: RwSignal<u64>,
     pub pending: RwSignal<Option<Pending>>,
     /// The deactivation's count of leave, with the legajo it is about.
@@ -79,11 +84,19 @@ pub struct Ui {
     pub confirm_box: NodeRef<html::Div>,
     /// The legajo form open on screen (the page's).
     pub editing: RwSignal<Option<Uuid>>,
+    /// The dialogs of the access links (the page's; an invitation reads
+    /// the list again through its `refresh`, which is this one's).
+    pub access: AccessUi,
     pub toasts: Toasts,
 }
 
 impl Ui {
-    pub fn new(input: Memo<UsersInput>, search: String, editing: RwSignal<Option<Uuid>>) -> Self {
+    pub fn new(
+        input: Memo<UsersInput>,
+        search: String,
+        editing: RwSignal<Option<Uuid>>,
+        access: AccessUi,
+    ) -> Self {
         Self {
             input,
             popup: RwSignal::new(None),
@@ -91,13 +104,14 @@ impl Ui {
             more: RwSignal::new(Vec::new()),
             loading_more: RwSignal::new(false),
             more_failed: RwSignal::new(None),
-            refresh: RwSignal::new(0),
+            refresh: access.refresh,
             pending: RwSignal::new(None),
             leave: RwSignal::new(None),
             busy: RwSignal::new(false),
             failed: RwSignal::new(None),
             confirm_box: NodeRef::new(),
             editing,
+            access,
             toasts: Toasts::new(),
         }
     }
@@ -177,11 +191,18 @@ fn go(navigate: &impl Fn(&str, NavigateOptions), query: &UsersQuery, replace: bo
 pub fn UsersDirectory(
     /// The page's legajo form: "Ver perfil" opens it.
     editing: RwSignal<Option<Uuid>>,
+    /// The page's dialogs of the access links.
+    access: AccessUi,
 ) -> AnyView {
     let query = use_query_map();
     let url = Memo::new(move |_| query.with(UsersQuery::from_params));
     let input = Memo::new(move |_| url.with(UsersQuery::input));
-    let ui = Ui::new(input, url.with_untracked(|url| url.search.clone()), editing);
+    let ui = Ui::new(
+        input,
+        url.with_untracked(|url| url.search.clone()),
+        editing,
+        access,
+    );
     follow_search(url, ui.search);
     // Another query or a refresh starts again from the first page.
     Effect::new(move |_| {
@@ -579,8 +600,27 @@ fn date(day: NaiveDate) -> String {
     day.format(DATE_FORMAT).to_string()
 }
 
-/// The menu of a row: the profile, and the change of state it allows.
-pub fn row_actions(row: &UserRow) -> Vec<MenuItem> {
+/// The menu of a row: the profile, an access link where the server would
+/// issue one for whoever holds `usuarios.editar` (`editor`), and the change
+/// of state it allows. Someone who signed in gets "Restablecer
+/// contraseña" (a legajo without an account has nothing to reset); someone
+/// who never did, "Copiar enlace de nuevo" with where their invitation
+/// stands (03 `#sin-ingresar`); a deactivated person, no link.
+pub fn row_actions(row: &UserRow, editor: bool) -> Vec<MenuItem> {
+    let link = match row.state {
+        _ if !editor => None,
+        UserState::Active if row.has_account => {
+            Some(MenuItem::new("restablecer", "Restablecer contraseña").with_icon(IconName::Key))
+        }
+        UserState::NotSignedIn => {
+            let item = MenuItem::new("enlace", "Copiar enlace de nuevo").with_icon(IconName::Link);
+            Some(match invitation_text(row.invitation) {
+                Some(text) => item.with_detail(format!("{text}.")),
+                None => item,
+            })
+        }
+        UserState::Active | UserState::Inactive => None,
+    };
     let change = match row.state {
         UserState::Inactive => {
             MenuItem::new("reactivar", "Reactivar usuario").with_icon(IconName::RotateCcw)
@@ -591,10 +631,10 @@ pub fn row_actions(row: &UserRow) -> Vec<MenuItem> {
                 .danger()
         }
     };
-    vec![
-        MenuItem::new("perfil", "Ver perfil").with_icon(IconName::User),
-        change,
-    ]
+    let mut items = vec![MenuItem::new("perfil", "Ver perfil").with_icon(IconName::User)];
+    items.extend(link);
+    items.push(change);
+    items
 }
 
 /// The header of the Estado column with its help.
@@ -707,17 +747,28 @@ pub fn Listing(page: UsersPage, url: Memo<UsersQuery>, ui: Ui) -> AnyView {
         let Ok(id) = Uuid::parse_str(&key) else {
             return;
         };
-        let name = rows
-            .with_untracked(|rows| rows.iter().find(|row| row.id == id).map(UserRow::full_name))
-            .unwrap_or_default();
+        let Some(row) = rows.with_untracked(|rows| rows.iter().find(|row| row.id == id).cloned())
+        else {
+            return;
+        };
+        let name = row.full_name();
         match action.as_str() {
             "perfil" => ui.editing.set(Some(id)),
             "desactivar" => ui.ask(Pending::Deactivate { id, name }),
             "reactivar" => ui.ask(Pending::Reactivate { id, name }),
+            "restablecer" => ui.access.dialog.set(Some(AccessDialog::Reset {
+                id,
+                name,
+                first_name: row.first_name,
+            })),
+            "enlace" => ui.access.dialog.set(Some(AccessDialog::Remind(Some(row)))),
             _ => {}
         }
     };
-    let actions = RowActions::new(row_actions, on_select)
+    // What the shell brought: the menus offer the links only to who may
+    // issue them.
+    let editor = held().has(Permission::UsersEdit);
+    let actions = RowActions::new(move |row: &UserRow| row_actions(row, editor), on_select)
         .label(|row: &UserRow| format!("Acciones de {}", row.full_name()));
     let on_more = Callback::new(move |()| {
         if let Some(last) = rows.with_untracked(|rows| rows.last().map(UserRow::cursor)) {

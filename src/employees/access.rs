@@ -25,6 +25,16 @@ pub const ALREADY_SIGNED_IN: &str =
 /// A link for a deactivated person.
 pub const DEACTIVATED: &str = "La persona está desactivada: reactivala antes de darle acceso.";
 
+/// Inviting the e-mail of `name`, a person of the company who already has
+/// an account (`design/usuarios-roles-ajustes/03-invitar-y-acceso.html`,
+/// `#invitar-error`).
+pub fn already_has_user(name: &str) -> String {
+    format!(
+        "{name} ya tiene un usuario con este email. Si no puede entrar, restablecé su \
+         contraseña desde su perfil."
+    )
+}
+
 /// Invites a person (RR.HH. only; L8: first name, last name and e-mail):
 /// creates their legajo, hired today, and an account that has not signed in
 /// ("Sin ingresar"), and returns the invitation link, valid for 7 days.
@@ -94,12 +104,14 @@ pub mod ssr {
     use sqlx::PgPool;
     use uuid::Uuid;
 
-    use super::{ALREADY_SIGNED_IN, DEACTIVATED, NO_ACCOUNT};
+    use super::{already_has_user, ALREADY_SIGNED_IN, DEACTIVATED, NO_ACCOUNT};
+    use crate::attendance::clock::refusal_text;
     use crate::auth::access::ssr::{hash_off_runtime, issue, new_token};
     use crate::auth::access::{IssuedLink, LinkPurpose};
     use crate::auth::AuthUser;
     use crate::employees::ssr::{
-        email_conflict, lock_deactivations, save_legajo_in, EMPLOYEE_NOT_FOUND,
+        email_conflict, lock_deactivations, normalized_email, save_legajo_in, DUPLICATE_EMAIL,
+        EMPLOYEE_NOT_FOUND,
     };
     use crate::employees::EmployeeInput;
     use crate::permissions::{ssr::AdminOnly, Permission};
@@ -110,7 +122,10 @@ pub mod ssr {
     /// uniqueness); the account gets the legajo's e-mail, the Colaborador
     /// role and a password nobody knows (the hash of a token that is
     /// thrown away), so it signs in only through the link. All in one
-    /// transaction: a refusal writes nothing.
+    /// transaction: a refusal writes nothing. An e-mail a person of the
+    /// same company already has an account with is refused naming that
+    /// person ([`already_has_user`]); any other duplicate keeps the
+    /// generic refusal, which says nothing of another company.
     pub async fn invite_at(
         pool: &PgPool,
         actor: &AuthUser,
@@ -129,8 +144,50 @@ pub mod ssr {
             ..EmployeeInput::default()
         };
         let unknown_password = hash_off_runtime(new_token()).await?;
+        let created = create_invited(pool, actor, &input, &unknown_password, now).await;
+        match created {
+            // A person of this company who already has an account is named
+            // (never one of another company: the generic refusal stays).
+            Err(err) if refusal_text(&err) == DUPLICATE_EMAIL => {
+                match account_holder(pool, actor.tenant_id, &input.email).await? {
+                    Some(name) => Err(ServerFnError::new(already_has_user(&name))),
+                    None => Err(err),
+                }
+            }
+            other => other,
+        }
+    }
+
+    /// The name of the person of company `tenant_id` whose legajo has
+    /// e-mail `email` and an account, if any.
+    async fn account_holder(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        email: &str,
+    ) -> Result<Option<String>, ServerFnError> {
+        let name = sqlx::query_scalar(
+            "SELECT e.first_name || ' ' || e.last_name FROM employees e \
+             WHERE e.tenant_id = $1 AND e.email = $2 \
+               AND EXISTS (SELECT 1 FROM users u \
+                           WHERE u.employee_id = e.id AND u.tenant_id = e.tenant_id)",
+        )
+        .bind(tenant_id)
+        .bind(normalized_email(email))
+        .fetch_optional(pool)
+        .await?;
+        Ok(name)
+    }
+
+    /// The legajo, its account and its invitation, in one transaction.
+    async fn create_invited(
+        pool: &PgPool,
+        actor: &AuthUser,
+        input: &EmployeeInput,
+        unknown_password: &str,
+        now: DateTime<Utc>,
+    ) -> Result<IssuedLink, ServerFnError> {
         let mut tx = pool.begin().await?;
-        let employee = save_legajo_in(&mut tx, actor.tenant_id, None, &input, None, None).await?;
+        let employee = save_legajo_in(&mut tx, actor.tenant_id, None, input, None, None).await?;
         let user: Uuid = sqlx::query_scalar(
             "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
              SELECT e.tenant_id, e.email, $3, 'employee', e.id FROM employees e \
@@ -139,7 +196,7 @@ pub mod ssr {
         )
         .bind(employee)
         .bind(actor.tenant_id)
-        .bind(&unknown_password)
+        .bind(unknown_password)
         .fetch_one(&mut *tx)
         .await
         .map_err(email_conflict)?;
