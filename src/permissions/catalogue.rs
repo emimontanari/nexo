@@ -419,7 +419,7 @@ pub const CATALOGUE: &[Info] = &[
         "La tabla del equipo y la hoja de marcaje de cada persona.").applied(),
     info(P::TimeControlExport, "control_horario.exportar", M::ControlHorario, S::App, R::Team, LEADER, BY_LEADER,
         "Descargar reportes de asistencia",
-        "Baja los reportes CSV del equipo con los filtros aplicados.").applied(),
+        "Baja los reportes CSV del equipo con los filtros aplicados. Solo se aplica junto con «Ver el control horario del equipo».").applied(),
     info(P::TimeControlCorrect, "control_horario.corregir", M::ControlHorario, S::App, R::Team, LEADER, BY_LEADER,
         "Corregir fichadas",
         "Edita las marcas de un día del equipo, con motivo.").applied(),

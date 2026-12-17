@@ -29,7 +29,7 @@
 //! person or an área, or substitute of an approver for a range
 //! (`vacaciones.aprobadores`, Administrador's alone). Being named is its
 //! own, explicit grant: whoever is named approver by a rule, or substitute
-//! in a range that has not ended ([`Grants::named_approver`]), holds
+//! in a range in force ([`Grants::named_approver`]), holds
 //! `vacaciones.decidir` whatever their roles — but only that, and only as
 //! the gate: which requests they decide is always the approver chain's
 //! answer per request (`crate::leaves::approver`, steps 1 and 2 and the
@@ -161,10 +161,18 @@ impl Grants {
 
     /// How far `permission` reaches for this user, if they hold it:
     /// Administrador the company, anyone else the catalogue's reach of a
-    /// role of theirs that the company granted it to.
+    /// role of theirs that the company granted it to. Exporting requires
+    /// seeing: `control_horario.exportar` takes effect only together with
+    /// `control_horario.ver_equipo` (the report is the listing's data), so
+    /// the reports page and the CSV answer alike.
     fn reach(&self, permission: Permission) -> Option<Reach> {
         if self.admin {
             return Some(Reach::Company);
+        }
+        if permission == Permission::TimeControlExport
+            && self.reach(Permission::TimeControlTeam).is_none()
+        {
+            return None;
         }
         // Colaborador is whoever has a legajo; its general reads apply to an
         // account without one too (S18).
@@ -183,8 +191,9 @@ impl Grants {
 
     /// Whether RR.HH. named the user leave approver: of a person or an área
     /// (`leave_approver_rules`), or substitute of an approver in a range
-    /// that has not ended (`leave_approver_substitutes`; the day before
-    /// counts too, so no company's zone ends it early). It is the gate of
+    /// in force (`leave_approver_substitutes`; the day before its end and
+    /// the day after its start count too, so no company's zone ends it
+    /// early or starts it late). It is the gate of
     /// deciding (S19); which requests is the chain's, per request.
     pub fn named_approver(&self) -> bool {
         self.approver
@@ -278,6 +287,7 @@ pub async fn resolve(pool: &PgPool, user: &AuthUser) -> Result<Grants, ServerFnE
                             WHERE r.tenant_id = $1 AND r.approver_user_id = $3) \
                     OR EXISTS (SELECT 1 FROM leave_approver_substitutes s \
                                WHERE s.tenant_id = $1 AND s.substitute_user_id = $3 \
+                                 AND s.from_date <= CURRENT_DATE + 1 \
                                  AND s.to_date >= CURRENT_DATE - 1)"
         ))
         .bind(user.tenant_id)

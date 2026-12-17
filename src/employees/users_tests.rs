@@ -373,15 +373,24 @@ async fn deactivating_and_reactivating_date_the_new_state(pool: sqlx::PgPool) {
     super::ssr::reactivate(&pool, &actor, alba).await.unwrap();
     assert_eq!(changed_at(&pool, alba).await, reactivated);
 
-    // The soft status write dates a change, and only a change.
+    // The soft status write dates a change, and only a change. The date
+    // starts from a value the test sets, long past, so the check never
+    // compares two readings of a clock that can step back.
+    let long_ago: DateTime<Utc> = "2000-01-01T00:00:00Z".parse().unwrap();
+    sqlx::query("UPDATE employees SET status_changed_at = $2 WHERE id = $1")
+        .bind(alba)
+        .bind(long_ago)
+        .execute(&pool)
+        .await
+        .unwrap();
     super::ssr::set_status(&pool, DEMO_ORG_ID, alba, "active")
         .await
         .unwrap();
-    assert_eq!(changed_at(&pool, alba).await, reactivated);
+    assert_eq!(changed_at(&pool, alba).await, long_ago);
     super::ssr::set_status(&pool, DEMO_ORG_ID, alba, "inactive")
         .await
         .unwrap();
-    assert!(changed_at(&pool, alba).await > reactivated);
+    assert!(changed_at(&pool, alba).await > long_ago);
 }
 
 #[sqlx::test(migrations = "./migrations")]

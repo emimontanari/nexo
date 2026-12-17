@@ -897,6 +897,21 @@ pub(super) async fn page(app: &axum::Router, path: &str, session: &str) -> Strin
     text(response).await
 }
 
+/// Saves Líder's default permissions without `gone`, as RR.HH.
+/// (`admin@control.test`) does in the roles screen.
+pub(super) async fn leader_without(pool: &sqlx::PgPool, gone: &[crate::permissions::Permission]) {
+    use crate::permissions::{Permission, SystemRole};
+
+    let admin = super::correction_tests::signed(pool, "admin@control.test").await;
+    let keys: Vec<String> = Permission::all()
+        .filter(|p| p.default_for(SystemRole::Leader) && !gone.contains(p))
+        .map(|p| p.key().to_owned())
+        .collect();
+    crate::permissions::roles::ssr::save(pool, &admin, SystemRole::Leader, &keys)
+        .await
+        .unwrap();
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn the_endpoint_scopes_every_profile_and_refuses_a_collaborator(pool: sqlx::PgPool) {
     let c = company(&pool).await;

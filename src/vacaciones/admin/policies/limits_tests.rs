@@ -355,15 +355,15 @@ async fn blocked_dates_are_checked_and_every_change_is_logged(pool: sqlx::PgPool
 /// clock says. `changed_at` is the database's `now()`, and a clock can
 /// step back between two writes (the test VM's is re-synced with the host
 /// about every 10 s and goes back ~0.2 s), stamping a later change before
-/// an earlier one. Here every change is stamped a second before the one
-/// recorded before it; the history (newest first) and the log (oldest
+/// an earlier one. Here every change is stamped a day before the one
+/// recorded before it (a day, so no slow run can undo the step); the history (newest first) and the log (oldest
 /// first) still follow the recording order.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_clock_that_steps_back_does_not_reorder_the_log(pool: sqlx::PgPool) {
     sqlx::raw_sql(
         "CREATE FUNCTION step_back() RETURNS trigger LANGUAGE plpgsql AS $$ \
          BEGIN \
-             NEW.changed_at := now() - make_interval(secs => \
+             NEW.changed_at := now() - make_interval(days => \
                  (SELECT count(*) FROM leave_policy_changes)::int); \
              RETURN NEW; \
          END $$; \

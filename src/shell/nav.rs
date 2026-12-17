@@ -45,6 +45,12 @@ pub const PANEL_HOME: &str = panel_path!();
 /// of [`PANEL_HOME`] (both come from [`panel_path!`]).
 pub const HOME_ROUTE: &str = panel_path!("muro");
 
+/// Control horario: the team's table (`control_horario.ver_equipo`). Whoever
+/// only decides its corrections (`control_horario.decidir_correcciones`)
+/// reaches the section at its "Aprobaciones" tab instead
+/// ([`NavItem::landing`]).
+pub const TIME_CONTROL_ROUTE: &str = panel_path!("control-horario");
+
 /// URL of the admin console home (a landing with one card per section).
 pub const ADMIN_HOME: &str = admin_path!();
 
@@ -146,6 +152,21 @@ impl NavItem {
     pub fn visible_to(&self, role: Role, held: &Held) -> bool {
         self.roles.contains(&role) || self.permissions.iter().any(|p| held.has(*p))
     }
+
+    /// This entry as a holder of `held` who sees it reaches it: Control
+    /// horario opens its "Aprobaciones" tab for whoever does not see the
+    /// team's table (they only decide the corrections; the table would
+    /// refuse them). Every other entry is unchanged.
+    pub fn landing(self, held: &Held) -> NavItem {
+        if self.route == TIME_CONTROL_ROUTE && !held.has(Permission::TimeControlTeam) {
+            NavItem {
+                route: crate::control_horario::approvals::APPROVALS_HREF,
+                ..self
+            }
+        } else {
+            self
+        }
+    }
 }
 
 /// An entry only its permission shows.
@@ -235,7 +256,7 @@ pub const COLLAB_NAV: &[NavItem] = &[
     },
     NavItem {
         label: "Control horario",
-        route: "/panel/control-horario",
+        route: TIME_CONTROL_ROUTE,
         icon: IconName::CalendarCheck,
         group: NavGroup::MiTrabajo,
         roles: NOBODY,
@@ -330,12 +351,13 @@ impl ShellKind {
     }
 
     /// The entries of this shell a user stored as `role` who holds `held`
-    /// sees, in display order.
+    /// sees, in display order, each where it takes them
+    /// ([`NavItem::landing`]).
     pub fn items_for(self, role: Role, held: &Held) -> Vec<NavItem> {
         self.nav()
             .iter()
             .filter(|item| item.visible_to(role, held))
-            .copied()
+            .map(|item| item.landing(held))
             .collect()
     }
 

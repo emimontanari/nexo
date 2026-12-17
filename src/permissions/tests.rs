@@ -850,7 +850,13 @@ async fn revoking_a_default_flips_exactly_that_permission(pool: sqlx::PgPool) {
                 .filter(|(was, is)| was != is)
                 .map(|(was, _)| was.0)
                 .collect();
-            assert_eq!(flipped, BTreeSet::from([*revoked]), "{}", revoked.key());
+            // Exporting requires seeing: `control_horario.exportar` goes
+            // with `control_horario.ver_equipo`.
+            let mut expected = BTreeSet::from([*revoked]);
+            if *revoked == Permission::TimeControlTeam {
+                expected.insert(Permission::TimeControlExport);
+            }
+            assert_eq!(flipped, expected, "{}", revoked.key());
             assert!(!after.holds(*revoked));
             // Granting it back restores everything.
             let all: Vec<String> = defaults.iter().map(|p| p.key().to_owned()).collect();

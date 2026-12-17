@@ -471,6 +471,41 @@ async fn s19_a_named_approver_decides_what_the_chain_assigns_and_nothing_else(po
     assert!(!decides(&pool, &w, Situation::Plain, r1).await, "their own");
 }
 
+/// S19: a substitute holds the gate only while their range is in force,
+/// as the chain reads it: one whose range starts in the future does not
+/// hold `vacaciones.decidir` yet and has no "Aprobaciones"; one in force
+/// does.
+#[sqlx::test]
+async fn s19_a_substitute_holds_the_gate_only_while_their_range_is_in_force(pool: sqlx::PgPool) {
+    let w = World::build(&pool).await;
+    let today = crate::leaves::clock::today(&pool, w.a).await.unwrap();
+    let substitute = |from: chrono::NaiveDate, to: chrono::NaiveDate| {
+        sqlx::query(
+            "INSERT INTO leave_approver_substitutes \
+                 (tenant_id, approver_user_id, substitute_user_id, from_date, to_date) \
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(w.a)
+        .bind(w.get(Situation::Leader).user.id)
+        .bind(w.get(Situation::Plain).user.id)
+        .bind(from)
+        .bind(to)
+        .execute(&pool)
+    };
+    let plain = Situation::Plain;
+    assert!(!held(&pool, &w, plain).await.has(P::LeaveDecide));
+
+    substitute(today + chrono::Days::new(7), today + chrono::Days::new(14))
+        .await
+        .unwrap();
+    assert!(!held(&pool, &w, plain).await.has(P::LeaveDecide), "not yet");
+    assert!(!nav(&pool, &w, plain).await.contains(&"Aprobaciones"));
+
+    substitute(today, today).await.unwrap();
+    assert!(held(&pool, &w, plain).await.has(P::LeaveDecide), "in force");
+    assert!(nav(&pool, &w, plain).await.contains(&"Aprobaciones"));
+}
+
 /// S19 with the grants: a leader decides their reports' requests
 /// (`vacaciones.decidir`), never anyone else's unless named; revoking the
 /// permission from Líder takes that away (the chain falls to RR.HH.), and a

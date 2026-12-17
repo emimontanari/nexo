@@ -22,8 +22,8 @@ use uuid::Uuid;
 use super::export::{self, ReportKind};
 use super::filters::Query;
 use super::tests::{
-    app, approved_leave, assign, company, date, employee, holiday, instant, login, mark, page,
-    publish, shift_id, D, NEXT,
+    app, approved_leave, assign, company, date, employee, holiday, instant, leader_without, login,
+    mark, page, publish, shift_id, D, NEXT,
 };
 use super::{Incident, Period, DENIED, RANGE_BACKWARDS, RANGE_TOO_LONG};
 use crate::tenant::DEMO_ORG_ID;
@@ -359,6 +359,59 @@ async fn the_export_scopes_every_profile_and_refuses_a_collaborator(pool: sqlx::
     let (status, _, body) = get(&app, &path, None, Some(now)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert!(!body.starts_with('\u{FEFF}'), "{body:?}");
+}
+
+/// Exporting requires seeing: `control_horario.exportar` takes effect only
+/// together with `control_horario.ver_equipo` (the report is the
+/// listing's data), so the reports page and the CSV agree. Without either
+/// one, a leader is refused on both; with `ver_equipo` alone they keep the
+/// table, without the report controls.
+#[sqlx::test(migrations = "./migrations")]
+async fn exporting_takes_effect_only_together_with_seeing_the_team(pool: sqlx::PgPool) {
+    use crate::permissions::Permission;
+
+    company(&pool).await;
+    let app = app(pool.clone());
+    let leader = login(&app, "lidia@control.test").await;
+    let now = instant(&pool, NEXT, "12:00").await;
+    let csv = format!(
+        "{EXPORT}?periodo=diario&fecha={D}&tipo=consolidado",
+        EXPORT = export::EXPORT_PATH
+    );
+    let reports = format!("{}?periodo=diario&fecha={D}", export::REPORTS_HREF);
+
+    for gone in [Permission::TimeControlTeam, Permission::TimeControlExport] {
+        let key = gone.key();
+        leader_without(&pool, &[gone]).await;
+        let (status, _, body) = export(&app, &csv, &leader, now).await;
+        assert_ne!(status, StatusCode::OK, "without {key}: {body}");
+        assert_eq!(body, DENIED, "without {key}");
+        let body = page(&app, &reports, &leader).await;
+        assert!(body.contains(DENIED), "without {key}: {body}");
+        for absent in [">Generar<", "Reportes de horas", "reportes.csv"] {
+            assert!(!body.contains(absent), "without {key}: {absent}: {body}");
+        }
+    }
+    // `ver_equipo` without `exportar` (the last one revoked above): the
+    // table, without the report controls.
+    let body = page(&app, "/panel/control-horario", &leader).await;
+    assert!(body.contains(r#"data-control="tabla""#), "{body}");
+    for absent in [
+        "Generar reportes",
+        r#"aria-label="Descargar reporte""#,
+        "reportes.csv",
+    ] {
+        assert!(!body.contains(absent), "{absent}: {body}");
+    }
+
+    // Both: the page and the CSV serve them.
+    leader_without(&pool, &[]).await;
+    let (status, _, body) = export(&app, &csv, &leader, now).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("Ana Prueba"), "{body}");
+    let body = page(&app, &reports, &leader).await;
+    assert!(body.contains(">Generar<"), "{body}");
+    assert!(!body.contains(DENIED), "{body}");
 }
 
 // ---------------------------------------------------------------------------

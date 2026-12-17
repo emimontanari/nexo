@@ -92,7 +92,9 @@ pub async fn notify_each(
 type Row = (Uuid, String, String, String, String, NaiveDateTime, bool);
 
 /// The latest [`LIST_MAX`] notifications of `user` in `tenant`, unread
-/// first and then newest, dated in the company's zone.
+/// first and then newest (the last written: `seq`, never the clock's
+/// stamp, which can step back between two writes), dated in the company's
+/// zone.
 pub async fn list(
     pool: &PgPool,
     tenant: Uuid,
@@ -104,7 +106,7 @@ pub async fn list(
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT id, kind, title, body, link, created_at AT TIME ZONE $3, read_at IS NULL \
          FROM notifications WHERE tenant_id = $1 AND user_id = $2 \
-         ORDER BY read_at IS NOT NULL, created_at DESC, seq DESC LIMIT $4",
+         ORDER BY read_at IS NOT NULL, seq DESC LIMIT $4",
     )
     .bind(tenant)
     .bind(user)
@@ -173,4 +175,62 @@ pub async fn mark_all_read(pool: &PgPool, tenant: Uuid, user: Uuid) -> Result<()
     .execute(pool)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tenant::DEMO_ORG_ID;
+
+    /// The titles `user` is listed, in order.
+    async fn titles(pool: &PgPool, user: Uuid) -> Vec<String> {
+        list(pool, DEMO_ORG_ID, user)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|notification| notification.title)
+            .collect()
+    }
+
+    /// Newest is the one written last, whatever the clock stamped: a clock
+    /// that steps back between two writes stamps the later one earlier,
+    /// and it still comes first. Unread still come before read.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_list_follows_the_writing_order_not_the_clock(pool: PgPool) {
+        let user: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (tenant_id, email, password_hash, role) \
+             VALUES ($1, 'avisos@nexo.test', 'x', 'employee') RETURNING id",
+        )
+        .bind(DEMO_ORG_ID)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        for title in ["Primero", "Segundo"] {
+            assert!(
+                notify(&mut conn, DEMO_ORG_ID, user, "test", title, "", "/panel")
+                    .await
+                    .unwrap()
+            );
+        }
+        drop(conn);
+        // The clock went back a day before the second write.
+        sqlx::query(
+            "UPDATE notifications SET created_at = created_at - interval '1 day' \
+             WHERE title = 'Segundo'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(titles(&pool, user).await, ["Segundo", "Primero"]);
+
+        // Read ones go after the unread, whatever their order.
+        let second: Uuid =
+            sqlx::query_scalar("SELECT id FROM notifications WHERE title = 'Segundo'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        mark_read(&pool, DEMO_ORG_ID, user, second).await.unwrap();
+        assert_eq!(titles(&pool, user).await, ["Primero", "Segundo"]);
+    }
 }
