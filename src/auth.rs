@@ -22,6 +22,8 @@ use leptos_router::components::Redirect;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod access;
+
 /// Role of a platform user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Role {
@@ -1093,7 +1095,7 @@ pub mod ssr {
     /// Sets (or expires, with `max_age_seconds = 0`) the session cookie
     /// on the current server-function response. Both carry the same
     /// attributes, `Secure` included when configured (`NEXO_COOKIE_SECURE`).
-    fn set_cookie_header(token: &str, max_age_seconds: i64) {
+    pub(in crate::auth) fn set_cookie_header(token: &str, max_age_seconds: i64) {
         let Some(options) = use_context::<ResponseOptions>() else {
             return;
         };
@@ -1168,8 +1170,10 @@ pub mod ssr {
     /// standard 7-day expiry. Only a successful sign-in opens one, so the
     /// same statement records the account's first sign-in, once (S1 of
     /// `odd/tasks/usuarios-roles-ajustes.md`: it ends "Sin ingresar").
-    pub async fn create_session_row(
-        pool: &PgPool,
+    /// Runs on a pool or inside a transaction (a password chosen through
+    /// an access link signs in with it, [`super::access`]).
+    pub async fn create_session_row<'e>(
+        executor: impl sqlx::PgExecutor<'e>,
         user_id: Uuid,
         token: &str,
     ) -> Result<(), ServerFnError> {
@@ -1182,7 +1186,7 @@ pub mod ssr {
         )
         .bind(hash_token(token))
         .bind(user_id)
-        .execute(pool)
+        .execute(executor)
         .await?;
         Ok(())
     }

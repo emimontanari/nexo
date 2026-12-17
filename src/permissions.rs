@@ -80,6 +80,7 @@
 //! | `employees/users.rs:444` + `:685` | `list_users` | Admin | company | `usuarios.ver` · **migrated** |
 //! | `employees/users.rs:459` | `user_filters` | Admin | company | `usuarios.ver` · **migrated** |
 //! | `employees/users.rs:826` + `:685` | users CSV route | Admin | company | `usuarios.exportar` · **migrated** |
+//! | `employees/access.rs` (T10a) | `invite_user`, `renew_invitation`, `reset_password_link` | Admin | company | `usuarios.editar` · **migrated** |
 //! | `settings.rs:233` + `:270` | `load_settings` | Admin | company | `ajustes.generales` · **migrated** |
 //! | `settings.rs:249` + `:270` | `save_settings` | Admin | company | `ajustes.generales` · **migrated** |
 //! | `vacaciones/admin/policies/server.rs:147` | `save_time_zone` | Admin | company | `ajustes.generales` · **migrated** |
@@ -153,7 +154,7 @@
 //! | `permissions/roles.rs` (T8: every server function and `ssr::allowed`) | the roles screen | Admin | — | `consola.ingresar` · **migrated** |
 //! | `shell/nav.rs:138`-`:140` | navigation: Aprobaciones, Control horario (LEADERS), ADMIN_NAV (ADMINS), the rest (EVERYONE) | by entry | — | the permission of each entry's page · ADMIN_NAV **migrated** (`consola.ingresar`); the rest **migrated** (any of the page's permissions; Turnos: `turnos.ver_propios` or `turnos.ver_equipo`; Control horario: `control_horario.ver_equipo` or `.decidir_correcciones`) |
 //! | `shell/nav.rs:304`, `shell/topbar.rs:130` | the console switcher | Admin | — | `consola.ingresar` · **migrated** |
-//! | `auth.rs` `current_user`/`login`/`logout`, `shell/session.rs:20`, `notifications.rs:126`-`:166`, `muro/data.rs:26` | session and one's own notifications | any account | self | none (session plumbing) |
+//! | `auth.rs` `current_user`/`login`/`logout`, `auth/access.rs` `access_link`/`choose_password` (T10a, public: the link's token is the authority), `shell/session.rs:20`, `notifications.rs:126`-`:166`, `muro/data.rs:26` | session and one's own notifications | any account | self | none (session plumbing) |
 
 pub mod catalogue;
 pub mod editor;

@@ -6,6 +6,7 @@ use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod access;
 pub mod users;
 pub mod users_page;
 
@@ -359,7 +360,7 @@ pub mod ssr {
 
     /// The single error for writing to an unknown employee id; another
     /// tenant's id gets exactly this one too.
-    const EMPLOYEE_NOT_FOUND: &str = "El legajo no existe.";
+    pub(crate) const EMPLOYEE_NOT_FOUND: &str = "El legajo no existe.";
 
     /// An admin deactivating the legajo linked to their own account.
     const OWN_LEGAJO: &str = "No podés desactivar tu propio legajo. \
@@ -460,7 +461,7 @@ pub mod ssr {
 
     /// Whether `id` names a department of `tenant_id`.
     async fn department_in_tenant(
-        pool: &PgPool,
+        conn: &mut PgConnection,
         tenant_id: Uuid,
         id: Uuid,
     ) -> Result<bool, ServerFnError> {
@@ -469,14 +470,14 @@ pub mod ssr {
         )
         .bind(id)
         .bind(tenant_id)
-        .fetch_one(pool)
+        .fetch_one(conn)
         .await?;
         Ok(found)
     }
 
     /// Whether `id` names an employee of `tenant_id`.
     async fn employee_in_tenant(
-        pool: &PgPool,
+        conn: &mut PgConnection,
         tenant_id: Uuid,
         id: Uuid,
     ) -> Result<bool, ServerFnError> {
@@ -485,7 +486,7 @@ pub mod ssr {
         )
         .bind(id)
         .bind(tenant_id)
-        .fetch_one(pool)
+        .fetch_one(conn)
         .await?;
         Ok(found)
     }
@@ -545,10 +546,27 @@ pub mod ssr {
         opening: Option<&str>,
         position_id: Option<&str>,
     ) -> Result<Uuid, ServerFnError> {
+        let mut tx = pool.begin().await?;
+        let saved = save_legajo_in(&mut tx, tenant_id, id, input, opening, position_id).await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+
+    /// [`save_legajo`] inside the caller's transaction, which commits it
+    /// (an invitation creates the legajo and its account together,
+    /// [`super::access`]). A refusal returns before writing anything.
+    pub(crate) async fn save_legajo_in(
+        conn: &mut PgConnection,
+        tenant_id: Uuid,
+        id: Option<Uuid>,
+        input: &EmployeeInput,
+        opening: Option<&str>,
+        position_id: Option<&str>,
+    ) -> Result<Uuid, ServerFnError> {
         let opening = super::parse_opening(opening).map_err(ServerFnError::new)?;
         validate(input)?;
         if let Some(id) = id {
-            if !employee_in_tenant(pool, tenant_id, id).await? {
+            if !employee_in_tenant(&mut *conn, tenant_id, id).await? {
                 return Err(ServerFnError::new(EMPLOYEE_NOT_FOUND));
             }
         }
@@ -569,18 +587,18 @@ pub mod ssr {
         let phone = normalize_optional(&input.phone);
 
         if let Some(department_id) = department_id {
-            if !department_in_tenant(pool, tenant_id, department_id).await? {
+            if !department_in_tenant(&mut *conn, tenant_id, department_id).await? {
                 return Err(ServerFnError::new("El área seleccionada no existe."));
             }
         }
         if let Some(manager_id) = manager_id {
-            if !employee_in_tenant(pool, tenant_id, manager_id).await? {
+            if !employee_in_tenant(&mut *conn, tenant_id, manager_id).await? {
                 return Err(ServerFnError::new("El manager seleccionado no existe."));
             }
         }
 
         if let Some(id) = id {
-            ensure_no_cycle(pool, tenant_id, id, manager_id).await?;
+            ensure_no_cycle(&mut *conn, tenant_id, id, manager_id).await?;
         }
 
         // employees.email is globally unique (decision L8: one user = one
@@ -595,18 +613,17 @@ pub mod ssr {
         .bind(tenant_id)
         .bind(&email)
         .bind(id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await?;
         if duplicate.is_some() {
             return Err(ServerFnError::new(DUPLICATE_EMAIL));
         }
 
-        let mut tx = pool.begin().await?;
         let choice = match position_id {
             Some(chosen) => PositionChoice::Chosen(chosen),
             None => PositionChoice::Named(&input.position),
         };
-        let (position_id, position) = resolve_position(&mut tx, tenant_id, choice).await?;
+        let (position_id, position) = resolve_position(&mut *conn, tenant_id, choice).await?;
         let saved = match id {
             Some(id) => {
                 // Scoped to the tenant: another tenant's id matches no row,
@@ -634,7 +651,7 @@ pub mod ssr {
                 .bind(tenant_id)
                 .bind(opening)
                 .bind(position_id)
-                .execute(&mut *tx)
+                .execute(&mut *conn)
                 .await
                 .map_err(email_conflict)?;
                 if updated.rows_affected() == 0 {
@@ -664,21 +681,26 @@ pub mod ssr {
                 .bind(birth_date)
                 .bind(opening)
                 .bind(position_id)
-                .fetch_one(&mut *tx)
+                .fetch_one(&mut *conn)
                 .await
                 .map_err(email_conflict)?;
                 new_id
             }
         };
-        tx.commit().await?;
         Ok(saved)
     }
 
-    /// Maps a violation of the global email constraint to the generic
-    /// duplicate error (see [`save`]); any other error passes through.
-    fn email_conflict(err: sqlx::Error) -> ServerFnError {
+    /// Maps a violation of the global email constraint of the legajos or of
+    /// the accounts (an invitation creates both) to the generic duplicate
+    /// error (see [`save`]); any other error passes through.
+    pub(crate) fn email_conflict(err: sqlx::Error) -> ServerFnError {
         match &err {
-            sqlx::Error::Database(db) if db.constraint() == Some("employees_email_key") => {
+            sqlx::Error::Database(db)
+                if matches!(
+                    db.constraint(),
+                    Some("employees_email_key" | "users_email_key")
+                ) =>
+            {
                 ServerFnError::new(DUPLICATE_EMAIL)
             }
             _ => ServerFnError::from(err),
@@ -809,7 +831,8 @@ pub mod ssr {
     /// leave requests that start after `today`
     /// ([`crate::leaves::offboarding::cancel_future_requests`], S6 of
     /// `odd/tasks/vacaciones-periodo-lct.md`) and deletes the sessions of
-    /// the accounts linked to it (S11 of `odd/tasks/vacaciones-cierre.md`);
+    /// the accounts linked to it (S11 of `odd/tasks/vacaciones-cierre.md`)
+    /// and their access links ([`crate::auth::access`]);
     /// deactivating an inactive legajo again changes nothing. Returns how many were cancelled.
     /// Another tenant's id is rejected like a nonexistent one. Refused,
     /// writing nothing, when [`refusal`] says so.
@@ -858,14 +881,19 @@ pub mod ssr {
         // S11 of `odd/tasks/vacaciones-cierre.md`: the person loses access.
         // The session lookup already refuses an inactive legajo; deleting
         // the sessions of the accounts linked to it is defence in depth.
-        sqlx::query(
-            "DELETE FROM sessions WHERE user_id IN \
-             (SELECT id FROM users WHERE tenant_id = $1 AND employee_id = $2)",
-        )
-        .bind(tenant_id)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+        // Their access links go too (T10a of
+        // `odd/tasks/usuarios-roles-ajustes.md`), so a reactivation brings
+        // none back.
+        for table in ["sessions", "access_links"] {
+            sqlx::query(&format!(
+                "DELETE FROM {table} WHERE user_id IN \
+                 (SELECT id FROM users WHERE tenant_id = $1 AND employee_id = $2)"
+            ))
+            .bind(tenant_id)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        }
         tx.commit().await?;
         Ok(cancelled)
     }
@@ -916,7 +944,7 @@ pub mod ssr {
     /// Rejects a manager chain that loops back to `employee_id` (or itself).
     /// The walk stays inside `tenant_id`: a chain never leaves the tenant.
     pub async fn ensure_no_cycle(
-        pool: &PgPool,
+        conn: &mut PgConnection,
         tenant_id: Uuid,
         employee_id: Uuid,
         new_manager_id: Option<Uuid>,
@@ -943,7 +971,7 @@ pub mod ssr {
                 sqlx::query_as("SELECT manager_id FROM employees WHERE id = $1 AND tenant_id = $2")
                     .bind(current)
                     .bind(tenant_id)
-                    .fetch_optional(pool)
+                    .fetch_optional(&mut *conn)
                     .await?;
             match next {
                 Some((Some(next_id),)) => current = next_id,

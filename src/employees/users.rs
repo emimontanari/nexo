@@ -783,7 +783,9 @@ pub mod ssr {
 
     /// The instant of the request: in test builds a fixed `x-test-now`
     /// header can inject it; production always reads the server's clock.
-    fn request_now(headers: &HeaderMap) -> DateTime<Utc> {
+    /// The access links read their instant here too
+    /// ([`crate::auth::access`]).
+    pub(crate) fn request_now(headers: &HeaderMap) -> DateTime<Utc> {
         #[cfg(test)]
         if let Some(raw) = headers
             .get("x-test-now")

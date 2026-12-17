@@ -142,6 +142,9 @@ mod tests {
     // A revoked Líder permission leaves the leader's screens (T9, second
     // part) through HTTP.
     mod leader_http;
+    // Access links: invitation, reset and the public page (T10a of
+    // `odd/tasks/usuarios-roles-ajustes.md`) through HTTP.
+    mod access_http;
 
     use super::{build_router, build_router_with, build_router_with_limiter};
     use crate::auth::ssr::{hash_password, LoginRateLimiter, MAX_LOGIN_EMAIL_LEN};

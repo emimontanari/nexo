@@ -1430,7 +1430,11 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 // `role_changes` and of `attendance_corrections`, under
                 // their prefixes; its unique indexes add no other column.
                 || x.starts_with("role_permissions|")
-                || x.starts_with("role_changes|")),
+                || x.starts_with("role_changes|")
+                // 0044 (access links, T10a of `usuarios-roles-ajustes`)
+                // too: the links to choose a password; its keys and CHECKs
+                // add no other column.
+                || x.starts_with("access_links|")),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).
