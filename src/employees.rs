@@ -546,8 +546,11 @@ pub mod ssr {
         opening: Option<&str>,
         position_id: Option<&str>,
     ) -> Result<Uuid, ServerFnError> {
+        // The legajo's own rules need no database: checked before the
+        // transaction opens.
+        let opening = own_rules(input, opening)?;
         let mut tx = pool.begin().await?;
-        let saved = save_legajo_in(&mut tx, tenant_id, id, input, opening, position_id).await?;
+        let saved = save_checked_in(&mut tx, tenant_id, id, input, opening, position_id).await?;
         tx.commit().await?;
         Ok(saved)
     }
@@ -563,8 +566,31 @@ pub mod ssr {
         opening: Option<&str>,
         position_id: Option<&str>,
     ) -> Result<Uuid, ServerFnError> {
+        let opening = own_rules(input, opening)?;
+        save_checked_in(conn, tenant_id, id, input, opening, position_id).await
+    }
+
+    /// The opening balance as sent ([`super::parse_opening`]), then the
+    /// legajo's own rules ([`validate`]): the first refusals of a save, in
+    /// that order, without the database.
+    fn own_rules(
+        input: &EmployeeInput,
+        opening: Option<&str>,
+    ) -> Result<Option<i32>, ServerFnError> {
         let opening = super::parse_opening(opening).map_err(ServerFnError::new)?;
         validate(input)?;
+        Ok(opening)
+    }
+
+    /// The rest of a save, once [`own_rules`] passed (`opening` parsed).
+    async fn save_checked_in(
+        conn: &mut PgConnection,
+        tenant_id: Uuid,
+        id: Option<Uuid>,
+        input: &EmployeeInput,
+        opening: Option<i32>,
+        position_id: Option<&str>,
+    ) -> Result<Uuid, ServerFnError> {
         if let Some(id) = id {
             if !employee_in_tenant(&mut *conn, tenant_id, id).await? {
                 return Err(ServerFnError::new(EMPLOYEE_NOT_FOUND));
@@ -2627,5 +2653,30 @@ mod tests {
         assert_eq!(forms, 1, "{html}");
         let hidden = open_tags(&html, r#"name="id""#)[0];
         assert_eq!(attr(hidden, "value"), Some(id.to_string().as_str()));
+    }
+
+    /// A legajo its own rules refuse is refused before the database is
+    /// needed (the pool here is closed), with the same messages in the same
+    /// order: the opening balance, then the names.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_legajo_its_rules_refuse_needs_no_database(pool: sqlx::PgPool) {
+        pool.close().await;
+        let blank = EmployeeInput {
+            first_name: " ".into(),
+            last_name: "Paz".into(),
+            email: "eva@nexo.test".into(),
+            hire_date: "2026-01-01".into(),
+            ..EmployeeInput::default()
+        };
+        for (opening, message) in [
+            (None, "Nombre y apellido son obligatorios."),
+            (Some("x"), super::OPENING_INVALID),
+        ] {
+            let refused = ssr::save_legajo(&pool, DEMO_ORG_ID, None, &blank, opening, None)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(refused.contains(message), "{refused}");
+        }
     }
 }

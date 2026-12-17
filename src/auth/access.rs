@@ -21,14 +21,22 @@
 //!   ([`ssr::choose_at`]).
 //! - A link works while its expiry is after the instant of the request and
 //!   the account's legajo is not inactive (the session lookup's rule,
-//!   [`super::ssr::LEGAJO_ALLOWS_SIGN_IN`]); deactivating the legajo deletes
+//!   [`super::ssr::LEGAJO_ALLOWS_SIGN_IN`]); an invitation, only while the
+//!   account has never signed in (its first sign-in deletes it,
+//!   [`super::ssr::create_session_row`]). Deactivating the legajo deletes
 //!   its links. A link that does not work (unknown, expired, used, replaced,
 //!   or of a deactivated person) always gets the same error card, which
-//!   names neither the person nor the company.
+//!   names neither the person nor the company, and its use the same
+//!   refusal whatever the password; a failed lookup gets a generic
+//!   message instead, never the card.
+//! - The pages and the answer of [`choose_password`] are sent with
+//!   `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
+//! - Cross-site posts: [`choose_password`] is a server function like
+//!   `login`, and needs a live single-use token besides.
 //! - Who issues links is RR.HH.: [`crate::employees::access`].
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
-use leptos::either::Either;
+use leptos::either::EitherOf3;
 use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
 use serde::{Deserialize, Serialize};
@@ -106,7 +114,9 @@ pub const TOO_SHORT: &str = "La contraseña tiene que tener al menos 8 caractere
 pub const MISMATCH: &str = "Las contraseñas no coinciden.";
 
 /// What the public page shows for the link of `purpose` with `token`:
-/// `None` when it does not work (no reason given).
+/// `None` when it does not work (no reason given). Any failure answers
+/// the generic unexpected-failure message, which says nothing about the
+/// link.
 #[server]
 pub async fn access_link(
     purpose: LinkPurpose,
@@ -114,13 +124,12 @@ pub async fn access_link(
 ) -> Result<Option<LinkInfo>, ServerFnError> {
     use crate::auth::ssr::pool;
 
-    let pool = pool().await?;
     let now = ssr::request_instant().await;
-    crate::leaves::failures::masked(
-        "access_link",
-        Uuid::nil(),
-        ssr::info_at(&pool, purpose, &token, now).await,
-    )
+    let found = match pool().await {
+        Ok(pool) => ssr::info_at(&pool, purpose, &token, now).await,
+        Err(err) => Err(err),
+    };
+    crate::leaves::failures::masked("access_link", Uuid::nil(), found)
 }
 
 /// Sets the password of the account of the link of `purpose` with
@@ -135,6 +144,7 @@ pub async fn choose_password(
 ) -> Result<(), ServerFnError> {
     use crate::auth::ssr::{pool, set_cookie_header, SESSION_TTL_SECONDS};
 
+    ssr::keep_private();
     let pool = pool().await?;
     let now = ssr::request_instant().await;
     let session = crate::leaves::failures::masked(
@@ -205,7 +215,8 @@ pub mod ssr {
 
     /// The links that work, joined to their account (`u`), its legajo
     /// (`e`) and its company (`o`): the hash `$1`, the purpose `$2`, not
-    /// expired at instant `$3`, of an account whose legajo is not inactive.
+    /// expired at instant `$3`, of an account whose legajo is not inactive;
+    /// an invitation, only while the account has never signed in.
     fn live() -> String {
         format!(
             "FROM access_links l \
@@ -213,8 +224,22 @@ pub mod ssr {
              JOIN employees e ON e.id = u.employee_id AND e.tenant_id = u.tenant_id \
              JOIN organizations o ON o.id = l.tenant_id \
              WHERE l.token_hash = $1 AND l.purpose = $2 AND l.expires_at > $3 \
-               AND {LEGAJO_ALLOWS_SIGN_IN}"
+               AND {LEGAJO_ALLOWS_SIGN_IN} \
+               AND (l.purpose <> 'invitation' OR u.first_sign_in_at IS NULL)"
         )
+    }
+
+    /// Keeps the response of a link out of caches and out of the
+    /// `Referer` of anything it links to: the token is in its URL or its
+    /// form.
+    pub fn keep_private() {
+        use axum::http::header::{CACHE_CONTROL, REFERRER_POLICY};
+        use axum::http::HeaderValue;
+
+        if let Some(options) = leptos::prelude::use_context::<leptos_axum::ResponseOptions>() {
+            options.insert_header(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            options.insert_header(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+        }
     }
 
     /// Issues the link of `purpose` for account `user_id` (of legajo
@@ -289,8 +314,9 @@ pub mod ssr {
     /// company's deactivation lock (so a deactivation and the use of a link
     /// never interleave): the password changes, every link of the account
     /// is deleted, every other session of it ends and the first sign-in is
-    /// recorded if there was none. Refused, writing nothing, with
-    /// [`TOO_SHORT`], [`MISMATCH`] or [`EXPIRED`].
+    /// recorded if there was none. Refused, writing nothing: a link that
+    /// does not work with [`EXPIRED`], whatever the password; then
+    /// [`TOO_SHORT`] or [`MISMATCH`].
     pub async fn choose_at(
         pool: &PgPool,
         purpose: LinkPurpose,
@@ -299,15 +325,9 @@ pub mod ssr {
         confirmation: &str,
         now: DateTime<Utc>,
     ) -> Result<String, ServerFnError> {
-        if password.chars().count() < MIN_PASSWORD_CHARS {
-            return Err(ServerFnError::new(TOO_SHORT));
-        }
-        if password != confirmation {
-            return Err(ServerFnError::new(MISMATCH));
-        }
         let hash = hash_token(token);
-        // Checked before hashing, so a link that does not work costs no
-        // Argon2 hash; checked again under the lock below.
+        // The link first, so a dead one always answers the same and costs
+        // no Argon2 hash; checked again under the lock below.
         let tenant: Option<Uuid> = sqlx::query_scalar(&format!("SELECT l.tenant_id {}", live()))
             .bind(&hash)
             .bind(purpose.key())
@@ -317,6 +337,12 @@ pub mod ssr {
         let Some(tenant) = tenant else {
             return Err(ServerFnError::new(EXPIRED));
         };
+        if password.chars().count() < MIN_PASSWORD_CHARS {
+            return Err(ServerFnError::new(TOO_SHORT));
+        }
+        if password != confirmation {
+            return Err(ServerFnError::new(MISMATCH));
+        }
         let password_hash = hash_off_runtime(password.to_owned()).await?;
         let mut tx = pool.begin().await?;
         crate::employees::ssr::lock_deactivations(&mut tx, tenant).await?;
@@ -369,18 +395,28 @@ pub fn ResetPage() -> impl IntoView {
 #[component]
 fn AccessPage(purpose: LinkPurpose) -> impl IntoView {
     let token = use_params_map().with_untracked(|params| params.get("token").unwrap_or_default());
+    #[cfg(feature = "ssr")]
+    ssr::keep_private();
     let info = access_link(purpose, token.clone());
     view! {
         <div class="flex min-h-screen items-center justify-center bg-sidebar-admin px-4 py-10">
             <div class="w-full max-w-md">
                 <Await future=info blocking=true let:info>
                     {match info.clone() {
-                        Ok(Some(info)) => Either::Left(view! {
+                        Ok(Some(info)) => EitherOf3::A(view! {
                             <ChooseForm purpose token=token.clone() info/>
                         }),
-                        _ => Either::Right(view! {
+                        Ok(None) => EitherOf3::B(view! {
                             <Brand name="Nexo".to_owned()/>
                             <ExpiredCard purpose/>
+                        }),
+                        // The lookup failed: nothing is known about the
+                        // link, so nothing is said about it.
+                        Err(err) => EitherOf3::C(view! {
+                            <Brand name="Nexo".to_owned()/>
+                            <div class="rounded-card bg-surface p-6 shadow-overlay">
+                                <RefusalNote text=refusal_text(&err)/>
+                            </div>
                         }),
                     }}
                 </Await>
@@ -411,6 +447,15 @@ fn Brand(name: String) -> impl IntoView {
             </span>
             <b class="text-xl font-semibold">{name}</b>
         </div>
+    }
+}
+
+/// A refusal that is not about the link or the password fields (an
+/// unexpected failure), in the card.
+#[component]
+fn RefusalNote(text: String) -> impl IntoView {
+    view! {
+        <p class="rounded-control bg-danger-subtle px-3 py-2 text-sm text-danger-fg">{text}</p>
     }
 }
 
@@ -509,11 +554,7 @@ fn ChooseForm(purpose: LinkPurpose, token: String, info: LinkInfo) -> impl IntoV
                             autocomplete="new-password"
                             error=refused_with(MISMATCH)
                         />
-                        {move || other_refusal().map(|text| view! {
-                            <p class="rounded-control bg-danger-subtle px-3 py-2 text-sm text-danger-fg">
-                                {text}
-                            </p>
-                        })}
+                        {move || other_refusal().map(|text| view! { <RefusalNote text/> })}
                         <Button kind=ButtonType::Submit size=ButtonSize::Lg class="w-full">
                             "Guardar contraseña e ingresar"
                         </Button>

@@ -6,10 +6,14 @@
 //! edges are exact, never slept through.
 
 use super::*;
-use crate::auth::access::{ChoosePassword, IssuedLink, EXPIRED, MISMATCH, TOO_SHORT};
+use crate::attendance::clock::refusal_text;
+use crate::auth::access::ssr as links;
+use crate::auth::access::{ChoosePassword, IssuedLink, LinkPurpose, EXPIRED, MISMATCH, TOO_SHORT};
+use crate::auth::{AuthUser, Role};
 use crate::employees::access::{InviteUser, RenewInvitation, ResetPasswordLink};
 use crate::employees::users::ListUsers;
 use crate::employees::users_tests::{at, NOW};
+use crate::leaves::failures::UNEXPECTED_FAILURE;
 use chrono::{DateTime, Duration as Span, Utc};
 
 const DENIED: &str = "No tenés permisos para esta acción.";
@@ -137,13 +141,24 @@ async fn people(pool: &sqlx::PgPool, app: axum::Router) -> (String, String, Stri
 
 /// Invites Ana Ruiz as the admin at `now`.
 async fn invite_ana(app: axum::Router, admin: &str, now: DateTime<Utc>) -> IssuedLink {
+    invite(app, admin, " Ana ", "  Ana.Ruiz@Nexo.TEST ", now).await
+}
+
+/// Invites `first_name` Ruiz with `email` as the admin at `now`.
+async fn invite(
+    app: axum::Router,
+    admin: &str,
+    first_name: &str,
+    email: &str,
+    now: DateTime<Utc>,
+) -> IssuedLink {
     let (status, _, _, body) = call(
         app,
         InviteUser::PATH,
         &[
-            ("first_name", " Ana "),
+            ("first_name", first_name),
             ("last_name", "Ruiz"),
-            ("email", "  Ana.Ruiz@Nexo.TEST "),
+            ("email", email),
         ],
         Some(admin),
         now,
@@ -782,4 +797,616 @@ async fn deactivated_people_get_no_links_and_theirs_stop_working(pool: sqlx::PgP
     assert_eq!(response.status(), StatusCode::OK);
     let (_, body) = page_at(app.clone(), &link.path, now).await;
     expired_card(&body);
+}
+
+// ---------------------------------------------------------------------------
+// Follow-ups of the review of T10a
+// ---------------------------------------------------------------------------
+
+/// GETs a public page at instant `now`; returns its headers and body.
+async fn page_headers(
+    app: axum::Router,
+    path: &str,
+    now: DateTime<Utc>,
+) -> (axum::http::HeaderMap, String) {
+    let request = Request::builder()
+        .method("GET")
+        .uri(path)
+        .header(axum::http::header::ACCEPT, "text/html")
+        .header("x-test-now", now.to_rfc3339())
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    let headers = response.headers().clone();
+    (headers, body_text(response).await)
+}
+
+/// Asserts the headers that keep a link out of caches and referrers.
+fn private(headers: &axum::http::HeaderMap, what: &str) {
+    let value = |name: &str| headers.get(name).map(|v| v.to_str().unwrap().to_owned());
+    assert_eq!(
+        value("cache-control").as_deref(),
+        Some("no-store"),
+        "{what}"
+    );
+    assert_eq!(
+        value("referrer-policy").as_deref(),
+        Some("no-referrer"),
+        "{what}"
+    );
+}
+
+/// The admin of [`people`] as the server functions receive them.
+async fn admin_user(pool: &sqlx::PgPool) -> AuthUser {
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = 'admin@nexo.test'")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    AuthUser {
+        id,
+        tenant_id: DEMO_ORG_ID,
+        email: "admin@nexo.test".into(),
+        role: Role::Admin,
+        employee_id: None,
+        employee_full_name: None,
+    }
+}
+
+/// Holds the company's deactivation lock (connection 1) until the
+/// returned transaction ends.
+async fn hold_lock(pool: &sqlx::PgPool) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut held = pool.begin().await.unwrap();
+    crate::employees::ssr::lock_deactivations(&mut held, DEMO_ORG_ID)
+        .await
+        .unwrap();
+    held
+}
+
+/// Whether `n` lock requests of this test's database end up waiting (the
+/// operations in flight reached the lock; a use hashes its password first,
+/// slow in a debug build, so this waits up to 30 s).
+async fn lock_waiters(pool: &sqlx::PgPool, n: i64) -> bool {
+    for _ in 0..1_500 {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database \
+             WHERE d.datname = current_database() AND NOT l.granted",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waiting >= n {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    false
+}
+
+/// Uses the link of `purpose` with `token` at NOW + 1 h (connection 2),
+/// confirming `password`.
+fn use_link(
+    pool: &sqlx::PgPool,
+    purpose: LinkPurpose,
+    token: &str,
+    password: &str,
+) -> tokio::task::JoinHandle<Result<String, ServerFnError>> {
+    let (pool, token, password) = (pool.clone(), token.to_owned(), password.to_owned());
+    tokio::spawn(async move {
+        links::choose_at(
+            &pool,
+            purpose,
+            &token,
+            &password,
+            &password,
+            at(NOW) + Span::hours(1),
+        )
+        .await
+    })
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_failed_lookup_is_not_an_expired_link(pool: sqlx::PgPool) {
+    let app = test_router(pool.clone());
+    let (admin, ..) = people(&pool, app.clone()).await;
+    let link = invite_ana(app.clone(), &admin, at(NOW)).await;
+    // The lookup itself fails (its table is gone).
+    sqlx::query("ALTER TABLE access_links RENAME TO access_links_off")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, body) = page_at(app.clone(), &link.path, at(NOW)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        element(&body, "main").contains(UNEXPECTED_FAILURE),
+        "{body}"
+    );
+    assert!(!body.contains(EXPIRED_TITLE), "{body}");
+    for leak in ["ana.ruiz", "Ana", "access_links"] {
+        assert!(!body.contains(leak), "{leak} leaked: {body}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_dead_link_answers_expired_whatever_the_password(pool: sqlx::PgPool) {
+    let app = test_router(pool.clone());
+    let (admin, ..) = people(&pool, app.clone()).await;
+    let now = at(NOW);
+    let link = invite_ana(app.clone(), &admin, now).await;
+    let token = token_of(&link, "/invitacion/");
+    let unknown = "cd".repeat(32);
+    let before = snapshot(&pool).await;
+    // An expired link and an unknown one, with a short password and with a
+    // different confirmation.
+    for (token, at_use) in [(token.as_str(), now + Span::days(7)), (&unknown, now)] {
+        for (password, confirmation) in [("1234567", "1234567"), ("12345678", "87654321")] {
+            let (status, cookie, _, body) = choose(
+                app.clone(),
+                "invitation",
+                token,
+                password,
+                confirmation,
+                at_use,
+            )
+            .await;
+            refused(status, &body, EXPIRED);
+            assert_eq!(cookie, None);
+        }
+    }
+    assert_eq!(snapshot(&pool).await, before);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_invitation_works_only_until_the_account_signs_in(pool: sqlx::PgPool) {
+    let app = test_router(pool.clone());
+    let (admin, ..) = people(&pool, app.clone()).await;
+    let now = at(NOW);
+    // An account that never signed in, with a password someone knows.
+    let pending = seed_linked_user(&pool, DEMO_ORG_ID, "pendiente@nexo.test", "employee").await;
+    let (status, _, _, body) = call(
+        app.clone(),
+        RenewInvitation::PATH,
+        &[("id", &pending.to_string())],
+        Some(&admin),
+        now,
+    )
+    .await;
+    let link = issued(status, &body);
+    let token = token_of(&link, "/invitacion/");
+    let (_, body) = page_at(app.clone(), &link.path, now).await;
+    assert!(body.contains("Hola, Test"), "{body}");
+
+    // Signed in (the link's row still there): the link no longer works.
+    let set_first_sign_in = |value: Option<DateTime<Utc>>| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                "UPDATE users SET first_sign_in_at = $1 WHERE email = 'pendiente@nexo.test'",
+            )
+            .bind(value)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    set_first_sign_in(Some(now)).await;
+    let (_, body) = page_at(app.clone(), &link.path, now).await;
+    expired_card(&body);
+    let before = snapshot(&pool).await;
+    let (status, cookie, _, body) = choose(
+        app.clone(),
+        "invitation",
+        &token,
+        "12345678",
+        "12345678",
+        now,
+    )
+    .await;
+    refused(status, &body, EXPIRED);
+    assert_eq!(cookie, None);
+    assert_eq!(snapshot(&pool).await, before);
+    set_first_sign_in(None).await;
+    let (_, body) = page_at(app.clone(), &link.path, now).await;
+    assert!(
+        body.contains("Hola, Test"),
+        "the sign-in was the only reason"
+    );
+
+    // Recording the first sign-in deletes the pending invitation.
+    login(app.clone(), "pendiente@nexo.test").await;
+    let links: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM access_links")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(links, 0);
+    let (_, body) = page_at(app.clone(), &link.path, now).await;
+    expired_card(&body);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_link_pages_and_their_answers_stay_private(pool: sqlx::PgPool) {
+    let app = test_router(pool.clone());
+    let (admin, ..) = people(&pool, app.clone()).await;
+    let now = at(NOW);
+    let link = invite_ana(app.clone(), &admin, now).await;
+    let token = token_of(&link, "/invitacion/");
+    for (path, what) in [
+        (link.path.clone(), "a live invitation"),
+        (
+            format!("/invitacion/{}", "ab".repeat(32)),
+            "a dead invitation",
+        ),
+        (format!("/restablecer/{}", "ab".repeat(32)), "a dead reset"),
+    ] {
+        let (headers, _) = page_headers(app.clone(), &path, now).await;
+        private(&headers, what);
+    }
+    for (password, what) in [("1234567", "a refusal"), ("12345678", "a success")] {
+        let mut request = form_request(
+            ChoosePassword::PATH,
+            &form_body(&[
+                ("purpose", "invitation"),
+                ("token", &token),
+                ("password", password),
+                ("confirmation", password),
+            ]),
+            None,
+        );
+        request.headers_mut().insert(
+            "x-test-now",
+            axum::http::HeaderValue::from_str(&now.to_rfc3339()).unwrap(),
+        );
+        let response = app.clone().oneshot(request).await.unwrap();
+        private(response.headers(), what);
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn two_uses_of_one_link_sign_in_once(pool: sqlx::PgPool) {
+    let app = test_router(pool.clone());
+    let (admin, ..) = people(&pool, app.clone()).await;
+    let link = invite_ana(app.clone(), &admin, at(NOW)).await;
+    let token = token_of(&link, "/invitacion/");
+    let passwords = ["primera-clave", "segunda-clave"];
+
+    let held = hold_lock(&pool).await;
+    let first = use_link(&pool, LinkPurpose::Invitation, &token, passwords[0]);
+    assert!(
+        lock_waiters(&pool, 1).await,
+        "the first use waits for the lock"
+    );
+    let second = use_link(&pool, LinkPurpose::Invitation, &token, passwords[1]);
+    assert!(lock_waiters(&pool, 2).await, "the second one too");
+    held.rollback().await.unwrap();
+
+    let results = [first.await.unwrap(), second.await.unwrap()];
+    let won: Vec<usize> = (0..2).filter(|i| results[*i].is_ok()).collect();
+    assert_eq!(won.len(), 1, "{results:?}");
+    let lost = 1 - won[0];
+    assert_eq!(refusal_text(results[lost].as_ref().unwrap_err()), EXPIRED);
+    assert_eq!(sessions_of(&pool, "ana.ruiz@nexo.test").await, 1);
+    assert!(signs_in(app.clone(), "ana.ruiz@nexo.test", passwords[won[0]]).await);
+    assert!(!signs_in(app.clone(), "ana.ruiz@nexo.test", passwords[lost]).await);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn using_a_link_and_deactivating_never_interleave(pool: sqlx::PgPool) {
+    let app = test_router(pool.clone());
+    let (admin, ..) = people(&pool, app.clone()).await;
+    let actor = admin_user(&pool).await;
+    let today = at(NOW).date_naive();
+    let deactivate = |id: Uuid| {
+        let (pool, actor) = (pool.clone(), actor.clone());
+        tokio::spawn(
+            async move { crate::employees::ssr::deactivate(&pool, &actor, id, today).await },
+        )
+    };
+    let links_of = |email: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM access_links l JOIN users u ON u.id = l.user_id \
+                 WHERE u.email = $1",
+            )
+            .bind(email)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+
+    // The deactivation first: the use, waiting behind it, finds no link.
+    let ana = invite_ana(app.clone(), &admin, at(NOW)).await;
+    let ana_hash = password_hash(&pool, "ana.ruiz@nexo.test").await;
+    let held = hold_lock(&pool).await;
+    let deactivation = deactivate(ana.employee_id);
+    assert!(lock_waiters(&pool, 1).await, "the deactivation waits");
+    let using = use_link(
+        &pool,
+        LinkPurpose::Invitation,
+        &token_of(&ana, "/invitacion/"),
+        "clave-de-ana",
+    );
+    assert!(lock_waiters(&pool, 2).await, "the use waits behind it");
+    held.rollback().await.unwrap();
+    deactivation.await.unwrap().unwrap();
+    assert_eq!(refusal_text(&using.await.unwrap().unwrap_err()), EXPIRED);
+    assert_eq!(password_hash(&pool, "ana.ruiz@nexo.test").await, ana_hash);
+    assert_eq!(sessions_of(&pool, "ana.ruiz@nexo.test").await, 0);
+    assert_eq!(links_of("ana.ruiz@nexo.test").await, 0);
+
+    // The use first: the deactivation, behind it, ends the session it
+    // opened and leaves no link.
+    let bea = invite(app.clone(), &admin, "Bea", "bea@nexo.test", at(NOW)).await;
+    let bea_hash = password_hash(&pool, "bea@nexo.test").await;
+    let held = hold_lock(&pool).await;
+    let using = use_link(
+        &pool,
+        LinkPurpose::Invitation,
+        &token_of(&bea, "/invitacion/"),
+        "clave-de-bea",
+    );
+    assert!(lock_waiters(&pool, 1).await, "the use waits");
+    let deactivation = deactivate(bea.employee_id);
+    assert!(
+        lock_waiters(&pool, 2).await,
+        "the deactivation waits behind it"
+    );
+    held.rollback().await.unwrap();
+    using.await.unwrap().unwrap();
+    deactivation.await.unwrap().unwrap();
+    assert_ne!(password_hash(&pool, "bea@nexo.test").await, bea_hash);
+    assert_eq!(sessions_of(&pool, "bea@nexo.test").await, 0);
+    assert_eq!(links_of("bea@nexo.test").await, 0);
+    let status: String = sqlx::query_scalar("SELECT status FROM employees WHERE id = $1")
+        .bind(bea.employee_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "inactive");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn using_a_link_and_renewing_it_never_interleave(pool: sqlx::PgPool) {
+    let app = test_router(pool.clone());
+    let (admin, ..) = people(&pool, app.clone()).await;
+    let actor = admin_user(&pool).await;
+    let later = at(NOW) + Span::hours(1);
+    let renew = |id: Uuid| {
+        let (pool, actor) = (pool.clone(), actor.clone());
+        tokio::spawn(async move {
+            crate::employees::access::ssr::issue_at(
+                &pool,
+                &actor,
+                id,
+                LinkPurpose::Invitation,
+                later,
+            )
+            .await
+        })
+    };
+
+    // The renewal first: the old link, used behind it, no longer works;
+    // the new one does.
+    let ana = invite_ana(app.clone(), &admin, at(NOW)).await;
+    let held = hold_lock(&pool).await;
+    let renewal = renew(ana.employee_id);
+    assert!(lock_waiters(&pool, 1).await, "the renewal waits");
+    let using = use_link(
+        &pool,
+        LinkPurpose::Invitation,
+        &token_of(&ana, "/invitacion/"),
+        "clave-de-ana",
+    );
+    assert!(lock_waiters(&pool, 2).await, "the use waits behind it");
+    held.rollback().await.unwrap();
+    let renewed = renewal.await.unwrap().unwrap();
+    assert_eq!(refusal_text(&using.await.unwrap().unwrap_err()), EXPIRED);
+    let info = links::info_at(
+        &pool,
+        LinkPurpose::Invitation,
+        &token_of(&renewed, "/invitacion/"),
+        later,
+    )
+    .await
+    .unwrap();
+    assert!(info.is_some(), "the new link works");
+    assert_eq!(sessions_of(&pool, "ana.ruiz@nexo.test").await, 0);
+
+    // The use first: the renewal, behind it, finds the account signed in.
+    let bea = invite(app.clone(), &admin, "Bea", "bea@nexo.test", at(NOW)).await;
+    let held = hold_lock(&pool).await;
+    let using = use_link(
+        &pool,
+        LinkPurpose::Invitation,
+        &token_of(&bea, "/invitacion/"),
+        "clave-de-bea",
+    );
+    assert!(lock_waiters(&pool, 1).await, "the use waits");
+    let renewal = renew(bea.employee_id);
+    assert!(lock_waiters(&pool, 2).await, "the renewal waits behind it");
+    held.rollback().await.unwrap();
+    using.await.unwrap().unwrap();
+    assert_eq!(
+        refusal_text(&renewal.await.unwrap().unwrap_err()),
+        ALREADY_IN
+    );
+    assert_eq!(sessions_of(&pool, "bea@nexo.test").await, 1);
+    let links: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM access_links l JOIN users u ON u.id = l.user_id \
+         WHERE u.email = 'bea@nexo.test'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(links, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_link_of_an_inactive_legajo_still_stored_does_not_work(pool: sqlx::PgPool) {
+    let app = test_router(pool.clone());
+    let (admin, ..) = people(&pool, app.clone()).await;
+    let now = at(NOW);
+    let link = invite_ana(app.clone(), &admin, now).await;
+    let token = token_of(&link, "/invitacion/");
+    // Inactive without going through the deactivation: the row stays.
+    set_legajo_status(&pool, link.employee_id, "inactive").await;
+    let before = snapshot(&pool).await;
+    assert_eq!(before.2, 1, "the link is still stored");
+    let (_, body) = page_at(app.clone(), &link.path, now).await;
+    expired_card(&body);
+    let (status, cookie, _, body) = choose(
+        app.clone(),
+        "invitation",
+        &token,
+        "12345678",
+        "12345678",
+        now,
+    )
+    .await;
+    refused(status, &body, EXPIRED);
+    assert_eq!(cookie, None);
+    assert_eq!(snapshot(&pool).await, before);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_token_works_only_for_its_own_purpose(pool: sqlx::PgPool) {
+    let app = test_router(pool.clone());
+    let (admin, ..) = people(&pool, app.clone()).await;
+    let now = at(NOW);
+    let invitation = invite_ana(app.clone(), &admin, now).await;
+    let luna = seed_linked_user(&pool, DEMO_ORG_ID, "luna@nexo.test", "employee").await;
+    let (status, _, _, body) = call(
+        app.clone(),
+        ResetPasswordLink::PATH,
+        &[("id", &luna.to_string())],
+        Some(&admin),
+        now,
+    )
+    .await;
+    let reset = issued(status, &body);
+    let before = snapshot(&pool).await;
+    for (purpose, token) in [
+        ("reset", token_of(&invitation, "/invitacion/")),
+        ("invitation", token_of(&reset, "/restablecer/")),
+    ] {
+        let (status, cookie, _, body) =
+            choose(app.clone(), purpose, &token, "12345678", "12345678", now).await;
+        refused(status, &body, EXPIRED);
+        assert_eq!(cookie, None);
+    }
+    assert_eq!(snapshot(&pool).await, before);
+
+    // A purpose that does not exist: refused before anything is read.
+    let (status, cookie, _, body) = choose(
+        app.clone(),
+        "otro",
+        &token_of(&invitation, "/invitacion/"),
+        "12345678",
+        "12345678",
+        now,
+    )
+    .await;
+    // The arguments do not decode: the server function never runs.
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert!(body.starts_with("Args|"), "{body}");
+    assert_eq!(cookie, None);
+    assert!(!body.contains("ana.ruiz"), "{body}");
+    assert_eq!(snapshot(&pool).await, before);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn every_dead_link_gets_the_same_answer(pool: sqlx::PgPool) {
+    let app = test_router(pool.clone());
+    let (admin, ..) = people(&pool, app.clone()).await;
+    let now = at(NOW);
+    let expired = invite_ana(app.clone(), &admin, now).await;
+    let replaced = invite(app.clone(), &admin, "Bea", "bea@nexo.test", now).await;
+    let (status, _, _, body) = call(
+        app.clone(),
+        RenewInvitation::PATH,
+        &[("id", &replaced.employee_id.to_string())],
+        Some(&admin),
+        now,
+    )
+    .await;
+    issued(status, &body);
+    let used = invite(app.clone(), &admin, "Cata", "cata@nexo.test", now).await;
+    let used_token = token_of(&used, "/invitacion/");
+    let (status, ..) = choose(
+        app.clone(),
+        "invitation",
+        &used_token,
+        "12345678",
+        "12345678",
+        now,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut answers = Vec::new();
+    for (token, at_use) in [
+        ("ef".repeat(32), now),
+        (used_token, now),
+        (token_of(&replaced, "/invitacion/"), now),
+        (token_of(&expired, "/invitacion/"), now + Span::days(7)),
+    ] {
+        let (status, cookie, _, body) = choose(
+            app.clone(),
+            "invitation",
+            &token,
+            "otra-clave-1",
+            "otra-clave-1",
+            at_use,
+        )
+        .await;
+        assert_eq!(cookie, None);
+        answers.push((status, body));
+    }
+    refused(answers[0].0, &answers[0].1, EXPIRED);
+    assert!(
+        answers.iter().all(|answer| *answer == answers[0]),
+        "{answers:?}"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_reset_for_someone_not_signed_in_yet_ends_the_invitation_too(pool: sqlx::PgPool) {
+    let app = test_router(pool.clone());
+    let (admin, ..) = people(&pool, app.clone()).await;
+    let now = at(NOW);
+    let invitation = invite_ana(app.clone(), &admin, now).await;
+    let (status, _, _, body) = call(
+        app.clone(),
+        ResetPasswordLink::PATH,
+        &[("id", &invitation.employee_id.to_string())],
+        Some(&admin),
+        now,
+    )
+    .await;
+    let reset = issued(status, &body);
+    assert_eq!(snapshot(&pool).await.2, 2, "both links are live");
+    let (_, body) = page_at(app.clone(), &invitation.path, now).await;
+    assert!(body.contains("Hola, Ana"), "{body}");
+
+    let (status, cookie, location, body) = choose(
+        app.clone(),
+        "reset",
+        &token_of(&reset, "/restablecer/"),
+        "12345678",
+        "12345678",
+        now,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(cookie.is_some());
+    assert_eq!(location.as_deref(), Some("/panel"));
+    assert_eq!(snapshot(&pool).await.2, 0, "no link left");
+    let (_, body) = page_at(app.clone(), &invitation.path, now).await;
+    expired_card(&body);
+    let signed: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT first_sign_in_at FROM users WHERE email = 'ana.ruiz@nexo.test'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(signed.is_some());
 }

@@ -1170,8 +1170,10 @@ pub mod ssr {
     /// standard 7-day expiry. Only a successful sign-in opens one, so the
     /// same statement records the account's first sign-in, once (S1 of
     /// `odd/tasks/usuarios-roles-ajustes.md`: it ends "Sin ingresar").
-    /// Runs on a pool or inside a transaction (a password chosen through
-    /// an access link signs in with it, [`super::access`]).
+    /// Recording it also deletes the account's pending invitation link: an
+    /// invitation is only for an account that never signed in
+    /// ([`super::access`]). Runs on a pool or inside a transaction (a
+    /// password chosen through an access link signs in with it).
     pub async fn create_session_row<'e>(
         executor: impl sqlx::PgExecutor<'e>,
         user_id: Uuid,
@@ -1180,7 +1182,11 @@ pub mod ssr {
         sqlx::query(
             "WITH first_sign_in AS ( \
                  UPDATE users SET first_sign_in_at = now() \
-                 WHERE id = $2 AND first_sign_in_at IS NULL) \
+                 WHERE id = $2 AND first_sign_in_at IS NULL RETURNING id), \
+             invitation AS ( \
+                 DELETE FROM access_links \
+                 WHERE user_id IN (SELECT id FROM first_sign_in) \
+                   AND purpose = 'invitation') \
              INSERT INTO sessions (token_hash, user_id, expires_at) \
              VALUES ($1, $2, now() + interval '7 days')",
         )
