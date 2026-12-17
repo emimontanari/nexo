@@ -8,6 +8,8 @@ use uuid::Uuid;
 
 pub mod access;
 pub mod access_page;
+pub mod new_user;
+pub mod new_user_page;
 pub mod users;
 pub mod users_page;
 
@@ -72,6 +74,23 @@ pub struct EmployeeInput {
     pub hire_date: String,
     pub birth_date: Option<String>,
 }
+
+/// A legajo without first or last name.
+pub const NAMES_REQUIRED: &str = "Nombre y apellido son obligatorios.";
+/// An e-mail that does not look like one.
+pub const EMAIL_INVALID: &str = "El email no parece válido.";
+/// An e-mail another legajo or account already has, in this company or in
+/// another one (it never says which): the in-tenant pre-check and the
+/// global constraints of legajos and accounts give the same words.
+pub const DUPLICATE_EMAIL: &str = "Ya existe un legajo con ese email.";
+/// A hire date that is not `AAAA-MM-DD`.
+pub const HIRE_DATE_INVALID: &str = "La fecha de ingreso debe ser AAAA-MM-DD.";
+/// A birth date that is not `AAAA-MM-DD`.
+pub const BIRTH_DATE_INVALID: &str = "La fecha de nacimiento debe ser AAAA-MM-DD.";
+/// An área that is not one of the company's.
+pub const AREA_NOT_CHOSEN: &str = "El área seleccionada no existe.";
+/// A manager who is not a legajo of the company.
+pub const MANAGER_NOT_CHOSEN: &str = "El manager seleccionado no existe.";
 
 /// Lists all employees (admin only).
 #[server]
@@ -355,9 +374,42 @@ pub mod ssr {
         LEFT JOIN departments d ON d.id = e.department_id AND d.tenant_id = e.tenant_id \
         LEFT JOIN employees m ON m.id = e.manager_id AND m.tenant_id = e.tenant_id";
 
-    /// Generic duplicate-email error, shared by the in-tenant pre-check and
-    /// the global `employees_email_key` constraint (see [`save`]).
-    pub(crate) const DUPLICATE_EMAIL: &str = "Ya existe un legajo con ese email.";
+    use super::{
+        AREA_NOT_CHOSEN, BIRTH_DATE_INVALID, DUPLICATE_EMAIL, EMAIL_INVALID, HIRE_DATE_INVALID,
+        MANAGER_NOT_CHOSEN, NAMES_REQUIRED,
+    };
+
+    /// Why a legajo was not saved: its e-mail is taken (a typed answer,
+    /// so a caller can say who has it, [`super::access`]), or any other
+    /// refusal or failure.
+    #[derive(Debug)]
+    pub(crate) enum LegajoError {
+        DuplicateEmail,
+        Other(ServerFnError),
+    }
+
+    impl LegajoError {
+        /// The answer of a server function: the duplicate with
+        /// [`DUPLICATE_EMAIL`].
+        pub(crate) fn into_server(self) -> ServerFnError {
+            match self {
+                LegajoError::DuplicateEmail => ServerFnError::new(DUPLICATE_EMAIL),
+                LegajoError::Other(err) => err,
+            }
+        }
+    }
+
+    impl From<ServerFnError> for LegajoError {
+        fn from(err: ServerFnError) -> Self {
+            LegajoError::Other(err)
+        }
+    }
+
+    impl From<sqlx::Error> for LegajoError {
+        fn from(err: sqlx::Error) -> Self {
+            LegajoError::Other(err.into())
+        }
+    }
 
     /// The single error for writing to an unknown employee id; another
     /// tenant's id gets exactly this one too.
@@ -551,14 +603,17 @@ pub mod ssr {
         // transaction opens.
         let opening = own_rules(input, opening)?;
         let mut tx = pool.begin().await?;
-        let saved = save_checked_in(&mut tx, tenant_id, id, input, opening, position_id).await?;
+        let saved = save_checked_in(&mut tx, tenant_id, id, input, opening, position_id)
+            .await
+            .map_err(LegajoError::into_server)?;
         tx.commit().await?;
         Ok(saved)
     }
 
     /// [`save_legajo`] inside the caller's transaction, which commits it
     /// (an invitation creates the legajo and its account together,
-    /// [`super::access`]). A refusal returns before writing anything.
+    /// [`super::access`]). A refusal returns before writing anything; a
+    /// taken e-mail is [`LegajoError::DuplicateEmail`].
     pub(crate) async fn save_legajo_in(
         conn: &mut PgConnection,
         tenant_id: Uuid,
@@ -566,15 +621,16 @@ pub mod ssr {
         input: &EmployeeInput,
         opening: Option<&str>,
         position_id: Option<&str>,
-    ) -> Result<Uuid, ServerFnError> {
+    ) -> Result<Uuid, LegajoError> {
         let opening = own_rules(input, opening)?;
         save_checked_in(conn, tenant_id, id, input, opening, position_id).await
     }
 
     /// The opening balance as sent ([`super::parse_opening`]), then the
     /// legajo's own rules ([`validate`]): the first refusals of a save, in
-    /// that order, without the database.
-    fn own_rules(
+    /// that order, without the database (a new user checks them before its
+    /// password, [`super::new_user`]).
+    pub(crate) fn own_rules(
         input: &EmployeeInput,
         opening: Option<&str>,
     ) -> Result<Option<i32>, ServerFnError> {
@@ -591,23 +647,23 @@ pub mod ssr {
         input: &EmployeeInput,
         opening: Option<i32>,
         position_id: Option<&str>,
-    ) -> Result<Uuid, ServerFnError> {
+    ) -> Result<Uuid, LegajoError> {
         if let Some(id) = id {
             if !employee_in_tenant(&mut *conn, tenant_id, id).await? {
-                return Err(ServerFnError::new(EMPLOYEE_NOT_FOUND));
+                return Err(ServerFnError::new(EMPLOYEE_NOT_FOUND).into());
             }
         }
         let email = normalized_email(&input.email);
         let hire_date = NaiveDate::parse_from_str(&input.hire_date, "%Y-%m-%d")
-            .map_err(|_| ServerFnError::new("La fecha de ingreso debe ser AAAA-MM-DD."))?;
+            .map_err(|_| ServerFnError::new(HIRE_DATE_INVALID))?;
         // Optional birth date: empty means "sin fecha" (NULL).
-        let birth_date =
-            match normalize_optional(&input.birth_date) {
-                None => None,
-                Some(text) => Some(NaiveDate::parse_from_str(&text, "%Y-%m-%d").map_err(|_| {
-                    ServerFnError::new("La fecha de nacimiento debe ser AAAA-MM-DD.")
-                })?),
-            };
+        let birth_date = match normalize_optional(&input.birth_date) {
+            None => None,
+            Some(text) => Some(
+                NaiveDate::parse_from_str(&text, "%Y-%m-%d")
+                    .map_err(|_| ServerFnError::new(BIRTH_DATE_INVALID))?,
+            ),
+        };
         let department_id = parse_opt_uuid(input.department_id.as_deref())?;
         let manager_id = parse_opt_uuid(input.manager_id.as_deref())?;
         let location = normalize_optional(&input.location);
@@ -615,12 +671,12 @@ pub mod ssr {
 
         if let Some(department_id) = department_id {
             if !department_in_tenant(&mut *conn, tenant_id, department_id).await? {
-                return Err(ServerFnError::new("El área seleccionada no existe."));
+                return Err(ServerFnError::new(AREA_NOT_CHOSEN).into());
             }
         }
         if let Some(manager_id) = manager_id {
             if !employee_in_tenant(&mut *conn, tenant_id, manager_id).await? {
-                return Err(ServerFnError::new("El manager seleccionado no existe."));
+                return Err(ServerFnError::new(MANAGER_NOT_CHOSEN).into());
             }
         }
 
@@ -643,7 +699,7 @@ pub mod ssr {
         .fetch_optional(&mut *conn)
         .await?;
         if duplicate.is_some() {
-            return Err(ServerFnError::new(DUPLICATE_EMAIL));
+            return Err(LegajoError::DuplicateEmail);
         }
 
         let choice = match position_id {
@@ -682,7 +738,7 @@ pub mod ssr {
                 .await
                 .map_err(email_conflict)?;
                 if updated.rows_affected() == 0 {
-                    return Err(ServerFnError::new(EMPLOYEE_NOT_FOUND));
+                    return Err(ServerFnError::new(EMPLOYEE_NOT_FOUND).into());
                 }
                 id
             }
@@ -718,9 +774,10 @@ pub mod ssr {
     }
 
     /// Maps a violation of the global email constraint of the legajos or of
-    /// the accounts (an invitation creates both) to the generic duplicate
-    /// error (see [`save`]); any other error passes through.
-    pub(crate) fn email_conflict(err: sqlx::Error) -> ServerFnError {
+    /// the accounts (an invitation creates both) to
+    /// [`LegajoError::DuplicateEmail`] (see [`save`]); any other error
+    /// passes through.
+    pub(crate) fn email_conflict(err: sqlx::Error) -> LegajoError {
         match &err {
             sqlx::Error::Database(db)
                 if matches!(
@@ -728,9 +785,9 @@ pub mod ssr {
                     Some("employees_email_key" | "users_email_key")
                 ) =>
             {
-                ServerFnError::new(DUPLICATE_EMAIL)
+                LegajoError::DuplicateEmail
             }
-            _ => ServerFnError::from(err),
+            _ => err.into(),
         }
     }
 
@@ -1009,16 +1066,14 @@ pub mod ssr {
 
     fn validate(input: &EmployeeInput) -> Result<(), ServerFnError> {
         if input.first_name.trim().is_empty() || input.last_name.trim().is_empty() {
-            return Err(ServerFnError::new("Nombre y apellido son obligatorios."));
+            return Err(ServerFnError::new(NAMES_REQUIRED));
         }
         let email = normalized_email(&input.email);
         if !email.contains('@') || email.len() < 5 {
-            return Err(ServerFnError::new("El email no parece válido."));
+            return Err(ServerFnError::new(EMAIL_INVALID));
         }
         if NaiveDate::parse_from_str(&input.hire_date, "%Y-%m-%d").is_err() {
-            return Err(ServerFnError::new(
-                "La fecha de ingreso debe ser AAAA-MM-DD.",
-            ));
+            return Err(ServerFnError::new(HIRE_DATE_INVALID));
         }
         Ok(())
     }
@@ -1058,14 +1113,26 @@ pub mod ssr {
 
 /// Admin page `/admin/usuarios`: the user list
 /// ([`users_page::UsersDirectory`]), the legajo form that "Ver perfil"
-/// (that legajo) and "Nuevo usuario › Crear usuario" (a new legajo) open,
-/// and the dialogs of the access links ([`access_page`]: "Invitar
-/// usuario", "Recordar ingreso", "Restablecer contraseña").
+/// opens (that legajo), the create-user wizard of "Nuevo usuario › Crear
+/// usuario" ([`new_user_page`], T10c: it replaced the plain form for
+/// creating, so `creating` is no longer set) and the dialogs of the
+/// access links ([`access_page`]: "Invitar usuario", "Recordar ingreso",
+/// "Restablecer contraseña").
 #[component]
 pub fn LegajosPage() -> impl IntoView {
     let creating = RwSignal::new(false);
     let editing_id = RwSignal::new(None::<Uuid>);
     let access = access_page::AccessUi::new();
+    // The create-user wizard, while the URL has it (only for who may
+    // create users).
+    let query = leptos_router::hooks::use_query_map();
+    let editor = crate::permissions::held().has(crate::permissions::Permission::UsersEdit);
+    let wizard = Memo::new(move |_| {
+        editor
+            && query.with(|query| {
+                query.get_str(new_user_page::WIZARD_KEY) == Some(new_user_page::WIZARD_VALUE)
+            })
+    });
 
     view! {
         <div class="mx-auto max-w-content">
@@ -1074,7 +1141,7 @@ pub fn LegajosPage() -> impl IntoView {
                 subtitle="Mirá a todas las personas de la organización, sumá nuevas y cambiá su estado."
             >
                 <PageActions slot>
-                    <access_page::NewUserActions access creating/>
+                    <access_page::NewUserActions access/>
                 </PageActions>
             </PageHeader>
 
@@ -1127,6 +1194,7 @@ pub fn LegajosPage() -> impl IntoView {
                 }
             }}
             <access_page::AccessDialogs access/>
+            {move || wizard.get().then(|| view! { <new_user_page::NewUserWizard access/> })}
         </div>
     }
 }
@@ -1571,6 +1639,9 @@ mod users_page_tests;
 
 #[cfg(all(test, feature = "ssr"))]
 mod access_page_tests;
+
+#[cfg(all(test, feature = "ssr"))]
+mod new_user_tests;
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {

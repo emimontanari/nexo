@@ -113,6 +113,9 @@ pub fn CopyField(
     /// What a copy announces.
     #[prop(default = "Enlace copiado.".into(), into)]
     copied_message: String,
+    /// Called after each copy that worked.
+    #[prop(optional, into)]
+    on_copied: Option<Callback<()>>,
 ) -> impl IntoView {
     let id = field_id(id);
     let state = RwSignal::new(initial);
@@ -126,7 +129,12 @@ pub fn CopyField(
     let copy = move |_| {
         copy_text(text.get_value(), move |copied| {
             if copied {
-                state.try_set(CopyState::Copied);
+                // Still on screen (the set worked): its owner hears it.
+                if state.try_set(CopyState::Copied).is_none() {
+                    if let Some(on_copied) = on_copied {
+                        on_copied.run(());
+                    }
+                }
             } else {
                 state.try_set(CopyState::Failed);
                 if let Some(field) = field.get_untracked() {

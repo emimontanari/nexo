@@ -29,10 +29,17 @@ pub const DEACTIVATED: &str = "La persona está desactivada: reactivala antes de
 /// an account (`design/usuarios-roles-ajustes/03-invitar-y-acceso.html`,
 /// `#invitar-error`).
 pub fn already_has_user(name: &str) -> String {
-    format!(
-        "{name} ya tiene un usuario con este email. Si no puede entrar, restablecé su \
-         contraseña desde su perfil."
-    )
+    format!("{name}{ALREADY_HAS_USER}")
+}
+
+/// What follows the name in [`already_has_user`].
+const ALREADY_HAS_USER: &str = " ya tiene un usuario con este email. Si no puede entrar, \
+                                restablecé su contraseña desde su perfil.";
+
+/// Whether `text` is an [`already_has_user`] refusal.
+pub fn is_already_has_user(text: &str) -> bool {
+    text.strip_suffix(ALREADY_HAS_USER)
+        .is_some_and(|name| !name.trim().is_empty())
 }
 
 /// Invites a person (RR.HH. only; L8: first name, last name and e-mail):
@@ -101,16 +108,15 @@ pub async fn reset_password_link(id: String) -> Result<IssuedLink, ServerFnError
 pub mod ssr {
     use chrono::{DateTime, Utc};
     use leptos::prelude::ServerFnError;
-    use sqlx::PgPool;
+    use sqlx::{PgConnection, PgPool};
     use uuid::Uuid;
 
     use super::{already_has_user, ALREADY_SIGNED_IN, DEACTIVATED, NO_ACCOUNT};
-    use crate::attendance::clock::refusal_text;
     use crate::auth::access::ssr::{hash_off_runtime, issue, new_token};
     use crate::auth::access::{IssuedLink, LinkPurpose};
     use crate::auth::AuthUser;
     use crate::employees::ssr::{
-        email_conflict, lock_deactivations, normalized_email, save_legajo_in, DUPLICATE_EMAIL,
+        email_conflict, lock_deactivations, normalized_email, save_legajo_in, LegajoError,
         EMPLOYEE_NOT_FOUND,
     };
     use crate::employees::EmployeeInput;
@@ -144,23 +150,24 @@ pub mod ssr {
             ..EmployeeInput::default()
         };
         let unknown_password = hash_off_runtime(new_token()).await?;
-        let created = create_invited(pool, actor, &input, &unknown_password, now).await;
-        match created {
+        match create_invited(pool, actor, &input, &unknown_password, now).await {
+            Ok(link) => Ok(link),
             // A person of this company who already has an account is named
             // (never one of another company: the generic refusal stays).
-            Err(err) if refusal_text(&err) == DUPLICATE_EMAIL => {
+            Err(LegajoError::DuplicateEmail) => {
                 match account_holder(pool, actor.tenant_id, &input.email).await? {
                     Some(name) => Err(ServerFnError::new(already_has_user(&name))),
-                    None => Err(err),
+                    None => Err(LegajoError::DuplicateEmail.into_server()),
                 }
             }
-            other => other,
+            Err(LegajoError::Other(err)) => Err(err),
         }
     }
 
     /// The name of the person of company `tenant_id` whose legajo has
-    /// e-mail `email` and an account, if any.
-    async fn account_holder(
+    /// e-mail `email` and an account, if any: who a taken e-mail names
+    /// (an invitation, [`crate::employees::new_user`]).
+    pub(crate) async fn account_holder(
         pool: &PgPool,
         tenant_id: Uuid,
         email: &str,
@@ -185,21 +192,10 @@ pub mod ssr {
         input: &EmployeeInput,
         unknown_password: &str,
         now: DateTime<Utc>,
-    ) -> Result<IssuedLink, ServerFnError> {
+    ) -> Result<IssuedLink, LegajoError> {
         let mut tx = pool.begin().await?;
         let employee = save_legajo_in(&mut tx, actor.tenant_id, None, input, None, None).await?;
-        let user: Uuid = sqlx::query_scalar(
-            "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
-             SELECT e.tenant_id, e.email, $3, 'employee', e.id FROM employees e \
-             WHERE e.id = $1 AND e.tenant_id = $2 \
-             RETURNING id",
-        )
-        .bind(employee)
-        .bind(actor.tenant_id)
-        .bind(unknown_password)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(email_conflict)?;
+        let user = create_account(&mut tx, actor.tenant_id, employee, unknown_password).await?;
         let link = issue(
             &mut tx,
             actor.tenant_id,
@@ -211,6 +207,30 @@ pub mod ssr {
         .await?;
         tx.commit().await?;
         Ok(link)
+    }
+
+    /// The account of legajo `employee` of `tenant_id`, inside the caller's
+    /// transaction: the legajo's e-mail, the Colaborador role and
+    /// `password_hash`; it has not signed in ("Sin ingresar"). An e-mail
+    /// another account has is [`LegajoError::DuplicateEmail`].
+    pub(crate) async fn create_account(
+        conn: &mut PgConnection,
+        tenant_id: Uuid,
+        employee: Uuid,
+        password_hash: &str,
+    ) -> Result<Uuid, LegajoError> {
+        sqlx::query_scalar(
+            "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
+             SELECT e.tenant_id, e.email, $3, 'employee', e.id FROM employees e \
+             WHERE e.id = $1 AND e.tenant_id = $2 \
+             RETURNING id",
+        )
+        .bind(employee)
+        .bind(tenant_id)
+        .bind(password_hash)
+        .fetch_one(conn)
+        .await
+        .map_err(email_conflict)
     }
 
     /// The link of `purpose` for the account of legajo `id` of `actor`'s

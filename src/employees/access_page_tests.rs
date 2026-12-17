@@ -9,15 +9,21 @@ use chrono::{NaiveDate, NaiveDateTime};
 use leptos::prelude::*;
 use uuid::Uuid;
 
+use super::access::already_has_user;
 use super::access_page::{
-    expiry_text, invitation_text, link_url, new_user_items, remind_intro, AccessDialog,
-    AccessDialogs, AccessUi, InvitationReady, InviteForm, NewUserActions, RemindRow, ResetOutcome,
-    RowCopy,
+    expiry_text, invitation_text, invite_refusal_field, link_url, new_user_items, remind_intro,
+    renewed, row_dialog, AccessDialog, AccessDialogs, AccessUi, InvitationReady, InviteField,
+    InviteForm, InviteState, InviteStep, NewUserActions, RemindList, RemindRow, RemindState,
+    ResetOutcome, RowCopy,
 };
-use super::users::{Invitation, UserRow, UserState};
+use super::users::{Invitation, UserRow, UserState, UsersPage};
+use super::{DUPLICATE_EMAIL, EMAIL_INVALID, NAMES_REQUIRED};
+use crate::auth::access::IssuedLink;
 use crate::auth::access::LinkPurpose;
 use crate::permissions::{Held, Permission};
 use crate::test_support::{attr, nesting_violations, open_tags};
+use leptos_router::components::Router;
+use leptos_router::location::RequestUrl;
 
 fn day(text: &str) -> NaiveDate {
     NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
@@ -71,11 +77,11 @@ fn the_new_user_menu_creates_invites_and_reminds() {
     assert_eq!(
         items,
         vec![
-            // Until T10c, "Crear usuario" opens the legajo form (L41).
+            // T10c: the create-user wizard.
             (
                 "crear".to_owned(),
                 "Crear usuario".to_owned(),
-                None,
+                Some("Cargás sus datos y le elegís una contraseña.".to_owned()),
                 Some(crate::ui::IconName::UserPlus)
             ),
             (
@@ -99,7 +105,12 @@ fn only_who_may_edit_users_gets_the_new_user_menu() {
     let menu = |held: Held| {
         render(move || {
             provide_context(held);
-            view! { <NewUserActions access=AccessUi::new() creating=RwSignal::new(false)/> }
+            provide_context(RequestUrl::new("/admin/usuarios"));
+            view! {
+                <Router>
+                    <NewUserActions access=AccessUi::new()/>
+                </Router>
+            }
         })
     };
     let html = menu(Held::of([Permission::UsersEdit]));
@@ -309,32 +320,237 @@ fn each_reminder_row_says_where_its_invitation_stands() {
             "Copiar enlace nuevo",
         ],
     );
-    // #recordar, Valentina Paz: copied, with the new expiry.
-    let html = row(
-        live,
-        RowCopy::Copied {
-            expires_on: day("2026-12-21"),
-        },
-    );
+    assert!(!html.contains("<input"), "{html}");
+    // The new link arrives: shown with its own copy button, so the click
+    // that copies is a gesture of its own (Safari).
+    let ready = |copied| RowCopy::Ready {
+        url: "https://app.nexo.test/invitacion/b2".to_owned(),
+        expires_on: day("2026-12-21"),
+        copied,
+    };
+    let html = row(live, ready(false));
     in_order(
         &html,
-        &["Enlace nuevo copiado. Vence el 21/12/2026.", "Copiado"],
-    );
-    assert_eq!(open_tags(&html, r#"role="status""#).len(), 1, "{html}");
-    // Without the clipboard: the link stays to select it.
-    let html = row(
-        live,
-        RowCopy::Manual {
-            url: "https://app.nexo.test/invitacion/b2".to_owned(),
-            expires_on: day("2026-12-21"),
-        },
+        &[
+            "Enlace nuevo listo. Vence el 21/12/2026.",
+            r#"value="https://app.nexo.test/invitacion/b2""#,
+            "Copiar enlace</button>",
+        ],
     );
     let field = open_tags(&html, r#"value="https://app.nexo.test/invitacion/b2""#);
-    assert_eq!(field.len(), 1, "{html}");
     assert!(field[0].contains("readonly"), "{html}");
-    assert!(html.contains("Vence el 21/12/2026."), "{html}");
+    assert!(
+        !html.contains("Copiar enlace nuevo"),
+        "no second link: {html}"
+    );
+    // #recordar, Valentina Paz: copied, with the new expiry.
+    let html = row(live, ready(true));
+    in_order(
+        &html,
+        &[
+            "Enlace nuevo copiado. Vence el 21/12/2026.",
+            "Copiado</button>",
+        ],
+    );
+    assert_eq!(open_tags(&html, r#"role="status""#).len(), 1, "{html}");
     let html = row(live, RowCopy::Failed("El legajo no existe.".to_owned()));
-    assert!(html.contains("El legajo no existe."), "{html}");
+    in_order(&html, &["El legajo no existe.", "Copiar enlace nuevo"]);
+}
+
+#[test]
+fn a_renewal_shows_the_link_and_reads_the_list_again() {
+    Owner::new().with(|| {
+        let access = AccessUi::new();
+        let state = RwSignal::new(RowCopy::Busy);
+        renewed(state, Some(access), Ok(issued("/invitacion/b2")));
+        assert_eq!(access.refresh.get_untracked(), 1);
+        assert_eq!(
+            state.get_untracked(),
+            RowCopy::Ready {
+                url: "/invitacion/b2".to_owned(),
+                expires_on: day("2026-12-21"),
+                copied: false,
+            }
+        );
+        renewed(
+            state,
+            Some(access),
+            Err(ServerFnError::new("El legajo no existe.")),
+        );
+        assert_eq!(
+            access.refresh.get_untracked(),
+            1,
+            "a refusal changes nothing"
+        );
+        assert_eq!(
+            state.get_untracked(),
+            RowCopy::Failed("El legajo no existe.".to_owned())
+        );
+    });
+}
+
+/// A link as the server issues it.
+fn issued(path: &str) -> IssuedLink {
+    IssuedLink {
+        employee_id: Uuid::from_u128(7),
+        path: path.to_owned(),
+        expires_at: chrono::DateTime::parse_from_rfc3339("2026-12-21T21:40:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc),
+        expires_local: local("2026-12-21 18:40"),
+    }
+}
+
+#[test]
+fn an_invitation_answer_lands_where_it_belongs() {
+    Owner::new().with(|| {
+        let access = AccessUi::new();
+        let form = InviteState::new();
+        form.first.set(" Martina ".to_owned());
+        form.last.set("Quiroga".to_owned());
+        let step = RwSignal::new(InviteStep::Busy);
+        // The e-mail of someone of the company: under the e-mail, the list
+        // as it was.
+        form.answered(
+            access,
+            step,
+            Err(ServerFnError::new(already_has_user("Kevin Mora"))),
+        );
+        assert_eq!(access.refresh.get_untracked(), 0);
+        assert_eq!(step.get_untracked(), InviteStep::Form);
+        assert_eq!(
+            form.email_error.get_untracked(),
+            Some(already_has_user("Kevin Mora"))
+        );
+        assert_eq!(form.error.get_untracked(), None);
+        form.answered(access, step, Err(ServerFnError::new(NAMES_REQUIRED)));
+        assert_eq!(form.error.get_untracked().as_deref(), Some(NAMES_REQUIRED));
+        // Invited: the link is ready and the list is read again.
+        form.answered(access, step, Ok(issued("/invitacion/k7")));
+        assert_eq!(access.refresh.get_untracked(), 1);
+        assert_eq!(step.get_untracked(), InviteStep::Done);
+        let ready = form.ready.get_untracked().unwrap();
+        assert_eq!(
+            (
+                ready.name.as_str(),
+                ready.first_name.as_str(),
+                ready.url.as_str()
+            ),
+            ("Martina Quiroga", "Martina", "/invitacion/k7")
+        );
+    });
+}
+
+#[test]
+fn only_the_known_email_refusals_go_under_the_email() {
+    for text in [
+        EMAIL_INVALID.to_owned(),
+        DUPLICATE_EMAIL.to_owned(),
+        already_has_user("Kevin Mora"),
+    ] {
+        assert_eq!(invite_refusal_field(&text), InviteField::Email, "{text}");
+    }
+    for text in [
+        NAMES_REQUIRED,
+        "No tenés permisos para esta acción.",
+        // Mentioning an e-mail does not make it one of them.
+        "Revisá el email y probá de nuevo.",
+    ] {
+        assert_eq!(invite_refusal_field(text), InviteField::General, "{text}");
+    }
+}
+
+#[test]
+fn each_row_menu_entry_opens_its_dialog_with_that_row() {
+    let row = pending("Martina", None);
+    assert_eq!(
+        row_dialog("restablecer", &row),
+        Some(AccessDialog::Reset {
+            id: row.id,
+            name: "Martina Quiroga".to_owned(),
+            first_name: "Martina".to_owned(),
+        })
+    );
+    assert_eq!(
+        row_dialog("enlace", &row),
+        Some(AccessDialog::Remind(Some(row.clone())))
+    );
+    for other in ["perfil", "desactivar", "reactivar", "otra"] {
+        assert_eq!(row_dialog(other, &row), None, "{other}");
+    }
+}
+
+/// A page of the reminder: `rows` of `total`.
+fn reminder_page(rows: Vec<UserRow>, total: u64) -> UsersPage {
+    UsersPage {
+        rows,
+        total,
+        today: day("2026-12-14"),
+    }
+}
+
+fn numbered(n: u128, first: &str) -> UserRow {
+    UserRow {
+        id: Uuid::from_u128(n),
+        ..pending(first, None)
+    }
+}
+
+#[test]
+fn a_failed_page_keeps_the_rows_shown_and_offers_to_try_it_again() {
+    let html = render(|| {
+        let state = RemindState::new(None);
+        state.loaded(reminder_page(
+            vec![numbered(1, "Ana"), numbered(2, "Bea")],
+            3,
+        ));
+        let after = state
+            .rows
+            .with_untracked(|rows| rows.last().map(UserRow::cursor));
+        state.refused(after, "No pudimos completar la acción.".to_owned());
+        view! { <RemindList state access=AccessUi::new() on_fetch=Callback::new(|_| ())/> }
+    });
+    in_order(
+        &html,
+        &[
+            "Estas 3 personas todavía no entraron a Nexo.",
+            "Ana Quiroga",
+            "Bea Quiroga",
+            "No pudimos completar la acción.",
+            "Reintentar",
+        ],
+    );
+    assert!(!html.contains("Cargar más"), "{html}");
+    // A later page with another count joins the rows already there.
+    let html = render(|| {
+        let state = RemindState::new(None);
+        state.loaded(reminder_page(
+            vec![numbered(1, "Ana"), numbered(2, "Bea")],
+            3,
+        ));
+        state.refused(None, "x".to_owned());
+        state.loaded(reminder_page(vec![numbered(3, "Cata")], 4));
+        view! { <RemindList state access=AccessUi::new() on_fetch=Callback::new(|_| ())/> }
+    });
+    in_order(
+        &html,
+        &[
+            "Estas 4 personas",
+            "Ana Quiroga",
+            "Bea Quiroga",
+            "Cata Quiroga",
+            "Cargar más",
+        ],
+    );
+    assert!(!html.contains("Reintentar"), "{html}");
+    // The first page failed: nothing to keep, the error and its retry.
+    let html = render(|| {
+        let state = RemindState::new(None);
+        state.refused(None, "No pudimos completar la acción.".to_owned());
+        view! { <RemindList state access=AccessUi::new() on_fetch=Callback::new(|_| ())/> }
+    });
+    in_order(&html, &["No pudimos completar la acción.", "Reintentar"]);
+    assert!(!html.contains("todavía no"), "{html}");
 }
 
 #[test]

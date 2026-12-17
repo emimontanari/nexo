@@ -5,16 +5,21 @@
 //! [`crate::ui`]:
 //!
 //! - "Nuevo usuario" opens a menu ([`new_user_items`]): "Crear usuario"
-//!   (until T10c, the legajo form as before), "Invitar usuario" and
-//!   "Recordar ingreso". Only who holds `usuarios.editar` gets it.
+//!   (the create-user wizard, [`super::new_user_page`]), "Invitar usuario"
+//!   and "Recordar ingreso". Only who holds `usuarios.editar` gets it.
 //! - "Invitar usuario": first name, last name and e-mail
 //!   ([`super::access::invite_user`]), then the link ready to copy with
 //!   its expiry in the company's zone; the list is read again, so the
 //!   person shows up "Sin ingresar".
 //! - "Recordar ingreso": the people who never signed in, each with
 //!   "Copiar enlace nuevo" ([`super::access::renew_invitation`]): S10 has
-//!   no e-mail, so the reminder is a new link on the clipboard. A row's
+//!   no e-mail, so the reminder is a new link to copy. The new link shows
+//!   up with its own copy button: the click that copies it is a gesture
+//!   of its own, which Safari requires once a request was awaited. A
+//!   failed page keeps the rows shown and offers to try it again. A row's
 //!   "Copiar enlace de nuevo" opens it for that person alone.
+//! - Where a refusal of the invitation shows: [`invite_refusal_field`],
+//!   over the known refusals of the e-mail.
 //! - "Restablecer contraseña" of a row: the reset link
 //!   ([`super::access::reset_password_link`]), valid for 24 hours.
 //!
@@ -24,17 +29,22 @@
 //! disposed when it closes, never in the URL nor in storage.
 
 use chrono::{NaiveDate, NaiveDateTime};
-use leptos::either::{Either, EitherOf3, EitherOf4};
+use leptos::either::{Either, EitherOf3};
 use leptos::prelude::*;
+use leptos_router::hooks::{use_navigate, use_query_map};
 use uuid::Uuid;
 
-use super::access::{invite_user, renew_invitation, reset_password_link};
-use super::users::{list_users, Invitation, UserRow, UserState, UsersInput};
+use super::access::{invite_user, is_already_has_user, renew_invitation, reset_password_link};
+use super::new_user_page::{wizard_href, WizardStep};
+use super::users::{
+    list_users, Invitation, UserRow, UserState, UsersCursor, UsersInput, UsersPage,
+};
+use super::{DUPLICATE_EMAIL, EMAIL_INVALID};
 use crate::attendance::clock::refusal_text;
-use crate::auth::access::LinkPurpose;
+use crate::auth::access::{IssuedLink, LinkPurpose};
 use crate::permissions::{held, Permission};
 use crate::ui::{
-    button_class, copy_text, Avatar, Button, ButtonSize, ButtonType, ButtonVariant, CopyField,
+    button_class, Avatar, Button, ButtonSize, ButtonType, ButtonVariant, CopyField, CopyState,
     Dialog, DialogFooter, Icon, IconName, InputKind, MenuButton, MenuItem, Skeleton, SkeletonKind,
     TextField,
 };
@@ -89,12 +99,48 @@ pub enum RowCopy {
     Idle,
     /// The new link is on its way.
     Busy,
-    /// A new link is on the clipboard.
-    Copied { expires_on: NaiveDate },
-    /// A new link the browser could not copy: shown to copy by hand.
-    Manual { url: String, expires_on: NaiveDate },
+    /// A new link arrived: shown with its own copy button, so the click
+    /// that copies it is a gesture of its own (Safari drops the one of a
+    /// click once a request was awaited); `copied` once it was copied.
+    Ready {
+        url: String,
+        expires_on: NaiveDate,
+        copied: bool,
+    },
     /// The server refused it.
     Failed(String),
+}
+
+/// Where a refusal of the invitation is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InviteField {
+    /// Under the e-mail, instead of its help.
+    Email,
+    /// Above the answers.
+    General,
+}
+
+/// Where the invitation shows the refusal `text`: one of the known
+/// refusals of the e-mail goes under it, anything else above the answers.
+pub fn invite_refusal_field(text: &str) -> InviteField {
+    if text == EMAIL_INVALID || text == DUPLICATE_EMAIL || is_already_has_user(text) {
+        InviteField::Email
+    } else {
+        InviteField::General
+    }
+}
+
+/// The dialog a row's menu entry `action` opens for `row`, if any.
+pub fn row_dialog(action: &str, row: &UserRow) -> Option<AccessDialog> {
+    match action {
+        "restablecer" => Some(AccessDialog::Reset {
+            id: row.id,
+            name: row.full_name(),
+            first_name: row.first_name.clone(),
+        }),
+        "enlace" => Some(AccessDialog::Remind(Some(row.clone()))),
+        _ => None,
+    }
 }
 
 const DATE: &str = "%d/%m/%Y";
@@ -102,8 +148,10 @@ const DATE: &str = "%d/%m/%Y";
 /// The entries of "Nuevo usuario", in the artboard's order.
 pub fn new_user_items() -> Vec<MenuItem> {
     vec![
-        // T10c gives it the wizard and its line (L41).
-        MenuItem::new("crear", "Crear usuario").with_icon(IconName::UserPlus),
+        // The create-user wizard (T10c, [`super::new_user_page`]).
+        MenuItem::new("crear", "Crear usuario")
+            .with_icon(IconName::UserPlus)
+            .with_detail("Cargás sus datos y le elegís una contraseña."),
         MenuItem::new("invitar", "Invitar usuario")
             .with_icon(IconName::Link)
             .with_detail("Generás un enlace para que elija su contraseña."),
@@ -156,26 +204,30 @@ fn absolute(path: &str) -> String {
 
 /// The first line of "Recordar ingreso" for `total` people.
 pub fn remind_intro(total: u64) -> String {
-    const HOW: &str = "Copiá un enlace nuevo y mandáselo: cada vez que copiás uno, el \
-                       anterior deja de funcionar. Vence a los 7 días.";
+    let how = format!(
+        "Copiá un enlace nuevo y mandáselo: cada vez que copiás uno, el anterior deja de \
+         funcionar. Vence a los {}.",
+        LinkPurpose::Invitation.validity_text()
+    );
     match total {
         0 => "Todas las personas con usuario ya entraron a Nexo.".to_owned(),
-        1 => format!("Esta persona todavía no entró a Nexo. {HOW}"),
-        n => format!("Estas {n} personas todavía no entraron a Nexo. {HOW}"),
+        1 => format!("Esta persona todavía no entró a Nexo. {how}"),
+        n => format!("Estas {n} personas todavía no entraron a Nexo. {how}"),
     }
 }
 
 /// "Nuevo usuario" and its menu, for who holds `usuarios.editar`.
 #[component]
-pub fn NewUserActions(
-    access: AccessUi,
-    /// The page's new legajo form ("Crear usuario").
-    creating: RwSignal<bool>,
-) -> impl IntoView {
+pub fn NewUserActions(access: AccessUi) -> impl IntoView {
     let editor = held().has(Permission::UsersEdit);
+    let query = use_query_map();
+    let navigate = use_navigate();
     editor.then(|| {
         let on_select = move |key: String| match key.as_str() {
-            "crear" => creating.set(true),
+            "crear" => navigate(
+                &wizard_href(&query.get_untracked(), WizardStep::Required),
+                Default::default(),
+            ),
             "invitar" => access.dialog.set(Some(AccessDialog::Invite)),
             "recordar" => access.dialog.set(Some(AccessDialog::Remind(None))),
             _ => {}
@@ -213,7 +265,7 @@ pub fn AccessDialogs(access: AccessUi) -> impl IntoView {
 /// Where the invitation stands, as the footer shows it (the link itself
 /// stays in the body).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum InviteStep {
+pub enum InviteStep {
     #[default]
     Form,
     Busy,
@@ -266,68 +318,108 @@ fn InviteDialog(access: AccessUi) -> impl IntoView {
 
 /// The link of an invitation, once issued.
 #[derive(Clone, Debug)]
-struct Ready {
-    name: String,
-    first_name: String,
-    url: String,
-    expires_local: NaiveDateTime,
+pub struct Ready {
+    pub name: String,
+    pub first_name: String,
+    pub url: String,
+    pub expires_local: NaiveDateTime,
+}
+
+/// The invitation's own state: created with each opening of its dialog and
+/// dropped with it.
+#[derive(Clone, Copy)]
+pub struct InviteState {
+    pub first: RwSignal<String>,
+    pub last: RwSignal<String>,
+    pub email: RwSignal<String>,
+    pub error: RwSignal<Option<String>>,
+    pub email_error: RwSignal<Option<String>>,
+    pub ready: RwSignal<Option<Ready>>,
+}
+
+impl InviteState {
+    pub fn new() -> Self {
+        Self {
+            first: RwSignal::new(String::new()),
+            last: RwSignal::new(String::new()),
+            email: RwSignal::new(String::new()),
+            error: RwSignal::new(None),
+            email_error: RwSignal::new(None),
+            ready: RwSignal::new(None),
+        }
+    }
+
+    /// The server's `answer`: the link, with the list read again (the
+    /// person exists now, whether or not the dialog is still open), or the
+    /// refusal where it belongs ([`invite_refusal_field`]). The step moves
+    /// only while the dialog is open.
+    pub fn answered(
+        self,
+        access: AccessUi,
+        step: RwSignal<InviteStep>,
+        answer: Result<IssuedLink, ServerFnError>,
+    ) {
+        match answer {
+            Ok(link) => {
+                access.refresh.try_update(|n| *n += 1);
+                let (first, last) = (
+                    self.first.try_get_untracked().unwrap_or_default(),
+                    self.last.try_get_untracked().unwrap_or_default(),
+                );
+                let shown = self.ready.try_set(Some(Ready {
+                    name: format!("{} {}", first.trim(), last.trim()),
+                    first_name: first.trim().to_owned(),
+                    url: absolute(&link.path),
+                    expires_local: link.expires_local,
+                }));
+                if shown.is_none() {
+                    step.try_set(InviteStep::Done);
+                }
+            }
+            Err(err) => {
+                let text = refusal_text(&err);
+                let target = match invite_refusal_field(&text) {
+                    InviteField::Email => self.email_error,
+                    InviteField::General => self.error,
+                };
+                if target.try_set(Some(text)).is_none() {
+                    step.try_set(InviteStep::Form);
+                }
+            }
+        }
+    }
+}
+
+impl Default for InviteState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// The form, then the link: its state is created with each opening and
 /// dropped with it.
 #[component]
 fn InviteBody(access: AccessUi, step: RwSignal<InviteStep>) -> impl IntoView {
-    let first = RwSignal::new(String::new());
-    let last = RwSignal::new(String::new());
-    let email = RwSignal::new(String::new());
-    let error = RwSignal::new(None::<String>);
-    let email_error = RwSignal::new(None::<String>);
-    let ready = RwSignal::new(None::<Ready>);
+    let form = InviteState::new();
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         if step.get_untracked() == InviteStep::Busy {
             return;
         }
         step.set(InviteStep::Busy);
-        error.set(None);
-        email_error.set(None);
+        form.error.set(None);
+        form.email_error.set(None);
         let (first_name, last_name, address) = (
-            first.get_untracked(),
-            last.get_untracked(),
-            email.get_untracked(),
+            form.first.get_untracked(),
+            form.last.get_untracked(),
+            form.email.get_untracked(),
         );
         leptos::task::spawn_local(async move {
-            let answer = invite_user(first_name.clone(), last_name.clone(), address).await;
-            match answer {
-                Ok(link) => {
-                    // The person exists now, whether or not the dialog is
-                    // still open: the list shows them "Sin ingresar".
-                    access.refresh.try_update(|n| *n += 1);
-                    let shown = ready.try_set(Some(Ready {
-                        name: format!("{} {}", first_name.trim(), last_name.trim()),
-                        first_name: first_name.trim().to_owned(),
-                        url: absolute(&link.path),
-                        expires_local: link.expires_local,
-                    }));
-                    if shown.is_none() {
-                        step.try_set(InviteStep::Done);
-                    }
-                }
-                Err(err) => {
-                    let text = refusal_text(&err);
-                    let target = if text.contains("email") {
-                        email_error
-                    } else {
-                        error
-                    };
-                    if target.try_set(Some(text)).is_none() {
-                        step.try_set(InviteStep::Form);
-                    }
-                }
-            }
+            let answer = invite_user(first_name, last_name, address).await;
+            form.answered(access, step, answer);
         });
     };
-    move || match ready.get() {
+    move || match form.ready.get() {
         Some(ready) => Either::Left(view! {
             <InvitationReady
                 name=ready.name
@@ -339,11 +431,11 @@ fn InviteBody(access: AccessUi, step: RwSignal<InviteStep>) -> impl IntoView {
         None => Either::Right(view! {
             <form id=INVITE_FORM on:submit=submit>
                 <InviteForm
-                    first
-                    last
-                    email
-                    error=error.into()
-                    email_error=email_error.into()
+                    first=form.first
+                    last=form.last
+                    email=form.email
+                    error=form.error.into()
+                    email_error=form.email_error.into()
                 />
             </form>
         }),
@@ -478,100 +570,203 @@ fn RemindDialog(access: AccessUi) -> impl IntoView {
     }
 }
 
+/// What "Recordar ingreso" holds: the rows shown, how many there are, the
+/// page that failed (and where it starts) and whether one is on its way.
+/// A failed page never takes away the rows already shown.
+#[derive(Clone, Copy)]
+pub struct RemindState {
+    pub rows: RwSignal<Vec<UserRow>>,
+    pub total: RwSignal<Option<u64>>,
+    pub failed: RwSignal<Option<(Option<UsersCursor>, String)>>,
+    pub loading: RwSignal<bool>,
+}
+
+impl RemindState {
+    /// Everyone who never signed in (to be read), or `only` that one.
+    pub fn new(only: Option<UserRow>) -> Self {
+        let total = only.is_some().then_some(1);
+        Self {
+            rows: RwSignal::new(only.into_iter().collect()),
+            total: RwSignal::new(total),
+            failed: RwSignal::new(None),
+            loading: RwSignal::new(false),
+        }
+    }
+
+    /// A page arrived: its rows join the ones shown (never twice).
+    pub fn loaded(self, page: UsersPage) {
+        self.rows.try_update(|rows| {
+            for row in page.rows {
+                if !rows.iter().any(|seen| seen.id == row.id) {
+                    rows.push(row);
+                }
+            }
+        });
+        self.total.try_set(Some(page.total));
+        self.failed.try_set(None);
+        self.loading.try_set(false);
+    }
+
+    /// The page after `after` (the first one: `None`) was refused.
+    pub fn refused(self, after: Option<UsersCursor>, text: String) {
+        self.failed.try_set(Some((after, text)));
+        self.loading.try_set(false);
+    }
+}
+
 /// The people who never signed in (or `only` that one), each with its
 /// button. Everyone is read from the list's server function, filtered by
 /// "Sin ingresar", a page at a time.
 #[component]
 fn RemindBody(access: AccessUi, only: Option<UserRow>) -> impl IntoView {
     let single = only.is_some();
-    let rows = RwSignal::new(only.into_iter().collect::<Vec<_>>());
-    let total = RwSignal::new(single.then_some(1_u64));
-    let failed = RwSignal::new(None::<String>);
-    let loading = RwSignal::new(false);
-    let fetch = move |after: Option<super::users::UsersCursor>| {
-        loading.set(true);
+    let state = RemindState::new(only);
+    let on_fetch = Callback::new(move |after: Option<UsersCursor>| {
+        if state.loading.get_untracked() {
+            return;
+        }
+        state.loading.set(true);
         leptos::task::spawn_local(async move {
             let filter = UsersInput {
                 states: vec![UserState::NotSignedIn.slug().to_owned()],
                 ..UsersInput::default()
             };
             match list_users(filter, after).await {
-                Ok(page) => {
-                    rows.try_update(|rows| {
-                        for row in page.rows {
-                            if !rows.iter().any(|seen| seen.id == row.id) {
-                                rows.push(row);
-                            }
-                        }
-                    });
-                    total.try_set(Some(page.total));
-                }
-                Err(err) => {
-                    failed.try_set(Some(refusal_text(&err)));
-                }
+                Ok(page) => state.loaded(page),
+                Err(err) => state.refused(after, refusal_text(&err)),
             }
-            loading.try_set(false);
         });
-    };
+    });
     // Everyone: asked once the dialog is up in the browser.
     Effect::new(move |_| {
         if !single {
-            fetch(None);
+            on_fetch.run(None);
         }
     });
-    let more = move |_| {
-        if let Some(last) = rows.with_untracked(|rows| rows.last().map(UserRow::cursor)) {
-            fetch(Some(last));
+    view! { <RemindList state access on_fetch/> }
+}
+
+/// What [`RemindList`] is showing: only a new phase rebuilds it, so the
+/// rows a page appends (or a new count) keep the state of the ones shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RemindPhase {
+    /// The first page failed: its refusal and the retry.
+    FirstFailed,
+    /// The first page is on its way.
+    Loading,
+    /// Rows to show.
+    Shown,
+}
+
+/// The rows of "Recordar ingreso", "Cargar más" and, when a page failed,
+/// its refusal with "Reintentar" for that same page.
+#[component]
+pub fn RemindList(
+    state: RemindState,
+    access: AccessUi,
+    /// Asks for the page after this row (the first one: `None`).
+    on_fetch: Callback<Option<UsersCursor>>,
+) -> impl IntoView {
+    let phase = Memo::new(move |_| {
+        let failed_first = state
+            .failed
+            .with(|failed| matches!(failed, Some((None, _))));
+        match state.total.get() {
+            Some(_) => RemindPhase::Shown,
+            None if failed_first => RemindPhase::FirstFailed,
+            None => RemindPhase::Loading,
         }
+    });
+    let retry = move || {
+        state.failed.with(|failed| {
+            failed.clone().map(|(after, text)| {
+                view! {
+                    <div role="alert" class="mt-3 flex flex-wrap items-center gap-3 rounded-control bg-danger-subtle px-3 py-2 text-sm text-danger-fg">
+                        <span class="flex-1">{text}</span>
+                        <Button
+                            variant=ButtonVariant::Outline
+                            size=ButtonSize::Sm
+                            disabled=Signal::derive(move || state.loading.get())
+                            on:click=move |_| on_fetch.run(after)
+                        >
+                            "Reintentar"
+                        </Button>
+                    </div>
+                }
+            })
+        })
     };
-    // Only a new count rebuilds the list: the rows a page appends join
-    // it without resetting the ones already copied.
-    let known = Memo::new(move |_| total.get());
-    let has_more = move || {
-        known
+    let more = move || {
+        let pending = state
+            .total
             .get()
-            .is_some_and(|total| rows.with(|rows| (rows.len() as u64) < total))
-    };
-    move || {
-        if let Some(text) = failed.get() {
-            return EitherOf3::A(view! {
-                <p role="alert" class="rounded-control bg-danger-subtle px-3 py-2 text-sm text-danger-fg">
-                    {text}
-                </p>
-            });
-        }
-        let Some(count) = known.get() else {
-            return EitherOf3::B(view! {
-                <Skeleton kind=SkeletonKind::List rows=3 label="Cargando a quienes no ingresaron…"/>
-            });
-        };
-        EitherOf3::C(view! {
-            <p class="mb-4">{remind_intro(count)}</p>
-            <ul class="flex flex-col divide-y divide-line">
-                <For
-                    each=move || rows.get()
-                    key=|row| row.id
-                    children=move |row| view! { <RemindRow row copy=RowCopy::Idle access/> }
-                />
-            </ul>
-            {move || has_more().then(|| view! {
+            .is_some_and(|total| state.rows.with(|rows| (rows.len() as u64) < total));
+        (pending && state.failed.with(Option::is_none)).then(|| {
+            view! {
                 <div class="mt-3 flex justify-center">
                     <Button
                         variant=ButtonVariant::Outline
-                        disabled=Signal::derive(move || loading.get())
-                        on:click=more
+                        disabled=Signal::derive(move || state.loading.get())
+                        on:click=move |_| {
+                            let last = state.rows.with_untracked(|rows| rows.last().map(UserRow::cursor));
+                            if last.is_some() {
+                                on_fetch.run(last);
+                            }
+                        }
                     >
                         "Cargar más"
                     </Button>
                 </div>
-            })}
+            }
         })
+    };
+    move || match phase.get() {
+        RemindPhase::FirstFailed => EitherOf3::A(view! { {retry} }),
+        RemindPhase::Loading => EitherOf3::B(view! {
+            <Skeleton kind=SkeletonKind::List rows=3 label="Cargando a quienes no ingresaron…"/>
+        }),
+        RemindPhase::Shown => EitherOf3::C(view! {
+            <p class="mb-4">{move || remind_intro(state.total.get().unwrap_or_default())}</p>
+            <ul class="flex flex-col divide-y divide-line">
+                <For
+                    each=move || state.rows.get()
+                    key=|row| row.id
+                    children=move |row| view! { <RemindRow row copy=RowCopy::Idle access/> }
+                />
+            </ul>
+            {retry}
+            {more}
+        }),
+    }
+}
+
+/// A new invitation link's `answer` for one reminder row: shown to copy,
+/// with the list read again (its rows show the expiry), or the refusal.
+pub fn renewed(
+    state: RwSignal<RowCopy>,
+    access: Option<AccessUi>,
+    answer: Result<IssuedLink, ServerFnError>,
+) {
+    match answer {
+        Ok(link) => {
+            if let Some(access) = access {
+                access.refresh.try_update(|n| *n += 1);
+            }
+            state.try_set(RowCopy::Ready {
+                url: absolute(&link.path),
+                expires_on: link.expires_local.date(),
+                copied: false,
+            });
+        }
+        Err(err) => {
+            state.try_set(RowCopy::Failed(refusal_text(&err)));
+        }
     }
 }
 
 /// One person of "Recordar ingreso": their invitation and "Copiar enlace
 /// nuevo", which issues a new link (the previous one stops working) and
-/// copies it.
+/// shows it with its own copy button.
 #[component]
 pub fn RemindRow(
     row: UserRow,
@@ -591,27 +786,16 @@ pub fn RemindRow(
         }
         state.set(RowCopy::Busy);
         leptos::task::spawn_local(async move {
-            match renew_invitation(id.to_string()).await {
-                Ok(link) => {
-                    if let Some(access) = access {
-                        access.refresh.try_update(|n| *n += 1);
-                    }
-                    let url = absolute(&link.path);
-                    let expires_on = link.expires_local.date();
-                    copy_text(url.clone(), move |copied| {
-                        state.try_set(if copied {
-                            RowCopy::Copied { expires_on }
-                        } else {
-                            RowCopy::Manual { url, expires_on }
-                        });
-                    });
-                }
-                Err(err) => {
-                    state.try_set(RowCopy::Failed(refusal_text(&err)));
-                }
-            }
+            renewed(state, access, renew_invitation(id.to_string()).await);
         });
     };
+    let mark_copied = Callback::new(move |()| {
+        state.update(|current| {
+            if let RowCopy::Ready { copied, .. } = current {
+                *copied = true;
+            }
+        });
+    });
     let field_label = format!("Enlace de invitación de {name}");
     view! {
         <li class="flex flex-wrap items-center gap-3 py-3">
@@ -619,57 +803,50 @@ pub fn RemindRow(
             <span class="flex min-w-0 flex-1 flex-col">
                 <b class="font-semibold text-ink">{name}</b>
                 {move || match state.get() {
-                    RowCopy::Copied { expires_on } => EitherOf4::A(view! {
-                        <small role="status" class="flex items-center gap-1 text-sm text-success-fg">
-                            <Icon name=IconName::Check size=14 class="shrink-0"/>
-                            {format!("Enlace nuevo copiado. Vence el {}.", expires_on.format(DATE))}
-                        </small>
-                    }),
-                    RowCopy::Manual { expires_on, .. } => EitherOf4::B(view! {
-                        <small class="text-sm text-ink-muted">
-                            {format!("Vence el {}.", expires_on.format(DATE))}
-                        </small>
-                    }),
-                    RowCopy::Failed(text) => EitherOf4::C(view! {
+                    RowCopy::Ready { expires_on, copied, .. } => {
+                        let text = if copied {
+                            format!("Enlace nuevo copiado. Vence el {}.", expires_on.format(DATE))
+                        } else {
+                            format!("Enlace nuevo listo. Vence el {}.", expires_on.format(DATE))
+                        };
+                        EitherOf3::A(view! {
+                            <small class="flex items-center gap-1 text-sm text-success-fg">
+                                <Icon name=IconName::Check size=14 class="shrink-0"/>
+                                {text}
+                            </small>
+                        })
+                    }
+                    RowCopy::Failed(text) => EitherOf3::B(view! {
                         <small class="text-sm text-danger-fg">{text}</small>
                     }),
-                    RowCopy::Idle | RowCopy::Busy => EitherOf4::D(
+                    RowCopy::Idle | RowCopy::Busy => EitherOf3::C(
                         status.clone().map(|text| view! { <small class="text-sm text-ink-muted">{text}</small> }),
                     ),
                 }}
             </span>
             {move || {
                 let current = state.get();
-                let copied = matches!(current, RowCopy::Copied { .. });
-                view! {
+                (!matches!(current, RowCopy::Ready { .. })).then(|| view! {
                     <Button
                         variant=ButtonVariant::Outline
-                        icon=if copied { IconName::Check } else { IconName::Copy }
+                        icon=IconName::Copy
                         disabled=current == RowCopy::Busy
                         on:click=issue
                     >
-                        {if copied { "Copiado" } else { "Copiar enlace nuevo" }}
+                        "Copiar enlace nuevo"
                     </Button>
-                }
+                })
             }}
             {move || match state.get() {
-                RowCopy::Manual { url, .. } => Some(view! {
-                    <input
-                        type="text"
-                        readonly=true
-                        value=url
-                        aria-label=field_label.clone()
-                        class="h-10 w-full rounded-control border border-line-strong bg-surface-muted px-3 text-sm text-ink-muted"
-                        on:focus=move |ev| {
-                            use leptos::wasm_bindgen::JsCast;
-                            if let Some(input) = ev
-                                .target()
-                                .and_then(|target| target.dyn_into::<leptos::web_sys::HtmlInputElement>().ok())
-                            {
-                                input.select();
-                            }
-                        }
-                    />
+                RowCopy::Ready { url, copied, .. } => Some(view! {
+                    <div class="w-full">
+                        <CopyField
+                            label=field_label.clone()
+                            value=url
+                            initial=if copied { CopyState::Copied } else { CopyState::Idle }
+                            on_copied=mark_copied
+                        />
+                    </div>
                 }),
                 _ => None,
             }}

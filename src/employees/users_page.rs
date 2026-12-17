@@ -28,7 +28,7 @@ use leptos_router::hooks::{use_navigate, use_query_map};
 use leptos_router::NavigateOptions;
 use uuid::Uuid;
 
-use super::access_page::{invitation_text, AccessDialog, AccessUi};
+use super::access_page::{invitation_text, row_dialog, AccessUi};
 use super::users::{
     filename, list_users, user_filters, FilterOptions, UserRow, UserState, UsersInput, UsersPage,
     UsersQuery, CSV_TOO_MANY, MAX_CSV_ROWS, PAGE_HREF,
@@ -756,13 +756,11 @@ pub fn Listing(page: UsersPage, url: Memo<UsersQuery>, ui: Ui) -> AnyView {
             "perfil" => ui.editing.set(Some(id)),
             "desactivar" => ui.ask(Pending::Deactivate { id, name }),
             "reactivar" => ui.ask(Pending::Reactivate { id, name }),
-            "restablecer" => ui.access.dialog.set(Some(AccessDialog::Reset {
-                id,
-                name,
-                first_name: row.first_name,
-            })),
-            "enlace" => ui.access.dialog.set(Some(AccessDialog::Remind(Some(row)))),
-            _ => {}
+            other => {
+                if let Some(dialog) = row_dialog(other, &row) {
+                    ui.access.dialog.set(Some(dialog));
+                }
+            }
         }
     };
     // What the shell brought: the menus offer the links only to who may

@@ -34,8 +34,8 @@ pub use drawer::{Drawer, DrawerFooter, DrawerSection, DrawerSubmit};
 pub use feedback::{EmptyState, Skeleton, SkeletonKind, Toast, ToastRegion, Toasts};
 pub use filter::{AppliedFilter, FilterBar, SearchInput};
 pub use form::{
-    field_id, DateField, InputKind, RadioCardGroup, RadioCardOption, SelectField, SelectOption,
-    TextAreaField, TextField, Toggle,
+    field_id, DateField, InputKind, PasswordField, RadioCardGroup, RadioCardOption, SelectField,
+    SelectOption, TextAreaField, TextField, Toggle,
 };
 pub use icon::{Icon, IconName};
 pub use list_footer::{LoadMoreFooter, Pagination};
