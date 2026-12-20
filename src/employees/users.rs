@@ -747,6 +747,32 @@ pub mod ssr {
         })
     }
 
+    /// The row of legajo `id` of `actor`'s company at instant `now`, with
+    /// its state as the list shows it (the profile's header, T10d);
+    /// another company's id is `None`, like an unknown one.
+    pub async fn one_at(
+        pool: &PgPool,
+        actor: &AuthUser,
+        id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<Option<UserRow>, ServerFnError> {
+        allowed(actor, const { AdminOnly::new(Permission::UsersView) })?;
+        let filter = check(&UsersInput::default()).map_err(ServerFnError::new)?;
+        let zone = crate::leaves::clock::time_zone(pool, actor.tenant_id).await?;
+        let row = sqlx::query_as::<_, Row>(&format!("{FILTERED} AND p.id = $8"))
+            .bind(actor.tenant_id)
+            .bind(&zone)
+            .bind(&filter.pattern)
+            .bind(&filter.states)
+            .bind(&filter.areas)
+            .bind(filter.no_area)
+            .bind(&filter.positions)
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+        Ok(row.map(|row| row.into_user(now)))
+    }
+
     /// The options of the filters, for `actor`: every área of the company
     /// by name, then "Sin área" when some legajo has none; every position
     /// of the company's catalogue by name (S5), its name being the text the

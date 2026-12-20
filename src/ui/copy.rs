@@ -13,13 +13,12 @@
 //!
 //! Styling only uses the design tokens in `style/tailwind.css`.
 
-use leptos::either::Either;
 use leptos::html;
 use leptos::prelude::*;
 
-use super::button::{Button, ButtonSize, ButtonVariant};
+use super::button::{button_class, ButtonSize, ButtonVariant};
 use super::form::field_id;
-use super::icon::IconName;
+use super::icon::{Icon, IconName};
 
 /// Where a [`CopyField`] stands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -145,6 +144,7 @@ pub fn CopyField(
         });
     };
     let copy_label = StoredValue::new(copy_label);
+    let copied = move || state.get() == CopyState::Copied;
     let copied_message = StoredValue::new(copied_message);
     view! {
         <div class="flex flex-col gap-1.5">
@@ -159,30 +159,27 @@ pub fn CopyField(
                     class="h-12 min-w-0 flex-1 rounded-control border border-line-strong bg-surface-muted px-3 text-base text-ink-muted focus-visible:outline-2 focus-visible:outline-brand-600"
                     on:focus=move |_| select()
                 />
-                {move || {
-                    if state.get() == CopyState::Copied {
-                        Either::Left(view! {
-                            <Button
-                                variant=ButtonVariant::Outline
-                                size=ButtonSize::Lg
-                                icon=IconName::Check
-                                on:click=copy
-                            >
-                                "Copiado"
-                            </Button>
-                        })
-                    } else {
-                        Either::Right(view! {
-                            <Button size=ButtonSize::Lg icon=IconName::Copy on:click=copy>
-                                {copy_label.get_value()}
-                            </Button>
-                        })
-                    }
-                }}
+                // One button for both states, so a copy keeps the focus
+                // on it.
+                <button
+                    type="button"
+                    class=move || button_class(
+                        if copied() { ButtonVariant::Outline } else { ButtonVariant::Primary },
+                        ButtonSize::Lg,
+                    )
+                    on:click=copy
+                >
+                    {move || {
+                        let icon = if copied() { IconName::Check } else { IconName::Copy };
+                        view! { <Icon name=icon size=20 class="shrink-0"/> }
+                    }}
+                    {move || if copied() { "Copiado".to_owned() } else { copy_label.get_value() }}
+                </button>
             </div>
-            {move || (state.get() == CopyState::Copied).then(|| view! {
-                <p role="status" class="sr-only">{copied_message.get_value()}</p>
-            })}
+            // Always there, so a copy is announced as a change inside it.
+            <p role="status" class="sr-only">
+                {move || copied().then(|| copied_message.get_value())}
+            </p>
             {move || (state.get() == CopyState::Failed).then(|| view! {
                 <p class="text-sm text-ink-muted">
                     "No se pudo copiar. Seleccioná el enlace y copialo."
@@ -232,7 +229,11 @@ mod tests {
         assert_eq!(button.len(), 1, "{html}");
         assert!(html.contains(r#"data-icon="copy""#), "{html}");
         assert!(html.contains("Copiar enlace</button>"), "{html}");
-        assert!(!html.contains(r#"role="status""#), "{html}");
+        // The live region is there before any copy, so the copy is
+        // announced by a change inside it.
+        let status = open_tags(&html, r#"role="status""#);
+        assert_eq!(status.len(), 1, "{html}");
+        assert!(!html.contains("Enlace copiado."), "{html}");
     }
 
     #[test]

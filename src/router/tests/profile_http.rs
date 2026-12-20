@@ -1,0 +1,332 @@
+//! The user profile through HTTP (S1 and S3 of
+//! `odd/tasks/usuarios-roles-ajustes.md`, T10d;
+//! `design/usuarios-roles-ajustes/04-perfil-de-usuario.html`): its server
+//! function with its guard and its company, the page from its URL, and its
+//! edit cards posting what the legajo form posted (an untouched save
+//! changes nothing, a change writes only itself, a refusal writes
+//! nothing).
+
+use super::*;
+use crate::employees::profile::LoadProfile;
+use crate::employees::SaveEmployee;
+
+const DENIED: &str = "No tenés permisos para esta acción.";
+const SIGN_IN: &str = "Necesitás iniciar sesión.";
+const NOT_FOUND: &str = "El legajo no existe.";
+
+/// An admin without legajo, a real leader (with an active report) and a
+/// collaborator; their sessions and the leader's legajo.
+async fn people(pool: &sqlx::PgPool, app: axum::Router) -> (String, String, String, Uuid) {
+    seed_user(pool, "admin@nexo.test", "admin").await;
+    let leader = seed_linked_user(pool, DEMO_ORG_ID, "lider@nexo.test", "employee").await;
+    let report = seed_linked_user(pool, DEMO_ORG_ID, "reporte@nexo.test", "employee").await;
+    sqlx::query("UPDATE employees SET manager_id = $1 WHERE id = $2")
+        .bind(leader)
+        .bind(report)
+        .execute(pool)
+        .await
+        .unwrap();
+    seed_linked_user(pool, DEMO_ORG_ID, "colabora@nexo.test", "employee").await;
+    (
+        login(app.clone(), "admin@nexo.test").await,
+        login(app.clone(), "lider@nexo.test").await,
+        login(app, "colabora@nexo.test").await,
+        leader,
+    )
+}
+
+/// POSTs `LoadProfile` for `id`.
+async fn load(app: axum::Router, id: &str, session: Option<&str>) -> (StatusCode, String) {
+    let response = form_post(app, LoadProfile::PATH, &form_body(&[("id", id)]), session).await;
+    let status = response.status();
+    (status, body_text(response).await)
+}
+
+/// The stored row of legajo `id`.
+async fn row_of(pool: &sqlx::PgPool, id: Uuid) -> String {
+    sqlx::query_scalar("SELECT row_to_json(e)::text FROM employees e WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// Every named control of the card `card` of `body`, with the value a
+/// browser submits.
+fn card_fields(body: &str, card: &str) -> Vec<(String, String)> {
+    let marker = format!(r#"data-legajo="{card}""#);
+    let at = body
+        .find(&marker)
+        .unwrap_or_else(|| panic!("no {card}: {body}"));
+    let start = body[..at].rfind("<section").unwrap();
+    let end = at + body[at..].find("</section>").unwrap();
+    let html = &body[start..end];
+    let mut out = Vec::new();
+    for tag in open_tags(html, "<input") {
+        if let Some(name) = attr(tag, "name") {
+            out.push((
+                name.to_owned(),
+                attr(tag, "value").unwrap_or_default().to_owned(),
+            ));
+        }
+    }
+    let mut rest = html;
+    while let Some(i) = rest.find("<select") {
+        let block = &rest[i..i + rest[i..].find("</select>").unwrap()];
+        let open = &block[..block.find('>').unwrap() + 1];
+        let options = open_tags(block, "<option");
+        let chosen = options
+            .iter()
+            .find(|tag| tag.contains(" selected"))
+            .copied()
+            .unwrap_or(options[0]);
+        out.push((
+            attr(open, "name").unwrap().to_owned(),
+            attr(chosen, "value").unwrap_or_default().to_owned(),
+        ));
+        rest = &rest[i + block.len()..];
+    }
+    out
+}
+
+/// POSTs the legajo's save with `fields`.
+async fn save(
+    app: axum::Router,
+    fields: &[(String, String)],
+    session: &str,
+) -> (StatusCode, String) {
+    let pairs: Vec<(&str, &str)> = fields
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    let response = form_post(app, SaveEmployee::PATH, &form_body(&pairs), Some(session)).await;
+    let status = response.status();
+    (status, body_text(response).await)
+}
+
+fn with(fields: &[(String, String)], key: &str, value: &str) -> Vec<(String, String)> {
+    let mut fields = fields.to_vec();
+    fields
+        .iter_mut()
+        .find(|(name, _)| name == key)
+        .unwrap_or_else(|| panic!("no {key}"))
+        .1 = value.to_owned();
+    fields
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_profile_is_rrhh_s_and_of_its_company(pool: sqlx::PgPool) {
+    let app = test_router(pool.clone());
+    let (admin, leader, collaborator, leader_legajo) = people(&pool, app.clone()).await;
+    let id = leader_legajo.to_string();
+    for (session, message) in [
+        (Some(leader.as_str()), DENIED),
+        (Some(collaborator.as_str()), DENIED),
+        (None, SIGN_IN),
+    ] {
+        let (status, body) = load(app.clone(), &id, session).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert!(body.contains(message), "{body}");
+        assert!(!body.contains("lider@nexo.test"), "{body}");
+    }
+    // RR.HH. reads it: the state, the account and the roles the resolver
+    // gives (Líder: an active report).
+    let (status, body) = load(app.clone(), &id, Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let profile: crate::employees::profile::UserProfile =
+        leptos::serde_json::from_str(&body).unwrap();
+    assert_eq!(profile.row.id, leader_legajo);
+    assert_eq!(
+        profile.row.state,
+        crate::employees::users::UserState::Active
+    );
+    assert!(profile.account.is_some());
+    assert_eq!(
+        profile.roles,
+        [
+            crate::permissions::SystemRole::Leader,
+            crate::permissions::SystemRole::Collaborator
+        ]
+    );
+    assert_eq!(profile.reports, 1);
+    // Another company's legajo, an unknown one: not found, alike.
+    let other = seed_org(&pool, "otra").await;
+    let foreign = seed_linked_user(&pool, other, "ajena@otra.test", "employee").await;
+    for unknown in [foreign, Uuid::new_v4()] {
+        let (status, body) = load(app.clone(), &unknown.to_string(), Some(&admin)).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert!(body.contains(NOT_FOUND), "{body}");
+        assert!(!body.contains("ajena"), "{body}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_profile_renders_each_section_from_its_url(pool: sqlx::PgPool) {
+    let app = test_router(pool.clone());
+    let (admin, _, _, leader) = people(&pool, app.clone()).await;
+    for (query, texts) in [
+        (
+            "",
+            vec![">Información del perfil</h2>", ">Información básica</h3>"],
+        ),
+        (
+            "&seccion=general&editar=basica",
+            vec![">Editar información básica</h3>", "Guardar cambios"],
+        ),
+        ("&seccion=trabajo", vec![">Puesto y equipo</h3>"]),
+        (
+            "&seccion=trabajo&editar=trabajo",
+            vec![">Editar trabajo</h3>", "Guardar cambios"],
+        ),
+        (
+            "&seccion=roles",
+            vec![">Roles y permisos</h2>", "Colaborador"],
+        ),
+    ] {
+        let path = format!("/admin/usuarios?perfil={leader}{query}");
+        let (status, _, body) = page_get(app.clone(), &path, Some(&admin)).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        for text in [
+            r#"aria-label="Volver a Usuarios""#,
+            "Acciones sobre el usuario",
+        ]
+        .into_iter()
+        .chain(texts)
+        {
+            assert!(body.contains(text), "{path}: missing {text}: {body}");
+        }
+        assert_eq!(nesting_violations(&body), Vec::<String>::new(), "{path}");
+    }
+    // Another company's legajo: the refusal, nothing of it.
+    let other = seed_org(&pool, "otra").await;
+    let foreign = seed_linked_user(&pool, other, "ajena@otra.test", "employee").await;
+    let (_, _, body) = page_get(
+        app.clone(),
+        &format!("/admin/usuarios?perfil={foreign}"),
+        Some(&admin),
+    )
+    .await;
+    assert!(body.contains(NOT_FOUND), "{body}");
+    assert!(!body.contains("ajena@otra.test"), "{body}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn each_card_saves_what_the_legajo_form_saved(pool: sqlx::PgPool) {
+    let app = test_router(pool.clone());
+    let (admin, _, _, leader) = people(&pool, app.clone()).await;
+    // Its position is one of the catalogue, as every legajo's is since
+    // 0041 (the seed writes only the text).
+    sqlx::query(
+        "WITH p AS (INSERT INTO positions (tenant_id, name) VALUES ($2, 'Cargo') RETURNING id) \
+         UPDATE employees SET location = 'Córdoba', phone = '+54 351 555 0101', \
+                birth_date = '1990-07-20', opening_leave_days = 8, \
+                position_id = (SELECT id FROM p) WHERE id = $1",
+    )
+    .bind(leader)
+    .bind(DEMO_ORG_ID)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (section, card) in [("general", "basica"), ("trabajo", "trabajo")] {
+        let path = format!("/admin/usuarios?perfil={leader}&seccion={section}&editar={card}");
+        let (_, _, body) = page_get(app.clone(), &path, Some(&admin)).await;
+        let fields = card_fields(&body, card);
+        // Every field of the legajo, as stored.
+        for name in [
+            "id",
+            "input[first_name]",
+            "input[last_name]",
+            "input[email]",
+            "input[department_id]",
+            "input[manager_id]",
+            "input[location]",
+            "input[phone]",
+            "input[hire_date]",
+            "input[birth_date]",
+            "opening_leave_days",
+            "position_id",
+        ] {
+            assert_eq!(
+                fields.iter().filter(|(seen, _)| seen == name).count(),
+                1,
+                "{card}: {name}: {fields:?}"
+            );
+        }
+        // Untouched: the row stays byte-identical.
+        let before = row_of(&pool, leader).await;
+        let (status, text) = save(app.clone(), &fields, &admin).await;
+        assert_eq!(status, StatusCode::OK, "{card}: {text}");
+        assert_eq!(row_of(&pool, leader).await, before, "{card}");
+        // A refusal writes nothing.
+        let (status, text) = save(
+            app.clone(),
+            &with(&fields, "input[first_name]", " "),
+            &admin,
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+        assert!(
+            text.contains("Nombre y apellido son obligatorios."),
+            "{text}"
+        );
+        assert_eq!(row_of(&pool, leader).await, before, "{card}");
+    }
+    // A change writes itself and nothing else.
+    let path = format!("/admin/usuarios?perfil={leader}&editar=basica");
+    let (_, _, body) = page_get(app.clone(), &path, Some(&admin)).await;
+    let fields = card_fields(&body, "basica");
+    let (status, text) = save(
+        app.clone(),
+        &with(&fields, "input[email]", " Lider.Nueva@Nexo.test "),
+        &admin,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let (email, location, opening): (String, Option<String>, i32) =
+        sqlx::query_as("SELECT email, location, opening_leave_days FROM employees WHERE id = $1")
+            .bind(leader)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (email.as_str(), location.as_deref(), opening),
+        ("lider.nueva@nexo.test", Some("Córdoba"), 8)
+    );
+    let path = format!("/admin/usuarios?perfil={leader}&seccion=trabajo&editar=trabajo");
+    let (_, _, body) = page_get(app.clone(), &path, Some(&admin)).await;
+    let fields = card_fields(&body, "trabajo");
+    let (status, text) = save(
+        app.clone(),
+        &with(&fields, "input[location]", "Rosario"),
+        &admin,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let (email, location, opening): (String, Option<String>, i32) =
+        sqlx::query_as("SELECT email, location, opening_leave_days FROM employees WHERE id = $1")
+            .bind(leader)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (email.as_str(), location.as_deref(), opening),
+        ("lider.nueva@nexo.test", Some("Rosario"), 8)
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_list_s_ver_perfil_leads_to_the_profile(pool: sqlx::PgPool) {
+    // "Ver perfil" navigates to the profile's URL: the profile of the
+    // URL is what the page shows, over the list.
+    let app = test_router(pool.clone());
+    let (admin, _, _, leader) = people(&pool, app.clone()).await;
+    let (_, _, body) = page_get(
+        app.clone(),
+        &format!("/admin/usuarios?estado=activo&perfil={leader}&seccion=general"),
+        Some(&admin),
+    )
+    .await;
+    let back = open_tags(&body, r#"aria-label="Volver a Usuarios""#);
+    assert!(!back.is_empty(), "{body}");
+    assert_eq!(attr(back[0], "href"), Some("/admin/usuarios?estado=activo"));
+}

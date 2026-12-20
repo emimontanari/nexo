@@ -15,7 +15,8 @@
 //! ([`super::users::UsersCursor`]), and the download of a list over
 //! [`super::users::MAX_CSV_ROWS`] people says to narrow it instead.
 //!
-//! The row menu offers "Ver perfil" (the legajo form), an access link where
+//! The row menu offers "Ver perfil" (the profile, [`super::profile_page`]),
+//! an access link where
 //! the server issues one ([`row_actions`]: "Restablecer contraseña" or
 //! "Copiar enlace de nuevo", T10b, [`super::access_page`]), and
 //! "Desactivar usuario" or "Reactivar usuario", which ask first and go
@@ -29,6 +30,7 @@ use leptos_router::NavigateOptions;
 use uuid::Uuid;
 
 use super::access_page::{invitation_text, row_dialog, AccessUi};
+use super::profile_page::{profile_href, Section};
 use super::users::{
     filename, list_users, user_filters, FilterOptions, UserRow, UserState, UsersInput, UsersPage,
     UsersQuery, CSV_TOO_MANY, MAX_CSV_ROWS, PAGE_HREF,
@@ -82,8 +84,6 @@ pub struct Ui {
     pub busy: RwSignal<bool>,
     pub failed: RwSignal<Option<String>>,
     pub confirm_box: NodeRef<html::Div>,
-    /// The legajo form open on screen (the page's).
-    pub editing: RwSignal<Option<Uuid>>,
     /// The dialogs of the access links (the page's; an invitation reads
     /// the list again through its `refresh`, which is this one's).
     pub access: AccessUi,
@@ -91,12 +91,7 @@ pub struct Ui {
 }
 
 impl Ui {
-    pub fn new(
-        input: Memo<UsersInput>,
-        search: String,
-        editing: RwSignal<Option<Uuid>>,
-        access: AccessUi,
-    ) -> Self {
+    pub fn new(input: Memo<UsersInput>, search: String, access: AccessUi) -> Self {
         Self {
             input,
             popup: RwSignal::new(None),
@@ -110,7 +105,6 @@ impl Ui {
             busy: RwSignal::new(false),
             failed: RwSignal::new(None),
             confirm_box: NodeRef::new(),
-            editing,
             access,
             toasts: Toasts::new(),
         }
@@ -189,20 +183,13 @@ fn go(navigate: &impl Fn(&str, NavigateOptions), query: &UsersQuery, replace: bo
 /// The list: toolbar, search, confirmation, table and footer.
 #[component]
 pub fn UsersDirectory(
-    /// The page's legajo form: "Ver perfil" opens it.
-    editing: RwSignal<Option<Uuid>>,
     /// The page's dialogs of the access links.
     access: AccessUi,
 ) -> AnyView {
     let query = use_query_map();
     let url = Memo::new(move |_| query.with(UsersQuery::from_params));
     let input = Memo::new(move |_| url.with(UsersQuery::input));
-    let ui = Ui::new(
-        input,
-        url.with_untracked(|url| url.search.clone()),
-        editing,
-        access,
-    );
+    let ui = Ui::new(input, url.with_untracked(|url| url.search.clone()), access);
     follow_search(url, ui.search);
     // Another query or a refresh starts again from the first page.
     Effect::new(move |_| {
@@ -743,6 +730,8 @@ pub fn Listing(page: UsersPage, url: Memo<UsersQuery>, ui: Ui) -> AnyView {
         rows
     });
     let shown = Signal::derive(move || rows.with(Vec::len));
+    let query = use_query_map();
+    let navigate = use_navigate();
     let on_select = move |key: String, action: String| {
         let Ok(id) = Uuid::parse_str(&key) else {
             return;
@@ -753,7 +742,10 @@ pub fn Listing(page: UsersPage, url: Memo<UsersQuery>, ui: Ui) -> AnyView {
         };
         let name = row.full_name();
         match action.as_str() {
-            "perfil" => ui.editing.set(Some(id)),
+            "perfil" => navigate(
+                &profile_href(&query.get_untracked(), id, Section::General, None),
+                Default::default(),
+            ),
             "desactivar" => ui.ask(Pending::Deactivate { id, name }),
             "reactivar" => ui.ask(Pending::Reactivate { id, name }),
             other => {

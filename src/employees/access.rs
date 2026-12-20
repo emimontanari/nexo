@@ -150,13 +150,35 @@ pub mod ssr {
             ..EmployeeInput::default()
         };
         let unknown_password = hash_off_runtime(new_token()).await?;
-        match create_invited(pool, actor, &input, &unknown_password, now).await {
-            Ok(link) => Ok(link),
-            // A person of this company who already has an account is named
-            // (never one of another company: the generic refusal stays).
+        let created = create_invited(pool, actor, &input, &unknown_password, now).await;
+        naming_the_holder(
+            pool,
+            actor.tenant_id,
+            &input.email,
+            created,
+            already_has_user,
+        )
+        .await
+    }
+
+    /// `result` as a server function answers it, with a taken e-mail
+    /// ([`LegajoError::DuplicateEmail`]) naming who has it with `named`
+    /// only when that is a person of company `tenant_id` with an account;
+    /// any other taken e-mail keeps the generic refusal, which says nothing
+    /// of another company. The one rule of the invitation and of a new
+    /// user ([`crate::employees::new_user`]).
+    pub(crate) async fn naming_the_holder<T>(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        email: &str,
+        result: Result<T, LegajoError>,
+        named: fn(&str) -> String,
+    ) -> Result<T, ServerFnError> {
+        match result {
+            Ok(value) => Ok(value),
             Err(LegajoError::DuplicateEmail) => {
-                match account_holder(pool, actor.tenant_id, &input.email).await? {
-                    Some(name) => Err(ServerFnError::new(already_has_user(&name))),
+                match account_holder(pool, tenant_id, email).await? {
+                    Some(name) => Err(ServerFnError::new(named(&name))),
                     None => Err(LegajoError::DuplicateEmail.into_server()),
                 }
             }
@@ -165,9 +187,8 @@ pub mod ssr {
     }
 
     /// The name of the person of company `tenant_id` whose legajo has
-    /// e-mail `email` and an account, if any: who a taken e-mail names
-    /// (an invitation, [`crate::employees::new_user`]).
-    pub(crate) async fn account_holder(
+    /// e-mail `email` and an account, if any: who a taken e-mail names.
+    async fn account_holder(
         pool: &PgPool,
         tenant_id: Uuid,
         email: &str,

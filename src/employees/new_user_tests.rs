@@ -10,20 +10,23 @@ use leptos::prelude::*;
 use leptos_router::params::ParamsMap;
 
 use super::access_page::new_user_items;
+use super::access_page::AccessUi;
 use super::new_user::{already_registered, NewUser};
 use super::new_user_page::{
-    leave_text, list_href, profile_status, refusal_place, wizard_href, Draft, GeneralStep, Manager,
-    RequiredStep, ReviewStep, WizardField, WizardFooter, WizardStep, WorkOptions, WorkStep,
+    leave_text, list_href, profile_status, refusal_place, wizard_href, CreateFlow, CreateOutcome,
+    Draft, GeneralStep, Manager, RequiredStep, ReviewStep, WizardField, WizardFooter, WizardStep,
+    WorkOptions, WorkStep,
 };
 use super::users::params;
 use super::{
     AREA_NOT_CHOSEN, BIRTH_DATE_INVALID, DUPLICATE_EMAIL, EMAIL_INVALID, HIRE_DATE_INVALID,
     MANAGER_NOT_CHOSEN, NAMES_REQUIRED,
 };
-use crate::auth::access::TOO_SHORT;
+use crate::auth::access::{min_password_help, TOO_SHORT};
 use crate::settings::catalog::POSITION_NOT_CHOSEN;
 use crate::test_support::{attr, nesting_violations, open_tags};
 use crate::ui::SelectOption;
+use uuid::Uuid;
 
 fn day(text: &str) -> NaiveDate {
     NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
@@ -501,4 +504,63 @@ fn leaving_says_whose_data_is_lost() {
         let user = draft.user();
         assert_eq!(user.hire_date, TODAY, "today unless changed");
     });
+}
+
+#[test]
+fn creating_asks_once_and_lands_each_answer() {
+    Owner::new().with(|| {
+        let access = AccessUi::new();
+        let flow = CreateFlow::new();
+        let draft = Draft::new(day(TODAY));
+        assert_eq!(flow.begin(draft), None, "incomplete");
+        filled(draft);
+        let user = flow.begin(draft).expect("ready");
+        assert_eq!(user.email, "rocio.medina@nexo.dev");
+        assert!(flow.busy.get_untracked());
+        assert_eq!(flow.begin(draft), None, "one at a time");
+        // A refusal of the password: back to the first step, under it.
+        assert_eq!(
+            flow.answered(access, Err(ServerFnError::new(TOO_SHORT))),
+            CreateOutcome::GoTo(WizardStep::Required)
+        );
+        assert_eq!(
+            flow.refusal.get_untracked(),
+            Some((WizardField::Password, TOO_SHORT.to_owned()))
+        );
+        assert!(!flow.busy.get_untracked());
+        assert_eq!(access.refresh.get_untracked(), 0);
+        // Any other: above the step on screen.
+        flow.begin(draft).unwrap();
+        assert_eq!(flow.refusal.get_untracked(), None, "a new try clears it");
+        let denied = "No tenés permisos para esta acción.";
+        assert_eq!(
+            flow.answered(access, Err(ServerFnError::new(denied))),
+            CreateOutcome::Stay
+        );
+        assert_eq!(
+            flow.refusal.get_untracked(),
+            Some((WizardField::General, denied.to_owned()))
+        );
+        // Created: the list is read again and the wizard closes.
+        flow.begin(draft).unwrap();
+        assert_eq!(flow.answered(access, Ok(Uuid::nil())), CreateOutcome::Close);
+        assert_eq!(access.refresh.get_untracked(), 1);
+        assert!(!flow.busy.get_untracked());
+        assert_eq!(flow.refusal.get_untracked(), None);
+    });
+}
+
+#[test]
+fn the_review_follows_what_is_typed() {
+    Owner::new().with(|| {
+        let draft = Draft::new(day(TODAY));
+        filled(draft);
+        let status = Memo::new(move |_| profile_status(&draft.user_tracked()).0);
+        assert_eq!(status.get(), 50);
+        draft.phone.set("1".into());
+        assert_eq!(status.get(), 60);
+        draft.password.set(String::new());
+        assert_eq!(status.get(), 50);
+    });
+    assert_eq!(min_password_help(), "Al menos 8 caracteres.");
 }

@@ -97,7 +97,6 @@ fn Harness(setup: Setup) -> impl IntoView {
     let ui = Ui::new(
         input,
         url.with_untracked(|url| url.search.clone()),
-        RwSignal::new(None),
         AccessUi::new(),
     );
     ui.popup.set(setup.popup);

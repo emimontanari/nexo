@@ -797,6 +797,12 @@ pub fn RemindRow(
         });
     });
     let field_label = format!("Enlace de invitación de {name}");
+    let ready_url = Memo::new(move |_| {
+        state.with(|state| match state {
+            RowCopy::Ready { url, .. } => Some(url.clone()),
+            _ => None,
+        })
+    });
     view! {
         <li class="flex flex-wrap items-center gap-3 py-3">
             <Avatar name=name.clone() size=crate::ui::AvatarSize::Md decorative=true/>
@@ -837,8 +843,13 @@ pub fn RemindRow(
                     </Button>
                 })
             }}
-            {move || match state.get() {
-                RowCopy::Ready { url, copied, .. } => Some(view! {
+            // Mounted once per new link: copying it changes the row's state
+            // without rebuilding the field (its button keeps the focus).
+            {move || ready_url.get().map(|url| {
+                let copied = state.with_untracked(|state| {
+                    matches!(state, RowCopy::Ready { copied: true, .. })
+                });
+                view! {
                     <div class="w-full">
                         <CopyField
                             label=field_label.clone()
@@ -847,9 +858,8 @@ pub fn RemindRow(
                             on_copied=mark_copied
                         />
                     </div>
-                }),
-                _ => None,
-            }}
+                }
+            })}
         </li>
     }
 }
