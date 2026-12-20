@@ -200,9 +200,11 @@ async fn t4_form_probe_prefills_and_keeps_inactive_manager(pool: sqlx::PgPool) {
     let html = Owner::new().with(move || {
         // The legajo form lives in the profile's "Trabajo" card (T10d): its
         // selects and the days brought from before, the rest as stored.
+        let employee = data.employee.clone().expect("the data of a legajo");
         view! {
             <super::LegajoForm
                 card=super::LegajoCard::Work
+                employee
                 data
                 on_saved=Callback::new(|()| ())
                 on_cancel=Callback::new(|()| ())

@@ -587,6 +587,16 @@ fn date(day: NaiveDate) -> String {
     day.format(DATE_FORMAT).to_string()
 }
 
+/// The keys of a row's menu ([`row_actions`]), which the profile's
+/// "Acciones sobre el usuario" shares ([`super::profile_page`]): "Ver
+/// perfil", "Restablecer contraseña", "Copiar enlace de nuevo", "Desactivar
+/// usuario", "Reactivar usuario".
+pub const ROW_PROFILE: &str = "perfil";
+pub const ROW_RESET: &str = "restablecer";
+pub const ROW_LINK: &str = "enlace";
+pub const ROW_DEACTIVATE: &str = "desactivar";
+pub const ROW_REACTIVATE: &str = "reactivar";
+
 /// The menu of a row: the profile, an access link where the server would
 /// issue one for whoever holds `usuarios.editar` (`editor`), and the change
 /// of state it allows. Someone who signed in gets "Restablecer
@@ -597,28 +607,28 @@ pub fn row_actions(row: &UserRow, editor: bool) -> Vec<MenuItem> {
     let link = match row.state {
         _ if !editor => None,
         UserState::Active if row.has_account => {
-            Some(MenuItem::new("restablecer", "Restablecer contraseña").with_icon(IconName::Key))
+            Some(MenuItem::new(ROW_RESET, "Restablecer contraseña").with_icon(IconName::Key))
         }
-        UserState::NotSignedIn => {
-            let item = MenuItem::new("enlace", "Copiar enlace de nuevo").with_icon(IconName::Link);
+        UserState::NotSignedIn if row.has_account => {
+            let item = MenuItem::new(ROW_LINK, "Copiar enlace de nuevo").with_icon(IconName::Link);
             Some(match invitation_text(row.invitation) {
                 Some(text) => item.with_detail(format!("{text}.")),
                 None => item,
             })
         }
-        UserState::Active | UserState::Inactive => None,
+        UserState::Active | UserState::NotSignedIn | UserState::Inactive => None,
     };
     let change = match row.state {
         UserState::Inactive => {
-            MenuItem::new("reactivar", "Reactivar usuario").with_icon(IconName::RotateCcw)
+            MenuItem::new(ROW_REACTIVATE, "Reactivar usuario").with_icon(IconName::RotateCcw)
         }
         UserState::Active | UserState::NotSignedIn => {
-            MenuItem::new("desactivar", "Desactivar usuario")
+            MenuItem::new(ROW_DEACTIVATE, "Desactivar usuario")
                 .with_icon(IconName::X)
                 .danger()
         }
     };
-    let mut items = vec![MenuItem::new("perfil", "Ver perfil").with_icon(IconName::User)];
+    let mut items = vec![MenuItem::new(ROW_PROFILE, "Ver perfil").with_icon(IconName::User)];
     items.extend(link);
     items.push(change);
     items
@@ -742,12 +752,12 @@ pub fn Listing(page: UsersPage, url: Memo<UsersQuery>, ui: Ui) -> AnyView {
         };
         let name = row.full_name();
         match action.as_str() {
-            "perfil" => navigate(
+            ROW_PROFILE => navigate(
                 &profile_href(&query.get_untracked(), id, Section::General, None),
                 Default::default(),
             ),
-            "desactivar" => ui.ask(Pending::Deactivate { id, name }),
-            "reactivar" => ui.ask(Pending::Reactivate { id, name }),
+            ROW_DEACTIVATE => ui.ask(Pending::Deactivate { id, name }),
+            ROW_REACTIVATE => ui.ask(Pending::Reactivate { id, name }),
             other => {
                 if let Some(dialog) = row_dialog(other, &row) {
                     ui.access.dialog.set(Some(dialog));

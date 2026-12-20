@@ -1227,6 +1227,75 @@ impl LegajoCard {
     }
 }
 
+/// A field of the legajo as its form posts it, and the card that changes
+/// it: the one list each card takes its own fields from, posting every
+/// other one as stored (a field added here is posted by both cards).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LegajoField {
+    FirstName,
+    LastName,
+    BirthDate,
+    HireDate,
+    Email,
+    Phone,
+    Position,
+    Area,
+    Manager,
+    Location,
+    Opening,
+}
+
+impl LegajoField {
+    /// Every field, in the order the cards show them.
+    pub const ALL: [LegajoField; 11] = [
+        LegajoField::FirstName,
+        LegajoField::LastName,
+        LegajoField::BirthDate,
+        LegajoField::HireDate,
+        LegajoField::Email,
+        LegajoField::Phone,
+        LegajoField::Position,
+        LegajoField::Area,
+        LegajoField::Manager,
+        LegajoField::Location,
+        LegajoField::Opening,
+    ];
+
+    /// Its name in the form ([`SaveEmployee`]'s arguments).
+    pub const fn name(self) -> &'static str {
+        match self {
+            LegajoField::FirstName => "input[first_name]",
+            LegajoField::LastName => "input[last_name]",
+            LegajoField::BirthDate => "input[birth_date]",
+            LegajoField::HireDate => "input[hire_date]",
+            LegajoField::Email => "input[email]",
+            LegajoField::Phone => "input[phone]",
+            LegajoField::Position => POSITION_FIELD,
+            LegajoField::Area => "input[department_id]",
+            LegajoField::Manager => "input[manager_id]",
+            LegajoField::Location => "input[location]",
+            LegajoField::Opening => OPENING_FIELD,
+        }
+    }
+
+    /// The card that changes it.
+    pub const fn card(self) -> LegajoCard {
+        match self {
+            LegajoField::FirstName
+            | LegajoField::LastName
+            | LegajoField::BirthDate
+            | LegajoField::HireDate
+            | LegajoField::Email
+            | LegajoField::Phone => LegajoCard::Basic,
+            LegajoField::Position
+            | LegajoField::Area
+            | LegajoField::Manager
+            | LegajoField::Location
+            | LegajoField::Opening => LegajoCard::Work,
+        }
+    }
+}
+
 /// The edit form of one card of a legajo, opened with `data` (the legajo
 /// as stored, every field): the card's fields to change, and every other
 /// field of the legajo as stored, so it posts to [`SaveEmployee`] exactly
@@ -1237,6 +1306,9 @@ impl LegajoCard {
 #[component]
 pub fn LegajoForm(
     card: LegajoCard,
+    /// The legajo as stored.
+    employee: Employee,
+    /// The options of its selects and the days brought from before.
     data: EmployeeFormData,
     /// Called once the save worked.
     on_saved: Callback<()>,
@@ -1247,9 +1319,6 @@ pub fn LegajoForm(
         TextField,
     };
 
-    let Some(employee) = data.employee.clone() else {
-        return ().into_any();
-    };
     let values = EmployeeInput::from_employee(&employee);
     let opening = data.opening_leave_days.to_string();
     let EmployeeFormData {
@@ -1286,7 +1355,7 @@ pub fn LegajoForm(
             employee
                 .manager_name
                 .clone()
-                .unwrap_or_else(|| "Manager actual".to_owned())
+                .unwrap_or_else(|| "Jefe directo actual".to_owned())
         },
     );
     let select = |choices: Vec<Choice>| {
@@ -1295,7 +1364,6 @@ pub fn LegajoForm(
             .map(|(value, label)| SelectOption::new(value, label))
             .collect::<Vec<_>>()
     };
-    let text = |value: Option<String>| RwSignal::new(value.unwrap_or_default());
     let save_action = ServerAction::<SaveEmployee>::new();
     let save_value = save_action.value();
     Effect::new(move |_| {
@@ -1313,77 +1381,104 @@ pub fn LegajoForm(
             }
         })
     };
-    let hidden = |name: &'static str, value: String| {
-        view! { <input type="hidden" name=name value=value/> }
+    // What each field holds as stored, as the form posts it.
+    let stored = |field: LegajoField| match field {
+        LegajoField::FirstName => values.first_name.clone(),
+        LegajoField::LastName => values.last_name.clone(),
+        LegajoField::BirthDate => values.birth_date.clone().unwrap_or_default(),
+        LegajoField::HireDate => values.hire_date.clone(),
+        LegajoField::Email => values.email.clone(),
+        LegajoField::Phone => values.phone.clone().unwrap_or_default(),
+        LegajoField::Position => position_id.clone(),
+        LegajoField::Area => values.department_id.clone().unwrap_or_default(),
+        LegajoField::Manager => values.manager_id.clone().unwrap_or_default(),
+        LegajoField::Location => values.location.clone().unwrap_or_default(),
+        LegajoField::Opening => opening.clone(),
     };
-    let fields = match card {
-        LegajoCard::Basic => view! {
-            <div class="grid gap-5 sm:grid-cols-2">
-                <TextField label="Nombre" name="input[first_name]" value=text(Some(values.first_name.clone())) required=true/>
-                <TextField label="Apellido" name="input[last_name]" value=text(Some(values.last_name.clone())) required=true/>
-                <DateField label="Fecha de nacimiento" name="input[birth_date]" value=text(values.birth_date.clone())/>
-                <DateField label="Fecha de ingreso" name="input[hire_date]" value=text(Some(values.hire_date.clone())) required=true/>
-                <TextField
-                    label="Email"
-                    name="input[email]"
-                    kind=InputKind::Email
-                    value=text(Some(values.email.clone()))
-                    required=true
-                    help="Es su usuario: si lo cambiás, entra con el email nuevo."
-                />
-                <TextField label="Celular" name="input[phone]" kind=InputKind::Tel value=text(values.phone.clone())/>
-            </div>
-            {hidden(POSITION_FIELD, position_id.clone())}
-            {hidden("input[department_id]", values.department_id.clone().unwrap_or_default())}
-            {hidden("input[manager_id]", values.manager_id.clone().unwrap_or_default())}
-            {hidden("input[location]", values.location.clone().unwrap_or_default())}
-            {hidden(OPENING_FIELD, opening.clone())}
-        }
-        .into_any(),
-        LegajoCard::Work => view! {
-            <div class="grid gap-5 sm:grid-cols-2">
-                <SelectField
-                    label="Puesto"
-                    name=POSITION_FIELD
-                    value=RwSignal::new(position_id.clone())
-                    options=positions
-                    placeholder="Sin puesto"
-                    help="Los puestos se cargan en Ajustes › Puestos."
-                />
-                <SelectField
-                    label="Área"
-                    name="input[department_id]"
-                    value=text(values.department_id.clone())
-                    options=select(departments)
-                    placeholder="Sin área"
-                />
-                <SelectField
-                    label="Jefe directo"
-                    name="input[manager_id]"
-                    value=text(values.manager_id.clone())
-                    options=select(managers)
-                    placeholder="Sin jefe directo"
-                />
-                <TextField label="Sede" name="input[location]" value=text(values.location.clone())/>
-                <div class="sm:col-span-2">
+    // The card's own fields, to change: each one once.
+    let mut positions = Some(positions);
+    let mut departments = Some(departments);
+    let mut managers = Some(managers);
+    let visible = LegajoField::ALL
+        .into_iter()
+        .filter(|field| field.card() == card)
+        .map(|field| {
+            let name = field.name();
+            let value = RwSignal::new(stored(field));
+            match field {
+                LegajoField::FirstName => view! { <TextField label="Nombre" name value required=true/> }.into_any(),
+                LegajoField::LastName => view! { <TextField label="Apellido" name value required=true/> }.into_any(),
+                LegajoField::BirthDate => view! { <DateField label="Fecha de nacimiento" name value/> }.into_any(),
+                LegajoField::HireDate => view! { <DateField label="Fecha de ingreso" name value required=true/> }.into_any(),
+                LegajoField::Email => view! {
                     <TextField
-                        label="Días de vacaciones pendientes de períodos anteriores"
-                        name=OPENING_FIELD
-                        kind=InputKind::Number
-                        value=RwSignal::new(opening.clone())
+                        label="Email"
+                        name
+                        kind=InputKind::Email
+                        value
                         required=true
-                        help="Los que la persona ya traía sin tomar cuando la empresa empezó a usar Nexo. Se suman a su saldo."
+                        help="Es su usuario: si lo cambiás, entra con el email nuevo."
                     />
-                </div>
-            </div>
-            {hidden("input[first_name]", values.first_name.clone())}
-            {hidden("input[last_name]", values.last_name.clone())}
-            {hidden("input[email]", values.email.clone())}
-            {hidden("input[phone]", values.phone.clone().unwrap_or_default())}
-            {hidden("input[hire_date]", values.hire_date.clone())}
-            {hidden("input[birth_date]", values.birth_date.clone().unwrap_or_default())}
-        }
-        .into_any(),
+                }
+                .into_any(),
+                LegajoField::Phone => view! { <TextField label="Celular" name kind=InputKind::Tel value/> }.into_any(),
+                LegajoField::Position => view! {
+                    <SelectField
+                        label="Puesto"
+                        name
+                        value
+                        options=positions.take().unwrap_or_default()
+                        placeholder="Sin puesto"
+                        help="Los puestos se cargan en Ajustes › Puestos."
+                    />
+                }
+                .into_any(),
+                LegajoField::Area => view! {
+                    <SelectField
+                        label="Área"
+                        name
+                        value
+                        options=select(departments.take().unwrap_or_default())
+                        placeholder="Sin área"
+                    />
+                }
+                .into_any(),
+                LegajoField::Manager => view! {
+                    <SelectField
+                        label="Jefe directo"
+                        name
+                        value
+                        options=select(managers.take().unwrap_or_default())
+                        placeholder="Sin jefe directo"
+                    />
+                }
+                .into_any(),
+                LegajoField::Location => view! { <TextField label="Sede" name value/> }.into_any(),
+                LegajoField::Opening => view! {
+                    <div class="sm:col-span-2">
+                        <TextField
+                            label="Días de vacaciones pendientes de períodos anteriores"
+                            name
+                            kind=InputKind::Number
+                            value
+                            required=true
+                            help="Los que la persona ya traía sin tomar cuando la empresa empezó a usar Nexo. Se suman a su saldo."
+                        />
+                    </div>
+                }
+                .into_any(),
+            }
+        })
+        .collect_view();
+    // Every other field of the legajo, as stored.
+    let hidden = LegajoField::ALL
+        .into_iter()
+        .filter(|field| field.card() != card)
+        .map(|field| view! { <input type="hidden" name=field.name() value=stored(field)/> })
+        .collect_view();
+    let fields = view! {
+        <div class="grid gap-5 sm:grid-cols-2">{visible}</div>
+        {hidden}
     };
     view! {
         <section
@@ -2125,13 +2220,15 @@ mod tests {
         render_card(super::LegajoCard::Work, data)
     }
 
-    /// The profile's form of `card`, rendered with `data`.
+    /// The profile's form of `card`, rendered with `data` (of a legajo).
     fn render_card(card: super::LegajoCard, data: super::EmployeeFormData) -> String {
         use leptos::prelude::*;
+        let employee = data.employee.clone().expect("the data of a legajo");
         Owner::new().with(move || {
             view! {
                 <super::LegajoForm
                     card
+                    employee
                     data
                     on_saved=Callback::new(|()| ())
                     on_cancel=Callback::new(|()| ())
@@ -2400,6 +2497,57 @@ mod tests {
             .await
             .unwrap();
         submitted(&render_form(data)).1
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn every_field_of_the_legajo_is_in_one_card_and_hidden_in_the_other(pool: sqlx::PgPool) {
+        use super::{LegajoCard, LegajoField};
+        let names: Vec<&str> = LegajoField::ALL.iter().map(|field| field.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "input[first_name]",
+                "input[last_name]",
+                "input[birth_date]",
+                "input[hire_date]",
+                "input[email]",
+                "input[phone]",
+                super::POSITION_FIELD,
+                "input[department_id]",
+                "input[manager_id]",
+                "input[location]",
+                super::OPENING_FIELD,
+            ]
+        );
+        let (_, _, person) = full_legajo(&pool).await;
+        let data = ssr::form_data(&pool, &demo_admin(None), Some(person), day(2026, 12, 7))
+            .await
+            .unwrap();
+        for card in [LegajoCard::Basic, LegajoCard::Work] {
+            let html = render_card(card, data.clone());
+            for field in LegajoField::ALL {
+                let tags = open_tags(&html, &format!(r#"name="{}""#, field.name()));
+                assert_eq!(tags.len(), 1, "{card:?}: {}: {html}", field.name());
+                let hidden = tags[0].contains(r#"type="hidden""#);
+                assert_eq!(hidden, field.card() != card, "{card:?}: {}", field.name());
+            }
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_stored_manager_without_a_name_is_the_current_direct_manager(pool: sqlx::PgPool) {
+        let (_, manager, person) = full_legajo(&pool).await;
+        let mut data = ssr::form_data(&pool, &demo_admin(None), Some(person), day(2026, 12, 7))
+            .await
+            .unwrap();
+        data.managers.clear();
+        if let Some(employee) = data.employee.as_mut() {
+            employee.manager_name = None;
+        }
+        let html = render_form(data);
+        assert_eq!(selected(&html, "input[manager_id]"), manager.to_string());
+        assert!(html.contains(">Jefe directo actual</option>"), "{html}");
+        assert!(!html.contains("Manager"), "{html}");
     }
 
     #[sqlx::test(migrations = "./migrations")]

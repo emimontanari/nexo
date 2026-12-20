@@ -19,6 +19,9 @@ use crate::auth::access::IssuedLink;
 
 /// The legajo has no account to sign in with.
 pub const NO_ACCOUNT: &str = "Esta persona no tiene un usuario para ingresar.";
+/// The legajo has more than one account (nothing in the schema keeps it to
+/// one): a link would not say whose password it sets.
+pub const SEVERAL_ACCOUNTS: &str = "Esta persona tiene más de un usuario para ingresar.";
 /// Renewing the invitation of someone who already signed in.
 pub const ALREADY_SIGNED_IN: &str =
     "Esta persona ya ingresó a Nexo. Si no puede entrar, restablecé su contraseña.";
@@ -111,7 +114,7 @@ pub mod ssr {
     use sqlx::{PgConnection, PgPool};
     use uuid::Uuid;
 
-    use super::{already_has_user, ALREADY_SIGNED_IN, DEACTIVATED, NO_ACCOUNT};
+    use super::{already_has_user, ALREADY_SIGNED_IN, DEACTIVATED, NO_ACCOUNT, SEVERAL_ACCOUNTS};
     use crate::auth::access::ssr::{hash_off_runtime, issue, new_token};
     use crate::auth::access::{IssuedLink, LinkPurpose};
     use crate::auth::AuthUser;
@@ -258,8 +261,8 @@ pub mod ssr {
     /// company at instant `now` ([`super::renew_invitation`],
     /// [`super::reset_password_link`]), under the company's deactivation
     /// lock. Refused, writing nothing: another company's or an unknown
-    /// legajo ([`EMPLOYEE_NOT_FOUND`]), a legajo without exactly one account
-    /// ([`NO_ACCOUNT`]), an inactive one ([`DEACTIVATED`]) and, for an
+    /// legajo ([`EMPLOYEE_NOT_FOUND`]), a legajo without an account
+    /// ([`NO_ACCOUNT`]) or with several ([`SEVERAL_ACCOUNTS`]), an inactive one ([`DEACTIVATED`]) and, for an
     /// invitation, an account that already signed in
     /// ([`ALREADY_SIGNED_IN`]).
     pub async fn issue_at(
@@ -284,7 +287,8 @@ pub mod ssr {
         let (status, user, signed_in) = match rows.as_slice() {
             [] => return Err(ServerFnError::new(EMPLOYEE_NOT_FOUND)),
             [(status, Some(user), signed_in)] => (status, *user, *signed_in),
-            _ => return Err(ServerFnError::new(NO_ACCOUNT)),
+            [(_, None, _)] => return Err(ServerFnError::new(NO_ACCOUNT)),
+            _ => return Err(ServerFnError::new(SEVERAL_ACCOUNTS)),
         };
         if status == "inactive" {
             return Err(ServerFnError::new(DEACTIVATED));

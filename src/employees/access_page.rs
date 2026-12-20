@@ -39,6 +39,7 @@ use super::new_user_page::{wizard_href, WizardStep};
 use super::users::{
     list_users, Invitation, UserRow, UserState, UsersCursor, UsersInput, UsersPage,
 };
+use super::users_page::{ROW_LINK, ROW_RESET};
 use super::{DUPLICATE_EMAIL, EMAIL_INVALID};
 use crate::attendance::clock::refusal_text;
 use crate::auth::access::{IssuedLink, LinkPurpose};
@@ -133,12 +134,12 @@ pub fn invite_refusal_field(text: &str) -> InviteField {
 /// The dialog a row's menu entry `action` opens for `row`, if any.
 pub fn row_dialog(action: &str, row: &UserRow) -> Option<AccessDialog> {
     match action {
-        "restablecer" => Some(AccessDialog::Reset {
+        ROW_RESET => Some(AccessDialog::Reset {
             id: row.id,
             name: row.full_name(),
             first_name: row.first_name.clone(),
         }),
-        "enlace" => Some(AccessDialog::Remind(Some(row.clone()))),
+        ROW_LINK => Some(AccessDialog::Remind(Some(row.clone()))),
         _ => None,
     }
 }

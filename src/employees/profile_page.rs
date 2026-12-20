@@ -34,9 +34,9 @@ use uuid::Uuid;
 
 use super::access_page::{row_dialog, AccessUi};
 use super::new_user_page::list_href;
-use super::profile::{load_profile, UserProfile};
+use super::profile::{load_profile, ProfileAccount, UserProfile};
 use super::users::{UserRow, UserState};
-use super::users_page::row_actions;
+use super::users_page::{row_actions, ROW_DEACTIVATE, ROW_PROFILE, ROW_REACTIVATE};
 use super::{
     deactivate_employee, future_leave_to_cancel, LegajoCard, LegajoForm, ReactivateEmployee,
     ReactivateLegajo,
@@ -149,7 +149,7 @@ pub fn profile_href(
 pub fn profile_actions(row: &UserRow, editor: bool) -> Vec<MenuItem> {
     row_actions(row, editor)
         .into_iter()
-        .filter(|item| !matches!(item.key.as_str(), "perfil" | "reactivar"))
+        .filter(|item| !matches!(item.key.as_str(), ROW_PROFILE | ROW_REACTIVATE))
         .collect()
 }
 
@@ -228,6 +228,8 @@ pub enum AdminSwitch {
     ReadOnly,
     /// The legajo has no account to make administrator.
     NoAccount,
+    /// The legajo has several accounts: which one is the roles screen's.
+    Several,
     /// The switch, on or off.
     Switch { on: bool },
 }
@@ -237,9 +239,10 @@ pub enum AdminSwitch {
 pub fn admin_switch(profile: &UserProfile, console: bool) -> AdminSwitch {
     let on = profile.roles.contains(&SystemRole::Admin);
     match (profile.account, console) {
-        (None, _) => AdminSwitch::NoAccount,
-        (Some(_), false) => AdminSwitch::ReadOnly,
-        (Some(_), true) => AdminSwitch::Switch { on },
+        (ProfileAccount::None, _) => AdminSwitch::NoAccount,
+        (ProfileAccount::Several(_), _) => AdminSwitch::Several,
+        (ProfileAccount::One(_), false) => AdminSwitch::ReadOnly,
+        (ProfileAccount::One(_), true) => AdminSwitch::Switch { on },
     }
 }
 
@@ -315,12 +318,12 @@ pub fn ProfileView(
         access.refresh.update(|n| *n += 1);
         go.run((section.get_untracked(), None));
     });
-    let deactivating = RwSignal::new(false);
-    let admin_change = RwSignal::new(None::<bool>);
+    let deactivate = DeactivateFlow::new();
+    let admin = AdminFlow::new();
     let row = StoredValue::new(profile.row.clone());
     let actions = profile_actions(&profile.row, editor);
     let on_action = move |key: String| match key.as_str() {
-        "desactivar" => deactivating.set(true),
+        ROW_DEACTIVATE => deactivate.open.set(true),
         other => {
             if let Some(dialog) = row.with_value(|row| row_dialog(other, row)) {
                 access.dialog.set(Some(dialog));
@@ -340,7 +343,7 @@ pub fn ProfileView(
                 <WorkSection profile editing=editing.into() go saved/>
             }),
             Section::Roles => EitherOf3::C(view! {
-                <RolesSection profile console admin_change/>
+                <RolesSection profile console admin_change=admin.change/>
             }),
         }
     };
@@ -400,8 +403,8 @@ pub fn ProfileView(
             </nav>
             <div class="flex min-w-0 flex-1 flex-col gap-6">{body}</div>
         </div>
-        <DeactivateDialog profile=profile.get_value() open=deactivating access refresh/>
-        <AdminDialog profile=profile.get_value() change=admin_change refresh/>
+        <DeactivateDialog profile=profile.get_value() flow=deactivate access refresh/>
+        <AdminDialog profile=profile.get_value() flow=admin access refresh/>
     }
 }
 
@@ -465,9 +468,7 @@ fn GeneralSection(
 ) -> impl IntoView {
     let editor = held().has(Permission::UsersEdit);
     let today = profile.form.today;
-    let Some(employee) = profile.form.employee.clone() else {
-        return ().into_any();
-    };
+    let employee = profile.employee.clone();
     let row = profile.row.clone();
     let banner = (row.state == UserState::Inactive).then(|| {
         let action = ServerAction::<ReactivateEmployee>::new();
@@ -527,6 +528,7 @@ fn GeneralSection(
         </section>
     };
     let form = StoredValue::new(profile.form.clone());
+    let profile_employee = StoredValue::new(profile.employee.clone());
     let read = {
         let employee = employee.clone();
         move || {
@@ -578,6 +580,7 @@ fn GeneralSection(
             Some(LegajoCard::Basic) => Either::Left(view! {
                 <LegajoForm
                     card=LegajoCard::Basic
+                    employee=profile_employee.get_value()
                     data=form.get_value()
                     on_saved=saved
                     on_cancel=Callback::new(move |()| go.run((Section::General, None)))
@@ -599,11 +602,10 @@ fn WorkSection(
     saved: Callback<()>,
 ) -> impl IntoView {
     let editor = held().has(Permission::UsersEdit);
-    let Some(employee) = profile.form.employee.clone() else {
-        return ().into_any();
-    };
+    let employee = profile.employee.clone();
     let opening = profile.form.opening_leave_days;
     let form = StoredValue::new(profile.form.clone());
+    let profile_employee = StoredValue::new(profile.employee.clone());
     let read = move || {
         let employee = employee.clone();
         let position = (!employee.position.trim().is_empty()).then(|| employee.position.clone());
@@ -658,6 +660,7 @@ fn WorkSection(
             Some(LegajoCard::Work) => Either::Left(view! {
                 <LegajoForm
                     card=LegajoCard::Work
+                    employee=profile_employee.get_value()
                     data=form.get_value()
                     on_saved=saved
                     on_cancel=Callback::new(move |()| go.run((Section::Work, None)))
@@ -732,12 +735,16 @@ fn RolesSection(
                             )></span>
                         </button>
                     }),
-                    AdminSwitch::ReadOnly | AdminSwitch::NoAccount => None,
+                    AdminSwitch::ReadOnly | AdminSwitch::NoAccount | AdminSwitch::Several => None,
                 }}
             </div>
             <p id="perfil-rol-admin-ayuda" class="pl-13 text-sm text-ink-muted">
                 {match switch {
                     AdminSwitch::NoAccount => "No tiene un usuario para ingresar.",
+                    AdminSwitch::Several => {
+                        "Tiene más de un usuario para ingresar: el rol de Administrador se cambia \
+                         desde Roles y permisos."
+                    }
                     _ if admin => "Asignado. Lo asignás a mano a cada persona.",
                     _ => "No asignado. Lo asignás a mano a cada persona.",
                 }}
@@ -770,20 +777,141 @@ fn RolesSection(
     }
 }
 
+/// "Desactivar" in flight: one at a time, and where its answer lands.
+#[derive(Clone, Copy)]
+pub struct DeactivateFlow {
+    /// The dialog is open.
+    pub open: RwSignal<bool>,
+    pub busy: RwSignal<bool>,
+    /// The last refusal, shown in the dialog.
+    pub failed: RwSignal<Option<String>>,
+}
+
+impl DeactivateFlow {
+    pub fn new() -> Self {
+        Self {
+            open: RwSignal::new(false),
+            busy: RwSignal::new(false),
+            failed: RwSignal::new(None),
+        }
+    }
+
+    /// Whether to send it: nothing in flight; the previous refusal goes.
+    pub fn begin(self) -> bool {
+        if self.busy.get_untracked() {
+            return false;
+        }
+        self.busy.set(true);
+        self.failed.set(None);
+        true
+    }
+
+    /// The server's `answer`: done, the dialog closes and the profile and
+    /// the list are read again; refused, it stays open and says why.
+    pub fn answered(
+        self,
+        access: AccessUi,
+        refresh: RwSignal<u64>,
+        answer: Result<u64, ServerFnError>,
+    ) {
+        match answer {
+            Ok(_) => {
+                self.open.try_set(false);
+                refresh.try_update(|n| *n += 1);
+                access.refresh.try_update(|n| *n += 1);
+            }
+            Err(err) => {
+                self.failed.try_set(Some(refusal_text(&err)));
+            }
+        }
+        self.busy.try_set(false);
+    }
+}
+
+impl Default for DeactivateFlow {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Giving (`Some(true)`) or taking (`Some(false)`) the Administrador role
+/// in flight: one at a time, and where its answer lands.
+#[derive(Clone, Copy)]
+pub struct AdminFlow {
+    /// The change being asked; `None`: the dialog is closed.
+    pub change: RwSignal<Option<bool>>,
+    pub busy: RwSignal<bool>,
+    /// The last refusal (not oneself, not the last one), in the dialog.
+    pub failed: RwSignal<Option<String>>,
+}
+
+impl AdminFlow {
+    pub fn new() -> Self {
+        Self {
+            change: RwSignal::new(None),
+            busy: RwSignal::new(false),
+            failed: RwSignal::new(None),
+        }
+    }
+
+    /// The change to send, when one is asked and nothing is in flight; the
+    /// previous refusal goes.
+    pub fn begin(self) -> Option<bool> {
+        let giving = self.change.get_untracked()?;
+        if self.busy.get_untracked() {
+            return None;
+        }
+        self.busy.set(true);
+        self.failed.set(None);
+        Some(giving)
+    }
+
+    /// The server's `answer`: done, the dialog closes and the profile and
+    /// the list are read again; refused, it stays open and says why.
+    pub fn answered(
+        self,
+        access: AccessUi,
+        refresh: RwSignal<u64>,
+        answer: Result<(), ServerFnError>,
+    ) {
+        match answer {
+            Ok(()) => {
+                self.change.try_set(None);
+                refresh.try_update(|n| *n += 1);
+                access.refresh.try_update(|n| *n += 1);
+            }
+            Err(err) => {
+                self.failed.try_set(Some(refusal_text(&err)));
+            }
+        }
+        self.busy.try_set(false);
+    }
+
+    fn close(self) {
+        self.change.set(None);
+        self.failed.set(None);
+    }
+}
+
+impl Default for AdminFlow {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// "¿Desactivar a …?": what it means, the team left without a manager and
 /// the leave it cancels (as the list says it), through the existing
 /// deactivation.
 #[component]
 fn DeactivateDialog(
     profile: UserProfile,
-    open: RwSignal<bool>,
+    flow: DeactivateFlow,
     access: AccessUi,
     refresh: RwSignal<u64>,
 ) -> impl IntoView {
     let id = profile.row.id;
     let leave = RwSignal::new(None::<Result<FutureLeave, String>>);
-    let busy = RwSignal::new(false);
-    let failed = RwSignal::new(None::<String>);
+    let DeactivateFlow { open, busy, failed } = flow;
     // Asked each time it opens.
     Effect::new(move |_| {
         if open.get() {
@@ -798,23 +926,11 @@ fn DeactivateDialog(
         }
     });
     let confirm = move |_| {
-        if busy.get_untracked() {
+        if !flow.begin() {
             return;
         }
-        busy.set(true);
-        failed.set(None);
         leptos::task::spawn_local(async move {
-            match deactivate_employee(id.to_string()).await {
-                Ok(_) => {
-                    open.try_set(false);
-                    refresh.try_update(|n| *n += 1);
-                    access.refresh.try_update(|n| *n += 1);
-                }
-                Err(err) => {
-                    failed.try_set(Some(refusal_text(&err)));
-                }
-            }
-            busy.try_set(false);
+            flow.answered(access, refresh, deactivate_employee(id.to_string()).await);
         });
     };
     let warning = reports_warning(profile.reports);
@@ -865,13 +981,20 @@ fn DeactivateDialog(
 #[component]
 fn AdminDialog(
     profile: UserProfile,
-    change: RwSignal<Option<bool>>,
+    flow: AdminFlow,
+    access: AccessUi,
     refresh: RwSignal<u64>,
 ) -> impl IntoView {
     let name = profile.row.full_name();
-    let account = profile.account;
-    let busy = RwSignal::new(false);
-    let failed = RwSignal::new(None::<String>);
+    let account = match profile.account {
+        ProfileAccount::One(user) => Some(user),
+        ProfileAccount::None | ProfileAccount::Several(_) => None,
+    };
+    let AdminFlow {
+        change,
+        busy,
+        failed,
+    } = flow;
     let title = {
         let name = name.clone();
         Signal::derive(move || match change.get() {
@@ -881,36 +1004,22 @@ fn AdminDialog(
         })
     };
     let confirm = move |_| {
-        let (Some(giving), Some(user)) = (change.get_untracked(), account) else {
+        let Some(user) = account else {
             return;
         };
-        if busy.get_untracked() {
+        let Some(giving) = flow.begin() else {
             return;
-        }
-        busy.set(true);
-        failed.set(None);
+        };
         leptos::task::spawn_local(async move {
             let answer = if giving {
                 add_administrator(user).await
             } else {
                 remove_administrator(user).await
             };
-            match answer {
-                Ok(()) => {
-                    change.try_set(None);
-                    refresh.try_update(|n| *n += 1);
-                }
-                Err(err) => {
-                    failed.try_set(Some(refusal_text(&err)));
-                }
-            }
-            busy.try_set(false);
+            flow.answered(access, refresh, answer);
         });
     };
-    let close = move || {
-        change.set(None);
-        failed.set(None);
-    };
+    let close = move || flow.close();
     view! {
         <Dialog
             open=Signal::derive(move || change.with(Option::is_some))

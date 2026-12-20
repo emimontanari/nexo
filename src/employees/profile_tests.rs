@@ -11,13 +11,16 @@ use leptos_router::location::RequestUrl;
 use uuid::Uuid;
 
 use super::access_page::AccessUi;
-use super::profile::UserProfile;
+use super::profile::{ProfileAccount, UserProfile};
 use super::profile_page::{
     admin_switch, age_text, birthday_text, editing_of, leader_text, profile_actions, profile_href,
-    profile_of, reports_warning, seniority_text, AdminSwitch, ProfileView, Section,
+    profile_of, reports_warning, seniority_text, AdminFlow, AdminSwitch, DeactivateFlow,
+    ProfileView, Section,
 };
 use super::users::{params, Invitation, UserRow, UserState};
+use super::users_page::{ROW_DEACTIVATE, ROW_LINK, ROW_RESET};
 use super::{Department, Employee, EmployeeFormData, LegajoCard, Position};
+use crate::permissions::roles::{LAST_ADMIN, OWN_ADMIN};
 use crate::permissions::{Held, Permission, SystemRole};
 use crate::test_support::{attr, nesting_violations, open_tags};
 
@@ -88,7 +91,12 @@ fn profile(state: UserState, account: bool) -> UserProfile {
             today: day("2026-12-14"),
             opening_leave_days: 8,
         },
-        account: account.then_some(Uuid::from_u128(0x51)),
+        employee: employee(status),
+        account: if account {
+            ProfileAccount::One(Uuid::from_u128(0x51))
+        } else {
+            ProfileAccount::None
+        },
         roles: vec![SystemRole::Leader, SystemRole::Collaborator],
         reports: 6,
     }
@@ -204,18 +212,18 @@ fn the_actions_are_the_list_s_for_the_same_state() {
     };
     assert_eq!(
         keys(UserState::Active, true, true),
-        ["restablecer", "desactivar"]
+        [ROW_RESET, ROW_DEACTIVATE]
     );
-    assert_eq!(keys(UserState::Active, false, true), ["desactivar"]);
+    assert_eq!(keys(UserState::Active, false, true), [ROW_DEACTIVATE]);
     assert_eq!(
         keys(UserState::NotSignedIn, true, true),
-        ["enlace", "desactivar"]
+        [ROW_LINK, ROW_DEACTIVATE]
     );
     // Deactivated: the banner reactivates; the menu has nothing.
     assert!(keys(UserState::Inactive, true, true).is_empty());
     // Without `usuarios.editar`, no link.
-    assert_eq!(keys(UserState::Active, true, false), ["desactivar"]);
-    assert_eq!(keys(UserState::NotSignedIn, true, false), ["desactivar"]);
+    assert_eq!(keys(UserState::Active, true, false), [ROW_DEACTIVATE]);
+    assert_eq!(keys(UserState::NotSignedIn, true, false), [ROW_DEACTIVATE]);
 }
 
 #[test]
@@ -410,6 +418,22 @@ fn the_roles_are_the_resolver_s_and_administrador_is_switched_by_hand() {
         html.contains("Asignado. Lo asignás a mano a cada persona."),
         "{html}"
     );
+    let mut several = profile(UserState::Active, true);
+    several.account = ProfileAccount::Several(2);
+    assert_eq!(admin_switch(&several, true), AdminSwitch::Several);
+    let html = render(&at("&seccion=roles"), rrhh(), several);
+    assert!(
+        html.contains(
+            "Tiene más de un usuario para ingresar: el rol de Administrador se cambia desde \
+             Roles y permisos."
+        ),
+        "{html}"
+    );
+    assert!(
+        !html.contains("No tiene un usuario para ingresar."),
+        "{html}"
+    );
+    assert!(!html.contains(r#"role="switch""#), "{html}");
     let without = profile(UserState::Active, false);
     assert_eq!(admin_switch(&without, true), AdminSwitch::NoAccount);
     let html = render(&at("&seccion=roles"), rrhh(), without);
@@ -425,4 +449,66 @@ fn the_roles_are_the_resolver_s_and_administrador_is_switched_by_hand() {
     );
     assert!(!html.contains(r#"role="switch""#), "{html}");
     assert_eq!(nesting_violations(&html), Vec::<String>::new());
+}
+
+#[test]
+fn deactivating_asks_once_and_lands_each_answer() {
+    Owner::new().with(|| {
+        let access = AccessUi::new();
+        let refresh = RwSignal::new(0u64);
+        let flow = DeactivateFlow::new();
+        flow.open.set(true);
+        assert!(flow.begin());
+        assert!(!flow.begin(), "one at a time");
+        // Refused (one's own legajo): the dialog stays and says why.
+        let own = "No podés desactivar tu propio legajo. Pedile a otra persona de Recursos \
+                   Humanos que lo haga.";
+        flow.answered(access, refresh, Err(ServerFnError::new(own)));
+        assert!(flow.open.get_untracked());
+        assert_eq!(flow.failed.get_untracked().as_deref(), Some(own));
+        assert!(!flow.busy.get_untracked());
+        assert_eq!(
+            (refresh.get_untracked(), access.refresh.get_untracked()),
+            (0, 0)
+        );
+        // Done: closed, the profile and the list read again.
+        assert!(flow.begin());
+        assert_eq!(flow.failed.get_untracked(), None, "a new try clears it");
+        flow.answered(access, refresh, Ok(2));
+        assert!(!flow.open.get_untracked());
+        assert!(!flow.busy.get_untracked());
+        assert_eq!(
+            (refresh.get_untracked(), access.refresh.get_untracked()),
+            (1, 1)
+        );
+    });
+}
+
+#[test]
+fn the_administrador_role_change_lands_each_answer() {
+    Owner::new().with(|| {
+        let access = AccessUi::new();
+        let refresh = RwSignal::new(0u64);
+        let flow = AdminFlow::new();
+        assert_eq!(flow.begin(), None, "nothing asked");
+        flow.change.set(Some(false));
+        assert_eq!(flow.begin(), Some(false));
+        assert_eq!(flow.begin(), None, "one at a time");
+        // Not oneself, not the last one: the dialog stays and says why.
+        for refusal in [OWN_ADMIN, LAST_ADMIN] {
+            flow.answered(access, refresh, Err(ServerFnError::new(refusal)));
+            assert_eq!(flow.change.get_untracked(), Some(false));
+            assert_eq!(flow.failed.get_untracked().as_deref(), Some(refusal));
+            assert!(!flow.busy.get_untracked());
+            assert_eq!(flow.begin(), Some(false));
+        }
+        assert_eq!(flow.failed.get_untracked(), None, "a new try clears it");
+        flow.answered(access, refresh, Ok(()));
+        assert_eq!(flow.change.get_untracked(), None);
+        assert!(!flow.busy.get_untracked());
+        assert_eq!(
+            (refresh.get_untracked(), access.refresh.get_untracked()),
+            (1, 1)
+        );
+    });
 }

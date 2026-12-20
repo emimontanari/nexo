@@ -140,7 +140,10 @@ async fn the_profile_is_rrhh_s_and_of_its_company(pool: sqlx::PgPool) {
         profile.row.state,
         crate::employees::users::UserState::Active
     );
-    assert!(profile.account.is_some());
+    assert!(matches!(
+        profile.account,
+        crate::employees::profile::ProfileAccount::One(_)
+    ));
     assert_eq!(
         profile.roles,
         [
@@ -329,4 +332,156 @@ async fn the_list_s_ver_perfil_leads_to_the_profile(pool: sqlx::PgPool) {
     let back = open_tags(&body, r#"aria-label="Volver a Usuarios""#);
     assert!(!back.is_empty(), "{body}");
     assert_eq!(attr(back[0], "href"), Some("/admin/usuarios?estado=activo"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_profile_loads_in_every_state(pool: sqlx::PgPool) {
+    let app = test_router(pool.clone());
+    let (admin, ..) = people(&pool, app.clone()).await;
+    // Deactivated, with its account.
+    let gone = seed_linked_user(&pool, DEMO_ORG_ID, "baja@nexo.test", "employee").await;
+    let response = form_post(
+        app.clone(),
+        crate::employees::DeactivateEmployee::PATH,
+        &form_body(&[("id", &gone.to_string())]),
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    // "Sin ingresar": an account that never signed in.
+    let pending = seed_linked_user(&pool, DEMO_ORG_ID, "pendiente@nexo.test", "employee").await;
+    // No account at all.
+    let alone: Uuid = sqlx::query_scalar(
+        "INSERT INTO employees (tenant_id, first_name, last_name, email, position, hire_date) \
+         VALUES ($1, 'Sin', 'Cuenta', 'sin.cuenta@nexo.test', '', '2026-01-01') RETURNING id",
+    )
+    .bind(DEMO_ORG_ID)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    use crate::employees::users::UserState;
+    for (id, state) in [
+        (gone, UserState::Inactive),
+        (pending, UserState::NotSignedIn),
+        (alone, UserState::Active),
+    ] {
+        let (status, body) = load(app.clone(), &id.to_string(), Some(&admin)).await;
+        assert_eq!(status, StatusCode::OK, "{state:?}: {body}");
+        let profile: crate::employees::profile::UserProfile =
+            leptos::serde_json::from_str(&body).unwrap();
+        assert_eq!((profile.row.id, profile.row.state), (id, state));
+    }
+    // The page of the deactivated one: its banner, not a refusal.
+    let (_, _, body) = page_get(
+        app.clone(),
+        &format!("/admin/usuarios?perfil={gone}"),
+        Some(&admin),
+    )
+    .await;
+    assert!(body.contains("Usuario desactivado desde el"), "{body}");
+    assert!(!body.contains(NOT_FOUND), "{body}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_legajo_with_two_accounts_has_its_own_state(pool: sqlx::PgPool) {
+    use crate::employees::profile::{ProfileAccount, UserProfile};
+    use crate::permissions::SystemRole;
+    let app = test_router(pool.clone());
+    let (admin, _, _, leader) = people(&pool, app.clone()).await;
+    // Nothing in the schema keeps a legajo to one account
+    // (`users.employee_id` has no unique constraint): a second one.
+    let hash = hash_password(PASSWORD).unwrap();
+    sqlx::query(
+        "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
+         VALUES ($1, 'lider.otra@nexo.test', $2, 'admin', $3)",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(&hash)
+    .bind(leader)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, body) = load(app.clone(), &leader.to_string(), Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let profile: UserProfile = leptos::serde_json::from_str(&body).unwrap();
+    assert_eq!(profile.account, ProfileAccount::Several(2));
+    // Its roles come from the legajo (Colaborador, Líder) and from its
+    // accounts (one of them is an administrator); no account is made up.
+    assert_eq!(
+        profile.roles,
+        [
+            SystemRole::Admin,
+            SystemRole::Leader,
+            SystemRole::Collaborator
+        ]
+    );
+    // No link to issue: the server issues none for it.
+    assert!(!profile.row.has_account, "{body}");
+    let (_, _, page) = page_get(
+        app.clone(),
+        &format!("/admin/usuarios?perfil={leader}&seccion=roles"),
+        Some(&admin),
+    )
+    .await;
+    assert!(
+        page.contains(
+            "Tiene más de un usuario para ingresar: el rol de Administrador se cambia desde \
+             Roles y permisos."
+        ),
+        "{page}"
+    );
+    assert!(
+        !page.contains("No tiene un usuario para ingresar."),
+        "{page}"
+    );
+    assert!(!page.contains(r#"role="switch""#), "{page}");
+    // The server says why, without "no tiene un usuario".
+    for path in [
+        crate::employees::access::ResetPasswordLink::PATH,
+        crate::employees::access::RenewInvitation::PATH,
+    ] {
+        let response = form_post(
+            app.clone(),
+            path,
+            &form_body(&[("id", &leader.to_string())]),
+            Some(&admin),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let text = body_text(response).await;
+        assert!(
+            text.contains("Esta persona tiene más de un usuario para ingresar."),
+            "{text}"
+        );
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_profile_s_roles_are_the_resolver_s(pool: sqlx::PgPool) {
+    use crate::auth::{AuthUser, Role};
+    use crate::employees::profile::UserProfile;
+    let app = test_router(pool.clone());
+    let (admin, _, _, leader) = people(&pool, app.clone()).await;
+    let (_, body) = load(app.clone(), &leader.to_string(), Some(&admin)).await;
+    let profile: UserProfile = leptos::serde_json::from_str(&body).unwrap();
+    let (user, email): (Uuid, String) =
+        sqlx::query_as("SELECT id, email FROM users WHERE employee_id = $1")
+            .bind(leader)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let resolved = crate::permissions::ssr::resolve(
+        &pool,
+        &AuthUser {
+            id: user,
+            tenant_id: DEMO_ORG_ID,
+            email,
+            role: Role::Employee,
+            employee_id: Some(leader),
+            employee_full_name: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(profile.roles, resolved.roles());
 }

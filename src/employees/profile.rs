@@ -17,19 +17,35 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::users::UserRow;
-use super::EmployeeFormData;
+use super::{Employee, EmployeeFormData};
 use crate::permissions::SystemRole;
+
+/// The accounts a legajo signs in with. Nothing in the schema keeps a
+/// legajo to one account (`users.employee_id` has no unique constraint),
+/// so a legajo may have several: it gets its own state, never "no account"
+/// and never a made-up account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProfileAccount {
+    /// No account: it cannot sign in.
+    None,
+    /// The account it signs in with.
+    One(Uuid),
+    /// This many accounts.
+    Several(u32),
+}
 
 /// One person's profile.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UserProfile {
     /// Its state, dates, account and invitation, as the list has them.
     pub row: UserRow,
+    /// The legajo as stored.
+    pub employee: Employee,
     /// The legajo as stored and the options of its selects.
     pub form: EmployeeFormData,
-    /// The account it signs in with, when it has exactly one.
-    pub account: Option<Uuid>,
-    /// Its roles, as the resolver gives them.
+    pub account: ProfileAccount,
+    /// Its roles: Colaborador and Líder as the resolver derives them from
+    /// the legajo, Administrador as stored on its accounts.
     pub roles: Vec<SystemRole>,
     /// Its active direct reports.
     pub reports: u64,
@@ -60,10 +76,12 @@ pub mod ssr {
     use sqlx::PgPool;
     use uuid::Uuid;
 
-    use super::UserProfile;
+    use super::{ProfileAccount, UserProfile};
     use crate::auth::{AuthUser, Role};
     use crate::employees::ssr::{form_data, EMPLOYEE_NOT_FOUND};
+    use crate::permissions::SystemRole;
     use crate::permissions::{ssr::AdminOnly, Permission};
+    use crate::turnos::assignment::ssr::TEAM;
 
     /// [`super::load_profile`] for `actor` at instant `now`.
     pub async fn profile_at(
@@ -78,47 +96,67 @@ pub mod ssr {
             .ok_or_else(|| ServerFnError::new(EMPLOYEE_NOT_FOUND))?;
         let today = crate::leaves::clock::today_at(pool, actor.tenant_id, now).await?;
         let form = form_data(pool, actor, Some(id), today).await?;
+        let employee = form
+            .employee
+            .clone()
+            .ok_or_else(|| ServerFnError::new(EMPLOYEE_NOT_FOUND))?;
         let accounts: Vec<(Uuid, String, String)> = sqlx::query_as(
-            "SELECT id, role, email FROM users WHERE tenant_id = $1 AND employee_id = $2",
+            "SELECT id, role, email FROM users \
+             WHERE tenant_id = $1 AND employee_id = $2 ORDER BY id",
         )
         .bind(actor.tenant_id)
         .bind(id)
         .fetch_all(pool)
         .await?;
-        let account = match accounts.as_slice() {
-            [one] => Some(one.clone()),
-            _ => None,
-        };
-        // The roles as the resolver gives them to this person, whether or
-        // not they have an account (Colaborador and Líder come from the
-        // legajo; Administrador from the account).
-        let person = AuthUser {
-            id: account.as_ref().map_or(Uuid::nil(), |(user, ..)| *user),
-            tenant_id: actor.tenant_id,
-            email: account
-                .as_ref()
-                .map_or_else(String::new, |(.., email)| email.clone()),
-            role: account
-                .as_ref()
-                .and_then(|(_, role, _)| Role::from_db(role))
-                .unwrap_or(Role::Employee),
-            employee_id: Some(id),
-            employee_full_name: None,
-        };
-        let roles = crate::permissions::ssr::resolve(pool, &person)
-            .await?
-            .roles();
-        let reports: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM employees \
-             WHERE tenant_id = $1 AND manager_id = $2 AND id <> $2 AND status = 'active'",
-        )
+        // The resolver's own team: direct reports, never oneself, active.
+        let reports: i64 = sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM employees e WHERE e.tenant_id = $1 AND {TEAM} \
+               AND e.status = 'active'"
+        ))
         .bind(actor.tenant_id)
         .bind(id)
         .fetch_one(pool)
         .await?;
-        let account = account.map(|(user, ..)| user);
+        let (account, roles) = match accounts.as_slice() {
+            // Its one account, as the resolver resolves it.
+            [(user, role, email)] => {
+                let person = AuthUser {
+                    id: *user,
+                    tenant_id: actor.tenant_id,
+                    email: email.clone(),
+                    role: Role::from_db(role).unwrap_or(Role::Employee),
+                    employee_id: Some(id),
+                    employee_full_name: None,
+                };
+                let roles = crate::permissions::ssr::resolve(pool, &person)
+                    .await?
+                    .roles();
+                (ProfileAccount::One(*user), roles)
+            }
+            // No account (or several): no account to resolve. The legajo
+            // makes it Colaborador and, with an active direct report, Líder,
+            // as the resolver decides for any account linked to it;
+            // Administrador is any of its accounts' stored role.
+            others => {
+                let admin = others.iter().any(|(_, role, _)| role == "admin");
+                let roles = SystemRole::ALL
+                    .into_iter()
+                    .filter(|role| match role {
+                        SystemRole::Admin => admin,
+                        SystemRole::Leader => reports > 0,
+                        SystemRole::Collaborator => true,
+                    })
+                    .collect();
+                let account = match others.len() {
+                    0 => ProfileAccount::None,
+                    n => ProfileAccount::Several(u32::try_from(n).unwrap_or(u32::MAX)),
+                };
+                (account, roles)
+            }
+        };
         Ok(UserProfile {
             row,
+            employee,
             form,
             account,
             roles,
