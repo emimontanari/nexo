@@ -47,7 +47,8 @@ pub struct UserProfile {
     /// Its roles: with one account, the resolver's answer for it; with none
     /// or several, the resolver's own rule
     /// (`crate::permissions::ssr::RoleFacts`) over the legajo and the
-    /// stored roles of its accounts.
+    /// stored roles of its accounts; deactivated, none (the resolver
+    /// resolves nobody whose legajo is inactive).
     pub roles: Vec<SystemRole>,
     /// Its active direct reports.
     pub reports: u64,
@@ -81,6 +82,7 @@ pub mod ssr {
     use super::{ProfileAccount, UserProfile};
     use crate::auth::{AuthUser, Role};
     use crate::employees::ssr::{form_data, EMPLOYEE_NOT_FOUND};
+    use crate::employees::users::UserState;
     use crate::permissions::ssr::{leads_sql, RoleFacts};
     use crate::permissions::{ssr::AdminOnly, Permission};
     use crate::turnos::assignment::ssr::TEAM;
@@ -158,6 +160,14 @@ pub mod ssr {
                 };
                 (account, roles)
             }
+        };
+        // The resolver never resolves a deactivated person: the session
+        // lookup refuses an inactive legajo (`LEGAJO_ALLOWS_SIGN_IN`), so
+        // while it lasts they hold no role.
+        let roles = if row.state == UserState::Inactive {
+            Vec::new()
+        } else {
+            roles
         };
         Ok(UserProfile {
             row,

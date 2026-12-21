@@ -1364,3 +1364,23 @@ async fn a_deactivation_waits_for_a_removal_in_progress(pool: sqlx::PgPool) {
         .unwrap();
     assert_eq!(status, "active");
 }
+
+/// Líder needs the legajo the account signs in with: an account resolved
+/// without one (no legajo, or one the session lookup does not give it) is
+/// never Líder, even when its stored legajo leads; with it, it is.
+#[sqlx::test]
+async fn the_resolver_never_makes_a_leader_without_a_legajo(pool: sqlx::PgPool) {
+    let w = World::build(&pool).await;
+    let leader = w.get(Situation::Leader).user.clone();
+    assert_eq!(leader.employee_id, Some(w.lead));
+    let with = resolve(&pool, &leader).await.unwrap();
+    assert!(with.has_role(SystemRole::Leader));
+    assert!(with.roles().contains(&SystemRole::Leader));
+    let without = AuthUser {
+        employee_id: None,
+        ..leader
+    };
+    let without = resolve(&pool, &without).await.unwrap();
+    assert!(!without.has_role(SystemRole::Leader));
+    assert_eq!(without.roles(), Vec::<SystemRole>::new());
+}

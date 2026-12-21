@@ -504,7 +504,7 @@ pub fn InvitationReady(
                     <Icon name=IconName::CircleCheck/>
                 </span>
                 <div>
-                    <b class="font-semibold text-ink">{format!("Listo: {name} quedó invitada")}</b>
+                    <b class="font-semibold text-ink">{format!("Listo: invitaste a {name}")}</b>
                     <p>"Aparece en Usuarios como «Sin ingresar» hasta que elija su contraseña."</p>
                 </div>
             </div>

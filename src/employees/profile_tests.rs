@@ -14,8 +14,8 @@ use super::access_page::AccessUi;
 use super::profile::{ProfileAccount, UserProfile};
 use super::profile_page::{
     admin_switch, age_text, birthday_text, editing_of, leader_text, profile_actions, profile_href,
-    profile_of, reports_warning, seniority_text, AdminFlow, AdminSwitch, DeactivateFlow,
-    ProfileView, Section,
+    profile_of, reports_warning, seniority_text, AdminFlow, AdminSwitch, DeactivateDialog,
+    DeactivateFlow, ProfileView, Section,
 };
 use super::users::{params, Invitation, UserRow, UserState};
 use super::users_page::{ROW_DEACTIVATE, ROW_LINK, ROW_RESET};
@@ -378,6 +378,130 @@ fn a_deactivated_person_says_so_and_offers_the_reactivation() {
     );
     assert!(html.contains("Usuario desactivado desde"), "{html}");
     assert!(!html.contains("Reactivar usuario"), "{html}");
+    // The banner is in every section, not only the first one.
+    let mut gone = profile(UserState::Inactive, true);
+    gone.roles = Vec::new();
+    for section in ["trabajo", "roles"] {
+        let html = render(&at(&format!("&seccion={section}")), rrhh(), gone.clone());
+        in_order(
+            &html,
+            &[
+                "Usuario desactivado desde el 14/12/2026",
+                "Reactivar usuario</button>",
+            ],
+        );
+    }
+    // Its roles: none while deactivated (the resolver never resolves an
+    // inactive legajo), and no switch.
+    assert_eq!(admin_switch(&gone, true), AdminSwitch::Deactivated);
+    let html = render(&at("&seccion=roles"), rrhh(), gone);
+    assert!(!html.contains("Asignado automáticamente"), "{html}");
+    assert!(!html.contains(r#"role="switch""#), "{html}");
+    assert!(
+        html.contains("Mientras esté desactivado no tiene ningún rol."),
+        "{html}"
+    );
+}
+
+#[test]
+fn the_administrador_switch_says_whose_role_it_is() {
+    let html = render(
+        &at("&seccion=roles"),
+        rrhh(),
+        profile(UserState::Active, true),
+    );
+    let switch = open_tags(&html, r#"role="switch""#)[0];
+    assert_eq!(
+        attr(switch, "aria-label"),
+        Some("Rol de Administrador de Lucía Benítez")
+    );
+}
+
+#[test]
+fn deactivating_reads_the_same_for_anyone() {
+    let html = Owner::new().with(|| {
+        let flow = DeactivateFlow::new();
+        flow.open.set(true);
+        view! {
+            <DeactivateDialog
+                profile=profile(UserState::Active, true)
+                flow
+                access=AccessUi::new()
+                refresh=RwSignal::new(0)
+            />
+        }
+        .to_html()
+    });
+    assert!(
+        html.contains(
+            "No va a poder ingresar a Nexo. Sus datos, marcajes y solicitudes se conservan, \
+             y podés reactivar su usuario cuando quieras."
+        ),
+        "{html}"
+    );
+    assert!(!html.contains("la podés"), "{html}");
+}
+
+/// The resolver resolves nobody whose legajo is deactivated: the session
+/// lookup refuses it, so such a person holds no role. The profile says so.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_deactivated_person_has_the_roles_the_resolver_gives_nobody(pool: sqlx::PgPool) {
+    use crate::auth::ssr::{create_session_row, session_user_by_token};
+    use crate::auth::{AuthUser, Role};
+    use crate::tenant::DEMO_ORG_ID;
+    let legajo: Uuid = sqlx::query_scalar(
+        "INSERT INTO employees (tenant_id, first_name, last_name, email, position, hire_date, \
+             status) \
+         VALUES ($1, 'Baja', 'Total', 'baja@nexo.test', '', '2024-01-01', 'inactive') \
+         RETURNING id",
+    )
+    .bind(DEMO_ORG_ID)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO employees (tenant_id, first_name, last_name, email, position, hire_date, \
+             manager_id) \
+         VALUES ($1, 'Rep', 'Orte', 'rep@nexo.test', '', '2024-01-01', $2)",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(legajo)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let account: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
+         VALUES ($1, 'baja@nexo.test', 'x', 'admin', $2) RETURNING id",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(legajo)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    // Even with a session row, it resolves to nobody: no grants at all.
+    create_session_row(&pool, account, "token-de-baja")
+        .await
+        .unwrap();
+    assert_eq!(
+        session_user_by_token(&pool, "token-de-baja").await.unwrap(),
+        None
+    );
+    let actor = AuthUser {
+        id: Uuid::new_v4(),
+        tenant_id: DEMO_ORG_ID,
+        email: "rrhh@nexo.test".into(),
+        role: Role::Admin,
+        employee_id: None,
+        employee_full_name: None,
+    };
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-14T15:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let profile = super::profile::ssr::profile_at(&pool, &actor, legajo, now)
+        .await
+        .unwrap();
+    assert_eq!(profile.row.state, UserState::Inactive);
+    assert_eq!(profile.roles, Vec::<SystemRole>::new());
 }
 
 #[test]

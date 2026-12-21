@@ -42,7 +42,7 @@ pub use list_footer::{LoadMoreFooter, Pagination};
 pub use menu::{KebabMenu, MenuButton, MenuItem, SplitButton};
 pub use page::{use_active_tab, PageActions, PageHeader, Tab, Tabs};
 pub use stat::{DeltaTone, HubCard, StatCard};
-pub use stepper::{keep_shell_inert, FullScreenForm, StepState, Stepper};
+pub use stepper::{keep_shell_inert, FullScreenForm, FullScreenLayer, StepState, Stepper};
 pub use table::{
     Align, Column, DataTable, PersonCell, RowActions, SortDirection, SortState, TableEmpty,
     TableLoading,

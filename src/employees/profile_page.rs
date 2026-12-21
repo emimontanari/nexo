@@ -46,8 +46,8 @@ use crate::leaves::offboarding::{confirmation_text, FutureLeave};
 use crate::permissions::roles::{add_administrator, remove_administrator};
 use crate::permissions::{held, Permission, SystemRole};
 use crate::ui::{
-    button_class, keep_shell_inert, Avatar, AvatarSize, Button, ButtonSize, ButtonVariant, Dialog,
-    DialogFooter, Icon, IconButton, IconName, MenuButton, MenuItem, Skeleton, SkeletonKind,
+    button_class, Avatar, AvatarSize, Button, ButtonSize, ButtonVariant, Dialog, DialogFooter,
+    FullScreenLayer, Icon, IconButton, IconName, MenuButton, MenuItem, Skeleton, SkeletonKind,
     StatusPill,
 };
 
@@ -230,6 +230,9 @@ pub enum AdminSwitch {
     NoAccount,
     /// The legajo has several accounts: which one is the roles screen's.
     Several,
+    /// Deactivated: no role while it lasts (the resolver resolves nobody
+    /// whose legajo is inactive).
+    Deactivated,
     /// The switch, on or off.
     Switch { on: bool },
 }
@@ -238,6 +241,9 @@ pub enum AdminSwitch {
 /// change roles.
 pub fn admin_switch(profile: &UserProfile, console: bool) -> AdminSwitch {
     let on = profile.roles.contains(&SystemRole::Admin);
+    if profile.row.state == UserState::Inactive {
+        return AdminSwitch::Deactivated;
+    }
     match (profile.account, console) {
         (ProfileAccount::None, _) => AdminSwitch::NoAccount,
         (ProfileAccount::Several(_), _) => AdminSwitch::Several,
@@ -249,17 +255,12 @@ pub fn admin_switch(profile: &UserProfile, console: bool) -> AdminSwitch {
 /// The profile of legajo `id`, over the list.
 #[component]
 pub fn UserProfilePage(id: Uuid, access: AccessUi) -> impl IntoView {
-    keep_shell_inert();
     let query = use_query_map();
     // Bumped after every write: the profile is read again.
     let refresh = RwSignal::new(0u64);
     let data = Resource::new(move || refresh.get(), move |_| load_profile(id.to_string()));
     view! {
-        <section
-            data-usuarios="perfil"
-            aria-labelledby="perfil-titulo"
-            class="fixed inset-0 z-50 flex flex-col overflow-y-auto bg-canvas"
-        >
+        <FullScreenLayer labelledby="perfil-titulo" attr:data-usuarios="perfil" class="overflow-y-auto">
             <Transition fallback=move || view! {
                 <div class="p-6">
                     <Skeleton kind=SkeletonKind::Card label="Cargando el perfil…"/>
@@ -285,7 +286,7 @@ pub fn UserProfilePage(id: Uuid, access: AccessUi) -> impl IntoView {
                     }
                 })}
             </Transition>
-        </section>
+        </FullScreenLayer>
     }
 }
 
@@ -330,6 +331,34 @@ pub fn ProfileView(
             }
         }
     };
+    // A deactivated person says so in every section.
+    let deactivator = held.has(Permission::UsersDeactivate);
+    let banner = (profile.row.state == UserState::Inactive).then(|| {
+        let action = ServerAction::<ReactivateEmployee>::new();
+        let value = action.value();
+        Effect::new(move |_| {
+            if let Some(Ok(())) = value.get() {
+                value.set(None);
+                saved.run(());
+            }
+        });
+        view! {
+            <div role="status" class="flex flex-wrap items-start gap-3 rounded-card border border-line bg-neutral-subtle p-4">
+                <Icon name=IconName::UserX class="mt-0.5 shrink-0 text-neutral-fg"/>
+                <div class="min-w-0 flex-1">
+                    <b class="font-semibold text-ink">
+                        {format!("Usuario desactivado desde el {}", profile.row.state_since.format("%d/%m/%Y"))}
+                    </b>
+                    <p class="text-sm text-ink-muted">
+                        "No puede ingresar a Nexo. Sus datos, marcajes y solicitudes se conservan."
+                    </p>
+                </div>
+                {deactivator.then(|| view! {
+                    <ReactivateLegajo id=id action/>
+                })}
+            </div>
+        }
+    });
     let name = profile.row.full_name();
     let state = profile.row.state;
     let profile = StoredValue::new(profile);
@@ -401,7 +430,7 @@ pub fn ProfileView(
                         .collect_view()}
                 </ul>
             </nav>
-            <div class="flex min-w-0 flex-1 flex-col gap-6">{body}</div>
+            <div class="flex min-w-0 flex-1 flex-col gap-6">{banner}{body}</div>
         </div>
         <DeactivateDialog profile=profile.get_value() flow=deactivate access refresh/>
         <AdminDialog profile=profile.get_value() flow=admin access refresh/>
@@ -470,32 +499,6 @@ fn GeneralSection(
     let today = profile.form.today;
     let employee = profile.employee.clone();
     let row = profile.row.clone();
-    let banner = (row.state == UserState::Inactive).then(|| {
-        let action = ServerAction::<ReactivateEmployee>::new();
-        let value = action.value();
-        Effect::new(move |_| {
-            if let Some(Ok(())) = value.get() {
-                value.set(None);
-                saved.run(());
-            }
-        });
-        view! {
-            <div role="status" class="flex flex-wrap items-start gap-3 rounded-card border border-line bg-neutral-subtle p-4">
-                <Icon name=IconName::UserX class="mt-0.5 shrink-0 text-neutral-fg"/>
-                <div class="min-w-0 flex-1">
-                    <b class="font-semibold text-ink">
-                        {format!("Usuario desactivado desde el {}", row.state_since.format("%d/%m/%Y"))}
-                    </b>
-                    <p class="text-sm text-ink-muted">
-                        "No puede ingresar a Nexo. Sus datos, marcajes y solicitudes se conservan."
-                    </p>
-                </div>
-                {held().has(Permission::UsersDeactivate).then(|| view! {
-                    <ReactivateLegajo id=employee.id action/>
-                })}
-            </div>
-        }
-    });
     let work = [
         employee.position.clone(),
         employee.department.clone().unwrap_or_default(),
@@ -573,7 +576,6 @@ fn GeneralSection(
         }
     };
     view! {
-        {banner}
         <h2 class="text-xl font-semibold text-ink">"Información del perfil"</h2>
         {summary}
         {move || match editing.get() {
@@ -721,7 +723,7 @@ fn RolesSection(
                             type="button"
                             role="switch"
                             aria-checked=if on { "true" } else { "false" }
-                            aria-labelledby="perfil-rol-admin"
+                            aria-label=format!("Rol de Administrador de {}", profile.row.full_name())
                             aria-describedby="perfil-rol-admin-ayuda"
                             class=format!(
                                 "relative inline-flex h-6 w-11 shrink-0 items-center rounded-pill transition-colors {}",
@@ -735,12 +737,16 @@ fn RolesSection(
                             )></span>
                         </button>
                     }),
-                    AdminSwitch::ReadOnly | AdminSwitch::NoAccount | AdminSwitch::Several => None,
+                    AdminSwitch::ReadOnly
+                    | AdminSwitch::NoAccount
+                    | AdminSwitch::Several
+                    | AdminSwitch::Deactivated => None,
                 }}
             </div>
             <p id="perfil-rol-admin-ayuda" class="pl-13 text-sm text-ink-muted">
                 {match switch {
                     AdminSwitch::NoAccount => "No tiene un usuario para ingresar.",
+                    AdminSwitch::Deactivated => "Mientras esté desactivado no tiene ningún rol.",
                     AdminSwitch::Several => {
                         "Tiene más de un usuario para ingresar: el rol de Administrador se cambia \
                          desde Roles y permisos."
@@ -903,7 +909,7 @@ impl Default for AdminFlow {
 /// the leave it cancels (as the list says it), through the existing
 /// deactivation.
 #[component]
-fn DeactivateDialog(
+pub fn DeactivateDialog(
     profile: UserProfile,
     flow: DeactivateFlow,
     access: AccessUi,
@@ -952,7 +958,7 @@ fn DeactivateDialog(
         >
             <p>
                 "No va a poder ingresar a Nexo. Sus datos, marcajes y solicitudes se conservan, \
-                 y la podés reactivar cuando quieras."
+                 y podés reactivar su usuario cuando quieras."
             </p>
             {warning.clone().map(|text| view! {
                 <p class="mt-3 flex items-start gap-2 rounded-control bg-warning-subtle px-3 py-2 text-sm text-warning-fg">

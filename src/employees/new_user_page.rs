@@ -35,9 +35,9 @@ use crate::attendance::clock::refusal_text;
 use crate::auth::access::{min_password_help, TOO_SHORT};
 use crate::settings::catalog::POSITION_NOT_CHOSEN;
 use crate::ui::{
-    copy_text, keep_shell_inert, Button, ButtonSize, ButtonVariant, DateField, Dialog,
-    DialogFooter, Icon, IconButton, IconName, InputKind, PasswordField, SelectField, SelectOption,
-    Skeleton, SkeletonKind, Stepper, TextField,
+    copy_text, Button, ButtonSize, ButtonVariant, DateField, Dialog, DialogFooter, FullScreenLayer,
+    Icon, IconButton, IconName, InputKind, PasswordField, SelectField, SelectOption, Skeleton,
+    SkeletonKind, Stepper, TextField,
 };
 
 /// The key of the URL that opens the wizard, and its value.
@@ -381,7 +381,6 @@ impl Draft {
 /// The wizard: the legajo form's options, then the view.
 #[component]
 pub fn NewUserWizard(access: AccessUi) -> impl IntoView {
-    keep_shell_inert();
     let query = use_query_map();
     let navigate = use_navigate();
     let close = Callback::new(move |()| {
@@ -389,11 +388,7 @@ pub fn NewUserWizard(access: AccessUi) -> impl IntoView {
     });
     let data = Resource::new(|| (), |()| employee_form(None));
     view! {
-        <section
-            data-usuarios="alta"
-            aria-labelledby="alta-titulo"
-            class="fixed inset-0 z-50 flex flex-col bg-canvas"
-        >
+        <FullScreenLayer labelledby="alta-titulo" attr:data-usuarios="alta">
             <Suspense fallback=move || view! {
                 <WizardHeader on_close=close/>
                 <div class="px-6 py-8">
@@ -412,7 +407,7 @@ pub fn NewUserWizard(access: AccessUi) -> impl IntoView {
                     }
                 })}
             </Suspense>
-        </section>
+        </FullScreenLayer>
     }
 }
 
