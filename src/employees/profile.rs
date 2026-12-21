@@ -44,8 +44,10 @@ pub struct UserProfile {
     /// The legajo as stored and the options of its selects.
     pub form: EmployeeFormData,
     pub account: ProfileAccount,
-    /// Its roles: Colaborador and Líder as the resolver derives them from
-    /// the legajo, Administrador as stored on its accounts.
+    /// Its roles: with one account, the resolver's answer for it; with none
+    /// or several, the resolver's own rule
+    /// (`crate::permissions::ssr::RoleFacts`) over the legajo and the
+    /// stored roles of its accounts.
     pub roles: Vec<SystemRole>,
     /// Its active direct reports.
     pub reports: u64,
@@ -79,7 +81,7 @@ pub mod ssr {
     use super::{ProfileAccount, UserProfile};
     use crate::auth::{AuthUser, Role};
     use crate::employees::ssr::{form_data, EMPLOYEE_NOT_FOUND};
-    use crate::permissions::SystemRole;
+    use crate::permissions::ssr::{leads_sql, RoleFacts};
     use crate::permissions::{ssr::AdminOnly, Permission};
     use crate::turnos::assignment::ssr::TEAM;
 
@@ -108,10 +110,13 @@ pub mod ssr {
         .bind(id)
         .fetch_all(pool)
         .await?;
-        // The resolver's own team: direct reports, never oneself, active.
-        let reports: i64 = sqlx::query_scalar(&format!(
-            "SELECT count(*) FROM employees e WHERE e.tenant_id = $1 AND {TEAM} \
-               AND e.status = 'active'"
+        // The resolver's own team: direct reports, never oneself, active;
+        // and whether it leads, by the resolver's own condition.
+        let (reports, leads): (i64, bool) = sqlx::query_as(&format!(
+            "SELECT (SELECT count(*) FROM employees e WHERE e.tenant_id = $1 AND {TEAM} \
+                       AND e.status = 'active'), \
+                    {}",
+            leads_sql()
         ))
         .bind(actor.tenant_id)
         .bind(id)
@@ -133,20 +138,20 @@ pub mod ssr {
                     .roles();
                 (ProfileAccount::One(*user), roles)
             }
-            // No account (or several): no account to resolve. The legajo
-            // makes it Colaborador and, with an active direct report, Líder,
-            // as the resolver decides for any account linked to it;
-            // Administrador is any of its accounts' stored role.
+            // No account (or several): no account to resolve, the
+            // resolver's own rule over the legajo's facts ([`RoleFacts`]):
+            // Colaborador and, when it leads, Líder; Administrador when any
+            // of its accounts is stored as one.
             others => {
-                let admin = others.iter().any(|(_, role, _)| role == "admin");
-                let roles = SystemRole::ALL
-                    .into_iter()
-                    .filter(|role| match role {
-                        SystemRole::Admin => admin,
-                        SystemRole::Leader => reports > 0,
-                        SystemRole::Collaborator => true,
-                    })
-                    .collect();
+                let admin = others
+                    .iter()
+                    .any(|(_, role, _)| Role::from_db(role) == Some(Role::Admin));
+                let roles = RoleFacts {
+                    admin,
+                    legajo: true,
+                    leads,
+                }
+                .roles();
                 let account = match others.len() {
                     0 => ProfileAccount::None,
                     n => ProfileAccount::Several(u32::try_from(n).unwrap_or(u32::MAX)),

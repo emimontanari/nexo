@@ -512,3 +512,24 @@ fn the_administrador_role_change_lands_each_answer() {
         );
     });
 }
+
+#[test]
+fn the_roles_of_a_legajo_follow_the_resolver_s_one_rule() {
+    use crate::permissions::ssr::RoleFacts;
+    use SystemRole::{Admin, Collaborator, Leader};
+    let roles = |admin, legajo, leads| {
+        RoleFacts {
+            admin,
+            legajo,
+            leads,
+        }
+        .roles()
+    };
+    assert_eq!(roles(false, true, false), [Collaborator]);
+    assert_eq!(roles(false, true, true), [Leader, Collaborator]);
+    assert_eq!(roles(true, true, false), [Admin, Collaborator]);
+    assert_eq!(roles(true, true, true), [Admin, Leader, Collaborator]);
+    // Without a legajo, neither Colaborador nor Líder, whatever it leads.
+    assert_eq!(roles(true, false, true), [Admin]);
+    assert!(roles(false, false, true).is_empty());
+}

@@ -139,19 +139,21 @@ impl Grants {
 
     /// Whether the user has `role`.
     pub fn has_role(&self, role: SystemRole) -> bool {
-        match role {
-            SystemRole::Admin => self.admin,
-            SystemRole::Leader => self.leader,
-            SystemRole::Collaborator => self.legajo.is_some(),
-        }
+        self.facts().holds(role)
     }
 
     /// The user's roles, in [`SystemRole::ALL`] order.
     pub fn roles(&self) -> Vec<SystemRole> {
-        SystemRole::ALL
-            .into_iter()
-            .filter(|role| self.has_role(*role))
-            .collect()
+        self.facts().roles()
+    }
+
+    /// What the user's roles come from.
+    fn facts(&self) -> RoleFacts {
+        RoleFacts {
+            admin: self.admin,
+            legajo: self.legajo.is_some(),
+            leads: self.leader,
+        }
     }
 
     /// The user's direct reports (any status).
@@ -270,6 +272,51 @@ impl Grants {
     }
 }
 
+/// What makes someone hold each system role: the one rule of the roles,
+/// used by the resolver ([`Grants::roles`]) and by whatever shows a
+/// person's roles without resolving a signed-in account (the user
+/// profile, `crate::employees::profile`, for a legajo with no account or
+/// several).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoleFacts {
+    /// The stored role is Administrador (`Role::Admin`).
+    pub admin: bool,
+    /// Has a legajo of the company.
+    pub legajo: bool,
+    /// Has at least one active direct report ([`leads_sql`]).
+    pub leads: bool,
+}
+
+impl RoleFacts {
+    /// Whether these facts hold `role`: Administrador as stored;
+    /// Colaborador with a legajo; Líder with a legajo that leads.
+    pub fn holds(self, role: SystemRole) -> bool {
+        match role {
+            SystemRole::Admin => self.admin,
+            SystemRole::Leader => self.legajo && self.leads,
+            SystemRole::Collaborator => self.legajo,
+        }
+    }
+
+    /// The roles held, in [`SystemRole::ALL`] order.
+    pub fn roles(self) -> Vec<SystemRole> {
+        SystemRole::ALL
+            .into_iter()
+            .filter(|role| self.holds(*role))
+            .collect()
+    }
+}
+
+/// Whether legajo `$2` of company `$1` leads: at least one active direct
+/// report (the schedule's team predicate, [`TEAM`], with
+/// `status = 'active'`). The resolver's condition for Líder.
+pub fn leads_sql() -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM employees e \
+                 WHERE e.tenant_id = $1 AND {TEAM} AND e.status = 'active')"
+    )
+}
+
 /// The grants of `user` on `pool`, in one query: whether they lead, their
 /// direct reports and their company's grants. A grant of an unknown key
 /// (a removed permission) or of a permission its role may not hold is
@@ -277,8 +324,7 @@ impl Grants {
 pub async fn resolve(pool: &PgPool, user: &AuthUser) -> Result<Grants, ServerFnError> {
     let (leads, reports, rows, approver): (bool, Vec<Uuid>, Vec<String>, bool) =
         sqlx::query_as(&format!(
-            "SELECT EXISTS (SELECT 1 FROM employees e \
-                            WHERE e.tenant_id = $1 AND {TEAM} AND e.status = 'active'), \
+            "SELECT {leads}, \
                     ARRAY(SELECT e.id FROM employees e \
                           WHERE e.tenant_id = $1 AND {TEAM} ORDER BY e.id), \
                     ARRAY(SELECT g.role || ':' || g.permission FROM role_permissions g \
@@ -288,7 +334,8 @@ pub async fn resolve(pool: &PgPool, user: &AuthUser) -> Result<Grants, ServerFnE
                     OR EXISTS (SELECT 1 FROM leave_approver_substitutes s \
                                WHERE s.tenant_id = $1 AND s.substitute_user_id = $3 \
                                  AND s.from_date <= CURRENT_DATE + 1 \
-                                 AND s.to_date >= CURRENT_DATE - 1)"
+                                 AND s.to_date >= CURRENT_DATE - 1)",
+            leads = leads_sql()
         ))
         .bind(user.tenant_id)
         .bind(user.employee_id)

@@ -485,3 +485,130 @@ async fn the_profile_s_roles_are_the_resolver_s(pool: sqlx::PgPool) {
     .unwrap();
     assert_eq!(profile.roles, resolved.roles());
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn without_one_account_the_roles_are_still_the_resolver_s(pool: sqlx::PgPool) {
+    use crate::auth::{AuthUser, Role};
+    use crate::employees::profile::{ProfileAccount, UserProfile};
+    use crate::permissions::SystemRole::{Admin, Collaborator, Leader};
+    let app = test_router(pool.clone());
+    let (admin, ..) = people(&pool, app.clone()).await;
+    let legajo = |email: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO employees (tenant_id, first_name, last_name, email, position, hire_date) \
+                 VALUES ($1, 'Sin', 'Cuenta', $2, '', '2026-01-01') RETURNING id",
+            )
+            .bind(DEMO_ORG_ID)
+            .bind(email)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let report_of = |manager: Uuid, email: &'static str, status: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO employees (tenant_id, first_name, last_name, email, position, \
+                     hire_date, manager_id, status) \
+                 VALUES ($1, 'Rep', 'Orte', $2, '', '2026-01-01', $3, $4)",
+            )
+            .bind(DEMO_ORG_ID)
+            .bind(email)
+            .bind(manager)
+            .bind(status)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    let account = |person: Uuid, email: &'static str, role: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
+                 VALUES ($1, $2, 'x', $3, $4)",
+            )
+            .bind(DEMO_ORG_ID)
+            .bind(email)
+            .bind(role)
+            .bind(person)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    // No account, no report; no account, an active report; no account, only
+    // an inactive report.
+    let plain = legajo("plain@nexo.test").await;
+    let leading = legajo("leading@nexo.test").await;
+    report_of(leading, "r1@nexo.test", "active").await;
+    let lapsed = legajo("lapsed@nexo.test").await;
+    report_of(lapsed, "r2@nexo.test", "inactive").await;
+    // Several accounts: none an administrator (one with the legacy
+    // 'leader' value), and one of them an administrator.
+    let several = legajo("several@nexo.test").await;
+    account(several, "several.a@nexo.test", "employee").await;
+    account(several, "several.b@nexo.test", "leader").await;
+    let several_admin = legajo("several.admin@nexo.test").await;
+    report_of(several_admin, "r3@nexo.test", "active").await;
+    account(several_admin, "sa.a@nexo.test", "employee").await;
+    account(several_admin, "sa.b@nexo.test", "admin").await;
+
+    for (person, accounts, stored, expected) in [
+        (
+            plain,
+            ProfileAccount::None,
+            Role::Employee,
+            vec![Collaborator],
+        ),
+        (
+            leading,
+            ProfileAccount::None,
+            Role::Employee,
+            vec![Leader, Collaborator],
+        ),
+        (
+            lapsed,
+            ProfileAccount::None,
+            Role::Employee,
+            vec![Collaborator],
+        ),
+        (
+            several,
+            ProfileAccount::Several(2),
+            Role::Employee,
+            vec![Collaborator],
+        ),
+        (
+            several_admin,
+            ProfileAccount::Several(2),
+            Role::Admin,
+            vec![Admin, Leader, Collaborator],
+        ),
+    ] {
+        let (status, body) = load(app.clone(), &person.to_string(), Some(&admin)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let profile: UserProfile = leptos::serde_json::from_str(&body).unwrap();
+        assert_eq!(profile.account, accounts, "{person}");
+        assert_eq!(profile.roles, expected, "{person}");
+        // What the resolver gives any account of that legajo with that
+        // stored role (an id of no account: test only).
+        let resolved = crate::permissions::ssr::resolve(
+            &pool,
+            &AuthUser {
+                id: Uuid::new_v4(),
+                tenant_id: DEMO_ORG_ID,
+                email: String::new(),
+                role: stored,
+                employee_id: Some(person),
+                employee_full_name: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(profile.roles, resolved.roles(), "{person}");
+    }
+}
