@@ -442,6 +442,43 @@ fn deactivating_reads_the_same_for_anyone() {
     assert!(!html.contains("la podés"), "{html}");
 }
 
+/// S21: deactivating takes the Administrador role, and the confirmation of
+/// an administrator says so; nobody else's mentions it.
+#[test]
+fn deactivating_an_administrator_says_the_role_goes() {
+    const ROLE_GOES: &str = "Tiene el rol de Administrador: al desactivar su usuario se le \
+         quita, y si lo reactivás hay que volver a dárselo.";
+    let dialog = |roles: Vec<SystemRole>| {
+        Owner::new().with(move || {
+            let flow = DeactivateFlow::new();
+            flow.open.set(true);
+            let profile = UserProfile {
+                roles,
+                ..profile(UserState::Active, true)
+            };
+            view! {
+                <DeactivateDialog profile flow access=AccessUi::new() refresh=RwSignal::new(0)/>
+            }
+            .to_html()
+        })
+    };
+    let html = dialog(vec![
+        SystemRole::Admin,
+        SystemRole::Leader,
+        SystemRole::Collaborator,
+    ]);
+    in_order(
+        &html,
+        &[
+            "Tiene 6 personas a cargo.",
+            ROLE_GOES,
+            "Revisando sus solicitudes",
+        ],
+    );
+    let html = dialog(vec![SystemRole::Leader, SystemRole::Collaborator]);
+    assert!(!html.contains("Administrador"), "{html}");
+}
+
 /// The resolver resolves nobody whose legajo is deactivated: the session
 /// lookup refuses it, so such a person holds no role. The profile says so.
 #[sqlx::test(migrations = "./migrations")]
