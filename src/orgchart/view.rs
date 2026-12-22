@@ -253,3 +253,30 @@ pub fn ringed_card(
         persona
     }
 }
+
+/// Where the view rests on arrival and after the área changes, outside a
+/// search (L17).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Landing {
+    /// This card in the centre of the canvas.
+    Centred(Uuid),
+    /// This card, the first of the tree, centred across with the canvas
+    /// scrolled to its top: the top of the tree fully in view, its avatar
+    /// included.
+    Top(Uuid),
+}
+
+/// The rule of L17: the person the URL asks for; otherwise the reader,
+/// when the filter shows them (`me_shown`); otherwise the top of what the
+/// filter shows (`first`, the tree's first card); nothing when nothing is
+/// drawn.
+pub fn landing(
+    persona: Option<Uuid>,
+    me_shown: Option<Uuid>,
+    first: Option<Uuid>,
+) -> Option<Landing> {
+    persona
+        .or(me_shown)
+        .map(Landing::Centred)
+        .or_else(|| first.map(Landing::Top))
+}

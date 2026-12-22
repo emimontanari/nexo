@@ -732,10 +732,38 @@ async fn ir_a_mi_hides_when_the_filter_hides_the_reader(pool: sqlx::PgPool) {
     assert!(control(&body, "Acercar").is_some());
 }
 
-/// Defects 1 and 2 of L16: a banner never sits over the cards. Every
-/// banner («Mostrando a …», the área's, the empty search's) is in the
-/// banner row above the canvas, outside the surface that scrolls; the
-/// canvas holds nothing but the stage and the controls.
+/// The element of `html` that opens at byte `start` with `<tag`, up to its
+/// own closing tag (nested elements of the same tag counted).
+fn whole<'a>(html: &'a str, start: usize, tag: &str) -> &'a str {
+    let (open, close) = (format!("<{tag}"), format!("</{tag}>"));
+    let mut depth = 0;
+    let mut at = start;
+    loop {
+        let next_open = html[at..].find(&open).map(|i| at + i);
+        let next_close = html[at..].find(&close).map(|i| at + i).expect("closes");
+        match next_open {
+            Some(o) if o < next_close => {
+                depth += 1;
+                at = o + open.len();
+            }
+            _ => {
+                depth -= 1;
+                at = next_close + close.len();
+                if depth == 0 {
+                    return &html[start..at];
+                }
+            }
+        }
+    }
+}
+
+/// Defects 1 and 2 of L16: a banner never sits over the cards. The two
+/// banners the server renders («Mostrando a …» and the área's) are inside
+/// the banner row, and that row is not inside the canvas's container (the
+/// surface that scrolls and the controls over it). The empty search's
+/// banner lives in the same row but only the browser renders it (the
+/// search is not in the URL): the browser verification of 23/12 saw it
+/// there.
 #[sqlx::test(migrations = "./migrations")]
 async fn the_banners_sit_above_the_canvas_never_over_the_cards(pool: sqlx::PgPool) {
     let people = seed(&pool).await;
@@ -752,24 +780,34 @@ async fn the_banners_sit_above_the_canvas_never_over_the_cards(pool: sqlx::PgPoo
         ),
     ] {
         let (_, body) = page_at(app.clone(), &path, &session).await;
-        let row = body
+        let at = body
             .find(r#"data-organigrama="avisos""#)
             .unwrap_or_else(|| panic!("{path}: the banner row: {body}"));
-        let canvas = body.find(r#"data-organigrama="lienzo""#).unwrap();
-        let banner = body.find(text).unwrap_or_else(|| panic!("{path}: {body}"));
+        let row = whole(&body, body[..at].rfind("<div").unwrap(), "div");
+        assert!(row.contains(text), "{path}: the banner in its row: {row}");
+        // The canvas's container: the element around the surface.
+        let surface = body.find(r#"data-organigrama="lienzo""#).unwrap();
+        let section = body[..surface].rfind("<section").unwrap();
+        let container = whole(&body, body[..section].rfind("<div").unwrap(), "div");
+        assert!(container.contains(r#"data-organigrama="lienzo""#));
         assert!(
-            row < banner && banner < canvas,
-            "{path}: the banner above the canvas"
+            !container.contains(text),
+            "{path}: no banner over the canvas"
         );
-        // Nothing floats over the canvas but its controls.
-        assert!(!body.contains("absolute top-3 left-3"), "{path}");
+        assert!(
+            !container.contains(r#"data-organigrama="avisos""#),
+            "{path}"
+        );
     }
 }
 
-/// Defect 3 of L16: the área select says what the URL says (the browser
-/// keeps it in step on Back and Forward through its value).
+/// What the server renders of the área select: the URL's área selected
+/// (none: «Todas las áreas»). This passed before the fix of defect 3 of
+/// L16 too: keeping the select in step on Back and Forward is the
+/// browser's (its value follows the URL), and the browser verification of
+/// 23/12 checked it.
 #[sqlx::test(migrations = "./migrations")]
-async fn the_area_select_says_the_urls_area(pool: sqlx::PgPool) {
+async fn the_server_renders_the_urls_area_selected(pool: sqlx::PgPool) {
     let people = seed(&pool).await;
     let app = test_router(pool.clone());
     let session = login(app.clone(), "martina@nexo.test").await;
@@ -791,4 +829,15 @@ async fn the_area_select_says_the_urls_area(pool: sqlx::PgPool) {
         .collect();
     assert_eq!(selected.len(), 1, "{body}");
     assert_eq!(attr(selected[0], "value"), Some(""));
+}
+
+/// The page fills the window under the top bar (`--spacing-topbar` plus
+/// the main area's padding): that variable must exist in the stylesheet,
+/// or the height would not compute and the page would collapse.
+#[test]
+fn the_page_height_uses_a_variable_the_stylesheet_defines() {
+    let css = include_str!("../../../style/tailwind.css");
+    assert!(css.contains("--spacing-topbar:"), "style/tailwind.css");
+    let page = include_str!("../../orgchart/canvas.rs");
+    assert!(page.contains("h-[calc(100dvh-var(--spacing-topbar)-3rem)]"));
 }

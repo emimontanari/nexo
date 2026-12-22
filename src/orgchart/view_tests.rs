@@ -403,3 +403,28 @@ fn a_wheel_in_lines_or_pages_zooms_like_one_in_pixels() {
     // An unknown mode is taken as pixels.
     assert_eq!(wheel_pixels(-7.0, 9), -7.0);
 }
+
+/// The new defect of L17: where the view rests on arrival and after the
+/// área changes, outside a search. The person the URL asks for; else the
+/// reader, when the filter shows them; else the top of the (filtered)
+/// tree, fully in view.
+#[test]
+fn the_view_lands_on_the_person_the_reader_or_the_top() {
+    use super::layout::{AVATAR_RISE, TOP};
+    use super::view::{landing, Landing};
+    assert_eq!(
+        landing(Some(id(7)), Some(id(3)), Some(id(1))),
+        Some(Landing::Centred(id(7)))
+    );
+    assert_eq!(
+        landing(None, Some(id(3)), Some(id(1))),
+        Some(Landing::Centred(id(3)))
+    );
+    // A filter that hides the reader: the top of what it shows.
+    assert_eq!(landing(None, None, Some(id(5))), Some(Landing::Top(id(5))));
+    // Nothing drawn: nowhere to go.
+    assert_eq!(landing(None, None, None), None);
+    // At the top, the first card's avatar is inside the stage: scrolled
+    // to 0, nothing of it is cut.
+    const { assert!(TOP >= AVATAR_RISE) };
+}

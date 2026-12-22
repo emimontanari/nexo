@@ -30,8 +30,8 @@ use super::layout::{
 use super::tree::{chain_to, chains, find};
 use super::view::{
     can_zoom_in, can_zoom_out, centre_on, clamp_zoom, current_match, fit_zoom, hits_text,
-    keep_centre, ringed_card, same_zoom, search, stage_style, step_match, wheel_pixels, wheel_zoom,
-    zoom_in, zoom_label, zoom_out, Selected,
+    keep_centre, landing, ringed_card, same_zoom, search, stage_style, step_match, wheel_pixels,
+    wheel_zoom, zoom_in, zoom_label, zoom_out, Landing, Selected,
 };
 use super::{org_chart, parse_filter, parse_person_id, ChartData, OrgNode};
 use crate::attendance::clock::refusal_text;
@@ -61,6 +61,11 @@ pub fn chart_href(filter: Option<Uuid>) -> String {
 /// company.
 #[component]
 pub fn OrgChartPage() -> impl IntoView {
+    // The page fills the window under the top bar and never scrolls by
+    // itself (L16): the top bar is `--spacing-topbar` (style/tailwind.css)
+    // and `3rem` is the main area's padding, 1.5rem above and below. Below
+    // 36rem of height the page stops shrinking (the canvas keeps its 20rem)
+    // and scrolls instead.
     view! {
         <div
             data-organigrama="pagina"
@@ -277,13 +282,17 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
     };
     // The view the reader arrives at: the person asked for, or oneself
     // (S9), or the top of the company.
-    let home = move |focus: Focus| match (persona.get_untracked(), me) {
-        (Some(id), _) => centre(id, focus, Rest::Centred),
-        (None, Some(me)) => centre(me, Focus::Keep, Rest::Centred),
-        (None, None) => {
-            if let Some(root) = canvas_layout.with_untracked(|l| l.cards.first().map(|c| c.id)) {
-                centre(root, Focus::Keep, Rest::AtTop);
-            }
+    // The rule of L17 ([`landing`]): the person asked for (with the focus
+    // when `focus` says so), else the reader when the filter shows them,
+    // else the top of the filtered tree, fully in view.
+    let home = move |focus: Focus| {
+        let persona = persona.get_untracked();
+        let first = canvas_layout.with_untracked(|l| l.cards.first().map(|card| card.id));
+        match landing(persona, me_shown.get_untracked(), first) {
+            Some(Landing::Centred(id)) if Some(id) == persona => centre(id, focus, Rest::Centred),
+            Some(Landing::Centred(id)) => centre(id, Focus::Keep, Rest::Centred),
+            Some(Landing::Top(id)) => centre(id, Focus::Keep, Rest::AtTop),
+            None => {}
         }
     };
     // In the browser, on arrival and whenever the URL asks for another
@@ -369,14 +378,18 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
         let total = matches.with_untracked(Vec::len);
         show_match(step_match(current.get_untracked(), total, forward));
     };
-    // Another área during a search (defect 4 of L16): the match shown is
-    // the first under the new filter; it is centred too. Only the view
-    // moves; nothing is written.
+    // Another área (defect 4 of L16 and the defect of L17), never on
+    // arrival (the arrival is the effect above): during a search, the first
+    // match under the new filter, through `show_match`, which resets the
+    // index there, so the ringed card is the centred one; outside a search,
+    // where the view lands by the rule of L17.
     Effect::new(move |previous: Option<Option<Uuid>>| {
         let now = filter.get();
-        if previous.is_some_and(|before| before != now) && searching.get_untracked() {
-            if let Some(id) = matches.with_untracked(|found| found.first().copied()) {
-                centre(id, Focus::Keep, Rest::Centred);
+        if previous.is_some_and(|before| before != now) {
+            if searching.get_untracked() {
+                show_match(0);
+            } else {
+                home(Focus::Keep);
             }
         }
         now
