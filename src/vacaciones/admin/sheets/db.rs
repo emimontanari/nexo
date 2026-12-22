@@ -19,7 +19,8 @@ use super::types::{
     rows_text, ImportedRow, SheetImport, SheetKind, SheetReport, IMPORTS_MAX,
     NOTHING_IMPORTED_ERRORS, NOTHING_VALID,
 };
-use crate::auth::{AuthUser, Role};
+use crate::auth::AuthUser;
+use crate::permissions::{ssr::AdminOnly, Permission};
 
 pub const DENIED: &str = "No tenés permisos para esta acción.";
 pub const EMAIL_REQUIRED: &str = "Falta el correo.";
@@ -53,13 +54,15 @@ pub struct Person {
 pub enum Written {
     /// The opening balance of `employee`, from `old` to `new` days.
     Balance { employee: Uuid, old: i32, new: i32 },
-    /// The approved `request` of `employee` created by the row.
+    /// The approved `request` of `employee` created by the row, with its
+    /// hours when its type is in hours.
     Absence {
         employee: Uuid,
         request: Uuid,
         kind: String,
         start: NaiveDate,
         end: NaiveDate,
+        hours: Option<i64>,
     },
 }
 
@@ -86,8 +89,8 @@ async fn write_trail(
         let query = sqlx::query(
             "INSERT INTO leave_sheet_import_rows \
                  (tenant_id, import_id, line, employee_id, old_days, new_days, \
-                  leave_request_id, leave_type_name, start_date, end_date) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                  leave_request_id, leave_type_name, start_date, end_date, hours) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         )
         .bind(user.tenant_id)
         .bind(import_id)
@@ -100,13 +103,15 @@ async fn write_trail(
                 .bind(None::<Uuid>)
                 .bind(None::<String>)
                 .bind(None::<NaiveDate>)
-                .bind(None::<NaiveDate>),
+                .bind(None::<NaiveDate>)
+                .bind(None::<i32>),
             Written::Absence {
                 employee,
                 request,
                 kind,
                 start,
                 end,
+                hours,
             } => query
                 .bind(employee)
                 .bind(None::<i32>)
@@ -114,19 +119,22 @@ async fn write_trail(
                 .bind(Some(*request))
                 .bind(Some(kind))
                 .bind(Some(*start))
-                .bind(Some(*end)),
+                .bind(Some(*end))
+                .bind(hours.and_then(|hours| i32::try_from(hours).ok())),
         };
         query.execute(&mut *conn).await?;
     }
     Ok(())
 }
 
-/// What a row of the trail changed, in words.
+/// What a row of the trail changed, in words (an absence in hours says
+/// them).
 fn change_text(
     days: (Option<i32>, Option<i32>),
     request: Option<Uuid>,
     kind: Option<String>,
     dates: (Option<NaiveDate>, Option<NaiveDate>),
+    hours: Option<i32>,
 ) -> String {
     match (days, request, kind, dates) {
         ((Some(old), Some(new)), ..) => {
@@ -135,21 +143,26 @@ fn change_text(
         }
         (_, Some(request), Some(kind), (Some(start), Some(end))) => {
             let (start, end) = (super::absences_db::dmy(start), super::absences_db::dmy(end));
-            format!("{kind} del {start} al {end} (solicitud {request})")
+            let hours = hours.map_or_else(String::new, |hours| {
+                let minutes = crate::leaves::hours::minutes_from_hours(i64::from(hours));
+                format!(", {}", crate::leaves::hours::hours_text(minutes))
+            });
+            format!("{kind} del {start} al {end}{hours} (solicitud {request})")
         }
         _ => String::new(),
     }
 }
 
 /// The latest [`IMPORTS_MAX`] imports of `user`'s company, newest first,
-/// with each written row. Admins only.
+/// with each written row. Admins only. "Newest" is the order they were
+/// recorded in (`seq`, an identity given at the insert), never their
+/// instant: `imported_at` is the start of the writing transaction, which
+/// a clock that steps back can stamp earlier than the import before.
 pub async fn recent_imports(
     pool: &PgPool,
     user: &AuthUser,
 ) -> Result<Vec<SheetImport>, ServerFnError> {
-    if user.role != Role::Admin {
-        return Err(ServerFnError::new(DENIED));
-    }
+    const { AdminOnly::new(Permission::LeaveImport) }.check(user)?;
     let tenant_id = user.tenant_id;
     let mut conn = pool.acquire().await?;
     let zone = crate::leaves::clock::time_zone_in(&mut conn, tenant_id).await?;
@@ -161,7 +174,7 @@ pub async fn recent_imports(
          JOIN users u ON u.id = i.imported_by AND u.tenant_id = i.tenant_id \
          LEFT JOIN employees e ON e.id = u.employee_id AND e.tenant_id = i.tenant_id \
          WHERE i.tenant_id = $1 \
-         ORDER BY i.imported_at DESC, i.seq DESC \
+         ORDER BY i.seq DESC \
          LIMIT $3",
     )
     .bind(tenant_id)
@@ -180,11 +193,12 @@ pub async fn recent_imports(
         Option<String>,
         Option<NaiveDate>,
         Option<NaiveDate>,
+        Option<i32>,
     );
     let lines: Vec<Line> = sqlx::query_as(
         "SELECT r.import_id, r.line, COALESCE(e.first_name || ' ' || e.last_name, e.email), \
                 r.old_days, r.new_days, r.leave_request_id, r.leave_type_name, \
-                r.start_date, r.end_date \
+                r.start_date, r.end_date, r.hours \
          FROM leave_sheet_import_rows r \
          JOIN employees e ON e.id = r.employee_id AND e.tenant_id = r.tenant_id \
          WHERE r.tenant_id = $1 AND r.import_id = ANY($2) \
@@ -195,11 +209,11 @@ pub async fn recent_imports(
     .fetch_all(&mut *conn)
     .await?;
     let mut rows: HashMap<Uuid, Vec<ImportedRow>> = HashMap::new();
-    for (import, line, person, old, new, request, kind, start, end) in lines {
+    for (import, line, person, old, new, request, kind, start, end, hours) in lines {
         rows.entry(import).or_default().push(ImportedRow {
             line: usize::try_from(line).unwrap_or_default(),
             person,
-            change: change_text((old, new), request, kind, (start, end)),
+            change: change_text((old, new), request, kind, (start, end), hours),
         });
     }
     Ok(heads
@@ -286,9 +300,7 @@ pub async fn run(
     content: &str,
     mode: Mode,
 ) -> Result<SheetReport, ServerFnError> {
-    if user.role != Role::Admin {
-        return Err(ServerFnError::new(DENIED));
-    }
+    const { AdminOnly::new(Permission::LeaveImport) }.check(user)?;
     let records = parse(content).map_err(ServerFnError::new)?;
     let (header, rows) = records
         .split_first()

@@ -14,9 +14,8 @@
 //! writes the pattern through the same endpoints the list reads.
 
 use leptos::prelude::*;
-use leptos_router::hooks::use_navigate;
-use leptos_router::NavigateOptions;
 
+use super::editor::{InUseWarning, IN_USE_PATTERN};
 use super::patterns::PANEL_HREF;
 use super::server::{create_shift_pattern, update_shift_pattern};
 use super::types::{
@@ -305,7 +304,7 @@ fn DayRow(state: PatternEditorState, day: DayDraft) -> impl IntoView {
                     label=format!("Mover el día {} arriba", number())
                     variant=ButtonVariant::Text
                     size=ButtonSize::Sm
-                    disabled=Signal::derive(can_move_up)
+                    disabled=Signal::derive(move || !can_move_up())
                     on:click=move |_| state.move_day(key, -1)
                 />
                 <IconButton
@@ -313,7 +312,7 @@ fn DayRow(state: PatternEditorState, day: DayDraft) -> impl IntoView {
                     label=format!("Mover el día {} abajo", number())
                     variant=ButtonVariant::Text
                     size=ButtonSize::Sm
-                    disabled=Signal::derive(can_move_down)
+                    disabled=Signal::derive(move || !can_move_down())
                     on:click=move |_| state.move_day(key, 1)
                 />
                 <IconButton
@@ -483,11 +482,15 @@ pub(super) fn PatternEditor(
     pattern: Option<ShiftPattern>,
     shifts: Vec<ShiftTemplate>,
     refresh: RwSignal<i64>,
+    /// What the page does after a save (the list it returns to); the app
+    /// passes its navigation, so the editor itself needs no router.
+    #[prop(optional)]
+    on_saved: Option<Callback<()>>,
 ) -> impl IntoView {
     let editing = pattern;
     let state = PatternEditorState::new(editing.as_ref());
     let editing_id = editing.as_ref().map(|pattern| pattern.id.to_string());
-    let navigate = use_navigate();
+    let in_use = editing.as_ref().is_some_and(|pattern| pattern.in_use);
 
     // A new answer about a block replaces the previous one.
     Effect::new(move |_| {
@@ -527,7 +530,6 @@ pub(super) fn PatternEditor(
                 days: state.day_inputs(),
             };
             let editing = editing_id.clone();
-            let navigate = navigate.clone();
             state.generation.update(|n| *n += 1);
             let generation = state.generation.get_untracked();
             state.saving.set(true);
@@ -544,13 +546,11 @@ pub(super) fn PatternEditor(
                 }
                 state.saving.set(false);
                 match result {
-                    Ok(()) => navigate(
-                        PANEL_HREF,
-                        NavigateOptions {
-                            scroll: false,
-                            ..Default::default()
-                        },
-                    ),
+                    Ok(()) => {
+                        if let Some(on_saved) = on_saved {
+                            on_saved.run(());
+                        }
+                    }
                     Err(err) => state.show_error(error_text(&err)),
                 }
             });
@@ -590,10 +590,12 @@ pub(super) fn PatternEditor(
                     variant=ButtonVariant::Text
                     href=PANEL_HREF
                 />
-                <h1 class="text-2xl font-bold text-ink">{title}</h1>
+                // The page's one `<h1>` is "Repositorio de turnos".
+                <h2 class="text-2xl font-bold text-ink">{title}</h2>
             </div>
             <div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
                 <div class="flex flex-col gap-4">
+                    {in_use.then(|| view! { <InUseWarning text=IN_USE_PATTERN/> })}
                     <section class="flex flex-col gap-2 rounded-card border border-line bg-surface p-4">
                         <TextField
                             label="Nombre de la plantilla"

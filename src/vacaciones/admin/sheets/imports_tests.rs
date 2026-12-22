@@ -94,6 +94,44 @@ async fn only_the_latest_ten_are_listed(pool: sqlx::PgPool) {
     assert_eq!(list[9].rows[0].change, "Saldo inicial: 1 → 2 días");
 }
 
+/// "Newest first" is the order the imports were recorded in (their `seq`,
+/// an identity given at the insert), never their wall-clock instant: the
+/// instant is the start of the writing transaction and the test database's
+/// clock can step back (L32 of `odd/tasks/usuarios-roles-ajustes.md`).
+/// Here the instants are set by hand so they run backwards.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_latest_imports_follow_the_record_not_the_clock(pool: sqlx::PgPool) {
+    let admin = admin(&pool).await;
+    user_with_legajo(&pool, "ana@nexo.test", "Ana", Role::Employee).await;
+    for days in 1..=3 {
+        let sheet = format!("email;dias\nana@nexo.test;{days}\n");
+        run(&pool, &admin, SheetKind::Balances, &sheet, IMPORT_ALL)
+            .await
+            .unwrap();
+    }
+    // The later the import was recorded, the earlier its instant reads.
+    sqlx::query(
+        "UPDATE leave_sheet_imports \
+         SET imported_at = '2026-12-20T12:00:00Z'::timestamptz - seq * interval '1 second'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let list = recent_imports(&pool, &admin).await.unwrap();
+    let changes: Vec<&str> = list
+        .iter()
+        .map(|import| import.rows[0].change.as_str())
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            "Saldo inicial: 2 → 3 días",
+            "Saldo inicial: 1 → 2 días",
+            "Saldo inicial: 0 → 1 día",
+        ]
+    );
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn imports_stay_in_their_company_and_only_admins_see_them(pool: sqlx::PgPool) {
     let admin = admin(&pool).await;

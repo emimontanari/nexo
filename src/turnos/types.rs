@@ -65,8 +65,11 @@ pub struct ShiftColor {
     pub label: &'static str,
     /// Solid swatch (the dot of the colour picker).
     pub swatch: &'static str,
-    /// Outline of the shift's row in the repository.
+    /// Outline of the shift's row in the repository (and of its cells in
+    /// the week grid).
     pub border: &'static str,
+    /// Soft fill and text of the shift's cells in the week grid.
+    pub cell: &'static str,
 }
 
 /// The six colours a shift may wear, in the picker's order.
@@ -76,36 +79,42 @@ pub const COLORS: [ShiftColor; 6] = [
         label: "Azul",
         swatch: "bg-brand-600",
         border: "border-brand-600",
+        cell: "bg-brand-50 text-brand-700",
     },
     ShiftColor {
         token: "success",
         label: "Verde",
         swatch: "bg-success",
         border: "border-success",
+        cell: "bg-success-subtle text-success-fg",
     },
     ShiftColor {
         token: "warning",
         label: "Ámbar",
         swatch: "bg-warning",
         border: "border-warning",
+        cell: "bg-warning-subtle text-warning-fg",
     },
     ShiftColor {
         token: "danger",
         label: "Rojo",
         swatch: "bg-danger",
         border: "border-danger",
+        cell: "bg-danger-subtle text-danger-fg",
     },
     ShiftColor {
         token: "neutral",
         label: "Gris",
         swatch: "bg-neutral",
         border: "border-neutral",
+        cell: "bg-neutral-subtle text-neutral-fg",
     },
     ShiftColor {
         token: "done",
         label: "Turquesa",
         swatch: "bg-done",
         border: "border-done",
+        cell: "bg-done-subtle text-done-fg",
     },
 ];
 
@@ -380,8 +389,9 @@ pub struct ShiftInput {
     pub description: String,
 }
 
-/// What removing a shift did: an unused one is deleted, one that some
-/// assignment points at is archived (kept for that assignment).
+/// What removing a shift or a shift pattern did: an unused one is deleted,
+/// one that some assignment points at is archived (kept for that
+/// assignment).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Removal {
     Deleted,
@@ -422,6 +432,9 @@ pub struct PatternShift {
     /// Token of [`COLORS`].
     pub color: String,
     pub ranges: ShiftRanges,
+    /// The repository's description of the shift; empty when it has none.
+    #[serde(default)]
+    pub description: String,
 }
 
 impl PatternShift {
@@ -432,6 +445,7 @@ impl PatternShift {
             name: template.name.clone(),
             color: template.color.clone(),
             ranges: template.ranges.clone(),
+            description: template.description.clone(),
         }
     }
 
@@ -500,9 +514,13 @@ impl PatternTotals {
 
     /// "7 (5 turnos, 2 descansos)", as the list shows the days.
     pub fn days(&self) -> String {
+        format!("{} ({})", self.cycle(), self.counts())
+    }
+
+    /// "5 turnos, 2 descansos", as the assign panel's list shows them.
+    pub fn counts(&self) -> String {
         format!(
-            "{} ({} {}, {} {})",
-            self.cycle(),
+            "{} {}, {} {}",
             self.shifts,
             plural(self.shifts, "turno", "turnos"),
             self.rest_days,
@@ -530,8 +548,8 @@ pub fn hours_label(minutes: i64) -> String {
     }
 }
 
-/// A pattern as the repository lists it: its name, its ordered days and
-/// whether it is archived.
+/// A pattern as the repository lists it: its name, its ordered days,
+/// whether it is archived and whether somebody has it assigned.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShiftPattern {
     pub id: Uuid,
@@ -539,6 +557,8 @@ pub struct ShiftPattern {
     /// Empty when it has none.
     pub description: String,
     pub archived: bool,
+    /// Somebody has it assigned: removing it archives it instead.
+    pub in_use: bool,
     /// In order, the first one is day 1.
     pub days: Vec<PatternDay>,
 }
@@ -852,6 +872,7 @@ mod tests {
                     .map(|(start, end)| range(start, end))
                     .collect(),
             ),
+            description: String::new(),
         }
     }
 
@@ -940,6 +961,7 @@ mod tests {
             name: "Depósito · Rotativa".into(),
             description: String::new(),
             archived: false,
+            in_use: false,
             days: vec![
                 PatternDay::worked(shift("Mañana", &[("09:00", "17:00")])),
                 PatternDay::worked(shift("Partido", &[("09:00", "13:00"), ("14:00", "16:00")])),

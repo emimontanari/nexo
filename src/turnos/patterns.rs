@@ -11,9 +11,10 @@
 //! pattern and `…&plantilla=<id>` opens that one. Links keep it working
 //! without JavaScript and reload-safe.
 //!
-//! Removing asks first, inside the page. A pattern is deleted with its days:
-//! nothing points at a pattern yet (T5a assigns them to people), and one a
-//! future assignment points at is archived instead, like a shift in use.
+//! Removing asks first, inside the page, and says what will happen: a
+//! pattern nobody has assigned is deleted with its days, and one somebody
+//! has assigned is archived instead, like a shift in use (no longer
+//! offered, kept for the schedules that have it).
 
 use leptos::prelude::*;
 use leptos_router::hooks::{use_navigate, use_query_map};
@@ -81,7 +82,7 @@ impl PatternsState {
         leptos::task::spawn_local(async move {
             let id = id.to_string();
             let result = match action {
-                PatternAction::Remove => delete_shift_pattern(id).await,
+                PatternAction::Remove => delete_shift_pattern(id).await.map(|_| ()),
                 PatternAction::Restore => restore_shift_pattern(id).await,
                 // Editing never reaches the server from here.
                 PatternAction::Edit => Ok(()),
@@ -165,16 +166,38 @@ fn PatternsBody(
     shifts: Vec<ShiftTemplate>,
     state: PatternsState,
 ) -> impl IntoView {
+    // The editor saves and the list comes back: the move of the browser is
+    // the page's, so the editor itself needs no router.
+    let navigate = use_navigate();
+    let on_saved = Callback::new(move |()| {
+        navigate(
+            PANEL_HREF,
+            NavigateOptions {
+                scroll: false,
+                ..Default::default()
+            },
+        );
+    });
     view! {
         {move || match requested.get() {
             None => view! { <PatternList patterns=patterns.clone() state/> }.into_any(),
             Some(key) if key == NEW_PATTERN => view! {
-                <PatternEditor pattern=None shifts=shifts.clone() refresh=state.refresh/>
+                <PatternEditor
+                    pattern=None
+                    shifts=shifts.clone()
+                    refresh=state.refresh
+                    on_saved
+                />
             }
             .into_any(),
             Some(key) => match patterns.iter().find(|p| p.id.to_string() == key).cloned() {
                 Some(pattern) => view! {
-                    <PatternEditor pattern=Some(pattern) shifts=shifts.clone() refresh=state.refresh/>
+                    <PatternEditor
+                        pattern=Some(pattern)
+                        shifts=shifts.clone()
+                        refresh=state.refresh
+                        on_saved
+                    />
                 }
                 .into_any(),
                 None => view! {
@@ -398,7 +421,8 @@ fn PatternList(patterns: Vec<ShiftPattern>, state: PatternsState) -> impl IntoVi
 }
 
 /// The confirmation of a removal: it names the pattern and says what will
-/// happen (it goes away with its days).
+/// happen (it goes away with its days, or it is archived because somebody
+/// has it assigned).
 #[component]
 pub(super) fn RemoveConfirmation(
     state: PatternsState,
@@ -412,6 +436,12 @@ pub(super) fn RemoveConfirmation(
             return ().into_any();
         };
         let name = pattern.name.clone();
+        let consequence = if pattern.in_use {
+            "Tiene asignaciones, así que se archiva: deja de ofrecerse y quienes la tienen \
+             asignada la siguen teniendo en su planificación."
+        } else {
+            "Se borra del repositorio con todos sus días."
+        };
         let busy = Signal::derive(move || state.busy.get());
         view! {
             <div
@@ -426,7 +456,7 @@ pub(super) fn RemoveConfirmation(
                         {format!("¿Eliminar la plantilla «{name}»?")}
                     </p>
                     <p id="plantilla-eliminar-detalle" class="text-sm text-ink-muted">
-                        "Se borra del repositorio con todos sus días."
+                        {consequence}
                     </p>
                 </div>
                 <div class="flex flex-wrap justify-end gap-2">

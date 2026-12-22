@@ -8,6 +8,7 @@
 //! the views as strings.
 
 use crate::attendance::EmployeeOption;
+use crate::permissions::Permission;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -72,10 +73,12 @@ pub struct PointsSummary {
 /// The company value catalog, for the recognition composer.
 #[server]
 pub async fn company_values() -> Result<Vec<CompanyValueView>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::culture::ssr as db;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check(Permission::RecognitionsView)?;
     let pool = pool().await?;
     db::list_values(&pool, user.tenant_id).await
 }
@@ -84,10 +87,12 @@ pub async fn company_values() -> Result<Vec<CompanyValueView>, ServerFnError> {
 /// user (a public celebration culture).
 #[server]
 pub async fn recognitions_feed() -> Result<Vec<RecognitionView>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::culture::ssr as db;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check(Permission::RecognitionsView)?;
     let pool = pool().await?;
     db::feed(&pool, user.tenant_id).await
 }
@@ -95,10 +100,12 @@ pub async fn recognitions_feed() -> Result<Vec<RecognitionView>, ServerFnError> 
 /// Active employees other than the caller, for the composer's select.
 #[server]
 pub async fn recognizable_employees() -> Result<Vec<EmployeeOption>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::culture::ssr as db;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::Recognize)?;
     let pool = pool().await?;
     let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
     db::recognizable_for(&pool, user.tenant_id, employee_id).await
@@ -112,10 +119,12 @@ pub async fn create_recognition(
     message: String,
     points: String,
 ) -> Result<Uuid, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::culture::ssr as db;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::Recognize)?;
     let pool = pool().await?;
     let Some(to_employee_id) = Uuid::parse_str(to_employee_id.trim()).ok() else {
         return Err(ServerFnError::new("Id inválido."));
@@ -133,10 +142,12 @@ pub async fn create_recognition(
 /// The signed-in employee's point balance.
 #[server]
 pub async fn my_points() -> Result<PointsSummary, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::culture::ssr as db;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::Redeem)?;
     let pool = pool().await?;
     let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
     db::redemptions_balance(&pool, user.tenant_id, employee_id).await
@@ -148,10 +159,12 @@ pub async fn request_redemption(
     points: String,
     description: String,
 ) -> Result<Uuid, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::culture::ssr as db;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::Redeem)?;
     let pool = pool().await?;
     let points: i32 = points
         .trim()
@@ -163,10 +176,12 @@ pub async fn request_redemption(
 /// The signed-in employee's redemption history, newest first.
 #[server]
 pub async fn my_redemptions() -> Result<Vec<RedemptionView>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::culture::ssr as db;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::Redeem)?;
     let pool = pool().await?;
     let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
     db::list_own_redemptions(&pool, user.tenant_id, employee_id).await
@@ -176,12 +191,11 @@ pub async fn my_redemptions() -> Result<Vec<RedemptionView>, ServerFnError> {
 /// matter: leaders never intervene (unlike leave requests).
 #[server]
 pub async fn pending_redemptions() -> Result<Vec<RedemptionView>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::ssr::pool;
     use crate::culture::ssr as db;
+    use crate::permissions::{ssr::require, Permission};
 
-    // Admins always pass the role guard; an empty list means no other
-    // role does.
-    let user = require_any_role(&[]).await?;
+    let (user, _) = require(Permission::RedemptionsDecide).await?;
     let pool = pool().await?;
     db::pending_queue(&pool, user.tenant_id).await
 }
@@ -189,10 +203,11 @@ pub async fn pending_redemptions() -> Result<Vec<RedemptionView>, ServerFnError>
 /// Approves or rejects a redemption request; admin-only.
 #[server]
 pub async fn decide_redemption(id: String, approve: String) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::ssr::pool;
     use crate::culture::ssr as db;
+    use crate::permissions::{ssr::require, Permission};
 
-    let user = require_any_role(&[]).await?;
+    let (user, _) = require(Permission::RedemptionsDecide).await?;
     let pool = pool().await?;
     let Some(id) = Uuid::parse_str(id.trim()).ok() else {
         return Err(ServerFnError::new("Id inválido."));
@@ -208,10 +223,12 @@ pub async fn decide_redemption(id: String, approve: String) -> Result<(), Server
 /// Upcoming birthdays and work anniversaries within 30 days.
 #[server]
 pub async fn upcoming_celebrations() -> Result<Vec<CelebrationView>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::culture::ssr as db;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check(Permission::Celebrations)?;
     let pool = pool().await?;
     // The database clock is the single source of "today" (the wasm build
     // has none); `upcoming_for` takes it as a parameter so tests stay
@@ -282,8 +299,9 @@ pub mod ssr {
         CelebrationView, CompanyValueView, PointsSummary, RecognitionView, RedemptionView,
     };
     use crate::attendance::EmployeeOption;
-    use crate::auth::{AuthUser, Role};
+    use crate::auth::AuthUser;
     use crate::leaves::ssr::lock_balance;
+    use crate::permissions::{ssr::AdminOnly, Permission};
     use chrono::{Datelike, Days, NaiveDate};
     use leptos::prelude::*;
     use sqlx::{PgExecutor, PgPool};
@@ -568,9 +586,7 @@ pub mod ssr {
     ) -> Result<(), ServerFnError> {
         // Redemptions are an HR/prize matter: only admins decide (a
         // leader never intervenes, unlike leave requests).
-        if actor.role != Role::Admin {
-            return Err(ServerFnError::new("No tenés permisos para esta acción."));
-        }
+        const { AdminOnly::new(Permission::RedemptionsDecide) }.check(actor)?;
         // Another tenant's request is reported exactly like a
         // nonexistent one and never touched.
         let Some((status, employee_id)): Option<(String, Uuid)> = sqlx::query_as(
@@ -740,16 +756,40 @@ pub mod ssr {
 pub fn ReconocimientosPage() -> impl IntoView {
     // Bumped by the composer: the resource below re-fetches.
     let refresh = RwSignal::new(0i64);
+    // Each part for who holds its permission (what the shell brought): the
+    // feed `reconocimientos.ver`, the composer `reconocimientos.reconocer`
+    // (over the values, a read of the former), the points
+    // `reconocimientos.canjear`.
+    let held = crate::permissions::held();
+    let reads = held.has(Permission::RecognitionsView);
+    let recognizes = reads && held.has(Permission::Recognize);
+    let redeems = held.has(Permission::Redeem);
     // A resource, not a bare server-fn future: the server streams its value
     // with the HTML, so the client hydrates the same content it received.
     let data = Resource::new(
         move || refresh.get(),
-        |_| async move {
+        move |_| async move {
             (
-                my_points().await,
-                company_values().await,
-                recognizable_employees().await,
-                recognitions_feed().await,
+                if redeems {
+                    Some(my_points().await)
+                } else {
+                    None
+                },
+                if recognizes {
+                    Some(company_values().await)
+                } else {
+                    None
+                },
+                if recognizes {
+                    Some(recognizable_employees().await)
+                } else {
+                    None
+                },
+                if reads {
+                    Some(recognitions_feed().await)
+                } else {
+                    None
+                },
             )
         },
     );
@@ -765,19 +805,30 @@ pub fn ReconocimientosPage() -> impl IntoView {
             }>
                 {move || {
                     Suspend::new(async move {
-                        match data.await {
-                            (Ok(points), Ok(values), Ok(people), Ok(feed)) => view! {
+                        let (points, values, people, feed) = data.await;
+                        let parts = (|| {
+                            if !reads {
+                                return Err(ServerFnError::new(crate::permissions::roles::DENIED));
+                            }
+                            Ok((
+                                points.transpose()?,
+                                values.transpose()?,
+                                people.transpose()?,
+                                feed.transpose()?,
+                            ))
+                        })();
+                        match parts {
+                            Ok((points, values, people, feed)) => view! {
                                 <div class="space-y-6">
-                                    <PointsCard points/>
-                                    <RecognitionComposer values people refresh/>
-                                    <RecognitionFeed feed/>
+                                    {points.map(|points| view! { <PointsCard points/> })}
+                                    {values.zip(people).map(|(values, people)| view! {
+                                        <RecognitionComposer values people refresh/>
+                                    })}
+                                    {feed.map(|feed| view! { <RecognitionFeed feed/> })}
                                 </div>
                             }
                             .into_any(),
-                            (Err(err), _, _, _)
-                            | (_, Err(err), _, _)
-                            | (_, _, Err(err), _)
-                            | (_, _, _, Err(err)) => view! {
+                            Err(err) => view! {
                                 <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
                                     {err.to_string()}
                                 </p>
@@ -800,14 +851,22 @@ pub fn CanjesPage() -> impl IntoView {
     let refresh = RwSignal::new(0i64);
     // Streamed with the HTML (see ReconocimientosPage):
     // `(points, history, is_admin, queue)`.
+    // The pending queue section exists only for who decides redemptions
+    // (`reconocimientos.decidir_canjes`, as the shell brought it).
+    // The points, the form and the history for who redeems
+    // (`reconocimientos.canjear`).
+    let held = crate::permissions::held();
+    let decides = held.has(Permission::RedemptionsDecide);
+    let redeems = held.has(Permission::Redeem);
     let data = Resource::new(
         move || refresh.get(),
-        |_| async move {
-            let points = my_points().await;
-            let history = my_redemptions().await;
-            // The pending queue section exists only for admins.
-            let me = crate::auth::current_user().await.ok().flatten();
-            let is_admin = me.is_some_and(|user| user.role == crate::auth::Role::Admin);
+        move |_| async move {
+            let (points, history) = if redeems {
+                (Some(my_points().await), Some(my_redemptions().await))
+            } else {
+                (None, None)
+            };
+            let is_admin = decides;
             let queue = if is_admin {
                 pending_redemptions().await.ok().unwrap_or_default()
             } else {
@@ -829,21 +888,27 @@ pub fn CanjesPage() -> impl IntoView {
                 {move || {
                     Suspend::new(async move {
                         let (points, history, is_admin, queue) = data.await;
-                        match (points, history) {
-                            (Ok(points), Ok(history)) => view! {
+                        let parts = (|| {
+                            if !(redeems || is_admin) {
+                                return Err(ServerFnError::new(crate::permissions::roles::DENIED));
+                            }
+                            Ok((points.transpose()?, history.transpose()?))
+                        })();
+                        match parts {
+                            Ok((points, history)) => view! {
                                 <div class="space-y-6">
-                                    <PointsCard points/>
+                                    {points.map(|points| view! { <PointsCard points/> })}
                                     {if is_admin {
                                         view! { <RedemptionQueue queue refresh/> }.into_any()
                                     } else {
                                         ().into_any()
                                     }}
-                                    <RedemptionForm refresh/>
-                                    <MyRedemptions history/>
+                                    {redeems.then(|| view! { <RedemptionForm refresh/> })}
+                                    {history.map(|history| view! { <MyRedemptions history/> })}
                                 </div>
                             }
                             .into_any(),
-                            (Err(err), _) | (_, Err(err)) => view! {
+                            Err(err) => view! {
                                 <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
                                     {err.to_string()}
                                 </p>
@@ -1351,6 +1416,8 @@ fn CelebrationList(celebrations: Vec<CelebrationView>) -> impl IntoView {
 /// strings (the view macro moves attribute values).
 #[component]
 fn CelebrationRow(celebration: CelebrationView) -> impl IntoView {
+    // The greeting is a wall post (`comunicacion.publicar`).
+    let greets = crate::permissions::held().has(Permission::WallPost);
     let (emoji, label) = celebration_badge(&celebration.kind, celebration.years);
     let name = celebration.name.clone();
     let date_label = celebration.date_label.clone();
@@ -1368,6 +1435,7 @@ fn CelebrationRow(celebration: CelebrationView) -> impl IntoView {
                 " (" {date_label} ")"
             </div>
             <div class="flex items-center gap-3">
+                {greets.then(|| view! {
                 <ActionForm action=greet_action>
                     <input type="hidden" name="kind" value=kind_input/>
                     <input type="hidden" name="body" value=body_input/>
@@ -1378,6 +1446,7 @@ fn CelebrationRow(celebration: CelebrationView) -> impl IntoView {
                         "Saludar en el muro"
                     </button>
                 </ActionForm>
+                })}
                 {move || match greet_value.get() {
                     Some(Ok(_)) => view! {
                         <span class="text-sm text-green-600">"✓ Saludo publicado"</span>

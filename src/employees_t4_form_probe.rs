@@ -1,4 +1,5 @@
-//! Verifier probe (T4, item 5): the legajo edit form, fetched over HTTP and
+//! Verifier probe (T4, item 5): the legajo edit form (since T10d, the
+//! profile's "Trabajo" card), fetched over HTTP and
 //! rendered, pre-fills the opening balance and keeps an inactive manager;
 //! an untouched save over HTTP leaves the row byte-identical.
 use crate::tenant::DEMO_ORG_ID;
@@ -197,11 +198,20 @@ async fn t4_form_probe_prefills_and_keeps_inactive_manager(pool: sqlx::PgPool) {
             .collect::<Vec<_>>()
     );
     let html = Owner::new().with(move || {
-        let creating = RwSignal::new(false);
-        let editing_id = RwSignal::new(Some(person));
-        view! { <super::EmployeeForm creating editing_id data/> }
-            .into_view()
-            .to_html()
+        // The legajo form lives in the profile's "Trabajo" card (T10d): its
+        // selects and the days brought from before, the rest as stored.
+        let employee = data.employee.clone().expect("the data of a legajo");
+        view! {
+            <super::LegajoForm
+                card=super::LegajoCard::Work
+                employee
+                data
+                on_saved=Callback::new(|()| ())
+                on_cancel=Callback::new(|()| ())
+            />
+        }
+        .into_view()
+        .to_html()
     });
     let sent = submitted(&html);
     println!("submitted untouched: {sent:?}");

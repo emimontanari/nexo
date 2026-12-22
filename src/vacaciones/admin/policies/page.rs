@@ -100,7 +100,6 @@ pub struct PolicyState {
     pub refresh: RwSignal<i64>,
     pub balance: SectionState,
     pub rules: SectionState,
-    pub zone: SectionState,
     /// "Cupo por área" (S6).
     pub quotas: SectionState,
     /// "Fechas bloqueadas" (S7): its saves and deletes.
@@ -125,7 +124,6 @@ impl PolicyState {
             refresh: RwSignal::new(0),
             balance: SectionState::new(),
             rules: SectionState::new(),
-            zone: SectionState::new(),
             quotas: SectionState::new(),
             blocked: SectionState::new(),
             holidays: SectionState::new(),
@@ -152,7 +150,8 @@ pub fn PolicySections(page: PolicyPage, state: PolicyState) -> impl IntoView {
         pending,
         rules,
         time_zone,
-        zones,
+        // The zone is changed in Ajustes: its list is not offered here.
+        zones: _,
         history,
         carry_over_since,
         first_year_since,
@@ -204,7 +203,7 @@ pub fn PolicySections(page: PolicyPage, state: PolicyState) -> impl IntoView {
                 state=state.hours
                 refresh=state.refresh
             />
-            <ZoneCard time_zone zones state=state.zone refresh=state.refresh/>
+            <ZoneCard time_zone/>
             <HistoryCard history/>
         </div>
     }

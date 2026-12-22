@@ -395,6 +395,8 @@ pub(super) fn TeamRequestsList(
     refresh: RwSignal<i64>,
 ) -> impl IntoView {
     let selection = state.selection;
+    // The CSV is `vacaciones.exportar_equipo`'s.
+    let exports = crate::permissions::held().has(crate::permissions::Permission::LeaveTeamExport);
     // Nothing below writes a signal while the list is built: a refresh
     // rebuilds it inside a Suspense, and a write here would re-run effects
     // of the previous, already disposed, list. Stale selected keys are
@@ -531,7 +533,7 @@ pub(super) fn TeamRequestsList(
                         id="gestion-estado"
                     />
                 </div>
-                <super::export::DownloadCsv state/>
+                {exports.then(|| view! { <super::export::DownloadCsv state/> })}
             </div>
             <div class="px-3 empty:hidden">
                 <BulkActionBar

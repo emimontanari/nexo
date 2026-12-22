@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "chosen": "01-usuarios-lista.html",
+  "handoffs": {
+    "01-usuarios-lista.html": {
+      "status": "in_progress",
+      "queued": true,
+      "sentAt": "2026-12-15T00:06:01.749Z",
+      "startedAt": "2026-12-15T00:11:59.369Z",
+      "implementedAt": null,
+      "feature": "odd/tasks/usuarios-roles-ajustes.md",
+      "note": "Listado con estados, filtros, paginación en servidor y export CSV en curso. El menú «Nuevo usuario» (crear/invitar) y «Restablecer contraseña» llegan con las tandas de alta e invitación."
+    }
+  }
+}
