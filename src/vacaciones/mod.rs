@@ -82,7 +82,7 @@ mod team_balances;
 mod team_requests;
 mod timeline;
 mod timeline_view;
-mod types_panel;
+pub(crate) mod types_panel;
 mod warnings_view;
 
 pub use data::*;

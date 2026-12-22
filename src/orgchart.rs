@@ -27,9 +27,11 @@ pub struct OrgNode {
 #[server]
 pub async fn org_chart() -> Result<(Vec<OrgNode>, Vec<crate::employees::Department>), ServerFnError>
 {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check(Permission::OrgChart)?;
     let pool = pool().await?;
     crate::orgchart::ssr::org_chart(&pool, &user).await
 }
@@ -63,7 +65,7 @@ fn node_visible(node: &OrgNode, filter: Option<Uuid>) -> bool {
 #[cfg(feature = "ssr")]
 pub mod ssr {
     use super::OrgNode;
-    use crate::auth::{AuthUser, Role};
+    use crate::auth::AuthUser;
     use crate::employees::{Department, Employee};
     use leptos::prelude::*;
     use sqlx::PgPool;
@@ -117,7 +119,7 @@ pub mod ssr {
     /// Admins see everything; anyone else sees their linked employee's
     /// department, or nothing when unlinked or department-less.
     async fn scope_for(pool: &PgPool, user: &AuthUser) -> Result<Scope, ServerFnError> {
-        if user.role == Role::Admin {
+        if crate::permissions::ssr::over_company(user, crate::permissions::Permission::OrgChart) {
             return Ok(Scope::Full);
         }
         match user.employee_id {

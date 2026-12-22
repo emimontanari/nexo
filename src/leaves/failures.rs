@@ -65,6 +65,28 @@ pub fn log_line(operation: &str, tenant: Uuid, err: &ServerFnError) -> String {
     )
 }
 
+/// What the user reads instead of an unexpected failure; the detail stays
+/// in the server log ([`masked`]).
+pub const UNEXPECTED_FAILURE: &str =
+    "No pudimos completar la acción. Probá de nuevo en unos minutos.";
+
+/// `result` after [`logged`], with an unexpected failure (database,
+/// connection, internal) replaced by [`UNEXPECTED_FAILURE`], so its text
+/// never reaches the user; a refusal passes as it is.
+pub fn masked<T>(
+    operation: &str,
+    tenant: Uuid,
+    result: Result<T, ServerFnError>,
+) -> Result<T, ServerFnError> {
+    logged(operation, tenant, result).map_err(|err| {
+        if is_refusal(&err) {
+            err
+        } else {
+            ServerFnError::new(UNEXPECTED_FAILURE)
+        }
+    })
+}
+
 /// `result`, after logging it when it is an unexpected failure.
 pub fn logged<T>(
     operation: &str,
@@ -106,6 +128,27 @@ mod tests {
             assert!(!is_refusal(&server(text)), "{text}");
         }
         assert!(!is_refusal(&ServerFnError::Request("x".into())));
+    }
+
+    #[test]
+    fn masked_keeps_refusals_and_hides_failures() {
+        let tenant = Uuid::nil();
+        let refusal = "No tenés permisos para esta acción.";
+        assert_eq!(
+            masked::<()>("start_shift", tenant, Err(server(refusal))),
+            Err(server(refusal))
+        );
+        let raw = "error returned from database: new row for relation \"attendance_events\" \
+                   violates check constraint \"attendance_events_kind_check\"";
+        assert_eq!(
+            masked::<()>("start_shift", tenant, Err(server(raw))),
+            Err(server(UNEXPECTED_FAILURE))
+        );
+        assert!(
+            is_refusal(&server(UNEXPECTED_FAILURE)),
+            "masking twice is a no-op"
+        );
+        assert_eq!(masked("start_shift", tenant, Ok(7)), Ok(7));
     }
 
     #[test]

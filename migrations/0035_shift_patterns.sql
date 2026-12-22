@@ -12,7 +12,7 @@
 -- archiving one frees its name and an archived name can be taken again.
 --
 -- A day points at a shift only through the composite key `(tenant_id,
--- shift_id)` that migration 0032 added to `shifts`: a day can never use
+-- shift_id)` that migration 0033 added to `shifts`: a day can never use
 -- another company's shift. `shift_id` NULL is the rest day, the other kind
 -- of day the cycle has. Deleting the pattern deletes its days; a shift a
 -- pattern still uses cannot be deleted (the server archives it instead, like

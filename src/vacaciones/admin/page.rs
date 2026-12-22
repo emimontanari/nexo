@@ -17,7 +17,7 @@ use super::server::{
 };
 use crate::ui::{use_active_tab, Button, IconName, Skeleton, SkeletonKind, Tab, Tabs};
 
-pub(crate) use super::grid::{card_controls, group_ends};
+pub(crate) use super::grid::{card_controls, group_ends, no_effect_note, no_effect_pill};
 pub use super::grid::{menu_items, on_menu, TypeGrid};
 
 /// Id of the tab panel.

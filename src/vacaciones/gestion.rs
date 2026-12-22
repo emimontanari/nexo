@@ -10,8 +10,13 @@
 //! - "Solicitar por alguien" (both lists): the request drawer with a
 //!   "¿Para quién es la solicitud?" block ([`super::request`]).
 //!
-//! Employees get the role guard's error from the server fns. Every
-//! Suspense awaits Resources, so the server streams their data (L17 of
+//! Each part follows the permission behind it, as the shell brought it
+//! (T9 of `odd/tasks/usuarios-roles-ajustes.md`): Solicitudes for who sees
+//! the team (`vacaciones.ver_equipo`) or decides (`vacaciones.decidir`,
+//! also a named approver: S19), Saldos and Calendario for who sees the
+//! team, "Solicitar por alguien" for `vacaciones.solicitar_por_otro`; the
+//! server functions refuse the rest with their own error. Every Suspense
+//! awaits Resources, so the server streams their data (L17 of
 //! `odd/tasks/ui-foundation.md`).
 
 use leptos::prelude::*;
@@ -35,23 +40,71 @@ const CALENDARIO: &str = "calendario";
 /// Accessible name of the page and its tab list.
 const TITLE: &str = "Gestión de vacaciones y permisos";
 
-fn tabs(pending: Option<u32>) -> Vec<Tab> {
+/// What the viewer holds here, as their shell brought it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Offered {
+    /// `vacaciones.ver_equipo`: the team's lists.
+    pub team: bool,
+    /// The requests: the team's, or the ones the viewer decides.
+    pub requests: bool,
+    /// `vacaciones.solicitar_por_otro`.
+    pub on_behalf: bool,
+}
+
+impl Offered {
+    pub(super) fn of(held: &crate::permissions::Held) -> Self {
+        use crate::permissions::Permission as P;
+        let team = held.has(P::LeaveTeam);
+        Offered {
+            team,
+            requests: team || held.has(P::LeaveDecide),
+            on_behalf: held.has(P::LeaveOnBehalf),
+        }
+    }
+}
+
+/// The tabs `offered` opens.
+pub(super) fn tabs(pending: Option<u32>, offered: Offered) -> Vec<Tab> {
     let mut requests = Tab::new("solicitudes", "Solicitudes");
     requests.count = pending.filter(|count| *count > 0);
-    vec![
-        requests,
-        Tab::new(SALDOS, "Saldos"),
-        Tab::new(CALENDARIO, "Calendario"),
-    ]
+    let mut tabs = Vec::new();
+    if offered.requests {
+        tabs.push(requests);
+    }
+    if offered.team {
+        tabs.push(Tab::new(SALDOS, "Saldos"));
+        tabs.push(Tab::new(CALENDARIO, "Calendario"));
+    }
+    tabs
 }
 
 /// "Gestión de vacaciones y permisos" (`/panel/aprobaciones`).
 #[component]
 pub fn AprobacionesPage() -> impl IntoView {
-    // Bumped by every decision and request: both lists re-fetch.
+    let offered = Offered::of(&crate::permissions::held());
+    // Bumped by every decision and request: both lists re-fetch. Each is
+    // read only by who holds it (the resources exist either way).
     let refresh = RwSignal::new(0i64);
-    let requests = Resource::new(move || refresh.get(), |_| team_leave_requests());
-    let team = Resource::new(move || refresh.get(), |_| team_leave_balances());
+    let requests = Resource::new(
+        move || refresh.get(),
+        move |_| async move {
+            if offered.requests {
+                team_leave_requests().await
+            } else {
+                Ok(Vec::new())
+            }
+        },
+    );
+    let team = Resource::new(
+        move || refresh.get(),
+        move |_| async move {
+            if offered.team {
+                team_leave_balances().await
+            } else {
+                Err(ServerFnError::new(crate::permissions::roles::DENIED))
+            }
+        },
+    );
     // Owned here, above the Suspense that rebuilds the list on every
     // refresh: the selection, the outcome line and the detail drawer.
     let state = ListState::new();
@@ -69,13 +122,18 @@ pub fn AprobacionesPage() -> impl IntoView {
             state.query_changed();
         }
     });
-    let active = use_active_tab(TAB_PARAM, &tabs(None));
+    let active = use_active_tab(TAB_PARAM, &tabs(None, offered));
     let tab_list = move |pending: Option<u32>| {
-        view! { <Tabs tabs=tabs(pending) label=TITLE param=TAB_PARAM panel_id=PANEL_ID/> }
+        view! { <Tabs tabs=tabs(pending, offered) label=TITLE param=TAB_PARAM panel_id=PANEL_ID/> }
     };
     view! {
         <div data-gestion="page" class="pb-6">
             <h1 class="sr-only">{TITLE}</h1>
+            {(!offered.requests).then(|| view! {
+                <p role="alert" class="mt-6 rounded-card bg-danger-subtle px-4 py-3 text-sm text-danger-fg">
+                    {crate::permissions::roles::DENIED}
+                </p>
+            })}
             <Transition fallback=move || tab_list(None)>
                 {move || Suspend::new(async move {
                     // What the viewer can decide now (never their own).
@@ -93,7 +151,8 @@ pub fn AprobacionesPage() -> impl IntoView {
                 {move || match active.get().as_str() {
                     SALDOS => view! { <BalancesTab team refresh/> }.into_any(),
                     CALENDARIO => view! { <CalendarTab team refresh detail=state.detail/> }.into_any(),
-                    _ => view! { <RequestsTab requests team state refresh/> }.into_any(),
+                    _ if offered.requests => view! { <RequestsTab requests team state refresh/> }.into_any(),
+                    _ => ().into_any(),
                 }}
             </div>
             <RequestDetailDrawer state=state.detail refresh/>
@@ -111,13 +170,15 @@ fn ListHeader(
     team: Option<TeamBalances>,
     refresh: RwSignal<i64>,
 ) -> impl IntoView {
+    // "Solicitar por alguien" is `vacaciones.solicitar_por_otro`'s.
+    let on_behalf = Offered::of(&crate::permissions::held()).on_behalf;
     view! {
         <div class="mt-6 flex flex-wrap items-start justify-between gap-4">
             <div>
                 <h2 id=id class="text-2xl font-semibold text-ink">{title}</h2>
                 <p class="text-ink-muted">{subtitle}</p>
             </div>
-            {team.map(|team| view! { <OnBehalf team refresh/> })}
+            {team.filter(|_| on_behalf).map(|team| view! { <OnBehalf team refresh/> })}
         </div>
     }
 }

@@ -304,7 +304,7 @@ fn DayRow(state: PatternEditorState, day: DayDraft) -> impl IntoView {
                     label=format!("Mover el día {} arriba", number())
                     variant=ButtonVariant::Text
                     size=ButtonSize::Sm
-                    disabled=Signal::derive(can_move_up)
+                    disabled=Signal::derive(move || !can_move_up())
                     on:click=move |_| state.move_day(key, -1)
                 />
                 <IconButton
@@ -312,7 +312,7 @@ fn DayRow(state: PatternEditorState, day: DayDraft) -> impl IntoView {
                     label=format!("Mover el día {} abajo", number())
                     variant=ButtonVariant::Text
                     size=ButtonSize::Sm
-                    disabled=Signal::derive(can_move_down)
+                    disabled=Signal::derive(move || !can_move_down())
                     on:click=move |_| state.move_day(key, 1)
                 />
                 <IconButton
@@ -590,7 +590,8 @@ pub(super) fn PatternEditor(
                     variant=ButtonVariant::Text
                     href=PANEL_HREF
                 />
-                <h1 class="text-2xl font-bold text-ink">{title}</h1>
+                // The page's one `<h1>` is "Repositorio de turnos".
+                <h2 class="text-2xl font-bold text-ink">{title}</h2>
             </div>
             <div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
                 <div class="flex flex-col gap-4">

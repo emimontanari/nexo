@@ -38,7 +38,7 @@ impl SheetKind {
     pub fn header(self) -> &'static str {
         match self {
             SheetKind::Balances => "email;dias",
-            SheetKind::Absences => "email;tipo;desde;hasta;comentario",
+            SheetKind::Absences => "email;tipo;desde;hasta;horas;comentario",
         }
     }
 

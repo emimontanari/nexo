@@ -296,7 +296,7 @@ const QUICK_ROUTES: [&str; 6] = [
 /// accessible name and a tooltip on hover and focus.
 #[component]
 pub(super) fn QuickAccessCard(role: Role) -> impl IntoView {
-    let items = crate::shell::items_for(role);
+    let items = crate::shell::items_for(role, &crate::permissions::held());
     let tiles: Vec<_> = QUICK_ROUTES
         .iter()
         .filter_map(|route| items.iter().find(|item| item.route == *route).copied())

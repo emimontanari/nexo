@@ -13,20 +13,27 @@
 //! holidays or not; "Asignar plantilla" offers the cycles with their counts
 //! and hours, repeating by default and without holidays, as the reference
 //! does; "Editar turno" changes the shift itself — a change the people
-//! assigned to it see at once, which the panel says out loud — and the rule
-//! of the day (its date, its repetition, its holidays). Everything that is
-//! assigned or edited stays a draft until it is published, except the
-//! shift's own fields.
+//! assigned to it see at once — and the rule of the day (its date, its
+//! repetition, its holidays), which stays a draft; the panel says which is
+//! which ([`IN_USE_EDIT`]) and both are saved in one server call.
+//! Everything that is assigned or edited stays a draft until it is
+//! published, except the shift's own fields.
+//!
+//! A leader gets these panels for their team (S15) but not the repository:
+//! no shift from scratch, no "Crear plantilla", and "Editar turno" shows
+//! the shift's own fields read-only ([`LEADER_EDIT`]) and changes only the
+//! rule of the day.
 //!
 //! The detail says where the day comes from (a pattern, a manual entry), how
 //! it repeats, whether it lands on holidays and whether it is a draft;
-//! RR.HH. publishes or discards the day's pending change from there, or
-//! goes on to edit the shift.
+//! whoever writes the day publishes or discards its pending change from
+//! there, or goes on to edit the shift.
 
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, Days, Months, NaiveDate};
 use leptos::prelude::*;
 use uuid::Uuid;
 
+use super::copy::{self, DuplicateInput};
 use super::editor::{
     color_dot, color_options, InUseWarning, RangeDraft, RangeList, RangeRow, RANGES_ERROR_ID,
     RANGE_HELP,
@@ -35,6 +42,7 @@ use super::grid::{
     conflict_text, day_long, pending_ids, removal, shift_names, Act, CellKind, Confirm,
     EditDetails, GridState, Panel, Viewer,
 };
+use super::grid_filters::Period;
 use super::patterns::NEW_HREF;
 use super::schedule::{
     parse_date, DayRule, DaySchedule, EntryKind, Frequency, PatternAssignmentDetails,
@@ -145,6 +153,15 @@ pub fn rest_input(
         } else {
             String::new()
         },
+    }
+}
+
+/// "1 día", "6 días".
+fn days_text(count: i64) -> String {
+    if count == 1 {
+        "1 día".to_owned()
+    } else {
+        format!("{count} días")
     }
 }
 
@@ -306,8 +323,34 @@ pub fn Confirmation(range: StoredValue<ScheduleRange>, state: GridState) -> impl
                     "Cada colaborador va a ver sus turnos publicados.".to_owned(),
                     "Sí, publicar",
                     false,
-                    Act::PublishAll,
+                    Some(Act::PublishAll),
                 )
+            }
+            Confirm::Duplicate => {
+                let Some((input, count)) = state.duplicate.preview.get() else {
+                    return ().into_any();
+                };
+                if count == 0 {
+                    (
+                        "No hay días para cambiar".to_owned(),
+                        "El destino ya tiene lo mismo, o lo que ves no tiene turnos ni \
+                         descansos."
+                            .to_owned(),
+                        "Sí, duplicar",
+                        false,
+                        None,
+                    )
+                } else {
+                    (
+                        format!("¿Duplicar la planificación? Cambian {}.", days_text(count)),
+                        "Se copian los turnos y descansos que ves en la grilla. Quedan en \
+                         borrador: nadie los ve hasta que publiques."
+                            .to_owned(),
+                        "Sí, duplicar",
+                        false,
+                        Some(Act::Duplicate(input)),
+                    )
+                }
             }
             Confirm::Remove(key) => {
                 let Some((name, day)) = day_of(range, key.employee, key.date) else {
@@ -333,7 +376,7 @@ pub fn Confirmation(range: StoredValue<ScheduleRange>, state: GridState) -> impl
                     detail,
                     "Sí, eliminar",
                     true,
-                    act,
+                    Some(act),
                 )
             }
         };
@@ -364,14 +407,16 @@ pub fn Confirmation(range: StoredValue<ScheduleRange>, state: GridState) -> impl
                     >
                         "Volver"
                     </Button>
-                    <Button
-                        variant=variant
-                        size=ButtonSize::Sm
-                        disabled=busy
-                        on:click=move |_| state.run(act.clone())
-                    >
-                        {yes}
-                    </Button>
+                    {act.map(|act| view! {
+                        <Button
+                            variant=variant
+                            size=ButtonSize::Sm
+                            disabled=busy
+                            on:click=move |_| state.run(act.clone())
+                        >
+                            {yes}
+                        </Button>
+                    })}
                 </div>
             </div>
         }
@@ -411,10 +456,25 @@ fn AssignOption(
 
 /// The panel of an empty cell: assign a shift, a rest day or a pattern. A
 /// day emptied by a change that is not published yet offers to publish or
-/// discard it.
+/// discard it. Only RR.HH. is offered to create a shift.
 #[component]
-pub fn AssignPanel(range: StoredValue<ScheduleRange>, state: GridState) -> impl IntoView {
+pub fn AssignPanel(
+    viewer: Viewer,
+    range: StoredValue<ScheduleRange>,
+    state: GridState,
+) -> impl IntoView {
     let open = Signal::derive(move || matches!(state.panel.get(), Panel::Assign(_)));
+    let (shift_title, shift_help) = if viewer.repository() {
+        (
+            "Asignar o crear un turno",
+            "Elegí uno del repositorio o armá uno nuevo para esta persona.",
+        )
+    } else {
+        (
+            "Asignar un turno",
+            "Elegí uno del repositorio para esta persona.",
+        )
+    };
     view! {
         <Drawer open on_close=move |_| state.close() title="Asignar" id="turnos-asignar-panel">
             {move || {
@@ -453,8 +513,8 @@ pub fn AssignPanel(range: StoredValue<ScheduleRange>, state: GridState) -> impl 
                 view! {
                     <AssignOption
                         icon=IconName::CalendarDays
-                        title="Asignar o crear un turno"
-                        help="Elegí uno del repositorio o armá uno nuevo para esta persona."
+                        title=shift_title
+                        help=shift_help
                         on_click=Callback::new(move |()| {
                             state.open_shift(vec![key.employee], key.date);
                         })
@@ -475,6 +535,18 @@ pub fn AssignPanel(range: StoredValue<ScheduleRange>, state: GridState) -> impl 
                             state.open_pattern(vec![key.employee], key.date);
                         })
                     />
+                    {move || state.clipboard.with(Option::is_some).then(|| view! {
+                        <AssignOption
+                            icon=IconName::Clipboard
+                            title="Pegar lo copiado"
+                            help="Este día queda igual al que copiaste, en borrador."
+                            on_click=Callback::new(move |()| {
+                                if let Some(act) = state.paste_act(vec![key]) {
+                                    state.run(act);
+                                }
+                            })
+                        />
+                    })}
                     {pending}
                 }
                 .into_any()
@@ -594,8 +666,8 @@ pub fn RestPanel(range: StoredValue<ScheduleRange>, state: GridState) -> impl In
 // "Detalle del turno"
 // ---------------------------------------------------------------------------
 
-/// The detail of a filled cell; RR.HH. publishes or discards its pending
-/// change from the footer.
+/// The detail of a filled cell; RR.HH. and the leader of the person publish
+/// or discard its pending change from the footer.
 #[component]
 pub fn DetailPanel(
     viewer: Viewer,
@@ -615,7 +687,7 @@ pub fn DetailPanel(
         };
         let ids = pending();
         let busy = Signal::derive(move || state.busy.get());
-        let pending_change = (viewer.writes() && !ids.is_empty()).then(|| {
+        let pending_change = (viewer.publishes() && !ids.is_empty()).then(|| {
             let publish = ids.clone();
             view! {
                 <div class="flex gap-4">
@@ -712,19 +784,7 @@ pub fn DayDetail(name: String, day: DaySchedule) -> impl IntoView {
                 }
             });
             let what = match &rule.shift {
-                Some(shift) => {
-                    let color = color_of(&shift.color);
-                    view! {
-                        <div class="grid grid-cols-2 gap-4">
-                            {field("Nombre del turno", shift.name.clone())}
-                            {field("Color", view! {
-                                <span aria-hidden="true" class=format!("size-4.5 rounded-pill {}", color.swatch)></span>
-                                {color.label}
-                            })}
-                        </div>
-                    }
-                    .into_any()
-                }
+                Some(shift) => name_and_color(shift).into_any(),
                 None => {
                     let kind = match rule.origin {
                         RuleOrigin::Entry {
@@ -746,25 +806,8 @@ pub fn DayDetail(name: String, day: DaySchedule) -> impl IntoView {
                     {field("Fecha del turno", date_label(date))}
                 }
             });
-            let hours = rule.shift.as_ref().map(|shift| {
-                let pills = shift
-                    .ranges
-                    .0
-                    .iter()
-                    .map(|range| view! {
-                        <span class="inline-flex h-8 items-center rounded-pill border border-line-strong bg-surface px-3 text-sm font-semibold tabular-nums">
-                            {range.dashed()}
-                        </span>
-                    })
-                    .collect_view();
-                field("Horario", pills)
-            });
-            let description = rule
-                .shift
-                .as_ref()
-                .map(|shift| shift.description.trim())
-                .filter(|description| !description.is_empty())
-                .map(|description| field("Descripción", description.to_owned()));
+            let hours = rule.shift.as_ref().map(hours_field);
+            let description = rule.shift.as_ref().and_then(description_field);
             let status = if removing {
                 view! { <StatusPill tone=StatusTone::Warning>"Se quita al publicar"</StatusPill> }
                     .into_any()
@@ -802,12 +845,48 @@ pub fn DayDetail(name: String, day: DaySchedule) -> impl IntoView {
     }
 }
 
+/// The name and the colour of a shift, as the detail shows them.
+fn name_and_color(shift: &ScheduleShift) -> impl IntoView {
+    let color = color_of(&shift.color);
+    view! {
+        <div class="grid grid-cols-2 gap-4">
+            {field("Nombre del turno", shift.name.clone())}
+            {field("Color", view! {
+                <span aria-hidden="true" class=format!("size-4.5 rounded-pill {}", color.swatch)></span>
+                {color.label}
+            })}
+        </div>
+    }
+}
+
+/// Every range of a shift, one pill each.
+fn hours_field(shift: &ScheduleShift) -> impl IntoView {
+    let pills = shift
+        .ranges
+        .0
+        .iter()
+        .map(|range| view! {
+            <span class="inline-flex h-8 items-center rounded-pill border border-line-strong bg-surface px-3 text-sm font-semibold tabular-nums">
+                {range.dashed()}
+            </span>
+        })
+        .collect_view();
+    field("Horario", pills)
+}
+
+/// The description of a shift, when it has one.
+fn description_field(shift: &ScheduleShift) -> Option<impl IntoView> {
+    let description = shift.description.trim();
+    (!description.is_empty()).then(|| field("Descripción", description.to_owned()))
+}
+
 // ---------------------------------------------------------------------------
 // The repository the assign panels offer
 // ---------------------------------------------------------------------------
 
 /// The repository a panel offers: the company's shifts and its patterns.
-/// It is read only while a panel that needs it is open, and only for RR.HH.
+/// It is read only while a panel that needs it is open, and only by who
+/// assigns (RR.HH. and leaders).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Catalog {
     pub shifts: Vec<ShiftTemplate>,
@@ -1193,10 +1272,11 @@ impl Default for ShiftForm {
     }
 }
 
-/// "Asignar turno": the repository or a shift from scratch, for the people
-/// the cell (or the "+" menu) starts with.
+/// "Asignar turno": the repository or a shift from scratch (RR.HH. only),
+/// for the people the cell (or the "+" menu) starts with.
 #[component]
 pub fn ShiftPanel(
+    viewer: Viewer,
     range: StoredValue<ScheduleRange>,
     state: GridState,
     catalog: Resource<Result<Catalog, ServerFnError>>,
@@ -1220,7 +1300,7 @@ pub fn ShiftPanel(
             <Suspense fallback=|| view! { <Skeleton kind=SkeletonKind::Table rows=4/> }>
                 {move || Suspend::new(async move {
                     match catalog.await {
-                        Ok(catalog) => view! { <ShiftBody range form catalog/> }.into_any(),
+                        Ok(catalog) => view! { <ShiftBody viewer range form catalog/> }.into_any(),
                         Err(err) => view! {
                             <p role="alert" class="rounded-card bg-danger-subtle px-4 py-3 text-sm text-danger-fg">
                                 {error_text(&err)}
@@ -1258,9 +1338,11 @@ pub fn ShiftPanel(
 }
 
 /// The body of "Asignar turno": the repository list, or the fields of the
-/// shift with the people, the date and the repetition.
+/// shift with the people, the date and the repetition. Only RR.HH. arms a
+/// shift from scratch: it joins the repository.
 #[component]
 fn ShiftBody(
+    viewer: Viewer,
     range: StoredValue<ScheduleRange>,
     form: ShiftForm,
     catalog: Catalog,
@@ -1308,7 +1390,7 @@ fn ShiftBody(
                 .collect_view()
                 .into_any()
         };
-        view! {
+        let scratch = viewer.repository().then(|| view! {
             <button
                 type="button"
                 class="flex w-full items-center gap-3 rounded-control border border-line bg-surface-muted p-3 text-left transition-colors hover:bg-brand-50 focus-visible:outline-2 focus-visible:outline-brand-600"
@@ -1326,24 +1408,32 @@ fn ShiftBody(
                 <Icon name=IconName::ChevronRight size=20 class="shrink-0 text-ink-muted"/>
             </button>
             <hr class="border-line"/>
-            <div>
-                <h3 class="text-base font-semibold text-ink">"Repositorio de turnos"</h3>
-                <p class="text-sm text-ink-muted">
-                    "Elegí un turno guardado; después podés ajustar lo que haga falta."
-                </p>
-            </div>
-            <SearchInput
-                value=form.query
-                label="Buscar en el repositorio"
-                placeholder="Buscar"
-            />
-            <div
-                data-turnos="repositorio-turnos"
-                role="list"
-                class="flex max-h-80 flex-col gap-2 overflow-y-auto"
-            >
-                {rows}
-            </div>
+        });
+        let list = viewer.catalog().then(|| {
+            view! {
+                <div>
+                    <h3 class="text-base font-semibold text-ink">"Repositorio de turnos"</h3>
+                    <p class="text-sm text-ink-muted">
+                        "Elegí un turno guardado; después podés ajustar lo que haga falta."
+                    </p>
+                </div>
+                <SearchInput
+                    value=form.query
+                    label="Buscar en el repositorio"
+                    placeholder="Buscar"
+                />
+                <div
+                    data-turnos="repositorio-turnos"
+                    role="list"
+                    class="flex max-h-80 flex-col gap-2 overflow-y-auto"
+                >
+                    {rows}
+                </div>
+            }
+        });
+        view! {
+            {scratch}
+            {list}
         }
     };
     let chosen = move || {
@@ -1534,6 +1624,7 @@ impl Default for PatternForm {
 /// "Asignar plantilla": who, from when and which cycle.
 #[component]
 pub fn PatternPanel(
+    viewer: Viewer,
     range: StoredValue<ScheduleRange>,
     state: GridState,
     catalog: Resource<Result<Catalog, ServerFnError>>,
@@ -1574,7 +1665,7 @@ pub fn PatternPanel(
             <Suspense fallback=|| view! { <Skeleton kind=SkeletonKind::Table rows=3/> }>
                 {move || Suspend::new(async move {
                     match catalog.await {
-                        Ok(catalog) => view! { <PatternBody form catalog/> }.into_any(),
+                        Ok(catalog) => view! { <PatternBody viewer form catalog/> }.into_any(),
                         Err(err) => view! {
                             <p role="alert" class="rounded-card bg-danger-subtle px-4 py-3 text-sm text-danger-fg">
                                 {error_text(&err)}
@@ -1630,9 +1721,9 @@ pub fn PatternPanel(
 }
 
 /// The list of patterns "Asignar plantilla" offers, with the way to create
-/// one.
+/// one for RR.HH. (the patterns are the repository's).
 #[component]
-fn PatternBody(form: PatternForm, catalog: Catalog) -> impl IntoView {
+fn PatternBody(viewer: Viewer, form: PatternForm, catalog: Catalog) -> impl IntoView {
     let patterns = move || offered_patterns(&catalog, &form.query.get());
     let list = move || {
         let offered = patterns();
@@ -1683,18 +1774,22 @@ fn PatternBody(form: PatternForm, catalog: Catalog) -> impl IntoView {
     };
     view! {
         <DrawerSection title="Plantilla" id="turnos-plantilla-lista">
-            <SearchInput value=form.query label="Buscar plantilla" placeholder="Buscar"/>
-            <div
-                data-turnos="repositorio-plantillas"
-                role="listbox"
-                aria-label="Plantillas de turnos"
-                class="flex max-h-80 flex-col gap-2 overflow-y-auto"
-            >
-                {list}
-            </div>
-            <Button variant=ButtonVariant::Outline size=ButtonSize::Sm icon=IconName::Plus href=NEW_HREF>
-                "Crear plantilla"
-            </Button>
+            {viewer.catalog().then(|| view! {
+                <SearchInput value=form.query label="Buscar plantilla" placeholder="Buscar"/>
+                <div
+                    data-turnos="repositorio-plantillas"
+                    role="listbox"
+                    aria-label="Plantillas de turnos"
+                    class="flex max-h-80 flex-col gap-2 overflow-y-auto"
+                >
+                    {list}
+                </div>
+            })}
+            {viewer.repository().then(|| view! {
+                <Button variant=ButtonVariant::Outline size=ButtonSize::Sm icon=IconName::Plus href=NEW_HREF>
+                    "Crear plantilla"
+                </Button>
+            })}
         </DrawerSection>
     }
 }
@@ -1702,6 +1797,20 @@ fn PatternBody(form: PatternForm, catalog: Catalog) -> impl IntoView {
 // ---------------------------------------------------------------------------
 // "Editar turno" (artboard 04, #editar)
 // ---------------------------------------------------------------------------
+
+/// The warning of "Editar turno": what reaches the people at once (the
+/// shift's own fields, decision of 11/12) and what stays a draft (the rule
+/// of the day), so the panel never promises more than the save does.
+pub const IN_USE_EDIT: &str = "Nombre, color, horarios y descripción son del turno: si los \
+     cambiás, los ven al instante todas las personas que lo tienen asignado. Fecha, repetición \
+     y feriados quedan en borrador hasta que publiques.";
+
+/// The warning of a leader's "Editar turno": the shift's own fields are the
+/// repository's, so they are shown and not edited; the rule of the day is a
+/// draft like any other change.
+pub const LEADER_EDIT: &str = "Nombre, color, horarios y descripción son del turno y solo los \
+     cambia RR.HH. desde el repositorio. Fecha, repetición y feriados quedan en borrador hasta \
+     que publiques.";
 
 /// The rule a cell's "Editar" changes: one shift of the day, in the
 /// repository and in its own rule.
@@ -1851,17 +1960,19 @@ impl EditForm {
     }
 
     /// Whether the form would change anything (the save button is off when
-    /// nothing did).
-    pub(crate) fn changed(self) -> bool {
+    /// nothing did); the shift's own fields count only when `shift` (the
+    /// editor writes the repository: RR.HH.).
+    pub(crate) fn changed(self, shift: bool) -> bool {
         let Some(target) = self.target.get() else {
             return false;
         };
         let rule = &target.rule;
         self.rule_changed(rule)
-            || rule
-                .shift
-                .as_ref()
-                .is_some_and(|shift| self.shift_input(shift).is_some())
+            || (shift
+                && rule
+                    .shift
+                    .as_ref()
+                    .is_some_and(|shift| self.shift_input(shift).is_some()))
     }
 
     pub(crate) fn valid(self) -> bool {
@@ -1873,11 +1984,12 @@ impl EditForm {
                 || !self.until.with(|until| until.trim().is_empty()))
     }
 
-    /// The write of the form.
-    pub(crate) fn act(self) -> Option<Act> {
+    /// The write of the form; the shift's own fields go only when `shift`
+    /// (RR.HH.).
+    pub(crate) fn act(self, shift: bool) -> Option<Act> {
         let target = self.target.get_untracked()?;
         let rule = &target.rule;
-        let shift = rule.shift.as_ref().and_then(|shift| {
+        let shift = rule.shift.as_ref().filter(|_| shift).and_then(|shift| {
             self.shift_input(shift)
                 .map(|input| (shift.id.to_string(), input))
         });
@@ -1932,14 +2044,19 @@ impl Default for EditForm {
 }
 
 /// "Editar turno" of a cell: the shift's own fields (the repository row
-/// every assignment of it reads) and the rule of the day.
+/// every assignment of it reads; RR.HH. only) and the rule of the day.
 #[component]
-pub fn EditPanel(range: StoredValue<ScheduleRange>, state: GridState) -> impl IntoView {
+pub fn EditPanel(
+    viewer: Viewer,
+    range: StoredValue<ScheduleRange>,
+    state: GridState,
+) -> impl IntoView {
     let form = state.edit;
+    let shift = viewer.repository();
     let open = Signal::derive(move || matches!(state.panel.get(), Panel::Edit(_)));
-    let can_send = Signal::derive(move || form.changed() && form.valid() && !state.busy.get());
+    let can_send = Signal::derive(move || form.changed(shift) && form.valid() && !state.busy.get());
     let submit = Callback::new(move |()| {
-        if let Some(act) = form.act() {
+        if let Some(act) = form.act(shift) {
             state.run(act);
         }
     });
@@ -1956,7 +2073,7 @@ pub fn EditPanel(range: StoredValue<ScheduleRange>, state: GridState) -> impl In
                     return ().into_any();
                 };
                 match day_of(range, key.employee, key.date) {
-                    Some((name, day)) => view! { <EditBody form name day/> }.into_any(),
+                    Some((name, day)) => view! { <EditBody viewer form name day/> }.into_any(),
                     None => ().into_any(),
                 }
             }}
@@ -1986,19 +2103,39 @@ pub fn EditPanel(range: StoredValue<ScheduleRange>, state: GridState) -> impl In
 }
 
 /// The body of "Editar turno": the warning, the shift, who and when, and
-/// the repetition of the rule.
+/// the repetition of the rule. RR.HH. edits the shift's own fields; a leader
+/// sees them read-only.
 #[component]
-fn EditBody(form: EditForm, name: String, day: DaySchedule) -> impl IntoView {
+fn EditBody(viewer: Viewer, form: EditForm, name: String, day: DaySchedule) -> impl IntoView {
     let date = day.date;
     let pattern = form.pattern();
+    let shift = if viewer.repository() {
+        view! {
+            <InUseWarning text=IN_USE_EDIT/>
+            <ShiftFieldsView fields=form.fields prefix="turnos-editar"/>
+        }
+        .into_any()
+    } else {
+        let shift = editable_rule(&day).and_then(|rule| rule.shift.clone());
+        view! {
+            <InUseWarning text=LEADER_EDIT/>
+            {shift.map(|shift| view! {
+                <div data-turnos="turno-fijo" class="flex flex-col gap-4">
+                    {name_and_color(&shift)}
+                    {hours_field(&shift)}
+                    {description_field(&shift)}
+                </div>
+            })}
+        }
+        .into_any()
+    };
     let frequency_options = vec![
         SelectOption::new(Frequency::Once.as_str(), "No se repite"),
         SelectOption::new(Frequency::Daily.as_str(), "Todos los días"),
         SelectOption::new(Frequency::Weekly.as_str(), "Todas las semanas"),
     ];
     view! {
-        <InUseWarning text=super::editor::IN_USE_SHIFT/>
-        <ShiftFieldsView fields=form.fields prefix="turnos-editar"/>
+        {shift}
         <DrawerSection title="Colaboradores" id="turnos-editar-colaboradores">
             <span class="inline-flex h-10 items-center rounded-control border border-brand-100 bg-brand-50 px-3 text-base font-semibold text-brand-700">
                 {name}
@@ -2090,13 +2227,180 @@ fn EditBody(form: EditForm, name: String, day: DaySchedule) -> impl IntoView {
 }
 
 // ---------------------------------------------------------------------------
+// "Duplicar planificación" (artboard 03, #lote)
+// ---------------------------------------------------------------------------
+
+/// The state of "Duplicar planificación": who and which period it copies
+/// (what was on screen when it opened), the destination, and the count the
+/// server answered for it.
+#[derive(Clone, Copy)]
+pub struct DuplicateForm {
+    pub people: RwSignal<Vec<Uuid>>,
+    pub period: RwSignal<Period>,
+    /// The first day of the period copied.
+    pub from: RwSignal<Option<NaiveDate>>,
+    /// Any day of the destination (`AAAA-MM-DD`).
+    pub to: RwSignal<String>,
+    /// The request and how many days it changes, once previewed.
+    pub preview: RwSignal<Option<(DuplicateInput, i64)>>,
+}
+
+impl DuplicateForm {
+    pub fn new() -> Self {
+        Self {
+            people: RwSignal::new(Vec::new()),
+            period: RwSignal::new(Period::Week),
+            from: RwSignal::new(None),
+            to: RwSignal::new(String::new()),
+            preview: RwSignal::new(None),
+        }
+    }
+
+    /// A new form for `people` and the `period` that starts on `start`;
+    /// the destination starts as the next one.
+    pub fn reset(self, people: Vec<Uuid>, period: Period, start: NaiveDate) {
+        let next = match period {
+            Period::Week => start.checked_add_days(Days::new(7)),
+            Period::Month => start.checked_add_months(Months::new(1)),
+        }
+        .unwrap_or(start);
+        self.people.set(people);
+        self.period.set(period);
+        self.from.set(Some(start));
+        self.to.set(next.format("%Y-%m-%d").to_string());
+        self.preview.set(None);
+    }
+
+    fn valid(self) -> bool {
+        !self.people.with(Vec::is_empty)
+            && self.from.get().is_some()
+            && !self.to.with(|to| to.trim().is_empty())
+    }
+
+    /// What the server fns receive.
+    pub fn input(self) -> DuplicateInput {
+        DuplicateInput {
+            employee_ids: self
+                .people
+                .get_untracked()
+                .iter()
+                .map(Uuid::to_string)
+                .collect(),
+            period: match self.period.get_untracked() {
+                Period::Week => copy::WEEK,
+                Period::Month => copy::MONTH,
+            }
+            .to_owned(),
+            from: self
+                .from
+                .get_untracked()
+                .map(|from| from.format("%Y-%m-%d").to_string())
+                .unwrap_or_default(),
+            to: self.to.get_untracked().trim().to_owned(),
+        }
+    }
+}
+
+impl Default for DuplicateForm {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// "Duplicar planificación": what is copied and where to. "Continuar" asks
+/// the server how many days change, and the confirmation says it before
+/// anything is written.
+#[component]
+pub fn DuplicatePanel(state: GridState) -> impl IntoView {
+    let form = state.duplicate;
+    let open = Signal::derive(move || state.panel.get() == Panel::Duplicate);
+    let can_send = Signal::derive(move || form.valid() && !state.busy.get());
+    let submit = Callback::new(move |()| state.preview(form.input()));
+    let source = move || {
+        let people = form.people.with(Vec::len);
+        let who = if people == 1 {
+            "de la persona que ves en la grilla".to_owned()
+        } else {
+            format!("de las {people} personas que ves en la grilla")
+        };
+        let what = match (form.period.get(), form.from.get()) {
+            (Period::Week, Some(from)) => {
+                let end = from.checked_add_days(Days::new(6)).unwrap_or(from);
+                format!("de la semana del {}", super::grid::range_label(from, end))
+            }
+            (Period::Month, Some(from)) => {
+                format!("de {}", crate::ui::calendar::month_title(from))
+            }
+            (_, None) => String::new(),
+        };
+        format!("Los turnos y descansos {what} {who}.")
+    };
+    let (destination, help) = match form.period.get_untracked() {
+        Period::Week => (
+            "Semana de destino",
+            "Elegí cualquier día de la semana donde lo copiás.",
+        ),
+        Period::Month => (
+            "Mes de destino",
+            "Elegí cualquier día del mes donde lo copiás: cada día va al mismo número.",
+        ),
+    };
+    view! {
+        <Drawer
+            open
+            on_close=move |_| state.close()
+            title="Duplicar planificación"
+            id="turnos-duplicar"
+            on_submit=submit
+        >
+            <DrawerSection title="Qué se copia" id="turnos-duplicar-origen">
+                <p class="text-sm text-ink">{source}</p>
+                <p class="text-sm text-ink-muted">
+                    "Los días vacíos no cambian nada en el destino, y lo copiado queda en borrador hasta que publiques."
+                </p>
+            </DrawerSection>
+            <DrawerSection title=destination help=help id="turnos-duplicar-destino">
+                <DateField
+                    label=destination
+                    hide_label=true
+                    value=form.to
+                    required=true
+                    id="turnos-duplicar-hasta"
+                />
+            </DrawerSection>
+            {panel_notice(state)}
+            <DrawerFooter slot>
+                <div class="flex gap-4">
+                    <Button
+                        variant=ButtonVariant::Text
+                        size=ButtonSize::Lg
+                        class="flex-1"
+                        on:click=move |_| state.close()
+                    >
+                        "Cancelar"
+                    </Button>
+                    <Button
+                        kind=ButtonType::Submit
+                        size=ButtonSize::Lg
+                        class="flex-1"
+                        disabled=Signal::derive(move || !can_send.get())
+                    >
+                        "Continuar"
+                    </Button>
+                </div>
+            </DrawerFooter>
+        </Drawer>
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Who an assignment is for
 // ---------------------------------------------------------------------------
 
 /// The people an assignment is for: the chips of the chosen ones and the
 /// list that adds another. Shared by the three panels.
 #[component]
-fn PeopleField(
+pub(crate) fn PeopleField(
     people: RwSignal<Vec<Uuid>>,
     adding: RwSignal<String>,
     range: StoredValue<ScheduleRange>,
@@ -2265,6 +2569,7 @@ mod tests {
             people: vec![SchedulePerson {
                 id: ana,
                 name: "Ana Prueba".into(),
+                ..Default::default()
             }],
             days: vec![
                 wednesday,
@@ -2273,6 +2578,7 @@ mod tests {
             ],
             drafts: 0,
             conflicts: 0,
+            own: None,
         };
         let key = CellKey {
             employee: ana,
@@ -2292,7 +2598,7 @@ mod tests {
             let state = GridState::new();
             state.open(Panel::Assign(key));
             let range = StoredValue::new(range);
-            view! { <AssignPanel range state/> }
+            view! { <AssignPanel viewer=Viewer::ADMIN range state/> }
         });
         let order = [
             ">Asignar<",
@@ -2315,7 +2621,7 @@ mod tests {
     }
 
     #[test]
-    fn the_detail_offers_to_edit_the_shift_to_rrhh_only() {
+    fn the_detail_offers_to_edit_the_shift_to_who_writes_it() {
         let (range, key) = week_with_a_shift();
         let detail = |viewer: Viewer| {
             let range = range.clone();
@@ -2326,13 +2632,98 @@ mod tests {
                 view! { <DetailPanel viewer range state/> }
             })
         };
-        let html = detail(Viewer::Admin);
-        assert!(html.contains(">Editar turno<"), "{html}");
-        for viewer in [Viewer::Leader, Viewer::Person] {
+        // RR.HH. and the person's leader (S15) edit it.
+        for viewer in [Viewer::ADMIN, Viewer::LEADER] {
             let html = detail(viewer);
-            assert!(html.contains(">Detalle del turno<"), "{html}");
-            assert!(!html.contains("Editar turno"), "{viewer:?}: {html}");
+            assert!(html.contains(">Editar turno<"), "{viewer:?}: {html}");
         }
+        let html = detail(Viewer::PERSON);
+        assert!(html.contains(">Detalle del turno<"), "{html}");
+        assert!(!html.contains("Editar turno"), "{html}");
+    }
+
+    #[test]
+    fn a_leader_assigns_from_the_repository_without_writing_it() {
+        let (range, key) = week_with_a_shift();
+        let empty = CellKey {
+            employee: key.employee,
+            date: date("2026-12-10"),
+        };
+        let assign = render({
+            let range = range.clone();
+            move || {
+                let state = GridState::new();
+                state.open(Panel::Assign(empty));
+                let range = StoredValue::new(range);
+                view! { <AssignPanel viewer=Viewer::LEADER range state/> }
+            }
+        });
+        assert!(assign.contains(">Asignar un turno<"), "{assign}");
+        assert!(!assign.contains("crear un turno"), "{assign}");
+        assert!(!assign.contains("armá uno nuevo"), "{assign}");
+        let catalog = Catalog {
+            shifts: vec![template(
+                "Atención mañana",
+                "warning",
+                &[("09:00", "15:00")],
+            )],
+            patterns: Vec::new(),
+        };
+        let shift_body = render({
+            let (range, catalog) = (range.clone(), catalog.clone());
+            move || {
+                let state = GridState::new();
+                state.open_shift(vec![key.employee], key.date);
+                let range = StoredValue::new(range);
+                view! { <ShiftBody viewer=Viewer::LEADER range form=state.shift catalog/> }
+            }
+        });
+        assert!(shift_body.contains(">Atención mañana<"), "{shift_body}");
+        assert!(
+            !shift_body.contains("Armar un turno desde cero"),
+            "a shift from scratch joins the repository: {shift_body}"
+        );
+        let pattern_body = render(move || {
+            let state = GridState::new();
+            state.open_pattern(Vec::new(), date("2026-12-07"));
+            view! { <PatternBody viewer=Viewer::LEADER form=state.pattern catalog/> }
+        });
+        assert!(pattern_body.contains(">Plantilla</h3>"), "{pattern_body}");
+        assert!(!pattern_body.contains("Crear plantilla"), "{pattern_body}");
+        assert!(!pattern_body.contains("/admin/turnos"), "{pattern_body}");
+    }
+
+    #[test]
+    fn a_leader_edits_the_rule_of_the_day_and_sees_the_shift_read_only() {
+        let mut day = DaySchedule::new(Uuid::new_v4(), date("2026-12-09"));
+        let mut rule = entry_rule(Frequency::Weekly, Some(date("2027-01-31")));
+        rule.shift.as_mut().unwrap().description = "Caja".into();
+        day.rules.push(rule);
+        day.shifts.push(manana());
+        let html = render(move || {
+            let state = GridState::new();
+            state.open_edit(&day);
+            view! { <EditBody viewer=Viewer::LEADER form=state.edit name="Ana Prueba".to_owned() day/> }
+        });
+        // The shift's own fields are shown, not offered.
+        assert!(html.contains(LEADER_EDIT), "{html}");
+        assert!(!html.contains(IN_USE_EDIT), "{html}");
+        let shown = crate::test_support::open_tags(&html, r#"data-turnos="turno-fijo""#);
+        assert_eq!(shown.len(), 1, "{html}");
+        assert!(html.contains(">Atención mañana<"), "{html}");
+        assert!(html.contains(">09:00 - 15:00<"), "{html}");
+        assert!(html.contains(">Caja<"), "{html}");
+        assert!(!html.contains(r#"id="turnos-editar-nombre""#), "{html}");
+        assert!(!html.contains(r#"type="time""#), "{html}");
+        assert!(
+            !html.contains(r#"aria-label="Agregar otro rango horario""#),
+            "{html}"
+        );
+        // The rule of the day is edited as RR.HH. edits it.
+        assert!(html.contains(r#"type="date""#), "{html}");
+        assert!(html.contains(r#"value="2026-12-07""#), "{html}");
+        assert!(html.contains(">Todas las semanas</option>"), "{html}");
+        assert!(html.contains(">Incluir feriados<"), "{html}");
     }
 
     #[test]
@@ -2353,7 +2744,7 @@ mod tests {
             let state = GridState::new();
             state.open_shift(vec![key.employee], key.date);
             let range = StoredValue::new(range);
-            view! { <ShiftBody range form=state.shift catalog/> }
+            view! { <ShiftBody viewer=Viewer::ADMIN range form=state.shift catalog/> }
         });
         let order = [
             "Armar un turno desde cero",
@@ -2390,7 +2781,7 @@ mod tests {
             state.open_shift(vec![key.employee], key.date);
             state.shift.scratch();
             let range = StoredValue::new(range);
-            view! { <ShiftBody range form=state.shift catalog=Catalog::default()/> }
+            view! { <ShiftBody viewer=Viewer::ADMIN range form=state.shift catalog=Catalog::default()/> }
         });
         // The fields of a shift, with the pieces of the repository's editor.
         assert!(html.contains("Nombre del turno"), "{html}");
@@ -2430,7 +2821,7 @@ mod tests {
             let chosen = catalog.shifts[0].clone();
             state.shift.choose(chosen);
             let range = StoredValue::new(range);
-            view! { <ShiftBody range form=state.shift catalog/> }
+            view! { <ShiftBody viewer=Viewer::ADMIN range form=state.shift catalog/> }
         });
         assert_eq!(
             crate::test_support::open_tags(&html, r#"data-turnos="turno-elegido""#).len(),
@@ -2465,7 +2856,7 @@ mod tests {
         let html = render(move || {
             let state = GridState::new();
             state.open_pattern(Vec::new(), date("2026-12-07"));
-            view! { <PatternBody form=state.pattern catalog/> }
+            view! { <PatternBody viewer=Viewer::ADMIN form=state.pattern catalog/> }
         });
         let order = [
             ">Plantilla</h3>",
@@ -2493,6 +2884,26 @@ mod tests {
         );
     }
 
+    /// The warning of "Editar turno" says what reaches the people at once
+    /// (the shift's own fields) and what stays a draft (the rule of the
+    /// day), never that everything does.
+    fn assert_truthful_warning(html: &str) {
+        let warning = crate::test_support::open_tags(html, r#"data-turnos="en-uso""#);
+        assert_eq!(warning.len(), 1, "{html}");
+        assert!(
+            html.contains(
+                "Nombre, color, horarios y descripción son del turno: si los cambiás, los ven \
+                 al instante todas las personas que lo tienen asignado. Fecha, repetición y \
+                 feriados quedan en borrador hasta que publiques."
+            ),
+            "{html}"
+        );
+        assert!(
+            !html.contains(super::super::editor::IN_USE_SHIFT),
+            "the repository's line promises too much here: {html}"
+        );
+    }
+
     #[test]
     fn editing_a_pattern_day_shows_the_warning_and_the_pattern_block() {
         let mut day = DaySchedule::new(Uuid::new_v4(), date("2026-12-09"));
@@ -2502,9 +2913,9 @@ mod tests {
             let state = GridState::new();
             state.open_edit(&day);
             let day = day.clone();
-            view! { <EditBody form=state.edit name="Ana Prueba".to_owned() day/> }
+            view! { <EditBody viewer=Viewer::ADMIN form=state.edit name="Ana Prueba".to_owned() day/> }
         });
-        assert!(html.contains(super::super::editor::IN_USE_SHIFT), "{html}");
+        assert_truthful_warning(&html);
         assert!(html.contains(">Datos de la plantilla</h3>"), "{html}");
         assert!(
             html.contains("Estos campos valen para toda la plantilla asignada"),
@@ -2528,9 +2939,9 @@ mod tests {
         let html = render(move || {
             let state = GridState::new();
             state.open_edit(&day);
-            view! { <EditBody form=state.edit name="Ana Prueba".to_owned() day/> }
+            view! { <EditBody viewer=Viewer::ADMIN form=state.edit name="Ana Prueba".to_owned() day/> }
         });
-        assert!(html.contains(super::super::editor::IN_USE_SHIFT), "{html}");
+        assert_truthful_warning(&html);
         assert!(html.contains(r#"type="date""#), "{html}");
         // The rule started on Monday 07; the form edits that start date.
         assert!(html.contains(r#"value="2026-12-07""#), "{html}");
