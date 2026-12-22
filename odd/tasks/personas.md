@@ -1,0 +1,45 @@
+# Personas
+
+Módulo "Personas" del lado del colaborador (issues #94, #95, #96 y #97), elegido por el usuario el 22/12. Misma regla que los módulos anteriores: replicar la referencia pantalla por pantalla con identidad Nexo, diseño primero y con OK del usuario.
+
+## Specs
+
+Los cuerpos de los issues no traen criterios de aceptación: S1–S4 citan, verbatim, su línea "Alcance" (`research/humand/README.md`, líneas 418–421).
+
+S1 — Directorio de personas (issue #94, F1-53): "Para todos los roles: nombre, puesto, área, email copiable, ingreso; búsqueda, orden y cargar más".
+
+S2 — Perfil público (issue #95, F1-54): "Cabecera con avatar, cumpleaños y antigüedad, datos públicos y enlace al organigrama".
+
+S3 — Organigrama en lienzo (issue #96, F1-55): "Tarjetas con conectores, antigüedad, reportes directos y persona propia resaltada".
+
+S4 — Zoom, desplazamiento y búsqueda en el organigrama (issue #97, F1-56): "Controles flotantes, "ir a mí", buscar y centrar".
+
+S5 — Quién ve a quién (decisión del usuario, 22/12, pregunta y opción elegida, verbatim): «El issue del directorio dice «para todos los roles». Hoy un colaborador solo ve en el organigrama a la gente de su área. ¿Qué ve un colaborador en Personas?» — «Toda la empresa, en directorio y organigrama (recomendado)». La opción, tal como se le mostró (verbatim): «Como la referencia. El organigrama deja de estar limitado al área propia; RR.HH. puede quitar el permiso desde Roles.»
+
+S6 — Datos públicos (decisión del usuario, 22/12, verbatim): «¿Qué datos de una persona ven sus compañeros en el directorio y en el perfil público?» — «Trabajo + cumpleaños sin año (recomendado)». La opción (verbatim): «Nombre, puesto, área, jefe, sede, email, fecha de ingreso y antigüedad, y el cumpleaños como día y mes. Sin celular ni año de nacimiento.»
+
+S7 — Relevamiento de la referencia (decisión del usuario, 22/12, verbatim): «Para replicar las pantallas necesito ver las de la referencia (directorio, perfil y organigrama). Las capturas anteriores no están en el repo. ¿Cómo seguimos?» — «Las recorro yo con Browse en tu navegador (recomendado)».
+
+## Tasks
+
+- T1 | S1–S4, S7 | padre + worker | en curso — Relevamiento de la referencia y diseño, con OK del usuario.
+- T2 | S1, S5, S6 | worker | pendiente — Directorio de personas (#94). Risk: item 2.
+- T3 | S2, S6 | worker | pendiente — Perfil público (#95). Risk: item 2.
+- T4 | S3, S5 | worker | pendiente — Organigrama en lienzo (#96). Risk: item 3.
+- T5 | S4 | worker | pendiente — Zoom, desplazamiento y búsqueda en el organigrama (#97).
+
+## Log
+
+L1 — Pedido del usuario (verbatim, 22/12): el padre propuso «¿Arranco con los plazos de CI y después Personas, o preferís otro orden?» y el usuario respondió «ok».
+
+L2 — Relevamiento de solo lectura del código (22/12): del lado del colaborador hoy existen `/panel/legajo` (`MiLegajoPage`, tarjeta de solo lectura, permiso `usuarios.ver_mi_legajo`) y `/panel/organigrama` (`OrgChartPage`, lista con sangría, expandir y colapsar y filtro por área, permiso `organigrama.ver`; quien no tiene alcance de empresa solo ve su propia área; `OrgNode` no trae email, fecha de ingreso ni cantidad de reportes). No hay directorio ni perfil público. `list_users` y `load_profile` son solo para administradores (`usuarios.ver`), así que el directorio y el perfil público necesitan sus propias server functions de solo lectura con una proyección más chica. No había tableros para estas pantallas.
+
+L3 — Relevamiento de la referencia con Browse, solo lectura (22/12):
+- Directorio (`/people`): pestañas "Personas" (seleccionada, subrayada) y "Organigrama"; etiqueta "Búsqueda" sobre un buscador ancho con lupa, "Buscar por nombre o email de la persona"; debajo "402 personas encontradas" (el número en negrita); tabla en tarjeta redondeada con cabecera gris: "Nombre" con flecha de orden (ascendente por defecto), "Email", "Fecha de contratación" (ordenable) y una última columna sin título. Cada fila (unos 65 px): avatar redondo con iniciales, nombre en negrita (enlace al perfil), email con un botón chico de copiar, fecha dd/mm/aaaa o "-" si falta, y a la derecha un botón de organigrama que lo abre centrado en esa persona. Al pie "Cargar más" y el contador "10 de 402", y "Ir al principio" después de bajar.
+- Perfil público (`/profile/<id>`): tarjeta de cabecera con una franja de portada alta, avatar grande con iniciales montado sobre la franja, el nombre, una línea con maletín "1 año en la organización" y a la derecha dos botones de ícono: organigrama (ir a la persona en el organigrama) y correo (mailto). Debajo, dos columnas: a la izquierda un menú vertical de secciones (Información seleccionada; además Muro, Grupos, Reconocimientos); a la derecha tarjetas apiladas: "Datos" (pares etiqueta/valor en grilla: Email como enlace, Fecha de contratación) y "Segmentación" (Área, Jerarquía, Ubicación como chips).
+- Organigrama (`/org-chart`): las mismas dos pestañas y, en la misma fila a la derecha, un buscador "Búsqueda" y botones de ícono (Resaltar, Contenido tarjeta, seleccionar, pantalla completa, descargar, más). Lienzo desplazable con tarjetas unidas por conectores rectos: cada tarjeta de unos 270×190 px, avatar redondo con iniciales montado sobre el borde superior, nombre en negrita con un botón "Ir al perfil" a su derecha, el email debajo, abajo a la izquierda un chip con la antigüedad ("1 año", "0 meses") y abajo a la derecha un ícono con la cantidad de reportes directos, que expande o colapsa esa rama. La tarjeta propia lleva un borde grueso del color de la marca. Controles flotantes apilados arriba a la derecha del lienzo: acercar (+), alejar (−), centrar/encuadrar e "ir a mí" (ícono de persona).
+- Lo que Nexo deja afuera y por qué: foto y portada con imagen (no hay dónde guardar archivos; la portada es una franja lisa del color de la marca), las secciones Muro, Grupos y Reconocimientos del perfil, la Segmentación y la Jerarquía (no existen en Nexo), y del organigrama Resaltar, Contenido tarjeta, seleccionar, pantalla completa, descargar y más (no los piden S1–S4). Del organigrama se conservan el buscador y el filtro por área que ya existe.
+
+L4 — Valores por defecto del padre para lo que los issues dejan abierto, salvo que el usuario diga otra cosa: la edición del propio perfil queda fuera de alcance (ninguno de los cuatro issues la pide; "Mi legajo" mantiene su aviso de escribir a RR.HH.); las personas inactivas no aparecen ni en el directorio ni en el organigrama; el directorio busca por nombre y email, ordena por nombre (por defecto, ascendente) o por fecha de ingreso, 10 por página con "Cargar más" y "N de M"; "Mi legajo" se queda y el perfil público propio enlaza a él; sin foto, portada, secciones Muro/Grupos/Reconocimientos, segmentación, jerarquía, "Resaltar", "Contenido tarjeta", pantalla completa ni descarga (no están en S1–S4 o no existen en Nexo); navegación: Personas › Directorio, Organigrama, Mi legajo, con Directorio y Organigrama como pestañas compartidas, como en la referencia.
+
+L5 — Diseño `design/personas/` (T1), réplica con identidad Nexo y estados por ancla: `01-directorio.html` (#base, #buscar, #sin-resultados, #cargando, #cargando-mas, #fin, #copiado, #orden-ingreso, #sin-permiso, #movil), `02-perfil-publico.html` (#base, #propio, #datos-faltantes, #no-existe, #movil) y `03-organigrama.html` (#base, #rama-colapsada, #acercado, #encuadre, #ir-a-mi, #busqueda, #busqueda-2, #sin-coincidencias, #filtro-area, #desde-directorio, #vacio, #movil). Manifiesto en `design/personas/design.json`. Decisiones del diseño, además de L4: el directorio suma el puesto bajo el nombre y una columna Área (S1 los pide; la referencia no los muestra) y dice "Fecha de ingreso" en vez de "Fecha de contratación"; sin fecha de ingreso se muestra "-" y va al final al ordenar por fecha; el perfil no tiene menú de secciones (con una sola entrada no lleva a ningún lado), separa los datos en Trabajo (puesto, área, jefe directo, sede) y Datos (email, fecha de ingreso con antigüedad, cumpleaños), usa la franja `brand-600` y el avatar de 96 px del tablero 04 de la consola, y en el perfil propio cambia el botón de email por "Ver mi legajo" con un aviso de que los datos los corrige RR.HH.; un perfil de otra empresa, de una persona inactiva o con un id desconocido muestra el mismo "No encontramos a esta persona"; la tarjeta del organigrama mide 272 × 156 y suma el puesto; la propia lleva borde grueso y "Vos", y la persona buscada o que llega desde el directorio, un anillo naranja (`warning-fg`); la búsqueda abre la rama de cada coincidencia y la recorre con "1 de 3" y flechas; el filtro por área mantiene a los jefes de otra área punteados con "Otra área" (como `node_visible` hoy); el rechazo sin permiso es el de siempre ("No tenés permisos para esta acción.") y esconde Directorio y Organigrama del menú. Cada tablero se abrió en Chrome sin interfaz a 1440×900 en todos sus estados (27) y a 390 px en 13 estados, sin errores de consola, sin desborde horizontal ni textos cortados. Espera el OK del usuario; las preguntas que deja abiertas van al usuario por el padre.

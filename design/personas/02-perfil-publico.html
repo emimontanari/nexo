@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Personas — perfil público (Nexo)</title>
+<style>
+/* Tokens de Nexo (design/system.md, style/tailwind.css): valores resueltos. */
+:root{
+  --font-sans:"Inter",ui-sans-serif,system-ui,sans-serif,"Apple Color Emoji","Segoe UI Emoji","Segoe UI Symbol","Noto Color Emoji";
+  --canvas:oklch(98.4% 0.003 247.858);--surface:#fff;--surface-muted:oklch(96.8% 0.007 247.896);
+  --line:oklch(92.9% 0.013 255.508);--line-strong:oklch(86.9% 0.022 252.894);
+  --ink:oklch(20.8% 0.042 265.755);--ink-muted:oklch(44.6% 0.043 257.281);--ink-subtle:oklch(70.4% 0.04 256.788);
+  --brand-50:oklch(97% 0.014 254.604);--brand-100:oklch(93.2% 0.032 255.585);--brand-600:oklch(54.6% 0.245 262.881);--brand-700:oklch(48.8% 0.243 264.376);--on-brand:#fff;
+  --success-subtle:oklch(97.9% 0.021 166.113);--success-fg:oklch(50.8% 0.118 165.612);
+  --danger:oklch(57.7% 0.245 27.325);--danger-subtle:oklch(97.1% 0.013 17.38);--danger-fg:oklch(50.5% 0.213 27.518);
+  --info-subtle:oklch(97.7% 0.013 236.62);--info-fg:oklch(50% 0.134 242.749);
+  --sbc:#fff;--sbc-active:oklch(97% 0.014 254.604);--sbc-ink:oklch(37.2% 0.044 257.287);--sbc-ink-active:oklch(20.8% 0.042 265.755);
+  --radius-card:1rem;--radius-control:.5rem;--radius-pill:9999px;
+  --shadow-card:0 1px 2px 0 rgb(15 23 42 / .04);
+  --shadow-overlay:0 12px 32px -4px rgb(15 23 42 / .16),0 2px 6px -2px rgb(15 23 42 / .08);
+  --topbar:4.5rem;--sidebar:17.5rem;--content:62.5rem;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font-family:var(--font-sans);font-size:1rem;line-height:1.5;color:var(--ink);background:var(--canvas);-webkit-font-smoothing:antialiased;min-height:100vh}
+h1,h2,h3,p,dl,dd{margin:0}
+ul,ol{list-style:none;margin:0;padding:0}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+input,select{font:inherit;color:inherit}
+[hidden]{display:none !important}
+.i{width:1.25rem;height:1.25rem;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.i-14{width:.875rem;height:.875rem}.i-16{width:1rem;height:1rem}.i-24{width:1.5rem;height:1.5rem}
+.sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.sprite{position:absolute;width:0;height:0;overflow:hidden}
+:focus-visible{outline:2px solid var(--brand-600);outline-offset:2px}
+.num{font-variant-numeric:tabular-nums}
+@media (prefers-reduced-motion:no-preference){
+  .tr{transition:background-color .15s ease,color .15s ease,border-color .15s ease}
+  .spin{animation:spin 1s linear infinite}
+  .pulse{animation:pulse 2s cubic-bezier(.4,0,.6,1) infinite}
+}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes pulse{50%{opacity:.5}}
+
+/* Marco: el estado #movil encierra la app en 390 px; las reglas angostas son consultas de contenedor. */
+.app{container-type:inline-size;container-name:app;min-height:100vh;background:var(--canvas)}
+html[data-state=movil] body{background:var(--line)}
+html[data-state=movil] .app{max-width:390px;margin:0 auto;box-shadow:var(--shadow-overlay)}
+
+/* Barra superior del colaborador (src/shell/topbar.rs) */
+.topbar{position:sticky;top:0;z-index:30;height:var(--topbar);display:flex;align-items:center;gap:.625rem;padding:0 1rem;background:var(--surface);border-bottom:1px solid var(--line)}
+.icon-btn{width:2.5rem;height:2.5rem;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-control);color:var(--ink);flex:none}
+.icon-btn:hover{background:var(--surface-muted)}
+.brand{display:flex;align-items:center;gap:.625rem;min-width:0}
+.brand-mark{width:2.25rem;height:2.25rem;border-radius:var(--radius-control);background:var(--brand-600);color:var(--on-brand);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:1.125rem;flex:none}
+.brand-name{font-size:1.125rem;line-height:1.75rem;font-weight:600;white-space:nowrap}
+.top-right{margin-left:auto;display:flex;align-items:center;gap:.5rem}
+.top-action{display:inline-flex;align-items:center;gap:.375rem;height:2.5rem;min-width:6.5rem;justify-content:center;padding:0 .75rem;border:1px solid var(--brand-600);border-radius:var(--radius-control);background:var(--surface);color:var(--brand-600);font-size:.875rem;font-weight:600;white-space:nowrap}
+.top-action:hover{background:var(--brand-50)}
+.bell{position:relative}
+.bell .count{position:absolute;top:.125rem;right:.125rem;min-width:1.125rem;height:1.125rem;padding:0 .3125rem;border-radius:var(--radius-pill);background:var(--danger);color:#fff;font-weight:600;font-size:.75rem;line-height:1.125rem;text-align:center;box-shadow:0 0 0 2px var(--surface)}
+.user-btn{display:flex;align-items:center;gap:.625rem;height:2.75rem;padding:0 .5rem 0 .25rem;border-radius:var(--radius-pill);text-align:left}
+.user-btn:hover{background:var(--surface-muted)}
+.user-txt{display:flex;flex-direction:column;line-height:1.1}
+.user-txt b{font-size:.875rem;font-weight:500}
+.user-txt small{font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+/* Menú lateral claro del colaborador (src/shell/sidebar.rs) */
+.shell{display:flex;align-items:flex-start}
+.sidebar{position:sticky;top:var(--topbar);width:var(--sidebar);flex:none;height:calc(100vh - var(--topbar));overflow-y:auto;background:var(--sbc);border-right:1px solid var(--line);padding:.75rem 1rem 1.5rem}
+.group+.group{margin-top:1rem}
+.group-title{height:2rem;display:flex;align-items:center;justify-content:space-between;padding:0 .625rem;font-weight:600;font-size:.75rem;line-height:1rem;letter-spacing:.025em;text-transform:uppercase;color:var(--ink-muted)}
+.nav-list{display:flex;flex-direction:column;gap:.8125rem;margin-top:.25rem}
+.nav-item{height:3rem;display:flex;align-items:center;gap:.5rem;padding:0 .5rem;border-radius:var(--radius-card);font-weight:600;font-size:1rem;line-height:1.5rem;color:var(--ink-muted)}
+.nav-item:hover{background:var(--surface-muted);color:var(--ink)}
+.nav-item[aria-current=page]{background:var(--sbc-active);color:var(--sbc-ink-active)}
+.nav-item[aria-current=page] .i{color:var(--brand-600)}
+.main{flex:1;min-width:0;padding:1.5rem 1.5rem 3rem}
+.wrap{max-width:var(--content);margin:0 auto}
+
+/* Botones (src/ui/button.rs) */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:.5rem;white-space:nowrap;border-radius:var(--radius-control);font-weight:600;font-size:.875rem;line-height:1.25rem;border:1px solid transparent}
+.btn-sm{height:2rem;padding:0 .75rem}
+.btn-md{height:2.5rem;padding:0 1rem}
+.btn-icon{width:2.5rem;padding:0}
+.btn-sm.btn-icon{width:2rem}
+.btn-outline{background:var(--surface);border-color:var(--brand-600);color:var(--brand-600)}
+.btn-outline:hover{background:var(--brand-50)}
+.btn-text{color:var(--brand-600)}
+.btn-text:hover{background:var(--brand-50)}
+.btn:disabled{background:var(--surface-muted);color:var(--ink-subtle);border-color:transparent;cursor:not-allowed}
+.btn-ghost{color:var(--ink-muted)}
+.btn-ghost:hover{background:var(--surface-muted);color:var(--ink)}
+
+/* Encabezado y pestañas (src/ui/page.rs) */
+.phd h1{font-size:1.875rem;line-height:2.25rem;font-weight:700}
+.phd p{margin-top:.25rem;color:var(--ink-muted)}
+.tabs{display:flex;gap:.25rem;margin-top:1.25rem;border-bottom:1px solid var(--line);overflow-x:auto}
+.tab{margin-bottom:-1px;display:inline-flex;align-items:center;gap:.5rem;height:2.5rem;padding:0 .5rem;border-bottom:2px solid transparent;border-radius:var(--radius-control) var(--radius-control) 0 0;font-size:.875rem;font-weight:600;color:var(--ink-muted);white-space:nowrap}
+.tab:hover{background:var(--surface-muted);color:var(--ink)}
+.tab[aria-current=page]{border-color:var(--brand-600);background:var(--brand-50);color:var(--brand-700)}
+
+/* Avatar (src/ui/avatar.rs) */
+.av{display:inline-flex;align-items:center;justify-content:center;flex:none;border-radius:var(--radius-pill);background:var(--brand-100);color:var(--brand-700);font-weight:600;line-height:1}
+.av-md{width:2.5rem;height:2.5rem;font-size:.875rem}
+
+/* Búsqueda y campos (src/ui/filter.rs, src/ui/form.rs) */
+.field{display:flex;flex-direction:column;gap:.375rem;margin-top:1.5rem}
+.field label{font-size:.875rem;font-weight:500}
+.search{display:flex;align-items:center;gap:.5rem;height:2.5rem;padding:0 .25rem 0 .75rem;border:1px solid var(--line-strong);border-radius:var(--radius-control);background:var(--surface);color:var(--ink-muted)}
+.search:focus-within{outline:2px solid var(--brand-600);outline-offset:0}
+.search input{flex:1;min-width:0;border:0;outline:0;background:transparent;font-size:.875rem;color:var(--ink)}
+.search input::placeholder{color:var(--ink-subtle)}
+.select{height:2.5rem;border:1px solid var(--line-strong);border-radius:var(--radius-control);background:var(--surface);padding:0 .75rem;font-size:.875rem}
+
+/* Estados vacíos, error y aviso (src/ui/feedback.rs) */
+.empty{display:flex;flex-direction:column;align-items:center;text-align:center;gap:.5rem;padding:3rem 1.5rem}
+.empty .ic{width:3.5rem;height:3.5rem;border-radius:var(--radius-pill);background:var(--brand-50);color:var(--brand-600);display:flex;align-items:center;justify-content:center;margin-bottom:.5rem}
+.empty h2{font-size:1rem;font-weight:600}
+.empty p{font-size:.875rem;color:var(--ink-muted);max-width:28rem}
+.empty .btn{margin-top:.5rem}
+.err{margin-top:1.5rem;border-radius:var(--radius-control);background:var(--danger-subtle);color:var(--danger-fg);padding:.75rem 1rem;font-size:.875rem}
+.toast{position:absolute;left:50%;bottom:1.5rem;transform:translateX(-50%);white-space:nowrap;display:flex;align-items:center;gap:.5rem;padding:.75rem 1rem;border-radius:var(--radius-control);background:var(--ink);color:#fff;font-size:.875rem;font-weight:500;box-shadow:var(--shadow-overlay);max-width:calc(100% - 2rem)}
+.toast .i{color:var(--success-subtle)}
+
+/* Perfil público: cabecera con franja del color de la organización (mismo patrón que 04-perfil-de-usuario de la consola) */
+.back{display:inline-flex;align-items:center;gap:.375rem;height:2rem;padding:0 .5rem;margin-left:-.5rem;border-radius:var(--radius-control);font-size:.875rem;font-weight:600;color:var(--brand-600)}
+.back:hover{background:var(--brand-50)}
+.card{border:1px solid var(--line);border-radius:var(--radius-card);background:var(--surface);box-shadow:var(--shadow-card)}
+.hero{overflow:hidden;margin-top:.75rem}
+.band{height:7rem;background:var(--brand-600)}
+.hero-b{display:flex;align-items:flex-start;gap:1.25rem;padding:0 1.5rem 1.5rem}
+.av-hero{width:6rem;height:6rem;font-size:2rem;margin-top:-3rem;box-shadow:0 0 0 4px var(--surface)}
+.hero-t{flex:1;min-width:0;padding-top:.75rem}
+.hero-t h1{font-size:1.5rem;line-height:2rem;font-weight:700}
+.hero-t .job{color:var(--ink-muted)}
+.meta{display:flex;flex-wrap:wrap;gap:.25rem 1.25rem;margin-top:.5rem;font-size:.875rem;color:var(--ink-muted)}
+.meta span{display:inline-flex;align-items:center;gap:.375rem}
+.hero-act{display:flex;gap:.5rem;padding-top:1rem;flex:none}
+.note{display:flex;gap:.75rem;align-items:flex-start;margin-top:1rem;padding:.75rem 1rem;border-radius:var(--radius-control);background:var(--info-subtle);color:var(--info-fg);font-size:.875rem}
+.note a{font-weight:600;text-decoration:underline}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:1.5rem;margin-top:1.5rem;align-items:start}
+.card-p{padding:1.25rem}
+.card-t{font-size:1rem;line-height:1.5rem;font-weight:600}
+.kv{display:grid;grid-template-columns:9rem 1fr;gap:.875rem 1rem;margin-top:1rem;font-size:.875rem}
+.kv dt{color:var(--ink-muted)}
+.kv dd{color:var(--ink);font-weight:500;min-width:0;overflow-wrap:anywhere}
+.kv dd small{display:block;font-weight:400;color:var(--ink-muted)}
+.kv a{color:var(--brand-700);font-weight:600}
+.kv a:hover{text-decoration:underline}
+.boss{display:flex;align-items:center;gap:.625rem}
+.av-sm{width:2rem;height:2rem;font-size:.75rem}
+.none{color:var(--ink-muted);font-weight:400}
+.nf{margin-top:.75rem}
+@container app (max-width:1023px){
+  .sidebar{display:none}
+  .user-txt,.top-action span{display:none}
+  .top-action{min-width:0;width:2.5rem;padding:0}
+}
+@container app (max-width:640px){
+  .topbar{padding:0 .5rem;gap:.25rem}
+  .brand-name{display:none}
+  .hide-sm{display:none !important}
+  .main{padding:1rem 1rem 3rem}
+  .band{height:5rem}
+  .hero-b{flex-direction:column;gap:.5rem;padding:0 1rem 1rem}
+  .av-hero{width:5rem;height:5rem;font-size:1.625rem;margin-top:-2.5rem}
+  .hero-t{padding-top:0}
+  .hero-act{padding-top:.5rem;width:100%}
+  .hero-act .btn{flex:1;height:2.75rem}
+  .hero-act .btn-icon{flex:none;width:2.75rem}
+  .cols{grid-template-columns:1fr;gap:1rem;margin-top:1rem}
+  .kv{grid-template-columns:1fr;gap:.125rem}
+  .kv dd{margin-bottom:.625rem}
+}
+</style>
+</head>
+<body>
+<svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+  <symbol id="i-search-x" viewBox="0 0 24 24"><path d="m13.5 8.5-5 5"/><path d="m8.5 8.5 5 5"/><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5"/><path d="M12 17h.01"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+  <symbol id="i-house" viewBox="0 0 24 24"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-newspaper" viewBox="0 0 24 24"><path d="M15 18h-5"/><path d="M18 14h-8"/><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-4 0v-9a2 2 0 0 1 2-2h2"/><rect width="8" height="4" x="10" y="6" rx="1"/></symbol>
+  <symbol id="i-award" viewBox="0 0 24 24"><path d="m15.477 12.89 1.515 8.526a.5.5 0 0 1-.81.47l-3.58-2.687a1 1 0 0 0-1.197 0l-3.586 2.686a.5.5 0 0 1-.81-.469l1.514-8.526"/><circle cx="12" cy="8" r="6"/></symbol>
+  <symbol id="i-calendar-days" viewBox="0 0 24 24"><path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M8 13h.01"/><path d="M12 13h.01"/><path d="M16 13h.01"/><path d="M8 17h.01"/><path d="M12 17h.01"/><path d="M16 17h.01"/></symbol>
+  <symbol id="i-gift" viewBox="0 0 24 24"><path d="M12 7v14"/><path d="M20 11v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8"/><path d="M7.5 7a1 1 0 0 1 0-5A4.8 8 0 0 1 12 7a4.8 8 0 0 1 4.5-5 1 1 0 0 1 0 5"/><rect x="3" y="7" width="18" height="4" rx="1"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/></symbol>
+  <symbol id="i-calendar-clock" viewBox="0 0 24 24"><path d="M16 2v3"/><path d="M17 15.5v1.7l1 .625"/><path d="M21 8.936V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.935"/><path d="M3 9h9.873"/><path d="M8 2v3"/><circle cx="17" cy="17" r="5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-circle-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/></symbol>
+  <symbol id="i-network" viewBox="0 0 24 24"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+  <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol>
+  <symbol id="i-arrow-up-down" viewBox="0 0 24 24"><path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-loader" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></symbol>
+  <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></symbol>
+  <symbol id="i-mail" viewBox="0 0 24 24"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></symbol>
+  <symbol id="i-briefcase" viewBox="0 0 24 24"><path d="M16 20V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/><rect width="20" height="14" x="2" y="6" rx="2"/></symbol>
+  <symbol id="i-cake" viewBox="0 0 24 24"><path d="M20 21v-8a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8"/><path d="M4 16s.5-1 2-1 2.5 2 4 2 2.5-2 4-2 2.5 2 4 2 2-1 2-1"/><path d="M2 21h20"/><path d="M7 8v3"/><path d="M12 8v3"/><path d="M17 8v3"/><path d="M7 4h.01"/><path d="M12 4h.01"/><path d="M17 4h.01"/></symbol>
+  <symbol id="i-id-card" viewBox="0 0 24 24"><path d="M16 10h2"/><path d="M16 14h2"/><path d="M6.17 15a3 3 0 0 1 5.66 0"/><circle cx="9" cy="11" r="2"/><rect x="2" y="5" width="20" height="14" rx="2"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+  <symbol id="i-user-x" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="m17 8 5 5"/><path d="m22 8-5 5"/></symbol>
+</svg>
+
+<div class="app">
+<a class="sr" href="#contenido">Ir al contenido</a>
+<header class="topbar">
+  <button class="icon-btn tr" type="button" aria-label="Menú lateral" aria-controls="menu-lateral" aria-expanded="true"><svg class="i"><use href="#i-menu"/></svg></button>
+  <a class="brand" href="#" aria-label="Nexo Demo, ir al inicio"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name" aria-hidden="true">Nexo Demo</span></a>
+  <div class="top-right">
+    <a class="top-action tr" href="#" aria-label="Iniciar jornada"><svg class="i i-16" aria-hidden="true"><use href="#i-clock"/></svg><span>Iniciar jornada</span></a>
+    <button class="icon-btn tr hide-sm" type="button" aria-label="Ayuda" title="Ayuda"><svg class="i"><use href="#i-help"/></svg></button>
+    <button class="icon-btn bell tr" type="button" aria-label="Notificaciones, 2 sin leer" title="Notificaciones"><svg class="i"><use href="#i-bell"/></svg><span class="count" aria-hidden="true">2</span></button>
+    <button class="user-btn tr" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Menú de Martina Sosa"><span class="av av-md" aria-hidden="true">MS</span><span class="user-txt" aria-hidden="true"><b>Martina Sosa</b><small>Colaborador</small></span></button>
+  </div>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" id="menu-lateral">
+    <nav aria-label="Navegación principal">
+      <div class="group"><p class="group-title">Comunicación</p>
+        <ul class="nav-list">
+          <li><a class="nav-item tr" href="#"><svg class="i i-24" aria-hidden="true"><use href="#i-house"/></svg><span>Muro</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i i-24" aria-hidden="true"><use href="#i-newspaper"/></svg><span>Noticias</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i i-24" aria-hidden="true"><use href="#i-award"/></svg><span>Reconocimientos</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i i-24" aria-hidden="true"><use href="#i-calendar-days"/></svg><span>Celebraciones</span></a></li>
+        </ul>
+      </div>
+      <div class="group"><p class="group-title">Mi trabajo</p>
+        <ul class="nav-list">
+          <li><a class="nav-item tr" href="#"><svg class="i i-24" aria-hidden="true"><use href="#i-calendar"/></svg><span>Vacaciones</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i i-24" aria-hidden="true"><use href="#i-clock"/></svg><span>Asistencia</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i i-24" aria-hidden="true"><use href="#i-calendar-clock"/></svg><span>Turnos</span></a></li>
+        </ul>
+      </div>
+      <div class="group"><p class="group-title">Personas</p>
+        <ul class="nav-list">
+          <li data-hide="sin-permiso"><a class="nav-item tr" href="#" aria-current="page"><svg class="i i-24" aria-hidden="true"><use href="#i-users"/></svg><span>Directorio</span></a></li>
+          <li data-hide="sin-permiso"><a class="nav-item tr" href="03-organigrama.html"><svg class="i i-24" aria-hidden="true"><use href="#i-network"/></svg><span>Organigrama</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i i-24" aria-hidden="true"><use href="#i-user"/></svg><span>Mi legajo</span></a></li>
+        </ul>
+      </div>
+    </nav>
+  </aside>
+
+  <main class="main" id="contenido">
+    <div class="wrap">
+      <a class="back tr" href="01-directorio.html"><svg class="i i-16" aria-hidden="true"><use href="#i-arrow-left"/></svg>Directorio</a>
+
+      <div data-hide="no-existe">
+        <p class="note" data-show="propio"><svg class="i" aria-hidden="true"><use href="#i-info"/></svg><span>Así te ven tus compañeros. Si algún dato no es correcto, pedile a RR.HH. que lo actualice desde tu legajo. <a href="#">Ver mi legajo</a></span></p>
+
+        <section class="card hero" aria-labelledby="nombre">
+          <div class="band" aria-hidden="true"></div>
+          <div class="hero-b">
+            <span class="av av-hero" id="ini" aria-hidden="true"></span>
+            <div class="hero-t">
+              <h1 id="nombre"></h1>
+              <p class="job" id="job"></p>
+              <p class="meta">
+                <span><svg class="i i-16" aria-hidden="true"><use href="#i-briefcase"/></svg><span id="anti"></span></span>
+                <span id="cumple-meta"><svg class="i i-16" aria-hidden="true"><use href="#i-cake"/></svg><span id="cumple-txt"></span></span>
+              </p>
+            </div>
+            <div class="hero-act">
+              <a class="btn btn-md btn-outline tr" href="#" data-show="propio"><svg class="i i-16" aria-hidden="true"><use href="#i-id-card"/></svg>Ver mi legajo</a>
+              <a class="btn btn-md btn-icon btn-outline tr" id="to-org" href="03-organigrama.html#desde-directorio" title="Ver en el organigrama"><svg class="i" aria-hidden="true"><use href="#i-network"/></svg></a>
+              <a class="btn btn-md btn-icon btn-outline tr" id="to-mail" href="#" title="Escribir un email" data-hide="propio"><svg class="i" aria-hidden="true"><use href="#i-mail"/></svg></a>
+            </div>
+          </div>
+        </section>
+
+        <div class="cols">
+          <section class="card card-p" aria-labelledby="t-trabajo">
+            <h2 class="card-t" id="t-trabajo">Trabajo</h2>
+            <dl class="kv">
+              <dt>Puesto</dt><dd id="v-puesto"></dd>
+              <dt>Área</dt><dd id="v-area"></dd>
+              <dt>Jefe directo</dt><dd id="v-jefe"></dd>
+              <dt>Sede</dt><dd id="v-sede"></dd>
+            </dl>
+          </section>
+          <section class="card card-p" aria-labelledby="t-datos">
+            <h2 class="card-t" id="t-datos">Datos</h2>
+            <dl class="kv">
+              <dt>Email</dt><dd id="v-email"></dd>
+              <dt>Fecha de ingreso</dt><dd id="v-ingreso"></dd>
+              <dt>Cumpleaños</dt><dd id="v-cumple"></dd>
+            </dl>
+          </section>
+        </div>
+      </div>
+
+      <section class="card nf" data-show="no-existe">
+        <div class="empty">
+          <span class="ic" aria-hidden="true"><svg class="i i-24"><use href="#i-user-x"/></svg></span>
+          <h1 class="nf-t" style="font-size:1rem;font-weight:600">No encontramos a esta persona</h1>
+          <p>Puede que el enlace esté mal o que la persona ya no forme parte de Nexo Demo.</p>
+          <a class="btn btn-md btn-outline tr" href="01-directorio.html">Ir al directorio</a>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+</div>
+<script>
+/* Estados del artboard por ancla: #base (perfil de una compañera), #propio (el perfil de quien mira),
+   #datos-faltantes (sin puesto, sin jefe, sin cumpleaños), #no-existe (otra empresa, inactiva o id desconocido), #movil */
+const STATES=['base','propio','datos-faltantes','no-existe','movil'];
+const boss=(ini,name,job,href)=>`<span class="boss"><span class="av av-sm" aria-hidden="true">${ini}</span><span><a href="${href}">${name}</a><small>${job}</small></span></span>`;
+const CAMILA={ini:'CG',name:'Camila González',first:'Camila',job:'Diseñadora UX',area:'Tecnología',anti:'3 años en la organización',
+  cumple:'14 de julio',jefe:boss('LF','Lucas Ferreyra','Líder de Tecnología','#base'),sede:'Oficina Palermo, Buenos Aires',
+  mail:'camila.gonzalez@nexodemo.com.ar',ingreso:'17/05/2023',antiLarga:'3 años y 7 meses'};
+const DATA={
+  base:CAMILA, movil:CAMILA,
+  propio:{ini:'MS',name:'Martina Sosa',first:'Martina',job:'Desarrolladora backend',area:'Tecnología',anti:'5 años en la organización',
+    cumple:'3 de noviembre',jefe:boss('LF','Lucas Ferreyra','Líder de Tecnología','#base'),sede:'Oficina Palermo, Buenos Aires',
+    mail:'martina.sosa@nexodemo.com.ar',ingreso:'01/03/2021',antiLarga:'5 años y 9 meses'},
+  'datos-faltantes':{ini:'RL',name:'Ramiro Ledesma',first:'Ramiro',job:'',area:'Operaciones',anti:'Menos de un mes en la organización',
+    cumple:'',jefe:'',sede:'Depósito Avellaneda',mail:'ramiro.ledesma@nexodemo.com.ar',ingreso:'09/12/2026',antiLarga:'Menos de un mes'}
+};
+const none=t=>`<span class="none">${t}</span>`;
+const $=id=>document.getElementById(id);
+function render(s){
+  const d=DATA[s];
+  if(!d){document.title='Persona no encontrada — Personas (Nexo)'; return;}
+  document.title=`${d.name} — Personas (Nexo)`;
+  $('ini').textContent=d.ini; $('nombre').textContent=d.name;
+  $('job').innerHTML=(d.job||none('Sin puesto'))+' · '+d.area;
+  $('anti').textContent=d.anti;
+  $('cumple-meta').hidden=!d.cumple; $('cumple-txt').textContent=d.cumple?`Cumple el ${d.cumple}`:'';
+  $('v-puesto').innerHTML=d.job||none('Sin puesto');
+  $('v-area').textContent=d.area;
+  $('v-jefe').innerHTML=d.jefe||none('Sin jefe directo');
+  $('v-sede').textContent=d.sede;
+  $('v-email').innerHTML=`<a href="mailto:${d.mail}">${d.mail.replace('@','@<wbr>')}</a>`;
+  $('v-ingreso').innerHTML=`<span class="num">${d.ingreso}</span><small>${d.antiLarga} de antigüedad</small>`;
+  $('v-cumple').innerHTML=d.cumple||none('Sin cargar');
+  $('to-org').setAttribute('aria-label',s==='propio'?'Verme en el organigrama':`Ver a ${d.first} en el organigrama`);
+  $('to-org').href=s==='propio'?'03-organigrama.html#base':'03-organigrama.html#desde-directorio';
+  $('to-mail').setAttribute('aria-label',`Escribirle un email a ${d.first}`); $('to-mail').href='mailto:'+d.mail;
+}
+function apply(){
+  let s=location.hash.slice(1); if(!STATES.includes(s)) s='base';
+  document.documentElement.dataset.state=s;
+  const has=(el,a)=>el.getAttribute(a).split(' ').includes(s);
+  document.querySelectorAll('[data-show]').forEach(el=>{el.hidden=!has(el,'data-show')});
+  document.querySelectorAll('[data-hide]').forEach(el=>{el.hidden=has(el,'data-hide')});
+  render(s); scrollTo(0,0);
+}
+addEventListener('hashchange',apply);
+apply();
+</script>
+</body>
+</html>
