@@ -2199,6 +2199,21 @@ mod tests {
         Ok(raw)
     }
 
+    /// Runs one stage of a test's scaffolding under its own deadline,
+    /// recording it in `current` first: a stall fails naming the stage
+    /// instead of hanging the suite.
+    async fn stage<T>(
+        current: &Mutex<&'static str>,
+        name: &'static str,
+        deadline: Duration,
+        work: impl std::future::Future<Output = T>,
+    ) -> Result<T, String> {
+        *current.lock().unwrap() = name;
+        tokio::time::timeout(deadline, work)
+            .await
+            .map_err(|_| format!("{name} did not finish within {deadline:?}"))
+    }
+
     /// Production serves on tokio's multi-thread runtime, where a streamed
     /// response can finish on another worker than the one that rendered it.
     /// A browser-only value allocated during the server render (a
@@ -2213,18 +2228,56 @@ mod tests {
         connect_options: sqlx::postgres::PgConnectOptions,
     ) {
         const ROUNDS: usize = 10;
-        let failures = std::thread::spawn(move || {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(4)
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(async move {
-                    let pool = pool_options.connect_with(connect_options).await.unwrap();
-                    seed_user(&pool, "admin@nexo.test", "admin").await;
+        // Every stage has its own deadline, all of them together well under
+        // the outer one, so a stall fails naming its stage (CI once hung
+        // here for 6 hours without a trace).
+        const SETUP: Duration = Duration::from_secs(30);
+        const REQUESTS: Duration = Duration::from_secs(90);
+        const SHUTDOWN: Duration = Duration::from_secs(10);
+        const OVERALL: Duration = Duration::from_secs(240);
+        let current = Arc::new(Mutex::new("runtime build"));
+        let (report, outcome) = std::sync::mpsc::channel();
+        std::thread::spawn({
+            let current = Arc::clone(&current);
+            move || {
+                let runtime = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(4)
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                let result = runtime.block_on(async {
+                    let current = &*current;
+                    let pool = stage(
+                        current,
+                        "pool connect",
+                        SETUP,
+                        pool_options.connect_with(connect_options),
+                    )
+                    .await?
+                    .unwrap();
+                    stage(
+                        current,
+                        "seed",
+                        SETUP,
+                        seed_user(&pool, "admin@nexo.test", "admin"),
+                    )
+                    .await?;
                     let app = test_router(pool);
-                    let session = login(app.clone(), "admin@nexo.test").await;
-                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let session = stage(
+                        current,
+                        "login",
+                        SETUP,
+                        login(app.clone(), "admin@nexo.test"),
+                    )
+                    .await?;
+                    let listener = stage(
+                        current,
+                        "bind",
+                        SETUP,
+                        tokio::net::TcpListener::bind("127.0.0.1:0"),
+                    )
+                    .await?
+                    .unwrap();
                     let addr = listener.local_addr().unwrap();
                     tokio::spawn(async move {
                         axum::serve(
@@ -2235,11 +2288,11 @@ mod tests {
                         .unwrap();
                     });
 
-                    let requests: Vec<_> = (0..ROUNDS)
+                    let mut requests: Vec<_> = (0..ROUNDS)
                         .flat_map(|_| STREAMED_PAGES)
                         .map(|path| {
                             let session = session.clone();
-                            tokio::spawn(async move {
+                            let request = tokio::spawn(async move {
                                 let outcome = tcp_get(addr, path, &session)
                                     .await
                                     .and_then(|raw| decode_http(&raw))
@@ -2256,18 +2309,61 @@ mod tests {
                                         }
                                     });
                                 outcome.err().map(|why| format!("{path}: {why}"))
-                            })
+                            });
+                            (path, request)
                         })
                         .collect();
-                    let mut failures = Vec::new();
-                    for request in requests {
-                        failures.extend(request.await.unwrap());
-                    }
-                    failures
-                })
-        })
-        .join()
-        .expect("the multi-thread runtime thread");
+                    let joined = stage(current, "join of the request tasks", REQUESTS, async {
+                        let mut failures = Vec::new();
+                        for (_, request) in &mut requests {
+                            failures.extend(request.await.unwrap());
+                        }
+                        failures
+                    })
+                    .await;
+                    joined.map_err(|stall| {
+                        let pending: Vec<_> = requests
+                            .iter()
+                            .filter(|(_, request)| !request.is_finished())
+                            .map(|(path, _)| *path)
+                            .collect();
+                        for (_, request) in &requests {
+                            request.abort();
+                        }
+                        format!("{stall}; {} still pending: {pending:?}", pending.len())
+                    })
+                });
+                // A worker stuck in synchronous code must not block the
+                // drop of the runtime.
+                *current.lock().unwrap() = "runtime shutdown";
+                let started = Instant::now();
+                runtime.shutdown_timeout(SHUTDOWN);
+                let result = if started.elapsed() < SHUTDOWN {
+                    result
+                } else {
+                    let stuck =
+                        format!("runtime shutdown: a worker was still busy after {SHUTDOWN:?}");
+                    Err(match result {
+                        Err(stall) => format!("{stall}; then {stuck}"),
+                        Ok(_) => stuck,
+                    })
+                };
+                // The receiver is gone only if the outer deadline expired.
+                let _ = report.send(result);
+            }
+        });
+        let failures = match outcome.recv_timeout(OVERALL) {
+            Ok(result) => result.unwrap_or_else(|stall| panic!("stalled: {stall}")),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!(
+                "the multi-thread runtime thread did not report within {OVERALL:?}; \
+                 last stage: {}",
+                current.lock().unwrap()
+            ),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!(
+                "the multi-thread runtime thread panicked during: {}",
+                current.lock().unwrap()
+            ),
+        };
 
         assert!(
             failures.is_empty(),
