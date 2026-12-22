@@ -32,12 +32,12 @@ use super::{
     EMAIL_INVALID, HIRE_DATE_INVALID, MANAGER_NOT_CHOSEN, NAMES_REQUIRED,
 };
 use crate::attendance::clock::refusal_text;
-use crate::auth::access::TOO_SHORT;
+use crate::auth::access::{min_password_help, TOO_SHORT};
 use crate::settings::catalog::POSITION_NOT_CHOSEN;
 use crate::ui::{
-    copy_text, keep_shell_inert, Button, ButtonSize, ButtonVariant, DateField, Dialog,
-    DialogFooter, Icon, IconButton, IconName, InputKind, PasswordField, SelectField, SelectOption,
-    Skeleton, SkeletonKind, Stepper, TextField,
+    copy_text, Button, ButtonSize, ButtonVariant, DateField, Dialog, DialogFooter, FullScreenLayer,
+    Icon, IconButton, IconName, InputKind, PasswordField, SelectField, SelectOption, Skeleton,
+    SkeletonKind, Stepper, TextField,
 };
 
 /// The key of the URL that opens the wizard, and its value.
@@ -326,17 +326,28 @@ impl Draft {
 
     /// What is sent.
     pub fn user(self) -> NewUser {
+        self.read(|field| field.get_untracked())
+    }
+
+    /// The same, tracked: what follows the typing (the review).
+    pub fn user_tracked(self) -> NewUser {
+        self.read(|field| field.get())
+    }
+
+    /// The one mapping of the draft to what is sent, each field read with
+    /// `get`.
+    fn read(self, get: impl Fn(RwSignal<String>) -> String) -> NewUser {
         NewUser {
-            first_name: self.first.get_untracked(),
-            last_name: self.last.get_untracked(),
-            email: self.email.get_untracked(),
-            password: self.password.get_untracked(),
-            birth_date: self.birth.get_untracked(),
-            hire_date: self.hire.get_untracked(),
-            phone: self.phone.get_untracked(),
-            position_id: self.position.get_untracked(),
-            department_id: self.area.get_untracked(),
-            manager_id: self.manager.get_untracked(),
+            first_name: get(self.first),
+            last_name: get(self.last),
+            email: get(self.email),
+            password: get(self.password),
+            birth_date: get(self.birth),
+            hire_date: get(self.hire),
+            phone: get(self.phone),
+            position_id: get(self.position),
+            department_id: get(self.area),
+            manager_id: get(self.manager),
         }
     }
 
@@ -370,7 +381,6 @@ impl Draft {
 /// The wizard: the legajo form's options, then the view.
 #[component]
 pub fn NewUserWizard(access: AccessUi) -> impl IntoView {
-    keep_shell_inert();
     let query = use_query_map();
     let navigate = use_navigate();
     let close = Callback::new(move |()| {
@@ -378,11 +388,7 @@ pub fn NewUserWizard(access: AccessUi) -> impl IntoView {
     });
     let data = Resource::new(|| (), |()| employee_form(None));
     view! {
-        <section
-            data-usuarios="alta"
-            aria-labelledby="alta-titulo"
-            class="fixed inset-0 z-50 flex flex-col bg-canvas"
-        >
+        <FullScreenLayer labelledby="alta-titulo" attr:data-usuarios="alta">
             <Suspense fallback=move || view! {
                 <WizardHeader on_close=close/>
                 <div class="px-6 py-8">
@@ -401,7 +407,7 @@ pub fn NewUserWizard(access: AccessUi) -> impl IntoView {
                     }
                 })}
             </Suspense>
-        </section>
+        </FullScreenLayer>
     }
 }
 
@@ -429,8 +435,8 @@ fn WizardView(data: EmployeeFormData, access: AccessUi) -> impl IntoView {
     let step = Memo::new(move |_| query.with(|q| WizardStep::from_slug(q.get_str(STEP_KEY))));
     let draft = Draft::new(data.today);
     let options = StoredValue::new(WorkOptions::of(&data));
-    let refusal = RwSignal::new(None::<(WizardField, String)>);
-    let busy = RwSignal::new(false);
+    let flow = CreateFlow::new();
+    let (refusal, busy) = (flow.refusal, flow.busy);
     let asking = RwSignal::new(false);
     let go = {
         let navigate = navigate.clone();
@@ -455,31 +461,14 @@ fn WizardView(data: EmployeeFormData, access: AccessUi) -> impl IntoView {
         }
     });
     let create = Callback::new(move |()| {
-        if busy.get_untracked() || !untrack(|| draft.required_ok()) {
+        let Some(user) = flow.begin(draft) else {
             return;
-        }
-        busy.set(true);
-        refusal.set(None);
-        let user = draft.user();
+        };
         leptos::task::spawn_local(async move {
-            match create_user(user).await {
-                Ok(_) => {
-                    access.refresh.try_update(|n| *n += 1);
-                    if busy.try_set(false).is_none() {
-                        close.run(());
-                    }
-                }
-                Err(err) => {
-                    let text = refusal_text(&err);
-                    let place = refusal_place(&text);
-                    let field = place.map_or(WizardField::General, |(_, field)| field);
-                    if refusal.try_set(Some((field, text))).is_none() {
-                        if let Some((to, _)) = place {
-                            go.run(to);
-                        }
-                    }
-                    busy.try_set(false);
-                }
+            match flow.answered(access, create_user(user).await) {
+                CreateOutcome::Close => close.run(()),
+                CreateOutcome::GoTo(to) => go.run(to),
+                CreateOutcome::Stay | CreateOutcome::Gone => {}
             }
         });
     });
@@ -576,6 +565,82 @@ fn WizardView(data: EmployeeFormData, access: AccessUi) -> impl IntoView {
                 </Button>
             </DialogFooter>
         </Dialog>
+    }
+}
+
+/// Where the wizard goes after the server's answer to "Crear usuario".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CreateOutcome {
+    /// Created: back to the list.
+    Close,
+    /// Refused about a field of this step: shown there.
+    GoTo(WizardStep),
+    /// Refused about nothing of a step: shown above the step on screen.
+    Stay,
+    /// The wizard closed meanwhile: nothing to show.
+    Gone,
+}
+
+/// "Crear usuario" in flight: one at a time, and where its answer lands.
+#[derive(Clone, Copy)]
+pub struct CreateFlow {
+    /// The last refusal and the field it goes under.
+    pub refusal: RwSignal<Option<(WizardField, String)>>,
+    pub busy: RwSignal<bool>,
+}
+
+impl CreateFlow {
+    pub fn new() -> Self {
+        Self {
+            refusal: RwSignal::new(None),
+            busy: RwSignal::new(false),
+        }
+    }
+
+    /// What to send, when the required data is there and nothing is in
+    /// flight; the previous refusal goes.
+    pub fn begin(self, draft: Draft) -> Option<NewUser> {
+        if self.busy.get_untracked() || !untrack(|| draft.required_ok()) {
+            return None;
+        }
+        self.busy.set(true);
+        self.refusal.set(None);
+        Some(draft.user())
+    }
+
+    /// The server's `answer`: created, the list is read again (whether or
+    /// not the wizard is still open); refused, under its field
+    /// ([`refusal_place`]) or above the step.
+    pub fn answered(
+        self,
+        access: AccessUi,
+        answer: Result<uuid::Uuid, ServerFnError>,
+    ) -> CreateOutcome {
+        let outcome = match answer {
+            Ok(_) => {
+                access.refresh.try_update(|n| *n += 1);
+                CreateOutcome::Close
+            }
+            Err(err) => {
+                let text = refusal_text(&err);
+                let place = refusal_place(&text);
+                let field = place.map_or(WizardField::General, |(_, field)| field);
+                if self.refusal.try_set(Some((field, text))).is_some() {
+                    return CreateOutcome::Gone;
+                }
+                place.map_or(CreateOutcome::Stay, |(to, _)| CreateOutcome::GoTo(to))
+            }
+        };
+        if self.busy.try_set(false).is_some() {
+            return CreateOutcome::Gone;
+        }
+        outcome
+    }
+}
+
+impl Default for CreateFlow {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -698,7 +763,10 @@ pub fn RequiredStep(draft: Draft, error: Signal<Option<(WizardField, String)>>) 
                         shown=draft.shown
                         required=true
                         placeholder="Escribí una contraseña"
-                        help="Al menos 8 caracteres. Nexo no la envía por correo: compartila vos por un canal privado."
+                        help=format!(
+                            "{} Nexo no la envía por correo: compartila vos por un canal privado.",
+                            min_password_help()
+                        )
                         error=field_error(error, WizardField::Password)
                     />
                     <CopyPassword draft/>
@@ -883,23 +951,7 @@ pub fn ReviewStep(
     on_edit: Callback<WizardStep>,
 ) -> impl IntoView {
     let options = StoredValue::new(options);
-    let status = Memo::new(move |_| {
-        let user = NewUser {
-            first_name: draft.first.get(),
-            last_name: draft.last.get(),
-            email: draft.email.get(),
-            password: draft
-                .password
-                .with(|password| "*".repeat(password.len().min(1))),
-            birth_date: draft.birth.get(),
-            hire_date: draft.hire.get(),
-            phone: draft.phone.get(),
-            position_id: draft.position.get(),
-            department_id: draft.area.get(),
-            manager_id: draft.manager.get(),
-        };
-        profile_status(&user)
-    });
+    let status = Memo::new(move |_| profile_status(&draft.user_tracked()));
     let required = move || {
         vec![
             ("Nombre *", shown_value(Some(draft.first.get()))),

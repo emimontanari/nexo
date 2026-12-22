@@ -251,7 +251,7 @@ fn the_link_is_ready_to_copy_with_its_expiry() {
     in_order(
         &html,
         &[
-            "Listo: Martina Quiroga quedó invitada",
+            "Listo: invitaste a Martina Quiroga",
             "Aparece en Usuarios como «Sin ingresar» hasta que elija su contraseña.",
             "Enlace de invitación",
             r#"value="https://app.nexo.test/invitacion/k7Qm""#,
@@ -339,6 +339,8 @@ fn each_reminder_row_says_where_its_invitation_stands() {
     );
     let field = open_tags(&html, r#"value="https://app.nexo.test/invitacion/b2""#);
     assert!(field[0].contains("readonly"), "{html}");
+    // Its live region is already there: copying changes what it says.
+    assert_eq!(open_tags(&html, r#"role="status""#).len(), 1, "{html}");
     assert!(
         !html.contains("Copiar enlace nuevo"),
         "no second link: {html}"

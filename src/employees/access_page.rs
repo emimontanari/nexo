@@ -39,6 +39,7 @@ use super::new_user_page::{wizard_href, WizardStep};
 use super::users::{
     list_users, Invitation, UserRow, UserState, UsersCursor, UsersInput, UsersPage,
 };
+use super::users_page::{ROW_LINK, ROW_RESET};
 use super::{DUPLICATE_EMAIL, EMAIL_INVALID};
 use crate::attendance::clock::refusal_text;
 use crate::auth::access::{IssuedLink, LinkPurpose};
@@ -133,12 +134,12 @@ pub fn invite_refusal_field(text: &str) -> InviteField {
 /// The dialog a row's menu entry `action` opens for `row`, if any.
 pub fn row_dialog(action: &str, row: &UserRow) -> Option<AccessDialog> {
     match action {
-        "restablecer" => Some(AccessDialog::Reset {
+        ROW_RESET => Some(AccessDialog::Reset {
             id: row.id,
             name: row.full_name(),
             first_name: row.first_name.clone(),
         }),
-        "enlace" => Some(AccessDialog::Remind(Some(row.clone()))),
+        ROW_LINK => Some(AccessDialog::Remind(Some(row.clone()))),
         _ => None,
     }
 }
@@ -503,7 +504,7 @@ pub fn InvitationReady(
                     <Icon name=IconName::CircleCheck/>
                 </span>
                 <div>
-                    <b class="font-semibold text-ink">{format!("Listo: {name} quedó invitada")}</b>
+                    <b class="font-semibold text-ink">{format!("Listo: invitaste a {name}")}</b>
                     <p>"Aparece en Usuarios como «Sin ingresar» hasta que elija su contraseña."</p>
                 </div>
             </div>
@@ -797,6 +798,12 @@ pub fn RemindRow(
         });
     });
     let field_label = format!("Enlace de invitación de {name}");
+    let ready_url = Memo::new(move |_| {
+        state.with(|state| match state {
+            RowCopy::Ready { url, .. } => Some(url.clone()),
+            _ => None,
+        })
+    });
     view! {
         <li class="flex flex-wrap items-center gap-3 py-3">
             <Avatar name=name.clone() size=crate::ui::AvatarSize::Md decorative=true/>
@@ -837,8 +844,13 @@ pub fn RemindRow(
                     </Button>
                 })
             }}
-            {move || match state.get() {
-                RowCopy::Ready { url, copied, .. } => Some(view! {
+            // Mounted once per new link: copying it changes the row's state
+            // without rebuilding the field (its button keeps the focus).
+            {move || ready_url.get().map(|url| {
+                let copied = state.with_untracked(|state| {
+                    matches!(state, RowCopy::Ready { copied: true, .. })
+                });
+                view! {
                     <div class="w-full">
                         <CopyField
                             label=field_label.clone()
@@ -847,9 +859,8 @@ pub fn RemindRow(
                             on_copied=mark_copied
                         />
                     </div>
-                }),
-                _ => None,
-            }}
+                }
+            })}
         </li>
     }
 }

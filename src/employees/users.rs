@@ -335,7 +335,8 @@ pub struct UserRow {
     pub state: UserState,
     /// The day its state started, in the company's zone.
     pub state_since: NaiveDate,
-    /// Whether the legajo has an account to sign in with.
+    /// Whether the legajo has one account to sign in with: exactly one,
+    /// what the access links need (a legajo with several gets no link).
     pub has_account: bool,
     /// The invitation link of its account, when one is stored (T10b).
     pub invitation: Option<Invitation>,
@@ -581,10 +582,12 @@ pub mod ssr {
         })
     }
 
-    /// The legajos of company `$1` with their state, dates in zone `$2`,
-    /// kept by the search `$3` and the filters `$4` (states), `$5` and `$6`
-    /// (áreas and "sin área") and `$7` (puestos).
-    const FILTERED: &str = "\
+    /// The legajos of company `$1` with their state and dates in zone
+    /// `$2`, as `people`: the one statement of the rules of the state, read
+    /// by the list ([`FILTERED`]) and by one legajo ([`ONE`]).
+    macro_rules! people {
+        () => {
+            "\
         WITH people AS ( \
             SELECT e.id, e.first_name, e.last_name, e.email, d.id AS department_id, \
                    d.name AS area, e.position, e.hire_date, e.created_at, \
@@ -595,7 +598,7 @@ pub mod ssr {
                    (CASE WHEN e.status = 'inactive' THEN e.status_changed_at \
                          ELSE GREATEST(e.status_changed_at, a.first_sign_in) END \
                     AT TIME ZONE $2)::date AS state_since, \
-                   a.accounts > 0 AS has_account, \
+                   a.accounts = 1 AS has_account, \
                    i.expires_at AS invitation_expires_at, \
                    (i.expires_at AT TIME ZONE $2)::date AS invitation_expires_on \
             FROM employees e \
@@ -611,8 +614,16 @@ pub mod ssr {
                   AND l.purpose = 'invitation' \
             ) i \
             WHERE e.tenant_id = $1 \
-        ) \
-        SELECT p.* FROM people p \
+        ) "
+        };
+    }
+
+    /// The legajos of `people` kept by the search `$3` and the filters
+    /// `$4` (states), `$5` and `$6` (áreas and "sin área") and `$7`
+    /// (puestos).
+    const FILTERED: &str = concat!(
+        people!(),
+        "SELECT p.* FROM people p \
         WHERE ($3::text IS NULL \
                OR (p.first_name || ' ' || p.last_name) ILIKE $3 \
                OR (p.last_name || ' ' || p.first_name) ILIKE $3 \
@@ -621,7 +632,11 @@ pub mod ssr {
           AND ((cardinality($5::uuid[]) = 0 AND NOT $6) \
                OR p.department_id = ANY($5::uuid[]) \
                OR ($6 AND p.department_id IS NULL)) \
-          AND (cardinality($7::text[]) = 0 OR p.position = ANY($7::text[]))";
+          AND (cardinality($7::text[]) = 0 OR p.position = ANY($7::text[]))"
+    );
+
+    /// Legajo `$3` of `people`, whatever the list's search and filters.
+    const ONE: &str = concat!(people!(), "SELECT p.* FROM people p WHERE p.id = $3");
 
     #[derive(sqlx::FromRow)]
     struct Row {
@@ -745,6 +760,27 @@ pub mod ssr {
             total: count(pool, actor.tenant_id, &zone, &filter).await?,
             today: crate::leaves::clock::today_at(pool, actor.tenant_id, now).await?,
         })
+    }
+
+    /// The row of legajo `id` of `actor`'s company at instant `now`, with
+    /// its state as the list shows it (the profile's header, T10d), never
+    /// through the list's search, filters or pages; another company's id
+    /// is `None`, like an unknown one.
+    pub async fn one_at(
+        pool: &PgPool,
+        actor: &AuthUser,
+        id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<Option<UserRow>, ServerFnError> {
+        allowed(actor, const { AdminOnly::new(Permission::UsersView) })?;
+        let zone = crate::leaves::clock::time_zone(pool, actor.tenant_id).await?;
+        let row = sqlx::query_as::<_, Row>(ONE)
+            .bind(actor.tenant_id)
+            .bind(&zone)
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+        Ok(row.map(|row| row.into_user(now)))
     }
 
     /// The options of the filters, for `actor`: every área of the company

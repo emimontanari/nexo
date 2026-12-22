@@ -154,7 +154,10 @@ fn change_text(
 }
 
 /// The latest [`IMPORTS_MAX`] imports of `user`'s company, newest first,
-/// with each written row. Admins only.
+/// with each written row. Admins only. "Newest" is the order they were
+/// recorded in (`seq`, an identity given at the insert), never their
+/// instant: `imported_at` is the start of the writing transaction, which
+/// a clock that steps back can stamp earlier than the import before.
 pub async fn recent_imports(
     pool: &PgPool,
     user: &AuthUser,
@@ -171,7 +174,7 @@ pub async fn recent_imports(
          JOIN users u ON u.id = i.imported_by AND u.tenant_id = i.tenant_id \
          LEFT JOIN employees e ON e.id = u.employee_id AND e.tenant_id = i.tenant_id \
          WHERE i.tenant_id = $1 \
-         ORDER BY i.imported_at DESC, i.seq DESC \
+         ORDER BY i.seq DESC \
          LIMIT $3",
     )
     .bind(tenant_id)

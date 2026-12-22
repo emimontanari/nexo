@@ -103,7 +103,7 @@ pub mod ssr {
     use crate::auth::access::password_refusal;
     use crate::auth::access::ssr::hash_off_runtime;
     use crate::auth::AuthUser;
-    use crate::employees::access::ssr::{account_holder, create_account};
+    use crate::employees::access::ssr::{create_account, naming_the_holder};
     use crate::employees::ssr::{own_rules, save_legajo_in, LegajoError};
     use crate::employees::EmployeeInput;
     use crate::permissions::{ssr::AdminOnly, Permission};
@@ -152,16 +152,15 @@ pub mod ssr {
             return Err(ServerFnError::new(refusal));
         }
         let password_hash = hash_off_runtime(user.password.clone()).await?;
-        match create_with(pool, actor, &input, &user.position_id, &password_hash).await {
-            Ok(id) => Ok(id),
-            Err(LegajoError::DuplicateEmail) => {
-                match account_holder(pool, actor.tenant_id, &input.email).await? {
-                    Some(name) => Err(ServerFnError::new(already_registered(&name))),
-                    None => Err(LegajoError::DuplicateEmail.into_server()),
-                }
-            }
-            Err(LegajoError::Other(err)) => Err(err),
-        }
+        let created = create_with(pool, actor, &input, &user.position_id, &password_hash).await;
+        naming_the_holder(
+            pool,
+            actor.tenant_id,
+            &input.email,
+            created,
+            already_registered,
+        )
+        .await
     }
 
     /// The legajo and its account, in one transaction.
