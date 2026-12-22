@@ -75,6 +75,17 @@ async fn user_with_legajo(pool: &sqlx::PgPool, email: &str, first: &str, role: R
     employee_id
 }
 
+/// Makes `leader` the direct leader of `report`: what makes them Líder (an
+/// active direct report, T9 of `odd/tasks/usuarios-roles-ajustes.md`).
+async fn leads(pool: &sqlx::PgPool, leader: Uuid, report: Uuid) {
+    sqlx::query("UPDATE employees SET manager_id = $1 WHERE id = $2")
+        .bind(leader)
+        .bind(report)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 /// Another organization, so a name free there proves the scope.
 async fn other_org(pool: &sqlx::PgPool) -> Uuid {
     sqlx::query_scalar(
@@ -1022,9 +1033,11 @@ async fn create_and_update_validate_and_stay_in_the_tenant(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn a_non_admin_is_refused_and_nothing_is_written(pool: sqlx::PgPool) {
-    user_with_legajo(&pool, "jefe@nexo.test", "Jefa", Role::Leader).await;
-    user_with_legajo(&pool, "cola@nexo.test", "Cola", Role::Employee).await;
+async fn a_non_admin_writes_nothing_and_only_a_leader_reads_the_list(pool: sqlx::PgPool) {
+    let jefa = user_with_legajo(&pool, "jefe@nexo.test", "Jefa", Role::Leader).await;
+    let cola = user_with_legajo(&pool, "cola@nexo.test", "Cola", Role::Employee).await;
+    // A leader is whoever has an active direct report.
+    leads(&pool, jefa, cola).await;
     let app = app(pool.clone());
     let before = snapshot(&pool).await;
     let shift_id = template_id(&pool, "Mañana").await.to_string();
@@ -1052,6 +1065,13 @@ async fn a_non_admin_is_refused_and_nothing_is_written(pool: sqlx::PgPool) {
         let session = login(&app, email).await;
         for (path, body) in &bodies {
             let (status, _, text) = post(&app, path, body, Some(&session)).await;
+            // A leader reads the list to assign its shifts to their team
+            // (S15); every write stays RR.HH.'s.
+            if email == "jefe@nexo.test" && *path == AdminShiftTemplates::PATH {
+                assert_eq!(status, StatusCode::OK, "{email} {path}: {text}");
+                assert!(text.contains("Mañana"), "{email} {path}: {text}");
+                continue;
+            }
             assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{email} {path}");
             assert!(text.contains(DENIED), "{email} {path}: {text}");
         }
@@ -2185,9 +2205,13 @@ async fn a_database_failure_reaches_the_user_as_a_sentence(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn a_non_admin_is_refused_by_every_pattern_endpoint(pool: sqlx::PgPool) {
-    user_with_legajo(&pool, "jefe@nexo.test", "Jefa", Role::Leader).await;
-    user_with_legajo(&pool, "cola@nexo.test", "Cola", Role::Employee).await;
+async fn a_non_admin_is_refused_every_pattern_write_and_only_a_leader_reads_them(
+    pool: sqlx::PgPool,
+) {
+    let jefa = user_with_legajo(&pool, "jefe@nexo.test", "Jefa", Role::Leader).await;
+    let cola = user_with_legajo(&pool, "cola@nexo.test", "Cola", Role::Employee).await;
+    // A leader is whoever has an active direct report.
+    leads(&pool, jefa, cola).await;
     let manana = template_id(&pool, "Mañana").await;
     let id = catalog::create_pattern(
         &pool,
@@ -2216,6 +2240,13 @@ async fn a_non_admin_is_refused_by_every_pattern_endpoint(pool: sqlx::PgPool) {
         let session = login(&app, email).await;
         for (path, body) in &bodies {
             let (status, _, text) = post(&app, path, body, Some(&session)).await;
+            // A leader reads the list to assign its patterns to their team
+            // (S15); every write stays RR.HH.'s.
+            if email == "jefe@nexo.test" && *path == AdminShiftPatterns::PATH {
+                assert_eq!(status, StatusCode::OK, "{email} {path}: {text}");
+                assert!(text.contains("Lunes a viernes"), "{email} {path}: {text}");
+                continue;
+            }
             assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{email} {path}");
             assert!(text.contains(DENIED), "{email} {path}: {text}");
         }

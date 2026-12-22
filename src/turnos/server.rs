@@ -1,6 +1,7 @@
 //! Server fns of the "Repositorio de turnos" (S10 and S14 of
-//! `odd/tasks/asistencia.md`): admin only, always inside the caller's
-//! organization. An unknown, malformed or other-tenant id gets
+//! `odd/tasks/asistencia.md`): every write is admin only and the two lists
+//! are read by leaders too (they assign these shifts and patterns to their
+//! team, S15), always inside the caller's organization. An unknown, malformed or other-tenant id gets
 //! [`NOT_FOUND`](super::types::NOT_FOUND), and nothing is written.
 //!
 //! The "Plantillas de turnos" tab has its own five functions further down
@@ -16,27 +17,29 @@ use uuid::Uuid;
 use super::types::{PatternInput, Removal, ShiftInput};
 
 /// Every shift of the organization (archived ones too) with its ranges,
-/// description and whether some assignment uses it.
+/// description and whether some assignment uses it. RR.HH. and leaders read
+/// it (a leader assigns these shifts to their team, S15); only RR.HH.
+/// writes it.
 #[server]
 pub async fn admin_shift_templates() -> Result<Vec<super::types::ShiftTemplate>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (user, _) = require(Permission::ShiftCatalogView).await?;
     let result = async {
         let pool = pool().await?;
-        ssr::list(&pool, admin.tenant_id).await
+        ssr::list(&pool, user.tenant_id).await
     };
-    crate::leaves::failures::masked("admin_shift_templates", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("admin_shift_templates", user.tenant_id, result.await)
 }
 
 /// Creates a shift template.
 #[server]
 pub async fn create_shift_template(input: ShiftInput) -> Result<Uuid, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::ShiftCatalogEdit).await?;
     let result = async {
         let pool = pool().await?;
         ssr::create(&pool, admin.tenant_id, &input).await
@@ -47,10 +50,10 @@ pub async fn create_shift_template(input: ShiftInput) -> Result<Uuid, ServerFnEr
 /// Changes the name, colour, ranges and description of a shift.
 #[server]
 pub async fn update_shift_template(id: String, input: ShiftInput) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::ShiftCatalogEdit).await?;
     let result = async {
         let pool = pool().await?;
         ssr::update(&pool, admin.tenant_id, &id, &input).await
@@ -62,10 +65,10 @@ pub async fn update_shift_template(id: String, input: ShiftInput) -> Result<(), 
 /// it, archived otherwise (no longer offered, kept for those assignments).
 #[server]
 pub async fn delete_shift_template(id: String) -> Result<Removal, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::ShiftCatalogEdit).await?;
     let result = async {
         let pool = pool().await?;
         ssr::remove(&pool, admin.tenant_id, &id).await
@@ -76,10 +79,10 @@ pub async fn delete_shift_template(id: String) -> Result<Removal, ServerFnError>
 /// Offers an archived shift template again.
 #[server]
 pub async fn restore_shift_template(id: String) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::ShiftCatalogEdit).await?;
     let result = async {
         let pool = pool().await?;
         ssr::set_archived(&pool, admin.tenant_id, &id, false).await
@@ -88,18 +91,19 @@ pub async fn restore_shift_template(id: String) -> Result<(), ServerFnError> {
 }
 
 /// Every shift pattern of the organization (archived ones too) with its
-/// days, in order.
+/// days, in order. RR.HH. and leaders read it, like the shifts; only RR.HH.
+/// writes it.
 #[server]
 pub async fn admin_shift_patterns() -> Result<Vec<super::types::ShiftPattern>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (user, _) = require(Permission::ShiftCatalogView).await?;
     let result = async {
         let pool = pool().await?;
-        ssr::list_patterns(&pool, admin.tenant_id).await
+        ssr::list_patterns(&pool, user.tenant_id).await
     };
-    crate::leaves::failures::masked("admin_shift_patterns", admin.tenant_id, result.await)
+    crate::leaves::failures::masked("admin_shift_patterns", user.tenant_id, result.await)
 }
 
 /// Creates a shift pattern. The days travel as JSON: the URL encoding
@@ -108,10 +112,10 @@ pub async fn admin_shift_patterns() -> Result<Vec<super::types::ShiftPattern>, S
 /// shorter.
 #[server(input = Json)]
 pub async fn create_shift_pattern(input: PatternInput) -> Result<Uuid, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::ShiftCatalogEdit).await?;
     let result = async {
         let pool = pool().await?;
         ssr::create_pattern(&pool, admin.tenant_id, &input).await
@@ -123,10 +127,10 @@ pub async fn create_shift_pattern(input: PatternInput) -> Result<Uuid, ServerFnE
 /// [`create_shift_pattern`]).
 #[server(input = Json)]
 pub async fn update_shift_pattern(id: String, input: PatternInput) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::ShiftCatalogEdit).await?;
     let result = async {
         let pool = pool().await?;
         ssr::update_pattern(&pool, admin.tenant_id, &id, &input).await
@@ -139,10 +143,10 @@ pub async fn update_shift_pattern(id: String, input: PatternInput) -> Result<(),
 /// result says which of the two happened.
 #[server]
 pub async fn delete_shift_pattern(id: String) -> Result<Removal, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::ShiftCatalogEdit).await?;
     let result = async {
         let pool = pool().await?;
         ssr::remove_pattern(&pool, admin.tenant_id, &id).await
@@ -153,10 +157,10 @@ pub async fn delete_shift_pattern(id: String) -> Result<Removal, ServerFnError> 
 /// Offers an archived shift pattern again.
 #[server]
 pub async fn restore_shift_pattern(id: String) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::ShiftCatalogEdit).await?;
     let result = async {
         let pool = pool().await?;
         ssr::set_pattern_archived(&pool, admin.tenant_id, &id, false).await
@@ -181,7 +185,7 @@ pub mod ssr {
 
     /// Every range of the shift aliased `s`, in order, as one flat `time[]`
     /// column named `ranges` (`[start, end, start, end, …]`): the row's own
-    /// range first, then its extra ones by position (migration 0033). Every
+    /// range first, then its extra ones by position (migration 0034). Every
     /// reader of a shift's hours selects it and reads it as
     /// [`ShiftRanges`](super::super::types::ShiftRanges).
     pub const RANGES_OF_S: &str = "ARRAY[s.start_time, s.end_time] || ARRAY( \

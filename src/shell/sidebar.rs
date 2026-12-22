@@ -8,6 +8,7 @@
 use super::nav::{active_route, NavGroup, NavItem, ShellKind};
 use super::prefs::ShellPrefs;
 use crate::auth::Role;
+use crate::permissions::Held;
 use crate::ui::{ButtonVariant, Icon, IconButton, IconName};
 use leptos::prelude::*;
 use leptos_router::hooks::use_location;
@@ -87,12 +88,14 @@ pub(crate) fn use_active_entry(items: Vec<NavItem>) -> Memo<Option<&'static str>
 pub fn Sidebar(
     /// Role of the signed-in user.
     role: Role,
+    /// What the signed-in user holds.
+    held: Held,
     /// The shell (collaborator app by default).
     #[prop(optional)]
     kind: ShellKind,
 ) -> impl IntoView {
     let prefs = ShellPrefs::get();
-    let items = kind.items_for(role);
+    let items = kind.items_for(role, &held);
     let active = use_active_entry(items.clone());
     let rail = Signal::derive(move || prefs.rail());
     let colors = tone(kind);
@@ -301,7 +304,7 @@ mod tests {
         Owner::new().with(|| {
             provide_context(ShellPrefs::new(rail, collapsed));
             let active = Memo::new(|_| Some("/panel/noticias"));
-            view! { <SidebarNav items=items_for(Role::Admin) active rail id_prefix/> }
+            view! { <SidebarNav items=items_for(Role::Admin, &Held::of(crate::permissions::Permission::all())) active rail id_prefix/> }
                 .into_view()
                 .to_html()
         })
@@ -414,7 +417,7 @@ mod tests {
             let active = Memo::new(|_| Some(ADMIN_NAV[0].route));
             view! {
                 <SidebarNav
-                    items=ShellKind::Admin.items_for(Role::Admin)
+                    items=ShellKind::Admin.items_for(Role::Admin, &Held::of(crate::permissions::Permission::all()))
                     active
                     rail=false
                     id_prefix="nav"
@@ -498,7 +501,7 @@ mod tests {
             provide_context(ShellPrefs::new(false, Vec::new()));
             view! {
                 <Router>
-                    <Sidebar role=Role::Employee/>
+                    <Sidebar role=Role::Employee held=Held::default()/>
                 </Router>
             }
             .to_html()

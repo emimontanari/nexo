@@ -3,10 +3,11 @@
 //! of a filled cell and the "Más acciones" menu), through the real
 //! endpoints, over the fixed week of [`super::company`].
 //!
-//! Every write is a draft only RR.HH. sees until it is published; pasting
-//! or duplicating what the destination already holds is a no-op; a refusal
-//! says its message and writes nothing; only RR.HH. writes, and another
-//! company's legajos are refused like missing ones.
+//! Every write is a draft only who writes sees until it is published;
+//! pasting or duplicating what the destination already holds is a no-op; a
+//! refusal says its message and writes nothing; RR.HH. writes anybody (and
+//! another company's legajos are refused like missing ones), a leader their
+//! team only (S15, [`super::leader_tests`]), a collaborator nobody.
 
 use super::*;
 use crate::turnos::copy::{
@@ -17,7 +18,7 @@ use crate::turnos::schedule::EMPLOYEE_NOT_FOUND;
 
 /// The fields of a `PasteSchedule` request: the day copied and where it
 /// goes.
-fn paste_fields(source: (Uuid, &str), targets: &[(Uuid, &str)]) -> String {
+pub(super) fn paste_fields(source: (Uuid, &str), targets: &[(Uuid, &str)]) -> String {
     let mut pairs: Vec<(String, String)> = vec![
         ("input[source][employee_id]".into(), source.0.to_string()),
         ("input[source][date]".into(), source.1.to_owned()),
@@ -33,7 +34,7 @@ fn paste_fields(source: (Uuid, &str), targets: &[(Uuid, &str)]) -> String {
 }
 
 /// The fields of a `PreviewDuplicate` / `DuplicateSchedule` request.
-fn duplicate_fields(employees: &[Uuid], period: &str, from: &str, to: &str) -> String {
+pub(super) fn duplicate_fields(employees: &[Uuid], period: &str, from: &str, to: &str) -> String {
     let mut pairs: Vec<(String, String)> = Vec::new();
     for (index, id) in employees.iter().enumerate() {
         pairs.push((format!("input[employee_ids][{index}]"), id.to_string()));
@@ -45,7 +46,7 @@ fn duplicate_fields(employees: &[Uuid], period: &str, from: &str, to: &str) -> S
 }
 
 /// A second company with one legajo and one rest day of it.
-async fn foreign(pool: &sqlx::PgPool) -> Uuid {
+pub(super) async fn foreign(pool: &sqlx::PgPool) -> Uuid {
     let (tenant,): (Uuid,) = sqlx::query_as(
         "INSERT INTO organizations (name, slug) VALUES ('Org B', 'org-b') RETURNING id",
     )
@@ -169,7 +170,7 @@ async fn a_pasted_day_is_a_draft_only_rrhh_sees_and_pasting_it_again_changes_not
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn a_paste_is_refused_with_its_message_writes_nothing_and_is_only_rrhhs(pool: sqlx::PgPool) {
+async fn a_paste_is_refused_with_its_message_and_writes_nothing(pool: sqlx::PgPool) {
     let c = company(&pool).await;
     let other = foreign(&pool).await;
     let app = app(pool.clone());
@@ -202,8 +203,9 @@ async fn a_paste_is_refused_with_its_message_writes_nothing_and_is_only_rrhhs(po
         assert_eq!(stored_rows(&pool).await, before, "{message} wrote a row");
     }
 
-    let body = paste_fields((c.ana, "2026-12-07"), &[(c.ana, "2026-12-11")]);
-    for email in ["lider@nexo.test", "ana@nexo.test"] {
+    // A leader outside their team (Carla) and a collaborator anywhere.
+    for (email, person) in [("lider@nexo.test", c.carla), ("ana@nexo.test", c.ana)] {
+        let body = paste_fields((c.ana, "2026-12-07"), &[(person, "2026-12-11")]);
         let session = login(&app, email).await;
         let (status, _, said) = post(&app, PasteSchedule::PATH, &body, Some(&session)).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{email}: {said}");
@@ -289,9 +291,7 @@ async fn duplicating_a_period_says_how_many_changes_first_and_then_makes_exactly
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn a_duplicate_is_refused_with_its_message_writes_nothing_and_is_only_rrhhs(
-    pool: sqlx::PgPool,
-) {
+async fn a_duplicate_is_refused_with_its_message_and_writes_nothing(pool: sqlx::PgPool) {
     let c = company(&pool).await;
     let other = foreign(&pool).await;
     let app = app(pool.clone());
@@ -328,8 +328,9 @@ async fn a_duplicate_is_refused_with_its_message_writes_nothing_and_is_only_rrhh
         }
     }
 
-    let body = duplicate_fields(&[c.ana], "semana", "2026-12-07", "2026-12-14");
-    for email in ["lider@nexo.test", "ana@nexo.test"] {
+    // A leader outside their team (Carla) and a collaborator anywhere.
+    for (email, person) in [("lider@nexo.test", c.carla), ("ana@nexo.test", c.ana)] {
+        let body = duplicate_fields(&[person], "semana", "2026-12-07", "2026-12-14");
         let session = login(&app, email).await;
         for path in [PreviewDuplicate::PATH, DuplicateSchedule::PATH] {
             let (status, _, said) = post(&app, path, &body, Some(&session)).await;
@@ -345,24 +346,24 @@ async fn a_duplicate_is_refused_with_its_message_writes_nothing_and_is_only_rrhh
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn only_rrhh_gets_the_batch_menu(pool: sqlx::PgPool) {
+async fn rrhh_and_a_leader_get_the_batch_menu_and_a_collaborator_does_not(pool: sqlx::PgPool) {
     company(&pool).await;
     let app = app(pool.clone());
-    let admin = login(&app, "rrhh@nexo.test").await;
-    for path in [WEEK, MONTH] {
-        let body = page(&app, path, &admin).await;
-        let batch = open_tags(grid(&body), r#"aria-label="Más acciones""#);
-        assert_eq!(batch.len(), 1, "{path}");
-        assert_eq!(attr(batch[0], "aria-haspopup"), Some("menu"));
-    }
-    for email in ["lider@nexo.test", "ana@nexo.test"] {
+    for email in ["rrhh@nexo.test", "lider@nexo.test"] {
         let session = login(&app, email).await;
         for path in [WEEK, MONTH] {
             let body = page(&app, path, &session).await;
-            assert!(
-                !grid(&body).contains(r#"aria-label="Más acciones""#),
-                "{email} {path}"
-            );
+            let batch = open_tags(grid(&body), r#"aria-label="Más acciones""#);
+            assert_eq!(batch.len(), 1, "{email} {path}");
+            assert_eq!(attr(batch[0], "aria-haspopup"), Some("menu"));
         }
+    }
+    let ana = login(&app, "ana@nexo.test").await;
+    for path in [WEEK, MONTH] {
+        let body = page(&app, path, &ana).await;
+        assert!(
+            !grid(&body).contains(r#"aria-label="Más acciones""#),
+            "{path}"
+        );
     }
 }

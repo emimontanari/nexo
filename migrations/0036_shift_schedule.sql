@@ -17,7 +17,7 @@
 -- the occurrence is skipped there (`company_holidays`, migration 0018).
 --
 -- A pattern assignment (`shift_pattern_assignments`) gives somebody a cycle
--- of the "Plantillas de turnos" (migration 0034) from `start_date`: day 1 of
+-- of the "Plantillas de turnos" (migration 0035) from `start_date`: day 1 of
 -- the cycle falls on the start date, day 2 on the next one and so on.
 -- `repeat_cycle` on means the cycle starts again when it ends (the fixed
 -- schedule: a 7-day cycle repeated); off, only one cycle is assigned.

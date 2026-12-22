@@ -4,9 +4,9 @@
 //! renders for each profile and through the real endpoints its actions call.
 //!
 //! - RR.HH. sees every person, the drafts, the header counters and every
-//!   writing control; a leader sees their own team read-only; a
-//!   collaborator sees only their own published week, and nothing of a
-//!   draft ever reaches their page.
+//!   writing control; a leader sees their own team with the controls that
+//!   write it (S15, [`leader_tests`]); a collaborator sees only their own
+//!   published week, and nothing of a draft ever reaches their page.
 //! - Each kind of cell (shift, split shift, overnight shift, holiday, rest,
 //!   empty, conflict, pending removal) renders as designed, with the hours
 //!   scheduled per person.
@@ -36,7 +36,7 @@ use leptos::server_fn::ServerFn;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use super::assignment::ssr;
+use super::assignment::ssr::{self, View};
 use super::assignment::{
     AssignPattern, AssignRestDay, AssignShiftEntries, ClearScheduledDay, DeleteShiftEntry,
     DiscardScheduleChange, PublishSchedule, PublishScheduleChange, SaveScheduleEdit,
@@ -133,6 +133,7 @@ async fn assign(pool: &sqlx::PgPool, employee_id: Uuid, shift: Uuid, day: &str, 
     ssr::assign_shift(
         pool,
         DEMO_ORG_ID,
+        View::Admin,
         &ShiftEntryInput {
             employee_ids: vec![employee_id.to_string()],
             details: ShiftEntryDetails {
@@ -217,6 +218,7 @@ async fn company(pool: &sqlx::PgPool) -> Company {
     ssr::assign_rest(
         pool,
         DEMO_ORG_ID,
+        View::Admin,
         &super::schedule::RestDayInput {
             employee_ids: vec![ana.to_string()],
             date: "2026-12-12".into(),
@@ -232,6 +234,7 @@ async fn company(pool: &sqlx::PgPool) -> Company {
     ssr::assign_pattern(
         pool,
         DEMO_ORG_ID,
+        View::Admin,
         &PatternAssignmentInput {
             employee_ids: vec![paula.to_string()],
             details: PatternAssignmentDetails {
@@ -245,7 +248,7 @@ async fn company(pool: &sqlx::PgPool) -> Company {
     )
     .await
     .unwrap();
-    ssr::publish(pool, DEMO_ORG_ID).await.unwrap();
+    ssr::publish(pool, DEMO_ORG_ID, View::Admin).await.unwrap();
 
     // …and the two drafts.
     assign(pool, ana, noche, "2026-12-10", false).await;
@@ -409,15 +412,8 @@ fn cell_tag(cell: &str) -> &str {
     &cell[..=cell.find('>').unwrap()]
 }
 
-/// A leader's page opens no panel that writes: the only dialog it opens
-/// is "Filtrar por".
-fn only_the_filter_opens_a_dialog(grid: &str) {
-    let dialogs = open_tags(grid, r#"aria-haspopup="dialog""#);
-    assert_eq!(dialogs.len(), 1, "{grid}");
-    assert_eq!(attr(dialogs[0], "data-turnos"), Some("filtrar"), "{grid}");
-}
-
 mod copy_tests;
+mod leader_tests;
 
 // ---------------------------------------------------------------------------
 // What each profile sees
@@ -644,15 +640,21 @@ async fn every_kind_of_cell_renders_as_designed(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn a_leader_sees_their_team_read_only(pool: sqlx::PgPool) {
+async fn a_leader_sees_their_team_and_the_controls_that_write_it(pool: sqlx::PgPool) {
     let c = company(&pool).await;
     let app = app(pool.clone());
     let session = login(&app, "lider@nexo.test").await;
     let body = page(&app, WEEK, &session).await;
     let grid = grid(&body);
 
-    // Only the team, drafts included, with its counters.
-    assert!(grid.contains(">Colaborador (2/2)<"), "{grid}");
+    // The team, drafts included, with its counters, and the leader's own
+    // published row (S17), which is no control.
+    assert!(grid.contains(">Colaborador (3/3)<"), "{grid}");
+    assert!(grid.contains(&format!(r#"data-person="{}""#, c.leo)));
+    assert!(
+        !cell(grid, c.leo, "2026-12-11").contains("<button"),
+        "{grid}"
+    );
     assert!(grid.contains(&format!(r#"data-person="{}""#, c.ana)));
     assert!(grid.contains(&format!(r#"data-person="{}""#, c.bruno)));
     for outside in [c.carla, c.paula] {
@@ -667,21 +669,25 @@ async fn a_leader_sees_their_team_read_only(pool: sqlx::PgPool) {
     assert!(cell(grid, c.ana, "2026-12-10").contains("Noche larga"));
     assert!(person(grid, c.ana).contains(">Horas programadas: 24h<"));
 
-    // No control that writes: no publish, no assign, no cell menus, no
-    // empty-cell panel, no repository.
-    assert!(!grid.contains(r#"data-turnos="publicar""#), "{grid}");
-    assert!(!grid.contains("Publicar ("), "{grid}");
-    assert!(!grid.contains(r#"aria-label="Asignar""#), "{grid}");
-    assert_eq!(
-        open_tags(grid, r#"aria-haspopup="menu""#).len(),
-        1,
-        "the view selector is the only menu: {grid}"
-    );
-    only_the_filter_opens_a_dialog(grid);
-    assert!(!grid.contains(r#"href="/admin/turnos""#), "{grid}");
+    // The controls that write the team's schedule (S15): publish with the
+    // team's counter, assign, the cell menus and the empty-cell panel; the
+    // repository stays RR.HH.'s.
+    assert_eq!(open_tags(grid, r#"data-turnos="publicar""#).len(), 1);
+    assert!(grid.contains(">Publicar (1)<"), "{grid}");
+    assert_eq!(open_tags(grid, r#"aria-label="Asignar""#).len(), 1);
     let monday = cell(grid, c.ana, "2026-12-07");
-    assert!(open_tags(monday, "<button").is_empty(), "{monday}");
+    assert_eq!(
+        open_tags(monday, r#"aria-haspopup="menu""#).len(),
+        1,
+        "{monday}"
+    );
     assert!(monday.contains(">Mañana<"), "{monday}");
+    let empty = cell(grid, c.ana, "2026-12-11");
+    assert_eq!(
+        attr(open_tags(empty, "<button")[0], "aria-haspopup"),
+        Some("dialog")
+    );
+    assert!(!grid.contains(r#"href="/admin/turnos""#), "{grid}");
 
     // The week is still navigable.
     assert_eq!(
@@ -1479,11 +1485,11 @@ async fn every_refusal_through_the_endpoints_says_its_message_and_writes_nothing
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn only_rrhh_edits_the_schedule_through_the_endpoints(pool: sqlx::PgPool) {
+async fn only_who_writes_the_person_edits_the_schedule_through_the_endpoints(pool: sqlx::PgPool) {
     let c = company(&pool).await;
     let app = app(pool.clone());
     let manana = shift_id(&pool, "Mañana").await;
-    let entry = draft_entry(&pool, c.ana, "2026-12-10").await;
+    let rotativa = pattern_id(&pool, "Rotativa").await;
     let assignment = sqlx::query_scalar::<_, Uuid>(
         "SELECT id FROM shift_pattern_assignments WHERE tenant_id = $1 AND employee_id = $2",
     )
@@ -1492,55 +1498,66 @@ async fn only_rrhh_edits_the_schedule_through_the_endpoints(pool: sqlx::PgPool) 
     .fetch_one(&pool)
     .await
     .unwrap();
-    let rotativa = pattern_id(&pool, "Rotativa").await;
     let before = stored_rows(&pool).await;
-    let bodies = [
-        (
-            UpdateShiftTemplate::PATH.to_owned(),
-            template_fields(manana, "Mañana del líder", "09:00", "17:00"),
-        ),
-        (
-            UpdateShiftEntry::PATH.to_owned(),
-            edit_entry_fields(
-                entry,
-                &ShiftEntryDetails {
-                    date: "2026-12-11".into(),
-                    shift_id: manana.to_string(),
-                    new_shift: None,
-                    frequency: String::new(),
-                    until: String::new(),
-                    include_holidays: false,
-                },
+    // The edits of an entry of `person`, Paula's pattern assignment, a
+    // pattern for `person` and the repository's shift.
+    let bodies = |entry: Uuid, person: Uuid| {
+        [
+            (
+                UpdateShiftTemplate::PATH.to_owned(),
+                template_fields(manana, "Mañana del líder", "09:00", "17:00"),
             ),
-        ),
-        (
-            UpdatePatternAssignment::PATH.to_owned(),
-            edit_pattern_fields(
-                assignment,
-                &PatternAssignmentDetails {
-                    pattern_id: rotativa.to_string(),
-                    start_date: "2026-12-07".into(),
-                    repeat: false,
-                    until: String::new(),
-                    include_holidays: false,
-                },
+            (
+                UpdateShiftEntry::PATH.to_owned(),
+                edit_entry_fields(
+                    entry,
+                    &ShiftEntryDetails {
+                        date: "2026-12-11".into(),
+                        shift_id: manana.to_string(),
+                        new_shift: None,
+                        frequency: String::new(),
+                        until: String::new(),
+                        include_holidays: false,
+                    },
+                ),
             ),
-        ),
-        (
-            AssignPattern::PATH.to_owned(),
-            form_pairs(&[
-                ("input[employee_ids][0]".into(), c.ana.to_string()),
-                ("input[details][start_date]".into(), "2026-12-14".into()),
-                ("input[details][pattern_id]".into(), rotativa.to_string()),
-                ("input[details][repeat]".into(), "true".into()),
-                ("input[details][until]".into(), String::new()),
-                ("input[details][include_holidays]".into(), "false".into()),
-            ]),
-        ),
-    ];
-    for email in ["lider@nexo.test", "ana@nexo.test"] {
+            (
+                UpdatePatternAssignment::PATH.to_owned(),
+                edit_pattern_fields(
+                    assignment,
+                    &PatternAssignmentDetails {
+                        pattern_id: rotativa.to_string(),
+                        start_date: "2026-12-07".into(),
+                        repeat: false,
+                        until: String::new(),
+                        include_holidays: false,
+                    },
+                ),
+            ),
+            (
+                AssignPattern::PATH.to_owned(),
+                form_pairs(&[
+                    ("input[employee_ids][0]".into(), person.to_string()),
+                    ("input[details][start_date]".into(), "2026-12-14".into()),
+                    ("input[details][pattern_id]".into(), rotativa.to_string()),
+                    ("input[details][repeat]".into(), "true".into()),
+                    ("input[details][until]".into(), String::new()),
+                    ("input[details][include_holidays]".into(), "false".into()),
+                ]),
+            ),
+        ]
+    };
+    // The collaborator is refused even their own schedule; the leader is
+    // refused somebody outside their team (Carla, Paula) and the
+    // repository (S15).
+    let ana_entry = draft_entry(&pool, c.ana, "2026-12-10").await;
+    let carla_entry = draft_entry(&pool, c.carla, "2026-12-07").await;
+    for (email, entry, person) in [
+        ("lider@nexo.test", carla_entry, c.carla),
+        ("ana@nexo.test", ana_entry, c.ana),
+    ] {
         let session = login(&app, email).await;
-        for (path, body) in &bodies {
+        for (path, body) in &bodies(entry, person) {
             let (status, _, said) = post(&app, path, body, Some(&session)).await;
             assert_eq!(
                 status,
@@ -1689,29 +1706,27 @@ async fn the_monthly_view_keeps_each_profiles_scope(pool: sqlx::PgPool) {
     let c = company(&pool).await;
     let app = app(pool.clone());
 
-    // A leader: their team, drafts included, read-only.
+    // A leader: their team, drafts included, with the controls that write
+    // it (S15).
     let leader = login(&app, "lider@nexo.test").await;
     let body = page(&app, MONTH, &leader).await;
     let grid = grid_of(&body);
-    assert!(grid.contains(">Colaborador (2/2)<"), "{grid}");
+    assert!(grid.contains(">Colaborador (3/3)<"), "{grid}");
     assert!(!body.contains("Carla"), "{body}");
     assert!(cell(grid, c.ana, "2026-12-10").contains(">22:00<"));
     assert!(grid.contains(">Conflictos (1)<"), "{grid}");
+    assert!(grid.contains(">Publicar (1)<"), "{grid}");
     assert_eq!(
-        open_tags(grid, r#"aria-haspopup="menu""#).len(),
+        open_tags(cell(grid, c.ana, "2026-12-07"), r#"aria-haspopup="menu""#).len(),
         1,
-        "the view selector is the only menu: {grid}"
+        "a leader's cell of their team is a control"
     );
-    assert!(!grid.contains("Publicar ("), "{grid}");
-    only_the_filter_opens_a_dialog(grid);
-    assert!(
-        open_tags(cell(grid, c.ana, "2026-12-07"), "<button").is_empty(),
-        "a leader's cell is no control"
-    );
-    assert!(
-        open_tags(grid, r#"aria-label="Asignar""#).is_empty(),
+    assert_eq!(
+        open_tags(grid, r#"aria-label="Asignar""#).len(),
+        1,
         "{grid}"
     );
+    assert!(!grid.contains(r#"href="/admin/turnos""#), "{grid}");
 
     // A collaborator: their own published month, nothing of a draft.
     let ana = login(&app, "ana@nexo.test").await;
@@ -1833,7 +1848,7 @@ async fn the_filters_travel_in_the_url_and_keep_the_matching_rows(pool: sqlx::Pg
     let leader = login(&app, "lider@nexo.test").await;
     let body = page(&app, &format!("{WEEK}&conflictos=1"), &leader).await;
     let grid = grid_of(&body);
-    assert!(grid.contains(">Colaborador (1/2)<"), "{grid}");
+    assert!(grid.contains(">Colaborador (1/3)<"), "{grid}");
     assert!(shows(grid, c.bruno) && !shows(grid, c.ana), "{grid}");
     let ana = login(&app, "ana@nexo.test").await;
     let body = page(&app, &format!("{WEEK}&conflictos=1"), &ana).await;
