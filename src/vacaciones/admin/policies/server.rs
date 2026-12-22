@@ -11,10 +11,10 @@ use super::types::{PolicyPage, RequestRulesInput};
 /// The company's policy, its zone and its latest changes.
 #[server]
 pub async fn admin_leave_policy() -> Result<PolicyPage, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::LeavePolicies).await?;
     let result = async {
         let pool = pool().await?;
         super::db::load(&pool, admin.tenant_id).await
@@ -28,10 +28,10 @@ pub async fn save_balance_policy(
     carry_over: String,
     first_year: String,
 ) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::LeavePolicies).await?;
     let result = async {
         let pool = pool().await?;
         super::save::save_balance(&pool, &admin, &carry_over, &first_year).await
@@ -42,10 +42,10 @@ pub async fn save_balance_policy(
 /// The request rules, in force at once.
 #[server]
 pub async fn save_request_rules(input: RequestRulesInput) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::LeavePolicies).await?;
     let result = async {
         let pool = pool().await?;
         super::save::save_rules(&pool, &admin, &input).await
@@ -56,10 +56,10 @@ pub async fn save_request_rules(input: RequestRulesInput) -> Result<(), ServerFn
 /// The cap of each área (S6), in force at once.
 #[server]
 pub async fn save_area_quotas(quotas: Vec<AreaQuotaInput>) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::LeavePolicies).await?;
     let result = async {
         let pool = pool().await?;
         super::limits_db::save_quotas(&pool, &admin, &quotas).await
@@ -70,10 +70,10 @@ pub async fn save_area_quotas(quotas: Vec<AreaQuotaInput>) -> Result<(), ServerF
 /// Adds or changes a blocked period (S7), in force at once.
 #[server]
 pub async fn save_blocked_date(input: BlockedDateInput) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::LeavePolicies).await?;
     let result = async {
         let pool = pool().await?;
         super::limits_db::save_blocked(&pool, &admin, &input).await
@@ -84,10 +84,10 @@ pub async fn save_blocked_date(input: BlockedDateInput) -> Result<(), ServerFnEr
 /// Deletes a blocked period (S7).
 #[server]
 pub async fn delete_blocked_date(id: String) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::LeavePolicies).await?;
     let result = async {
         let pool = pool().await?;
         super::limits_db::delete_blocked(&pool, &admin, &id).await
@@ -98,10 +98,10 @@ pub async fn delete_blocked_date(id: String) -> Result<(), ServerFnError> {
 /// Adds or changes a holiday of the company (S8).
 #[server]
 pub async fn save_holiday(input: HolidayInput) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::LeavePolicies).await?;
     let result = async {
         let pool = pool().await?;
         super::holiday_db::save(&pool, &admin, &input).await
@@ -112,10 +112,10 @@ pub async fn save_holiday(input: HolidayInput) -> Result<(), ServerFnError> {
 /// Deletes a holiday of the company (S8).
 #[server]
 pub async fn delete_holiday(id: String) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::LeavePolicies).await?;
     let result = async {
         let pool = pool().await?;
         super::holiday_db::delete(&pool, &admin, &id).await
@@ -127,10 +127,10 @@ pub async fn delete_holiday(id: String) -> Result<(), ServerFnError> {
 /// on (S8); answers how many it added.
 #[server]
 pub async fn load_national_holidays(year: i32) -> Result<u32, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::LeavePolicies).await?;
     let result = async {
         let pool = pool().await?;
         super::holiday_db::load_missing(&pool, &admin, year).await
@@ -141,10 +141,10 @@ pub async fn load_national_holidays(year: i32) -> Result<u32, ServerFnError> {
 /// The company's time zone, in force at once.
 #[server]
 pub async fn save_time_zone(time_zone: String) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::SettingsGeneral).await?;
     let result = async {
         let pool = pool().await?;
         super::save::save_zone(&pool, &admin, &time_zone).await
@@ -158,10 +158,10 @@ pub async fn save_time_zone(time_zone: String) -> Result<(), ServerFnError> {
 pub async fn save_approver_rule(
     input: super::approvers::ApproverRuleInput,
 ) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::LeaveApprovers).await?;
     let result = async {
         let pool = pool().await?;
         super::approver_db::save_rule(&pool, &admin, &input).await
@@ -172,10 +172,10 @@ pub async fn save_approver_rule(
 /// Removes the approver rule `id` (S8).
 #[server]
 pub async fn delete_approver_rule(id: String) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::LeaveApprovers).await?;
     let result = async {
         let pool = pool().await?;
         super::approver_db::delete_rule(&pool, &admin, &id).await
@@ -188,10 +188,10 @@ pub async fn delete_approver_rule(id: String) -> Result<(), ServerFnError> {
 pub async fn save_approver_substitute(
     input: super::approvers::SubstituteInput,
 ) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::LeaveApprovers).await?;
     let result = async {
         let pool = pool().await?;
         super::approver_db::save_substitute(&pool, &admin, &input).await
@@ -202,10 +202,10 @@ pub async fn save_approver_substitute(
 /// Removes the substitution `id` (S8).
 #[server]
 pub async fn delete_approver_substitute(id: String) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::LeaveApprovers).await?;
     let result = async {
         let pool = pool().await?;
         super::approver_db::delete_substitute(&pool, &admin, &id).await
@@ -217,10 +217,10 @@ pub async fn delete_approver_substitute(id: String) -> Result<(), ServerFnError>
 /// `odd/tasks/licencias-referencia.md`), in force at once.
 #[server]
 pub async fn save_hours_bank(enabled: bool) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::HoursBank).await?;
     let result = async {
         let pool = pool().await?;
         crate::leaves::hours::ssr::set_enabled(&pool, &admin, enabled).await
@@ -236,10 +236,10 @@ pub async fn add_hours_extra(
     hours: String,
     reason: String,
 ) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::HoursBank).await?;
     let result = async {
         let pool = pool().await?;
         crate::leaves::hours::ssr::add_extra(&pool, &admin, &employee_id, &hours, &reason).await

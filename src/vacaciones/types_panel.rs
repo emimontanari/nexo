@@ -31,7 +31,7 @@ use super::admin::types::AdminLeaveType;
 use super::balance_panel::{available, focus_later, used};
 use super::data::{LeaveBalance, MyBalances};
 use super::page::load_error;
-use crate::auth::{AuthUser, Role};
+use crate::permissions::{Held, Permission};
 use crate::ui::{
     Button, ButtonSize, ButtonVariant, Drawer, Icon, IconName, Skeleton, SkeletonKind, StatusPill,
     StatusTone,
@@ -46,9 +46,10 @@ pub(super) const VER_MAS_ID: &str = "vac-ver-mas";
 pub(super) const HELP: &str = "Desactivá los tipos que tu empresa no otorga, como el día de \
      cumpleaños. Las solicitudes anteriores se conservan.";
 
-/// Whether the session may manage the types (the server fns check again).
-pub(super) fn manages(user: Option<&AuthUser>) -> bool {
-    user.is_some_and(|user| user.role == Role::Admin)
+/// Whether the session may manage the types (`vacaciones.tipos`; the
+/// server fns check again).
+pub(crate) fn manages(held: &Held) -> bool {
+    held.has(Permission::LeaveTypes)
 }
 
 /// One card per type of `balances`; `choose` gets the code of the one
@@ -207,18 +208,10 @@ fn ManageSection(
     }
 }
 
-/// The section for admins only, once the session's role is known.
+/// The section for who manages the types only (what the shell brought).
 #[component]
 fn AdminArea(state: CatalogState, to_editor: Callback<Option<AdminLeaveType>>) -> impl IntoView {
-    let me = Resource::new(|| (), |_| crate::auth::current_user());
-    view! {
-        <Transition fallback=|| ()>
-            {move || Suspend::new(async move {
-                let user = me.await.ok().flatten();
-                manages(user.as_ref()).then(|| view! { <ManageSection state to_editor/> })
-            })}
-        </Transition>
-    }
+    manages(&crate::permissions::held()).then(|| view! { <ManageSection state to_editor/> })
 }
 
 /// The panel, open while `open` is; `panel` is the page's open balance

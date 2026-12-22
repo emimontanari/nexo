@@ -27,6 +27,9 @@ pub(super) struct FeedUi {
     pub open_comments: RwSignal<HashSet<Uuid>>,
     pub expanded: RwSignal<HashSet<Uuid>>,
     pub show_all_pinned: RwSignal<bool>,
+    /// Whether the viewer reacts and comments
+    /// (`comunicacion.reaccionar_y_comentar`, as the shell brought it).
+    pub reacts: bool,
 }
 
 impl FeedUi {
@@ -37,6 +40,7 @@ impl FeedUi {
             open_comments: RwSignal::new(HashSet::new()),
             expanded: RwSignal::new(HashSet::new()),
             show_all_pinned: RwSignal::new(false),
+            reacts: crate::permissions::held().has(crate::permissions::Permission::WallReact),
         }
     }
 
@@ -260,6 +264,8 @@ fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl Int
             })}
             <div class="px-4 pt-3 pb-4">
                 <div class="flex items-center gap-2">
+                    {if ui.reacts {
+                        view! {
                     <ActionForm action=react>
                         <input type="hidden" name="post_id" value=post_id/>
                         <button
@@ -274,6 +280,21 @@ fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl Int
                             <span aria-hidden="true">{post.reaction_count}</span>
                         </button>
                     </ActionForm>
+                        }
+                        .into_any()
+                    } else {
+                        // The count alone, for who does not react.
+                        view! {
+                            <span
+                                aria-label=reaction_label.clone()
+                                class="inline-flex h-8 items-center gap-1.5 px-2.5 text-sm font-semibold tabular-nums text-ink-muted"
+                            >
+                                <Icon name=IconName::ThumbsUp size=16 class="shrink-0"/>
+                                <span aria-hidden="true">{post.reaction_count}</span>
+                            </span>
+                        }
+                        .into_any()
+                    }}
                     {move || match react_value.get() {
                         Some(Err(err)) => view! {
                             <span role="alert" class="text-sm text-danger-fg">{err.to_string()}</span>
@@ -283,14 +304,16 @@ fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl Int
                     }}
                 </div>
                 <div class="mt-3 flex items-center gap-2 border-t border-line pt-2">
-                    <Button
-                        variant=ButtonVariant::Text
-                        attr:aria-expanded=move || if comments_open() { "true" } else { "false" }
-                        attr:aria-controls=comments_controls
-                        on:click=move |_| toggle(ui.open_comments, id)
-                    >
-                        "Comentar"
-                    </Button>
+                    {ui.reacts.then(|| view! {
+                        <Button
+                            variant=ButtonVariant::Text
+                            attr:aria-expanded=move || if comments_open() { "true" } else { "false" }
+                            attr:aria-controls=comments_controls
+                            on:click=move |_| toggle(ui.open_comments, id)
+                        >
+                            "Comentar"
+                        </Button>
+                    })}
                     <button
                         type="button"
                         data-muro="comentarios"
@@ -319,6 +342,7 @@ fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl Int
                             </div>
                         })
                         .collect_view()}
+                    {ui.reacts.then(|| view! {
                     <ActionForm action=comment>
                         <input type="hidden" name="post_id" value=comment_post_id/>
                         <div class="flex items-center gap-2">
@@ -339,6 +363,7 @@ fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl Int
                             </Button>
                         </div>
                     </ActionForm>
+                    })}
                     {move || match comment_value.get() {
                         Some(Err(err)) => view! {
                             <p role="alert" class="text-sm text-danger-fg">{err.to_string()}</p>

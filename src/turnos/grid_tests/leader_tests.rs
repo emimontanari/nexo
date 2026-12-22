@@ -597,9 +597,14 @@ async fn a_leader_gets_the_writing_controls_for_their_team_only(pool: sqlx::PgPo
         let body = page(&app, path, &session).await;
         let grid = grid(&body);
 
-        // Only the team: never the leader's own row nor anybody else.
-        assert!(grid.contains(">Colaborador (2/2)<"), "{path}: {grid}");
-        for outside in [c.leo, c.carla, c.paula] {
+        // The team and the leader's own row (S17), nobody else; their own
+        // row is read-only: no cell of it is a control.
+        assert!(grid.contains(">Colaborador (3/3)<"), "{path}: {grid}");
+        for day in ["2026-12-07", "2026-12-11"] {
+            let own = cell(grid, c.leo, day);
+            assert!(!own.contains("<button"), "{path}: {own}");
+        }
+        for outside in [c.carla, c.paula] {
             assert!(
                 !grid.contains(&format!(r#"data-person="{outside}""#)),
                 "{path}: {outside} is not in the team"

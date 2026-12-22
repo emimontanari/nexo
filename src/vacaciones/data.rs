@@ -108,10 +108,12 @@ pub struct MyBalances {
 /// The signed-in employee's balance for each leave type of their tenant.
 #[server]
 pub async fn my_leave_balances() -> Result<MyBalances, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::leaves::ssr as leaves;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::LeaveRequestOwn)?;
     let result = async {
         let pool = pool().await?;
         let employee_id = leaves::linked_employee_id(&user)?;
@@ -134,6 +136,9 @@ pub async fn leave_balances_in_period(
 ) -> Result<MyBalances, ServerFnError> {
     use crate::auth::ssr::{pool, require_user};
 
+    // One's own balances (`vacaciones.solicitar`) or someone else's
+    // (`vacaciones.solicitar_por_otro`): checked by
+    // [`ssr::balances_in_period`] with the grants.
     let user = require_user().await?;
     let result = async {
         let pool = pool().await?;
@@ -189,6 +194,29 @@ pub mod ssr {
         employee_id: &str,
         period: &str,
     ) -> Result<MyBalances, ServerFnError> {
+        use crate::permissions::{ssr::resolve, Permission};
+
+        let grants = resolve(pool, user).await?;
+        // Their own id, sent explicitly, is asking for oneself.
+        let own = Uuid::parse_str(employee_id.trim()).is_ok_and(|id| Some(id) == user.employee_id);
+        let target = if employee_id.trim().is_empty() || own {
+            grants.check_own(Permission::LeaveRequestOwn)?;
+            crate::leaves::ssr::linked_employee_id(user)?
+        } else {
+            // The scope of a request on someone's behalf
+            // (`vacaciones.solicitar_por_otro`): a leader's active reports,
+            // or anyone active for an admin.
+            let denied = || ServerFnError::new("No tenés permisos para esta acción.");
+            grants.check(Permission::LeaveOnBehalf)?;
+            let id = Uuid::parse_str(employee_id.trim()).map_err(|_| denied())?;
+            let scope = grants.people(Permission::LeaveOnBehalf);
+            let people =
+                crate::vacaciones::team::ssr::people_in(pool, user.tenant_id, scope).await?;
+            if !people.iter().any(|person| person.0 == id) {
+                return Err(denied());
+            }
+            id
+        };
         let current = crate::leaves::ssr::current_period(pool, user.tenant_id).await?;
         let Some(period) = period
             .trim()
@@ -197,24 +225,6 @@ pub mod ssr {
             .filter(|period| (current - 50..=current + 50).contains(period))
         else {
             return Err(ServerFnError::new("Período inválido."));
-        };
-        // Their own id, sent explicitly, is asking for oneself.
-        let own = Uuid::parse_str(employee_id.trim()).is_ok_and(|id| Some(id) == user.employee_id);
-        let target = if employee_id.trim().is_empty() || own {
-            crate::leaves::ssr::linked_employee_id(user)?
-        } else {
-            // The scope of a request on someone's behalf: a Leader's
-            // reports, or anyone for an admin.
-            let denied = || ServerFnError::new("No tenés permisos para esta acción.");
-            if user.role == crate::auth::Role::Employee {
-                return Err(denied());
-            }
-            let id = Uuid::parse_str(employee_id.trim()).map_err(|_| denied())?;
-            let people = crate::vacaciones::team::ssr::managed_people(pool, user).await?;
-            if !people.iter().any(|person| person.0 == id) {
-                return Err(denied());
-            }
-            id
         };
         balances(pool, user.tenant_id, target, period).await
     }

@@ -208,10 +208,14 @@ pub fn SectionNav(
             </a>
         }
     };
+    // Each tab for who holds its section's permission.
+    let held = crate::permissions::held();
+    let team = held.has(crate::permissions::Permission::TimeControlTeam);
+    let decides = held.has(crate::permissions::Permission::TimeControlDecide);
     view! {
         <nav aria-label="Secciones de control horario" class="flex gap-1 border-b border-line">
-            {tab(Section::Collaborators, PAGE_HREF, "Colaboradores", None)}
-            {tab(Section::Approvals, APPROVALS_HREF, "Aprobaciones", pending)}
+            {team.then(|| tab(Section::Collaborators, PAGE_HREF, "Colaboradores", None))}
+            {decides.then(|| tab(Section::Approvals, APPROVALS_HREF, "Aprobaciones", pending))}
         </nav>
     }
 }
