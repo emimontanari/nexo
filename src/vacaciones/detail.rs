@@ -2,12 +2,13 @@
 //! one request with what its viewer may see.
 //!
 //! Who may open it (checked on the server, within the session's tenant):
-//! the person who asked, their leader (`employees.manager_id`, Leader
-//! role), admins and whoever decides it (S8 of
-//! `odd/tasks/vacaciones-cierre.md`: the configured approver or a
-//! substitute in force). Anyone else, another tenant's request, an unknown or
-//! a malformed id get the same [`NOT_FOUND`] error, so the answer never
-//! tells whether the request exists.
+//! the person who asked, who reads their team (`vacaciones.ver_equipo`:
+//! their leader, admins; T9 of `odd/tasks/usuarios-roles-ajustes.md`) and
+//! whoever decides it (S8 of `odd/tasks/vacaciones-cierre.md`: the
+//! configured approver or a substitute in force, Líder or not: S19).
+//! Anyone else, another tenant's request, an unknown or a malformed id get
+//! the same [`NOT_FOUND`] error, so the answer never tells whether the
+//! request exists.
 //!
 //! The approver view (leader or admin, not the person) adds who asked and
 //! their remaining balance for capped types. The person's own view never
@@ -109,17 +110,27 @@ pub struct RequestDetail {
 /// The detail of request `id` for the session's user.
 #[server]
 pub async fn leave_request_detail(id: String) -> Result<RequestDetail, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
-    let result = async { ssr::detail(&pool().await?, &user, &id).await };
+    let (user, grants) = signed_in().await?;
+    let result = async {
+        let detail = ssr::detail_with(&pool().await?, &user, &grants, &id).await?;
+        // The person's own view (no requester shown) is one's own request
+        // (`vacaciones.solicitar`); the team's asks `vacaciones.ver_equipo`
+        // or deciding it ([`ssr::detail_with`]).
+        if detail.requester.is_none() {
+            grants.check_own(Permission::LeaveRequestOwn)?;
+        }
+        Ok(detail)
+    };
     crate::leaves::failures::logged("leave_request_detail", user.tenant_id, result.await)
 }
 
 #[cfg(feature = "ssr")]
 pub mod ssr {
     use super::{RequestDetail, Requester, HR, NOT_FOUND};
-    use crate::auth::{AuthUser, Role};
+    use crate::auth::AuthUser;
     use chrono::NaiveDate;
     use leptos::prelude::*;
     use sqlx::PgPool;
@@ -161,12 +172,26 @@ pub mod ssr {
         ServerFnError::new(NOT_FOUND)
     }
 
-    /// The detail of request `raw_id` for `user` (see the module docs).
+    /// The detail of request `raw_id` for `user` (see the module docs),
+    /// with their grants resolved here.
     pub async fn detail(
         pool: &PgPool,
         user: &AuthUser,
         raw_id: &str,
     ) -> Result<RequestDetail, ServerFnError> {
+        let grants = crate::permissions::ssr::resolve(pool, user).await?;
+        detail_with(pool, user, &grants, raw_id).await
+    }
+
+    /// [`detail`] with `user`'s grants.
+    pub async fn detail_with(
+        pool: &PgPool,
+        user: &AuthUser,
+        grants: &crate::permissions::ssr::Grants,
+        raw_id: &str,
+    ) -> Result<RequestDetail, ServerFnError> {
+        use crate::permissions::{ssr::Target, Permission};
+
         let id = Uuid::parse_str(raw_id.trim()).map_err(|_| not_found())?;
         // The days of the stored instants are the company's (S3 of
         // `odd/tasks/zona-horaria-empresa.md`).
@@ -198,19 +223,19 @@ pub mod ssr {
         .await?
         .ok_or_else(not_found)?;
 
-        // Who may open it: the person, their leader, an admin and, since
-        // S8 of `odd/tasks/vacaciones-cierre.md`, whoever decides it (a
-        // configured approver or a substitute in force). Anyone else gets
-        // the error of an unknown id.
+        // Who may open it: the person, their team's reader
+        // (`vacaciones.ver_equipo`: an admin, their leader) and, since S8 of
+        // `odd/tasks/vacaciones-cierre.md`, whoever decides it (a
+        // configured approver or a substitute in force, Líder or not: S19
+        // of `odd/tasks/usuarios-roles-ajustes.md`). The row is the
+        // tenant's, so the reach is checked over the company's legajo.
+        // Anyone else gets the error of an unknown id.
         let deciders =
             crate::leaves::approver::ssr::resolve_at(pool, user.tenant_id, row.employee_id).await?;
-        let me = user.employee_id;
-        let owner = me == Some(row.employee_id);
-        let leads = me.is_some() && me == row.manager_id;
-        let admin = user.role == Role::Admin;
-        let leader = user.role == Role::Leader && leads;
+        let owner = user.employee_id == Some(row.employee_id);
+        let team = grants.can(Permission::LeaveTeam, Target::People(&[row.employee_id]));
         let decides = deciders.users.contains(&user.id);
-        if !(owner || leader || admin || decides) {
+        if !(owner || team || decides) {
             return Err(not_found());
         }
         // The person's own view carries no approver-only data.
@@ -326,13 +351,15 @@ pub mod ssr {
         let resolution = super::super::resolution::Resolution {
             rejection_reason: row.rejection_reason.clone(),
             annulment,
-            can_annul: crate::leaves::annul::ssr::can_annul(
-                user,
-                row.employee_id,
-                &deciders,
-                row.active,
-                &row.status,
-            ),
+            // Annulling is `vacaciones.anular`'s, on top of deciding it.
+            can_annul: grants.holds(Permission::LeaveAnnul)
+                && crate::leaves::annul::ssr::can_annul(
+                    user,
+                    row.employee_id,
+                    &deciders,
+                    row.active,
+                    &row.status,
+                ),
         };
         let loaded_by = super::super::author::ssr::loaded_by(
             pool,
@@ -363,7 +390,10 @@ pub mod ssr {
             balance,
             can_decide,
             can_cancel,
-            as_admin: can_decide && admin && !leads,
+            // The callout of an admin who does not lead the person.
+            as_admin: can_decide
+                && grants.has_role(crate::permissions::SystemRole::Admin)
+                && !(user.employee_id.is_some() && user.employee_id == row.manager_id),
             responder,
             responder_until,
             leave_type_name: row.leave_type_name,

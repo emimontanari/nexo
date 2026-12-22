@@ -213,17 +213,31 @@ pub async fn save_zone(
     user: &AuthUser,
     zone: &str,
 ) -> Result<(), ServerFnError> {
+    let mut tx = pool.begin().await?;
+    save_zone_in(&mut tx, user, zone).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// [`save_zone`] inside the caller's transaction (the organization's
+/// settings save it with the rest of their form,
+/// `crate::settings::ssr::save`): the same check, lock and change log;
+/// nothing is final until the caller commits.
+pub async fn save_zone_in(
+    conn: &mut PgConnection,
+    user: &AuthUser,
+    zone: &str,
+) -> Result<(), ServerFnError> {
     let zone = zone.trim();
     let tenant_id: Uuid = user.tenant_id;
-    let mut tx = pool.begin().await?;
-    if zone.is_empty() || !zone_allowed(&mut tx, zone).await? {
+    if zone.is_empty() || !zone_allowed(&mut *conn, zone).await? {
         return Err(ServerFnError::new(ZONE_INVALID));
     }
-    lock_policy(&mut tx, tenant_id).await?;
+    lock_policy(&mut *conn, tenant_id).await?;
     let old: String =
         sqlx::query_scalar("SELECT time_zone FROM organizations WHERE id = $1 FOR UPDATE")
             .bind(tenant_id)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut *conn)
             .await?;
     if old == zone {
         return Ok(());
@@ -231,9 +245,13 @@ pub async fn save_zone(
     sqlx::query("UPDATE organizations SET time_zone = $2 WHERE id = $1")
         .bind(tenant_id)
         .bind(zone)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
-    log(&mut tx, user, &[("time_zone", None, old, zone.to_owned())]).await?;
-    tx.commit().await?;
+    log(
+        &mut *conn,
+        user,
+        &[("time_zone", None, old, zone.to_owned())],
+    )
+    .await?;
     Ok(())
 }

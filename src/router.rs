@@ -49,10 +49,33 @@ pub fn build_router_with(
     let routes = route_list();
 
     let health_pool = pool.clone();
+    let export_pool = pool.clone();
+    let export = move |headers: axum::http::HeaderMap,
+                       jar: axum_extra::extract::CookieJar,
+                       axum::extract::RawQuery(query): axum::extract::RawQuery| {
+        let pool = export_pool.clone();
+        async move { crate::control_horario::export::ssr::download(pool, headers, jar, query).await }
+    };
+    let users_pool = pool.clone();
+    let users_export =
+        move |headers: axum::http::HeaderMap,
+              jar: axum_extra::extract::CookieJar,
+              axum::extract::RawQuery(query): axum::extract::RawQuery| {
+            let pool = users_pool.clone();
+            async move { crate::employees::users::ssr::download(pool, headers, jar, query).await }
+        };
     axum::Router::new()
         .route(
             HEALTH_PATH,
             axum::routing::get(move || healthz(health_pool.clone())),
+        )
+        .route(
+            crate::control_horario::export::EXPORT_PATH,
+            axum::routing::get(export),
+        )
+        .route(
+            crate::employees::users::EXPORT_PATH,
+            axum::routing::get(users_export),
         )
         .leptos_routes_with_context(
             &leptos_options,
@@ -101,6 +124,33 @@ mod tests {
     // they use this module's helpers, so they live beside it.
     mod t6_common;
     mod t6_only;
+    // The user list of the admin console (T2 and T3 of
+    // `odd/tasks/usuarios-roles-ajustes.md`) through HTTP.
+    mod users_list;
+    // The general settings and the brand in both shells (T4 and T6 of
+    // `odd/tasks/usuarios-roles-ajustes.md`) through HTTP.
+    mod settings_http;
+    // Áreas and Puestos of the settings (T5 of
+    // `odd/tasks/usuarios-roles-ajustes.md`) through HTTP.
+    mod catalog_http;
+    // The roles screen (T8 of `odd/tasks/usuarios-roles-ajustes.md`)
+    // through HTTP.
+    mod roles_http;
+    // A revoked permission leaves the collaborator's screens (T9 of
+    // `odd/tasks/usuarios-roles-ajustes.md`) through HTTP.
+    mod permissions_http;
+    // A revoked Líder permission leaves the leader's screens (T9, second
+    // part) through HTTP.
+    mod leader_http;
+    // Access links: invitation, reset and the public page (T10a of
+    // `odd/tasks/usuarios-roles-ajustes.md`) through HTTP.
+    mod access_http;
+    // The create-user wizard (T10c of `odd/tasks/usuarios-roles-ajustes.md`)
+    // through HTTP.
+    mod new_user_http;
+    // The user profile (T10d of `odd/tasks/usuarios-roles-ajustes.md`)
+    // through HTTP.
+    mod profile_http;
 
     use super::{build_router, build_router_with, build_router_with_limiter};
     use crate::auth::ssr::{hash_password, LoginRateLimiter, MAX_LOGIN_EMAIL_LEN};
@@ -403,7 +453,8 @@ mod tests {
             "an anonymous write must hit the session guard, got: {text}"
         );
 
-        // Signed in as an employee: `require_any_role(&[Admin])` rejects it.
+        // Signed in as an employee: the permission guard
+        // (`usuarios.editar`, Administrador's alone) rejects it.
         let employee_session = login(app.clone(), "empleado@nexo.test").await;
         let response = form_post(
             app.clone(),
@@ -1078,7 +1129,8 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn an_empty_role_list_admits_only_admins(pool: sqlx::PgPool) {
-        // `pending_redemptions` guards with `require_any_role(&[])`.
+        // `pending_redemptions` guards with `reconocimientos.decidir_canjes`,
+        // Administrador's alone.
         for (email, role) in [
             ("colabora@nexo.test", "employee"),
             ("lider@nexo.test", "leader"),
@@ -1194,12 +1246,13 @@ mod tests {
     /// each child page). `/panel/colaboradores` is not here since Legajos
     /// moved to the admin console (F0-24): see
     /// `legacy_legajos_url_sends_admins_to_the_console`.
-    const PANEL_URLS: [&str; 13] = [
+    const PANEL_URLS: [&str; 14] = [
         "/panel",
         "/panel/legajo",
         "/panel/asistencia",
         "/panel/turnos",
         "/panel/control-horario",
+        "/panel/control-horario/reportes",
         "/panel/organigrama",
         "/panel/vacaciones",
         "/panel/aprobaciones",
@@ -1366,25 +1419,54 @@ mod tests {
         seed_user(&pool, "admin@nexo.test", "admin").await;
         seed_user(&pool, "lider@nexo.test", "leader").await;
         seed_user(&pool, "colabora@nexo.test", "employee").await;
+        seed_user(&pool, "con-legajo@nexo.test", "employee").await;
+        let legajo: Uuid = sqlx::query_scalar(
+            "INSERT INTO employees (tenant_id, first_name, last_name, email, position, hire_date) \
+             VALUES ($1, 'Ana', 'Prueba', 'con-legajo@nexo.test', 'Analista', '2024-03-01') \
+             RETURNING id",
+        )
+        .bind(DEMO_ORG_ID)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE users SET employee_id = $1 WHERE email = 'con-legajo@nexo.test'")
+            .bind(legajo)
+            .execute(&pool)
+            .await
+            .unwrap();
         let app = test_router(pool.clone());
+        // What an account without a legajo keeps (S18 of
+        // `odd/tasks/usuarios-roles-ajustes.md`): the general reads and the
+        // page of its legajo, which says there is none.
+        const GENERAL: [&str; 6] = [
+            "/panel/legajo",
+            "/panel/organigrama",
+            "/panel/muro",
+            "/panel/noticias",
+            "/panel/reconocimientos",
+            "/panel/celebraciones",
+        ];
 
-        for (email, extra) in [
+        for (email, base, extra) in [
             // Legajos (`/panel/colaboradores`) moved to the admin console
             // (F0-24): admins reach it through the shell switcher. Control
             // horario (T6 of `odd/tasks/asistencia.md`) is RR.HH.'s and the
             // leaders'.
             (
                 "admin@nexo.test",
+                &EMPLOYEE_NAV[..],
                 &["/panel/aprobaciones", "/panel/control-horario"][..],
             ),
-            (
-                "lider@nexo.test",
-                &["/panel/aprobaciones", "/panel/control-horario"][..],
-            ),
-            ("colabora@nexo.test", &[][..]),
+            // A stored leader without a legajo: the general reads only.
+            // Without a legajo nobody reports to them, so they are no Líder
+            // ((a) of `crate::permissions`, T9): Turnos, Control horario and
+            // Aprobaciones left with their modules.
+            ("lider@nexo.test", &GENERAL[..], &[][..]),
+            ("colabora@nexo.test", &GENERAL[..], &[][..]),
+            ("con-legajo@nexo.test", &EMPLOYEE_NAV[..], &[][..]),
         ] {
             let session = login(app.clone(), email).await;
-            let mut expected: Vec<&str> = EMPLOYEE_NAV.iter().chain(extra).copied().collect();
+            let mut expected: Vec<&str> = base.iter().chain(extra).copied().collect();
             expected.sort_unstable();
 
             for path in ["/panel/legajo", "/panel/noticias"] {
@@ -1575,11 +1657,11 @@ mod tests {
         assert!(!aside.contains("h-topbar"), "no logo block: {aside}");
         assert!(has_class(open_tags(aside, "<aside")[0], "lg:top-topbar"));
 
-        // Organization on the left (the session carries no organization
-        // name yet, so the product name stands in).
+        // Organization on the left: its saved name (S4 of
+        // `usuarios-roles-ajustes`; the demo company's).
         let org = open_tags(header, "data-org-name");
         assert_eq!(org.len(), 1, "{header}");
-        assert!(header.contains(">Nexo</span>"), "{header}");
+        assert!(header.contains(">Nexo Demo</span>"), "{header}");
         let org_at = header.find(org[0]).unwrap();
 
         // No help button until help has a target (L13 advisory): removed,
@@ -1652,8 +1734,11 @@ mod tests {
 
         for (email, path, home, shows_jornada, shows_invite) in [
             (admin, "/panel/noticias", "/panel", true, true),
-            (leader, "/panel/noticias", "/panel", true, false),
-            (employee, "/panel/noticias", "/panel", true, false),
+            // Without a legajo there is nothing to punch for: only who holds
+            // `reloj.fichar` (an admin holds every permission) gets the
+            // link (S18 of `odd/tasks/usuarios-roles-ajustes.md`).
+            (leader, "/panel/noticias", "/panel", false, false),
+            (employee, "/panel/noticias", "/panel", false, false),
             (admin, "/admin", "/admin", false, true),
             (admin, "/admin/usuarios", "/admin", false, true),
             (admin, "/admin/vacaciones", "/admin", false, true),
@@ -1681,7 +1766,10 @@ mod tests {
             assert_eq!(attr(brand[0], "href"), Some(home), "{path}");
             let brand_html = element(bar, "a");
             assert!(brand_html.contains(">N</span>"), "{path}: {brand_html}");
-            assert!(brand_html.contains(">Nexo</span>"), "{path}: {brand_html}");
+            assert!(
+                brand_html.contains(">Nexo Demo</span>"),
+                "{path}: {brand_html}"
+            );
 
             // Only working controls (S5): no search or help. The bell
             // (S7 of `vacaciones-cierre`) is there for every role, between
@@ -1739,11 +1827,13 @@ mod tests {
     /// Notice every admin-only page shows to a leader or an employee.
     const DENIED: &str = "No tenés permisos para esta acción.";
     /// Every `/admin` URL the console serves.
-    const ADMIN_URLS: [&str; 4] = [
+    const ADMIN_URLS: [&str; 6] = [
         "/admin",
         "/admin/usuarios",
+        "/admin/roles",
         "/admin/vacaciones",
         "/admin/turnos",
+        "/admin/ajustes",
     ];
 
     /// The element (`<p …>…</p>`) that carries the denied notice.
@@ -1788,13 +1878,21 @@ mod tests {
             let hrefs: Vec<String> = links(aside).into_iter().map(|(href, _)| href).collect();
             assert_eq!(
                 hrefs,
-                ["/admin/usuarios", "/admin/vacaciones", "/admin/turnos"],
+                [
+                    "/admin/usuarios",
+                    "/admin/roles",
+                    "/admin/vacaciones",
+                    "/admin/turnos",
+                    "/admin/ajustes"
+                ],
                 "{path}: admin entries"
             );
             for (group, label) in [
                 ("personas", "Usuarios"),
+                ("personas", "Roles y permisos"),
                 ("tiempo", "Vacaciones y permisos"),
                 ("tiempo", "Turnos"),
+                ("organizacion", "Ajustes"),
             ] {
                 let header = open_tags(aside, &format!(r#"id="nav-grupo-{group}""#));
                 assert_eq!(header.len(), 1, "{path}: grouped under {group}");
@@ -1816,9 +1914,9 @@ mod tests {
             assert_eq!(body.matches(">Salir<").count(), 1, "{path}");
         }
 
-        // Usuarios is the Legajos page; the index links to every section.
+        // Usuarios is the user list; the index links to every section.
         let (_, _, body) = page_get(app.clone(), "/admin/usuarios", Some(&admin)).await;
-        assert!(body.contains(">Legajos</h1>"), "the Legajos page");
+        assert!(body.contains(">Usuarios</h1>"), "the user list");
         let current: Vec<String> = links(sidebar(&body))
             .into_iter()
             .filter(|(_, current)| *current)
@@ -1846,10 +1944,12 @@ mod tests {
             .into_iter()
             .filter(|tag| has_class(tag, "rounded-card"))
             .collect();
-        assert_eq!(hub.len(), 3, "one hub card per admin section");
+        assert_eq!(hub.len(), 5, "one hub card per admin section");
         assert_eq!(attr(hub[0], "href"), Some("/admin/usuarios"));
-        assert_eq!(attr(hub[1], "href"), Some("/admin/vacaciones"));
-        assert_eq!(attr(hub[2], "href"), Some("/admin/turnos"));
+        assert_eq!(attr(hub[1], "href"), Some("/admin/roles"));
+        assert_eq!(attr(hub[2], "href"), Some("/admin/vacaciones"));
+        assert_eq!(attr(hub[3], "href"), Some("/admin/turnos"));
+        assert_eq!(attr(hub[4], "href"), Some("/admin/ajustes"));
         assert!(main.contains(">Usuarios</span>"), "hub card title");
         assert!(
             main.contains(">Vacaciones y permisos</span>"),
@@ -2372,13 +2472,16 @@ mod tests {
             }
         }
 
-        for (path, marker) in [
-            ("/panel", POST_MARKER),
-            ("/panel/muro", POST_MARKER),
-            ("/panel/noticias", NEWS_MARKER),
-            ("/panel/vacaciones", LEAVE_MARKER),
-            ("/panel/aprobaciones", LEAVE_MARKER),
-            ("/admin/usuarios", POSITION_MARKER),
+        // (page, what it renders, how its resource streams it). The user
+        // list shows no puesto: it renders the legajo's hire date, which
+        // streams as the date itself.
+        for (path, marker, streamed) in [
+            ("/panel", POST_MARKER, POST_MARKER),
+            ("/panel/muro", POST_MARKER, POST_MARKER),
+            ("/panel/noticias", NEWS_MARKER, NEWS_MARKER),
+            ("/panel/vacaciones", LEAVE_MARKER, LEAVE_MARKER),
+            ("/panel/aprobaciones", LEAVE_MARKER, LEAVE_MARKER),
+            ("/admin/usuarios", "01/01/2025", "2025-01-01"),
         ] {
             let (_, _, body) = page_get(app.clone(), path, Some(&admin)).await;
             assert!(
@@ -2387,7 +2490,7 @@ mod tests {
             );
             if !resolved_resources(&body)
                 .iter()
-                .any(|data| data.contains(marker))
+                .any(|data| data.contains(streamed))
             {
                 failures.push(format!("{path}: {marker} rendered but not streamed"));
             }

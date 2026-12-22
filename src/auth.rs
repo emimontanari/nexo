@@ -16,10 +16,13 @@
 //! them). An account without a legajo is unaffected.
 
 use crate::layout::PanelShell;
+use crate::shell::panel_session;
 use leptos::prelude::*;
 use leptos_router::components::Redirect;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+pub mod access;
 
 /// Role of a platform user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,18 +140,6 @@ pub mod ssr {
         current_user_from_session()
             .await?
             .ok_or_else(|| ServerFnError::new("Necesitás iniciar sesión."))
-    }
-
-    /// Requires one of the given roles; admins always pass. So an empty
-    /// list means admin-only (`&[]` and `&[Role::Admin]` are equivalent),
-    /// never "any role": use [`require_user`] for that.
-    pub async fn require_any_role(roles: &[Role]) -> Result<AuthUser, ServerFnError> {
-        let user = require_user().await?;
-        if user.role == Role::Admin || roles.contains(&user.role) {
-            Ok(user)
-        } else {
-            Err(ServerFnError::new("No tenés permisos para esta acción."))
-        }
     }
 
     /// Error shown when credentials are wrong or the email does not exist.
@@ -1104,7 +1095,7 @@ pub mod ssr {
     /// Sets (or expires, with `max_age_seconds = 0`) the session cookie
     /// on the current server-function response. Both carry the same
     /// attributes, `Secure` included when configured (`NEXO_COOKIE_SECURE`).
-    fn set_cookie_header(token: &str, max_age_seconds: i64) {
+    pub(in crate::auth) fn set_cookie_header(token: &str, max_age_seconds: i64) {
         let Some(options) = use_context::<ResponseOptions>() else {
             return;
         };
@@ -1176,19 +1167,32 @@ pub mod ssr {
     }
 
     /// Inserts a session row (storing only the token's hash) with the
-    /// standard 7-day expiry.
-    pub async fn create_session_row(
-        pool: &PgPool,
+    /// standard 7-day expiry. Only a successful sign-in opens one, so the
+    /// same statement records the account's first sign-in, once (S1 of
+    /// `odd/tasks/usuarios-roles-ajustes.md`: it ends "Sin ingresar").
+    /// Recording it also deletes the account's pending invitation link: an
+    /// invitation is only for an account that never signed in
+    /// ([`super::access`]). Runs on a pool or inside a transaction (a
+    /// password chosen through an access link signs in with it).
+    pub async fn create_session_row<'e>(
+        executor: impl sqlx::PgExecutor<'e>,
         user_id: Uuid,
         token: &str,
     ) -> Result<(), ServerFnError> {
         sqlx::query(
-            "INSERT INTO sessions (token_hash, user_id, expires_at) \
+            "WITH first_sign_in AS ( \
+                 UPDATE users SET first_sign_in_at = now() \
+                 WHERE id = $2 AND first_sign_in_at IS NULL RETURNING id), \
+             invitation AS ( \
+                 DELETE FROM access_links \
+                 WHERE user_id IN (SELECT id FROM first_sign_in) \
+                   AND purpose = 'invitation') \
+             INSERT INTO sessions (token_hash, user_id, expires_at) \
              VALUES ($1, $2, now() + interval '7 days')",
         )
         .bind(hash_token(token))
         .bind(user_id)
-        .execute(pool)
+        .execute(executor)
         .await?;
         Ok(())
     }
@@ -1661,15 +1665,16 @@ pub mod ssr {
 // Components
 // ---------------------------------------------------------------------------
 
-/// Wraps protected panel pages: resolves the session, redirects to `/acceso`
-/// when signed out, and renders the panel shell otherwise.
+/// Wraps protected panel pages: resolves the session (with the brand of its
+/// organization, in the same call: [`panel_session`]), redirects to
+/// `/acceso` when signed out, and renders the panel shell otherwise.
 #[component]
 pub fn WithAuth(children: ChildrenFn) -> impl IntoView {
     view! {
-        <Await future=current_user() blocking=true let:session>
+        <Await future=panel_session() blocking=true let:session>
             {match session.clone() {
-                Ok(Some(user)) => view! {
-                    <PanelShell user>{children()}</PanelShell>
+                Ok(Some((user, brand, held))) => view! {
+                    <PanelShell user brand held>{children()}</PanelShell>
                 }
                 .into_any(),
                 _ => view! { <Redirect path="/acceso"/> }.into_any(),

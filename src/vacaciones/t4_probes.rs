@@ -867,7 +867,23 @@ async fn t4_probes_migration_0014_on_a_database_at_0013(pool: sqlx::PgPool) {
 
     let req_after_old_cols = q("SELECT string_agg((to_jsonb(lr) - 'cancelled_by' - 'cancelled_at')::text, '\n' ORDER BY id) FROM leave_requests lr").await;
     let trails = q("SELECT string_agg(concat_ws(' ', id, status, approver_id, decided_at, cancelled_by, cancelled_at), '\n' ORDER BY id) FROM leave_requests").await;
-    let emp_after = q("SELECT md5(string_agg((to_jsonb(e) - 'opening_leave_days')::text, '|' ORDER BY id)) FROM employees e").await;
+    // 0039 (S1 of `usuarios-roles-ajustes`) runs in the full run too: it
+    // dates the legajo's status (`status_changed_at`, its creation for
+    // every existing row, checked below), so that column is left out.
+    // 0041 (S5 of `usuarios-roles-ajustes`) too: it links each legajo to
+    // the position of its text (`position_id`, checked below; the text is
+    // in the fingerprint), so that column is left out.
+    let emp_after = q("SELECT md5(string_agg((to_jsonb(e) - 'opening_leave_days' - 'status_changed_at' - 'position_id')::text, '|' ORDER BY id)) FROM employees e").await;
+    let dated = q("SELECT bool_and(status_changed_at = created_at)::text FROM employees").await;
+    assert_eq!(
+        dated, "true",
+        "0039 dates each status at the legajo's creation"
+    );
+    let linked = q("SELECT bool_and(COALESCE(p.name = e.position AND p.tenant_id = e.tenant_id, false))::text FROM employees e LEFT JOIN positions p ON p.id = e.position_id").await;
+    assert_eq!(
+        linked, "true",
+        "0041 links each legajo to the position named as its text"
+    );
     let openings =
         q("SELECT string_agg(opening_leave_days::text, ',' ORDER BY id) FROM employees").await;
     let n_after = q("SELECT COUNT(*)::text FROM leave_requests").await;

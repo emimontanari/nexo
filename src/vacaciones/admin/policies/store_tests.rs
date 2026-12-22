@@ -59,14 +59,15 @@ pub(super) async fn snapshot(pool: &sqlx::PgPool, tenant: Uuid) -> Vec<String> {
     .unwrap()
 }
 
-/// `(user, field, from period, old, new)` of `tenant`'s log, by field.
+/// `(user, field, from period, old, new)` of `tenant`'s log, in the order
+/// it was recorded.
 async fn log(
     pool: &sqlx::PgPool,
     tenant: Uuid,
 ) -> Vec<(Option<Uuid>, String, Option<i32>, String, String)> {
     sqlx::query_as(
         "SELECT changed_by, field, effective_from_period, old_value, new_value \
-         FROM leave_policy_changes WHERE tenant_id = $1 ORDER BY changed_at, field, seq",
+         FROM leave_policy_changes WHERE tenant_id = $1 ORDER BY seq",
     )
     .bind(tenant)
     .fetch_all(pool)
@@ -267,8 +268,9 @@ async fn the_change_log_keeps_only_what_changed(pool: sqlx::PgPool) {
         log(&pool, DEMO_ORG_ID).await,
         [
             carry,
-            row(&ada, "min_stretch_days", "7", "10"),
+            // One save records its fields in the order of the form.
             row(&ada, "monday", "warn", "block"),
+            row(&ada, "min_stretch_days", "7", "10"),
             row(&ada, "window_from", "10-01", "11-01"),
             row(
                 &bruno,

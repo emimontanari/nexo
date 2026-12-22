@@ -3,10 +3,16 @@
 //! `design/control-horario/01-colaboradores-diario.html`, `02-filtros.html`
 //! and `03-semanal.html`.
 //!
-//! Who sees it: RR.HH. (admin) every legajo of the company and a leader
-//! their direct reports, never themselves (the schedule's own team rule,
-//! [`crate::turnos::assignment::ssr::people`]); a collaborator has no entry
-//! in the navigation and is refused by the page and by its endpoint.
+//! Who sees it: whoever holds `control_horario.ver_equipo` (T9 of
+//! `odd/tasks/usuarios-roles-ajustes.md`): RR.HH. (Administrador) every
+//! legajo of the company and a leader — whoever has an active direct
+//! report — their direct reports, never themselves (the schedule's own team
+//! rule, [`crate::turnos::assignment::ssr::people`]); anybody else has no
+//! entry in the navigation and is refused by the page and by its endpoint.
+//! The CSV asks `control_horario.exportar`, the day editor
+//! `control_horario.corregir` and the queue of requests
+//! `control_horario.decidir_correcciones`, each over the same people, and
+//! the page offers each part only to who holds it.
 //!
 //! A person's day is computed on the server, in ONE place ([`ssr::report_at`]
 //! with the rules of [`rules`]), for every period: diario (the company's
@@ -31,10 +37,19 @@
 //! ([`timesheet`], [`sheet_page`]), a day per row computed by the same
 //! [`ssr::evaluate_at`] as the table.
 //!
+//! A person asks for a correction of their own punches and RR.HH. or their
+//! direct leader decides it ([`requests`]), in the "Aprobaciones" tab of
+//! `06-aprobaciones.html` (`approvals`).
+//!
+//! The CSV reports of `07-reportes.html` (S8, T8) live in [`export`]: the
+//! "Generar reportes" action, the download button and its drawer, the
+//! reports page and the plain GET route that downloads the consolidated or
+//! detailed report for the listing's period and filters, scoped exactly as
+//! the table is ([`ssr::evaluate_at`], never a second computation).
+//!
 //! Not here yet (the next units, and their controls are not shown until
-//! then): the "Aprobaciones" tab, a collaborator asking for a correction of
-//! their own punches, overtime requests, the download of a report and
-//! "Generar reportes".
+//! then): overtime requests (S7 names them without saying what one asks
+//! for nor what approving one does).
 
 use std::collections::HashSet;
 
@@ -46,24 +61,35 @@ use uuid::Uuid;
 
 use crate::turnos::schedule::SchedulePerson;
 
+pub mod approvals;
 pub mod corrections;
 pub mod editor;
+pub mod export;
 pub mod filters;
 pub mod page;
+pub mod requests;
 pub mod rules;
 pub mod sheet_page;
 pub mod timesheet;
 
+pub use approvals::ApprovalsPage;
+pub use export::ReportesPage;
 pub use page::ControlHorarioPage;
 pub use rules::{Incident, Presence};
 pub use sheet_page::TimesheetPage;
 
 #[cfg(all(test, feature = "ssr"))]
+mod approval_tests;
+#[cfg(all(test, feature = "ssr"))]
 mod correction_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod editor_tests;
 #[cfg(all(test, feature = "ssr"))]
+mod export_tests;
+#[cfg(all(test, feature = "ssr"))]
 mod page_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod request_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod tests;
 
@@ -402,12 +428,12 @@ pub mod ssr {
     use super::rules::{self, Day, Incident};
     use super::{
         ids_of, resolve_period, ControlInput, ControlReport, DayLine, DayTotal, IncidentCount,
-        Period, PersonLine, RunLine, ScheduledShift, DENIED, MAX_FILTER_AREAS, MAX_FILTER_PEOPLE,
+        Period, PersonLine, RunLine, ScheduledShift, MAX_FILTER_AREAS, MAX_FILTER_PEOPLE,
         TOO_MANY_AREAS, TOO_MANY_PEOPLE,
     };
-    use crate::attendance::clock::ssr::{complete_local_runs, local_marks_of};
-    use crate::attendance::marks::Mark;
-    use crate::auth::{AuthUser, Role};
+    use crate::attendance::clock::ssr::run_marks_of;
+    use crate::attendance::marks::{runs_by_day, Mark};
+    use crate::auth::AuthUser;
     use crate::turnos::assignment::ssr::{people, published, View};
     use crate::turnos::schedule::{DaySchedule, RuleOrigin, SchedulePerson};
 
@@ -429,7 +455,15 @@ pub mod ssr {
         input: &ControlInput,
         now: DateTime<Utc>,
     ) -> Result<ControlReport, ServerFnError> {
-        Ok(evaluate_at(pool, user, input, now).await?.report)
+        Ok(evaluate_at(
+            pool,
+            user,
+            crate::permissions::Permission::TimeControlTeam,
+            input,
+            now,
+        )
+        .await?
+        .report)
     }
 
     /// The table of a period and every day of every row.
@@ -441,7 +475,10 @@ pub mod ssr {
 
     /// The one computation of the time control: the table of `input` for
     /// `user` as of `now`, with each person's days, which is what the
-    /// table, the timesheet and the day editor show.
+    /// table, the timesheet, the CSV and the day editor show, over the
+    /// people `permission` reaches for `user` (`control_horario.ver_equipo`,
+    /// `.exportar` or `.corregir`; refused when they do not hold it). The
+    /// grants are resolved here, once for the request.
     ///
     /// Queries, whatever the number of people and days: the company's zone
     /// (one, plus one to check the zone's name the first time a process
@@ -455,13 +492,16 @@ pub mod ssr {
     pub async fn evaluate_at(
         pool: &PgPool,
         user: &AuthUser,
+        permission: crate::permissions::Permission,
         input: &ControlInput,
         now: DateTime<Utc>,
     ) -> Result<Evaluated, ServerFnError> {
-        let view = match user.role {
-            Role::Employee => return Err(ServerFnError::new(DENIED)),
-            Role::Admin | Role::Leader => View::of(user),
-        };
+        // Who the reader sees for `permission` (T9 of
+        // `odd/tasks/usuarios-roles-ajustes.md`): RR.HH. the company, a
+        // leader their direct reports; anybody else is refused.
+        let grants = crate::permissions::ssr::resolve(pool, user).await?;
+        grants.check(permission)?;
+        let view = View::over(&grants, permission);
         let wanted = ids_of(&input.people, MAX_FILTER_PEOPLE, TOO_MANY_PEOPLE)
             .map_err(ServerFnError::new)?;
         let areas =
@@ -489,18 +529,9 @@ pub mod ssr {
         let mut all_days = BTreeMap::new();
         if !ids.is_empty() {
             let schedule = published(pool, tenant_id, &ids, start, end).await?;
-            // The day before brings the runs that began then (a night in
-            // course today); the day after, the exits of the last day's
-            // night runs.
-            let (from, to) = (
-                start.pred_opt().unwrap_or(start),
-                end.succ_opt().unwrap_or(end),
-            );
             let mut conn = pool.acquire().await?;
-            let mut marks = local_marks_of(&mut conn, tenant_id, &ids, from, to, &zone).await?;
-            if to < today {
-                complete_local_runs(&mut conn, tenant_id, &mut marks, to, &zone, now).await?;
-            }
+            let marks =
+                run_marks_of(&mut conn, tenant_id, &ids, (start, end), today, &zone, now).await?;
             drop(conn);
             let mut days: BTreeMap<Uuid, Vec<&DaySchedule>> = BTreeMap::new();
             for day in &schedule.days {
@@ -552,14 +583,10 @@ pub mod ssr {
         leaves: &HashSet<(Uuid, NaiveDate)>,
         judging: Judging,
     ) -> (PersonLine, Vec<DayTotal>) {
-        let runs = rules::runs(marks);
-        let latest_open = runs.last().is_some_and(|run| rules::is_open(run));
-        let mut by_day: BTreeMap<NaiveDate, Vec<&[Mark]>> = BTreeMap::new();
-        for run in &runs {
-            if let Some(entry) = run.first() {
-                by_day.entry(entry.at.date()).or_default().push(run);
-            }
-        }
+        let latest_open = rules::runs(marks)
+            .last()
+            .is_some_and(|run| rules::is_open(run));
+        let by_day = runs_by_day(marks);
         let mut row = PersonLine {
             person: person.clone(),
             scheduled_minutes: 0,

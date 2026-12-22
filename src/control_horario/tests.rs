@@ -796,12 +796,19 @@ async fn rrhh_sees_the_company_a_leader_only_their_reports_a_collaborator_nothin
             == 2
     );
 
-    // A leader without a legajo has no team.
-    let nobody = report(&pool, &as_user(Role::Leader, None), &daily(D), D, "12:00").await;
-    assert!(nobody.rows.is_empty() && nobody.scope.is_empty());
+    // A stored leader without a legajo has nobody reporting to them, so
+    // they are no Líder and are refused ((a) of T9 of
+    // `odd/tasks/usuarios-roles-ajustes.md`).
+    let now = instant(&pool, D, "12:00").await;
+    let nobody = ssr::report_at(&pool, &as_user(Role::Leader, None), &daily(D), now).await;
+    assert_eq!(
+        nobody
+            .map(|_| ())
+            .map_err(|err| crate::attendance::clock::refusal_text(&err)),
+        Err(DENIED.to_owned())
+    );
 
     // A collaborator is refused.
-    let now = instant(&pool, D, "12:00").await;
     let refused =
         ssr::report_at(&pool, &as_user(Role::Employee, Some(c.ana)), &daily(D), now).await;
     assert_eq!(
@@ -888,6 +895,21 @@ pub(super) async fn page(app: &axum::Router, path: &str, session: &str) -> Strin
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK, "{path}");
     text(response).await
+}
+
+/// Saves Líder's default permissions without `gone`, as RR.HH.
+/// (`admin@control.test`) does in the roles screen.
+pub(super) async fn leader_without(pool: &sqlx::PgPool, gone: &[crate::permissions::Permission]) {
+    use crate::permissions::{Permission, SystemRole};
+
+    let admin = super::correction_tests::signed(pool, "admin@control.test").await;
+    let keys: Vec<String> = Permission::all()
+        .filter(|p| p.default_for(SystemRole::Leader) && !gone.contains(p))
+        .map(|p| p.key().to_owned())
+        .collect();
+    crate::permissions::roles::ssr::save(pool, &admin, SystemRole::Leader, &keys)
+        .await
+        .unwrap();
 }
 
 #[sqlx::test(migrations = "./migrations")]

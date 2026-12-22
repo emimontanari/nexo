@@ -92,7 +92,7 @@ async fn rows(pool: &sqlx::PgPool, tenant: Uuid) -> Vec<String> {
 async fn log(pool: &sqlx::PgPool, tenant: Uuid) -> Vec<String> {
     sqlx::query_scalar(
         "SELECT concat_ws('|', changed_by, field, coalesce(effective_from_period::text, '-'), old_value, new_value) \
-         FROM leave_policy_changes WHERE tenant_id = $1 ORDER BY changed_at, field, seq",
+         FROM leave_policy_changes WHERE tenant_id = $1 ORDER BY seq",
     )
     .bind(tenant)
     .fetch_all(pool)
@@ -1367,35 +1367,74 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 || x.as_str() == "leave_types|visible|boolean"
                 || x.as_str() == "leave_types|position|integer"
                 // 0029 (the sheets' import trail, S9 of `vacaciones-cierre`)
-                // too; its UNIQUE on leave_requests adds no column.
+                // too; its UNIQUE on leave_requests adds no column. 0031
+                // adds the trail's `hours` (S9 of `licencias-referencia`).
                 || x.starts_with("leave_sheet_imports|")
                 || x.starts_with("leave_sheet_import_rows|")
                 // 0030 (what an approval took from the bank) too.
                 || x.as_str() == "leave_requests|bank_minutes_consumed|integer"
-                // 0031 (the attendance mark's workplace, S1 of `asistencia`)
+                // 0032 (the attendance mark's workplace, S1 of `asistencia`)
                 // too; its widened kind CHECK and its index add no column.
                 || x.as_str() == "attendance_events|workplace|text"
-                // 0032 (the shift template's colour and archive trail, S10)
+                // 0033 (the shift template's colour and archive trail, S10)
                 // too; its CHECK, UNIQUE and partial index add no column.
                 || x.as_str() == "shifts|color|text"
                 || x.as_str() == "shifts|archived_at|timestamp with time zone"
-                // 0033 (the shift's description and extra ranges, S14) too;
+                // 0034 (the shift's description and extra ranges, S14) too;
                 // its CHECKs and keys add no other column.
                 || x.as_str() == "shifts|description|text"
                 || x.starts_with("shift_ranges|")
-                // 0034 (the shift patterns of S13 and S14) too; its keys,
+                // 0035 (the shift patterns of S13 and S14) too; its keys,
                 // indexes and CHECKs add no column beyond these two tables.
                 || x.starts_with("shift_patterns|")
                 || x.starts_with("shift_pattern_days|")
-                // 0035 (the schedule of a person, T5a) too; its keys,
+                // 0036 (the schedule of a person, T5a) too; its keys,
                 // indexes and CHECKs add no column beyond these two tables.
                 || x.starts_with("shift_entry_rules|")
                 || x.starts_with("shift_pattern_assignments|")
-                // 0036 (corrections of punches by authority, T7) too: the
+                // 0037 (corrections of punches by authority, T7) too: the
                 // punch's voiding and the record; its keys, CHECKs, index
                 // and triggers add no other column.
                 || x.as_str() == "attendance_events|voided_at|timestamp with time zone"
-                || x.starts_with("attendance_corrections|")),
+                || x.starts_with("attendance_corrections|")
+                // 0038 (corrections a person asks for, T7) too: the requests,
+                // their changes and the record's `request_id` (under the
+                // prefix above); its keys, CHECKs, indexes and triggers add
+                // no other column.
+                || x.starts_with("attendance_requests|")
+                || x.starts_with("attendance_request_changes|")
+                // 0039 (the user list's states, S1 of
+                // `usuarios-roles-ajustes`) too: when the legajo's status
+                // changed and the account's first sign-in; its index adds
+                // no column.
+                || x.as_str() == "employees|status_changed_at|timestamp with time zone"
+                || x.as_str() == "users|first_sign_in_at|timestamp with time zone"
+                // 0040 (the organization's general settings, S4 and S6 of
+                // `usuarios-roles-ajustes`) too: its support e-mail, language
+                // and brand colour; its CHECKs add no other column.
+                || x.as_str() == "organizations|support_email|text"
+                || x.as_str() == "organizations|locale|text"
+                || x.as_str() == "organizations|brand_color|text"
+                // 0041 (áreas and positions, S5 of `usuarios-roles-ajustes`)
+                // too: the área's description, the catalogue of positions
+                // and the legajo's position; its keys, index and CHECKs add
+                // no other column.
+                || x.as_str() == "departments|description|text"
+                || x.starts_with("positions|")
+                || x.as_str() == "employees|position_id|uuid"
+                // 0042 (roles and permissions, S7 of
+                // `usuarios-roles-ajustes`) too: each company's grants of
+                // the editable roles and the record of their changes; its
+                // keys, CHECKs, functions and trigger add no other column.
+                // 0043 (the order of two audit records) too: the `seq` of
+                // `role_changes` and of `attendance_corrections`, under
+                // their prefixes; its unique indexes add no other column.
+                || x.starts_with("role_permissions|")
+                || x.starts_with("role_changes|")
+                // 0044 (access links, T10a of `usuarios-roles-ajustes`)
+                // too: the links to choose a password; its keys and CHECKs
+                // add no other column.
+                || x.starts_with("access_links|")),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

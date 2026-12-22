@@ -11,7 +11,7 @@
 //! **What a correction does.** It adds a punch, changes the time of one, or
 //! voids one, and never deletes nor rewrites a punch in place: changing the
 //! time voids the punch and adds one of the same kind at the new time.
-//! Every change is one row of `attendance_corrections` (migration 0036):
+//! Every change is one row of `attendance_corrections` (migration 0037):
 //! who, when, the reason, and the previous and new values. A voided punch
 //! stays stored and the editor lists it as voided; every reader of the clock
 //! reads only the effective ones.
@@ -327,9 +327,10 @@ pub mod ssr {
     };
     use crate::attendance::clock::ssr::lock_clock;
     use crate::attendance::marks::{ClockPhase, MarkKind};
-    use crate::auth::{AuthUser, Role};
+    use crate::auth::AuthUser;
     use crate::control_horario::ssr::evaluate_at;
     use crate::control_horario::{ControlInput, DENIED};
+    use crate::permissions::Permission;
     use crate::turnos::assignment::ssr::View;
     use crate::turnos::schedule::{parse_date, EMPLOYEE_NOT_FOUND};
 
@@ -355,7 +356,14 @@ pub mod ssr {
             people: vec![employee.to_string()],
             ..ControlInput::default()
         };
-        let mut evaluated = evaluate_at(pool, user, &input, now).await?;
+        let mut evaluated = evaluate_at(
+            pool,
+            user,
+            crate::permissions::Permission::TimeControlCorrect,
+            &input,
+            now,
+        )
+        .await?;
         let person = evaluated
             .report
             .rows
@@ -384,8 +392,9 @@ pub mod ssr {
     }
 
     /// The punches the editor of `date` lists ([`day_punches`]), and the
-    /// punches a correction of that day voided, oldest first.
-    async fn listed(
+    /// punches a correction of that day voided, oldest first. A person's
+    /// own request form lists the same ([`super::super::requests`]).
+    pub(crate) async fn listed(
         conn: &mut PgConnection,
         tenant_id: Uuid,
         employee: Uuid,
@@ -467,6 +476,15 @@ pub mod ssr {
 
     /// The record of `date`, oldest first; the author by name, or by e-mail
     /// when they have no legajo.
+    ///
+    /// "Oldest" is the order the corrections were recorded in (`seq`), not
+    /// `created_at`: that instant is taken before the correction waits for
+    /// the person's lock, and a clock can step back, so a later correction
+    /// can carry an earlier one. The rows of one correction (one instant
+    /// and author: [`apply`] writes them all with its `now`, under the
+    /// lock, so no other correction of the person falls between them) read
+    /// in the order of the day, by the punch's time: they are applied at
+    /// once, and the order they were listed in carries no meaning.
     async fn record(
         conn: &mut PgConnection,
         tenant_id: Uuid,
@@ -483,7 +501,8 @@ pub mod ssr {
              JOIN users u ON u.tenant_id = c.tenant_id AND u.id = c.author_id \
              LEFT JOIN employees e ON e.tenant_id = u.tenant_id AND e.id = u.employee_id \
              WHERE c.tenant_id = $1 AND c.employee_id = $2 AND c.day = $3 \
-             ORDER BY c.created_at, COALESCE(c.new_at, c.previous_at), c.id",
+             ORDER BY min(c.seq) OVER (PARTITION BY c.created_at, c.author_id), \
+                      COALESCE(c.new_at, c.previous_at), c.seq",
         )
         .bind(tenant_id)
         .bind(employee)
@@ -581,18 +600,42 @@ pub mod ssr {
         input: &CorrectionInput,
         now: DateTime<Utc>,
     ) -> Result<(), ServerFnError> {
-        if user.role == Role::Employee {
-            return Err(ServerFnError::new(DENIED));
-        }
-        let view = View::of(user);
-        let tenant_id = user.tenant_id;
+        // `control_horario.corregir`, over the people it reaches.
+        let grants = crate::permissions::ssr::resolve(pool, user).await?;
+        grants.check(Permission::TimeControlCorrect)?;
+        let view = View::over(&grants, Permission::TimeControlCorrect);
+        let mut tx = pool.begin().await?;
+        apply(&mut tx, user, view, input, now, None).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Everything a correction does, inside the caller's transaction `conn`:
+    /// the reach of `view` over everybody the request touches, the clock's
+    /// lock of the person, the checks of the day as the request leaves it
+    /// and the writes, each change recorded with `author` as its author and
+    /// `request` (the person's request it applies, when there is one).
+    ///
+    /// The one implementation of a correction: [`correct_at`] commits it,
+    /// a person's request is checked by running it and rolling it back, and
+    /// an approval applies the request with it
+    /// ([`super::super::requests`]).
+    pub(crate) async fn apply(
+        conn: &mut PgConnection,
+        author: &AuthUser,
+        view: View,
+        input: &CorrectionInput,
+        now: DateTime<Utc>,
+        request: Option<Uuid>,
+    ) -> Result<(), ServerFnError> {
+        let tenant_id = author.tenant_id;
         let employee = legajo(&input.day.employee)?;
         let date = parse_date(&input.day.date).map_err(ServerFnError::new)?;
         let reason = checked_reason(&input.reason).map_err(ServerFnError::new)?;
         let plan = planned(&input.changes, date).map_err(ServerFnError::new)?;
         let referenced: Vec<Uuid> = plan.iter().filter_map(Planned::punch).collect();
 
-        let mut tx = pool.begin().await?;
+        let tx = conn;
         // Everybody the request touches: the day's person and the owner of
         // every punch it names. One of them beyond the caller's reach
         // refuses the whole request, before anything is read or written.
@@ -605,7 +648,7 @@ pub mod ssr {
         .await?;
         let mut touched = vec![employee];
         touched.extend(owners.iter().map(|(_, owner)| *owner));
-        view.confirm_writes(&mut tx, tenant_id, &touched)
+        view.confirm_writes(&mut *tx, tenant_id, &touched)
             .await
             .map_err(|err| {
                 // RR.HH. of another company is refused like anybody else
@@ -619,15 +662,15 @@ pub mod ssr {
         if owners.len() != referenced.len() || owners.iter().any(|(_, owner)| *owner != employee) {
             return Err(ServerFnError::new(PUNCH_UNKNOWN));
         }
-        lock_clock(&mut tx, tenant_id, employee).await?;
-        let zone = crate::leaves::clock::time_zone_in(&mut tx, tenant_id).await?;
+        lock_clock(&mut *tx, tenant_id, employee).await?;
+        let zone = crate::leaves::clock::time_zone_in(&mut *tx, tenant_id).await?;
         let local_now: NaiveDateTime =
             sqlx::query_scalar("SELECT ($1::timestamptz AT TIME ZONE $2)::timestamp")
                 .bind(now)
                 .bind(&zone)
                 .fetch_one(&mut *tx)
                 .await?;
-        let day = listed(&mut tx, tenant_id, employee, date, &zone).await?;
+        let day = listed(&mut *tx, tenant_id, employee, date, &zone).await?;
         let mut old: Vec<&EditorPunch> = Vec::with_capacity(referenced.len());
         for id in &referenced {
             let punch = day
@@ -670,13 +713,21 @@ pub mod ssr {
         if added.iter().any(|step| step.at > local_now) {
             return Err(ServerFnError::new(IN_FUTURE));
         }
-        sequence(&mut tx, tenant_id, employee, date, &zone, &old, added).await?;
+        sequence(&mut *tx, tenant_id, employee, date, &zone, &old, added).await?;
 
+        let on_record = Record {
+            author,
+            employee,
+            date,
+            reason: &reason,
+            now,
+            request,
+        };
         for step in &plan {
             match step {
                 Planned::Add { kind, at } => {
                     let (id, new_at) =
-                        insert(&mut tx, tenant_id, employee, *at, *kind, None, &zone).await?;
+                        insert(&mut *tx, tenant_id, employee, *at, *kind, None, &zone).await?;
                     let change = Change {
                         action: ChangeAction::Add,
                         kind: *kind,
@@ -685,12 +736,13 @@ pub mod ssr {
                         previous: None,
                         new: Some(new_at),
                     };
-                    write(&mut tx, user, employee, date, &reason, now, change).await?;
+                    write(&mut *tx, &on_record, change).await?;
                 }
                 Planned::Retime { punch, at } => {
-                    let (previous, kind, workplace) = void(&mut tx, tenant_id, *punch, now).await?;
+                    let (previous, kind, workplace) =
+                        void(&mut *tx, tenant_id, *punch, now).await?;
                     let (id, new_at) =
-                        insert(&mut tx, tenant_id, employee, *at, kind, workplace, &zone).await?;
+                        insert(&mut *tx, tenant_id, employee, *at, kind, workplace, &zone).await?;
                     let change = Change {
                         action: ChangeAction::Retime,
                         kind,
@@ -699,10 +751,10 @@ pub mod ssr {
                         previous: Some(previous),
                         new: Some(new_at),
                     };
-                    write(&mut tx, user, employee, date, &reason, now, change).await?;
+                    write(&mut *tx, &on_record, change).await?;
                 }
                 Planned::Void { punch } => {
-                    let (previous, kind, _) = void(&mut tx, tenant_id, *punch, now).await?;
+                    let (previous, kind, _) = void(&mut *tx, tenant_id, *punch, now).await?;
                     let change = Change {
                         action: ChangeAction::Void,
                         kind,
@@ -711,11 +763,10 @@ pub mod ssr {
                         previous: Some(previous),
                         new: None,
                     };
-                    write(&mut tx, user, employee, date, &reason, now, change).await?;
+                    write(&mut *tx, &on_record, change).await?;
                 }
             }
         }
-        tx.commit().await?;
         Ok(())
     }
 
@@ -852,33 +903,42 @@ pub mod ssr {
         new: Option<DateTime<Utc>>,
     }
 
-    /// Writes `change` to the record: by `user`, at `now`, for `reason`.
-    async fn write(
-        conn: &mut PgConnection,
-        user: &AuthUser,
+    /// What every row of one correction's record shares: its author, the
+    /// day, the reason, the instant and the request it applies.
+    struct Record<'a> {
+        author: &'a AuthUser,
         employee: Uuid,
         date: NaiveDate,
-        reason: &str,
+        reason: &'a str,
         now: DateTime<Utc>,
+        request: Option<Uuid>,
+    }
+
+    /// Writes `change` to the record of `on`.
+    async fn write(
+        conn: &mut PgConnection,
+        on: &Record<'_>,
         change: Change,
     ) -> Result<(), ServerFnError> {
         sqlx::query(
             "INSERT INTO attendance_corrections (tenant_id, employee_id, day, action, kind, \
-                 punch_id, replacement_id, previous_at, new_at, reason, author_id, created_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+                 punch_id, replacement_id, previous_at, new_at, reason, author_id, created_at, \
+                 request_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
         )
-        .bind(user.tenant_id)
-        .bind(employee)
-        .bind(date)
+        .bind(on.author.tenant_id)
+        .bind(on.employee)
+        .bind(on.date)
         .bind(change.action.as_str())
         .bind(change.kind.as_str())
         .bind(change.punch)
         .bind(change.replacement)
         .bind(change.previous)
         .bind(change.new)
-        .bind(reason)
-        .bind(user.id)
-        .bind(now)
+        .bind(on.reason)
+        .bind(on.author.id)
+        .bind(on.now)
+        .bind(on.request)
         .execute(conn)
         .await?;
         Ok(())

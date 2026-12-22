@@ -14,16 +14,21 @@
 
 use leptos::prelude::*;
 use leptos_router::hooks::{use_navigate, use_query_map};
+use leptos_router::params::ParamsMap;
 use leptos_router::NavigateOptions;
 use uuid::Uuid;
 
+use super::approvals::{Section, SectionNav};
 use super::editor::{DayEditorPanel, EditTarget};
+use super::export::{download_drawer_href, reports_href, DownloadDrawer, DOWNLOAD_PARAM};
 use super::filters::{difference, hours, incident_text, punches, step_noun, window_label, Query};
+use super::requests::pending_requests;
 use super::{time_control, ControlReport, DayLine, Incident, Period, PersonLine, Presence, Window};
+use crate::permissions::Permission;
 use crate::ui::{
     Button, ButtonSize, ButtonVariant, DateField, Drawer, DrawerFooter, DrawerSection, Icon,
-    IconButton, IconName, KebabMenu, MenuButton, MenuItem, PageHeader, PersonCell, SearchInput,
-    Skeleton, SkeletonKind, StatusPill, ToastRegion, Toasts,
+    IconButton, IconName, KebabMenu, MenuButton, MenuItem, PageActions, PageHeader, PersonCell,
+    SearchInput, Skeleton, SkeletonKind, StatusPill, ToastRegion, Toasts,
 };
 
 /// Title of the page.
@@ -51,6 +56,8 @@ pub struct Ui {
     pub areas: RwSignal<Vec<Uuid>>,
     /// The day the editor has open.
     pub editing: RwSignal<Option<EditTarget>>,
+    /// Whether the "Descargar reporte" drawer is open.
+    pub download: RwSignal<bool>,
     /// Bumped after a correction: the data is read again.
     pub refresh: RwSignal<u64>,
     /// The page's transient messages.
@@ -66,9 +73,16 @@ impl Ui {
             people: RwSignal::new(Vec::new()),
             areas: RwSignal::new(Vec::new()),
             editing: RwSignal::new(None),
+            download: RwSignal::new(false),
             refresh: RwSignal::new(0),
             toasts: Toasts::new(),
         }
+    }
+
+    /// Starts with the download drawer open (the `descargar=1` link).
+    pub fn with_download(mut self, open: bool) -> Self {
+        self.download = RwSignal::new(open);
+        self
     }
 
     /// Opens "Filtrar por" with the filters of `query`.
@@ -101,23 +115,93 @@ pub fn ControlHorarioPage() -> impl IntoView {
     // The server reads the period and the scope filters; the rest narrows
     // what it sent, so it is not part of the key.
     let input = Memo::new(move |_| url.with(Query::input));
-    let ui = Ui::new(url.with_untracked(|url| url.search.clone()));
+    let download_open = query.with_untracked(download_in_url);
+    let ui = Ui::new(url.with_untracked(|url| url.search.clone())).with_download(download_open);
     follow_url_search(url, ui);
+    follow_url_download(query, ui.download);
     // A correction reads the table again.
     let data = Resource::new(
         move || (input.get(), ui.refresh.get()),
         |(input, _)| time_control(input),
     );
-    // The title stays out of the transition: the page has one <h1>, also
-    // while the stream still carries the fallback. The editor and the
+    // What the reader holds here, as their shell brought it: the reports
+    // (`control_horario.exportar`) and the queue of requests
+    // (`control_horario.decidir_correcciones`).
+    let held = crate::permissions::held();
+    let exports = held.has(Permission::TimeControlExport);
+    let decides = held.has(Permission::TimeControlDecide);
+    // The count of the "Aprobaciones" tab: read once, outside the table a
+    // refetch rebuilds, and only by who decides.
+    let pending = Resource::new(
+        || (),
+        move |_| async move {
+            if decides {
+                pending_requests().await
+            } else {
+                Ok(0)
+            }
+        },
+    );
+    let navigate = use_navigate();
+    let close_download = Callback::new(move |_| {
+        ui.download.set(false);
+        let target = url.get_untracked().href();
+        navigate(
+            &target,
+            NavigateOptions {
+                scroll: false,
+                ..Default::default()
+            },
+        );
+    });
+    // The title stays out of the table's transition: the page has one
+    // <h1>, also while the stream still carries the fallback. Its "Generar
+    // reportes" action only appears when the server let the reader in (the
+    // same data, awaited in its own small transition). The editor and the
     // messages too: a refresh rebuilds the table, not them.
+    let header_data = data;
     view! {
         <div data-control="pagina" class="pb-6">
-            <PageHeader title=TITLE/>
+            <PageHeader title=TITLE>
+                <PageActions slot>
+                    <Transition fallback=|| ().into_view()>
+                        {move || Suspend::new(async move {
+                            match header_data.await {
+                                Ok(_) if exports => view! {
+                                    {move || {
+                                        let href = reports_href(&url.get());
+                                        view! {
+                                            <Button
+                                                variant=ButtonVariant::Outline
+                                                icon=IconName::FileText
+                                                href=href
+                                            >
+                                                "Generar reportes"
+                                            </Button>
+                                        }
+                                    }}
+                                }
+                                .into_any(),
+                                _ => ().into_any(),
+                            }
+                        })}
+                    </Transition>
+                </PageActions>
+            </PageHeader>
             <Transition fallback=|| view! { <Skeleton kind=SkeletonKind::Table rows=6/> }>
                 {move || Suspend::new(async move {
                     match data.await {
-                        Ok(report) => view! { <Board report url ui/> }.into_any(),
+                        Ok(report) => view! {
+                            <Board report url ui pending/>
+                            {exports.then(|| view! {
+                                <DownloadDrawer
+                                    url=url
+                                    open=Signal::derive(move || ui.download.get())
+                                    on_close=close_download
+                                />
+                            })}
+                        }
+                        .into_any(),
                         Err(err) => view! { <Refused url message=crate::attendance::clock::refusal_text(&err)/> }
                             .into_any(),
                     }
@@ -137,26 +221,71 @@ pub fn search_to_restore(current: &str, wanted: &str) -> Option<String> {
     (current != wanted).then(|| wanted.to_owned())
 }
 
-/// The search input follows the URL's search when it changes, and on every
-/// Back or Forward even when it did not: text typed before the debounce is
-/// in no history entry. It lives in the page, created once: a table built
-/// again after a refetch (a new period, a correction) never writes on
-/// mount. The router updates the URL in its own popstate listener,
-/// registered before this one.
+/// The search input follows the URL's search ([`follow_search`]).
 fn follow_url_search(url: Memo<Query>, ui: Ui) {
-    let restore = move |wanted: String| {
-        if let Some(text) = ui
-            .search
-            .with_untracked(|current| search_to_restore(current, &wanted))
-        {
-            ui.search.set(text);
+    follow_search(move || url.with(|query| query.search.clone()), ui.search);
+}
+
+/// Whether the URL asks for the download drawer (`descargar=1`).
+pub(super) fn download_in_url(query: &ParamsMap) -> bool {
+    query.get_str(DOWNLOAD_PARAM) == Some("1")
+}
+
+/// The download drawer follows the URL's `descargar=1` ([`follow_download`]).
+fn follow_url_download(query: Memo<ParamsMap>, download: RwSignal<bool>) {
+    follow_download(move || query.with(download_in_url), download);
+}
+
+/// The download drawer `download` follows `wanted` when it changes, and on
+/// every Back or Forward: it lives in the page, created once, outside the
+/// table a refetch rebuilds. The router updates the URL in its own popstate
+/// listener, registered before this one.
+pub(super) fn follow_download(
+    wanted: impl Fn() -> bool + Copy + Send + Sync + 'static,
+    download: RwSignal<bool>,
+) {
+    let restore = move |open: bool| {
+        if download.with_untracked(|current| *current != open) {
+            download.set(open);
         }
     };
-    let url_search = Memo::new(move |_| url.with(|query| query.search.clone()));
+    let url_open = Memo::new(move |_| wanted());
+    Effect::new(move |_| restore(url_open.get()));
+    Effect::new(move |_| {
+        let listener = window_event_listener(leptos::ev::popstate, move |_| {
+            restore(untrack(wanted));
+        });
+        on_cleanup(move || listener.remove());
+    });
+}
+
+/// Opens the drawer's signal and returns the URL of the listing that
+/// carries `descargar=1`.
+pub(super) fn open_download(download: RwSignal<bool>, query: &Query) -> String {
+    download.set(true);
+    download_drawer_href(query)
+}
+
+/// The search input `search` follows the URL's search (`wanted`) when it
+/// changes, and on every Back or Forward even when it did not: text typed
+/// before the debounce is in no history entry. It lives in the page,
+/// created once: a table built again after a refetch (a new period, a
+/// correction, a decision) never writes on mount. The router updates the
+/// URL in its own popstate listener, registered before this one.
+pub(super) fn follow_search(
+    wanted: impl Fn() -> String + Copy + Send + Sync + 'static,
+    search: RwSignal<String>,
+) {
+    let restore = move |wanted: String| {
+        if let Some(text) = search.with_untracked(|current| search_to_restore(current, &wanted)) {
+            search.set(text);
+        }
+    };
+    let url_search = Memo::new(move |_| wanted());
     Effect::new(move |_| restore(url_search.get()));
     Effect::new(move |_| {
         let listener = window_event_listener(leptos::ev::popstate, move |_| {
-            restore(url.with_untracked(|query| query.search.clone()));
+            restore(untrack(wanted));
         });
         on_cleanup(move || listener.remove());
     });
@@ -188,7 +317,14 @@ fn go(navigate: &impl Fn(&str, NavigateOptions), query: &Query) {
 
 /// The table of one period.
 #[component]
-pub fn Board(report: ControlReport, url: Memo<Query>, ui: Ui) -> impl IntoView {
+pub fn Board(
+    report: ControlReport,
+    url: Memo<Query>,
+    ui: Ui,
+    /// The count of the "Aprobaciones" tab, read by the page.
+    #[prop(optional)]
+    pending: Option<Resource<Result<u32, ServerFnError>>>,
+) -> impl IntoView {
     let period = report.period;
     let window = report.window();
     let today_view = period == Period::Daily && report.start == report.today;
@@ -249,15 +385,18 @@ pub fn Board(report: ControlReport, url: Memo<Query>, ui: Ui) -> impl IntoView {
     };
     view! {
         <section data-control="tabla" aria-label="Colaboradores">
-            <nav aria-label="Secciones de control horario" class="flex gap-1 border-b border-line">
-                <a
-                    href=super::filters::PAGE_HREF
-                    aria-current="page"
-                    class="-mb-px inline-flex h-10 items-center rounded-t-control border-b-2 border-brand-600 bg-brand-50 px-2 text-sm font-semibold text-brand-700"
-                >
-                    "Colaboradores"
-                </a>
-            </nav>
+            {match pending {
+                Some(pending) => view! {
+                    <Suspense fallback=|| view! { <SectionNav active=Section::Collaborators/> }>
+                        {move || Suspend::new(async move {
+                            let count = pending.await.ok();
+                            view! { <SectionNav active=Section::Collaborators pending=count/> }
+                        })}
+                    </Suspense>
+                }
+                .into_any(),
+                None => view! { <SectionNav active=Section::Collaborators/> }.into_any(),
+            }}
             <Toolbar report url ui today_view/>
             {(period == Period::Custom).then(|| view! { <CustomRange url/> })}
             <SearchInput
@@ -286,6 +425,9 @@ fn Toolbar(
     /// The daily view of the company's today: the only one with a state.
     today_view: bool,
 ) -> impl IntoView {
+    let navigate = use_navigate();
+    // The download is `control_horario.exportar`'s.
+    let exports = crate::permissions::held().has(Permission::TimeControlExport);
     let funnel_label = move || match url.with(Query::panel_count) {
         0 => "Filtrar".to_owned(),
         1 => "Filtrar, 1 filtro activo".to_owned(),
@@ -345,6 +487,36 @@ fn Toolbar(
             </span>
             <span class="flex-1"></span>
             <PeriodControls window=report.with_value(ControlReport::window) url/>
+            {move || exports.then(|| {
+                let href = download_drawer_href(&url.get());
+                let navigate = navigate.clone();
+                view! {
+                    <IconButton
+                        icon=IconName::Download
+                        label="Descargar reporte"
+                        href=href
+                        on:click=move |ev: leptos::ev::MouseEvent| {
+                            if ev.meta_key()
+                                || ev.ctrl_key()
+                                || ev.shift_key()
+                                || ev.alt_key()
+                                || ev.button() != 0
+                            {
+                                return;
+                            }
+                            ev.prevent_default();
+                            let target = open_download(ui.download, &url.get_untracked());
+                            navigate(
+                                &target,
+                                NavigateOptions {
+                                    scroll: false,
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                    />
+                }
+            })}
         </div>
     }
 }
@@ -761,6 +933,8 @@ fn DailyTable(
 /// One person of the daily table, and its open part.
 #[component]
 fn DayRow(line: PersonLine, window: Window, ui: Ui) -> impl IntoView {
+    // Editing the day is `control_horario.corregir`'s.
+    let corrects = crate::permissions::held().has(Permission::TimeControlCorrect);
     let id = line.person.id;
     let navigate = use_navigate();
     let act = Callback::new(move |key: String| match key.as_str() {
@@ -811,7 +985,7 @@ fn DayRow(line: PersonLine, window: Window, ui: Ui) -> impl IntoView {
             <td class=TD>{pills(&line, Period::Daily)}</td>
             <td class=format!("{TD} px-2 text-center")>
                 <KebabMenu
-                    items=row_actions()
+                    items=row_actions(corrects)
                     on_select=act
                     label=format!("Acciones de {name}")
                     size=ButtonSize::Sm
@@ -1076,11 +1250,11 @@ fn FilterPanel(report: StoredValue<ControlReport>, url: Memo<Query>, ui: Ui) -> 
     }
 }
 
-/// The actions of a row of the daily table: edit the day, see the
-/// person's timesheet.
-pub fn row_actions() -> Vec<MenuItem> {
-    vec![
-        MenuItem::new("editar", "Editar").with_icon(IconName::Pencil),
-        MenuItem::new("hoja", "Ver hoja de marcaje").with_icon(IconName::List),
-    ]
+/// The actions of a row of the daily table: edit the day (for who
+/// `corrects`), see the person's timesheet.
+pub fn row_actions(corrects: bool) -> Vec<MenuItem> {
+    let edit = corrects.then(|| MenuItem::new("editar", "Editar").with_icon(IconName::Pencil));
+    edit.into_iter()
+        .chain([MenuItem::new("hoja", "Ver hoja de marcaje").with_icon(IconName::List)])
+        .collect()
 }

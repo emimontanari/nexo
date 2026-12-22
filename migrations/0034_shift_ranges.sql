@@ -18,7 +18,7 @@
 -- per-tenant catalog lock.
 --
 -- `(tenant_id, shift_id)` points at the shift of the same company (the
--- composite key 0032 added), so a range can never belong to a shift of
+-- composite key 0033 added), so a range can never belong to a shift of
 -- another tenant; deleting a shift deletes its ranges.
 
 ALTER TABLE shifts
