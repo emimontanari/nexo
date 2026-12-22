@@ -11,6 +11,7 @@
 //! - [`TextAreaField`] with `max_length` shows a "n/max" counter (counted
 //!   like the browser's `maxlength`: UTF-16 units); [`TextField`] shows the
 //!   same counter when it is also given `with_counter`.
+//! - [`PasswordField`]: a password input with the button that shows it.
 //! - [`Toggle`]: a `role="switch"` button with title and description at its
 //!   left (README §2.6).
 //! - [`RadioCardGroup`]: radio inputs styled as cards inside a
@@ -322,6 +323,80 @@ pub fn TextField(
         />
     };
     frame.render(control, counter)
+}
+
+/// A password input with the button that shows or hides what was typed
+/// ("Mostrar la contraseña" / "Ocultar la contraseña", `aria-pressed`),
+/// inside the control; label, help and error as [`TextField`]'s.
+#[component]
+pub fn PasswordField(
+    /// Visible label.
+    #[prop(into)]
+    label: String,
+    /// The value, read and written by the input.
+    value: RwSignal<String>,
+    /// Whether it is shown as text (the button toggles it).
+    shown: RwSignal<bool>,
+    /// Id of the input (generated when absent).
+    #[prop(optional, into)]
+    id: Option<String>,
+    /// `name` (for native form submission).
+    #[prop(optional, into)]
+    name: Option<String>,
+    /// Placeholder.
+    #[prop(optional, into)]
+    placeholder: Option<String>,
+    /// Help line under the input.
+    #[prop(optional, into)]
+    help: Option<String>,
+    /// Error message; when present the input is `aria-invalid`.
+    #[prop(optional, into)]
+    error: MaybeProp<String>,
+    /// Sets `required` and marks the label with `*`.
+    #[prop(optional)]
+    required: bool,
+    /// `autocomplete` hint (`new-password` by default).
+    #[prop(default = "new-password".into(), into)]
+    autocomplete: String,
+) -> impl IntoView {
+    let frame = Frame::new(id, label, help, error, false, required);
+    let invalid = frame.invalid();
+    let control = view! {
+        <div class=move || {
+            let border = if invalid() { "border-danger" } else { "border-line-strong" };
+            format!(
+                "flex h-11.5 items-center gap-2 rounded-control border bg-surface px-3 \
+                 focus-within:outline-2 focus-within:outline-brand-600 {border}"
+            )
+        }>
+            <input
+                type=move || if shown.get() { "text" } else { "password" }
+                id=frame.id.clone()
+                name=name
+                value=value.get_untracked()
+                bind:value=value
+                placeholder=placeholder
+                autocomplete=autocomplete
+                required=required
+                aria-invalid=move || invalid().then_some("true")
+                aria-describedby=frame.described_by(None)
+                class="h-full min-w-0 flex-1 border-0 bg-transparent text-base text-ink outline-none placeholder:text-ink-subtle"
+            />
+            <button
+                type="button"
+                class="-mr-1.5 inline-flex size-8 shrink-0 items-center justify-center rounded-control text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink"
+                aria-label=move || if shown.get() { "Ocultar la contraseña" } else { "Mostrar la contraseña" }
+                aria-pressed=move || if shown.get() { "true" } else { "false" }
+                on:click=move |_| shown.update(|shown| *shown = !*shown)
+            >
+                {move || {
+                    let icon = if shown.get() { IconName::EyeOff } else { IconName::Eye };
+                    view! { <Icon name=icon/> }
+                }}
+            </button>
+        </div>
+    };
+    frame.render(control, None)
 }
 
 /// Native date input (`type="date"`); its display format (dd/mm/aaaa) is
@@ -1326,5 +1401,56 @@ mod tests {
         );
         assert!(html.contains("Elegí una opción"), "{html}");
         assert!(html.contains("(opcional)"), "{html}");
+    }
+
+    #[test]
+    fn a_password_field_shows_and_hides_what_was_typed() {
+        let field = |shown: bool| {
+            render(move || {
+                view! {
+                    <PasswordField
+                        label="Contraseña"
+                        value=RwSignal::new("Brisa-Lunes-42".to_owned())
+                        shown=RwSignal::new(shown)
+                        id="clave"
+                        placeholder="Escribí una contraseña"
+                        help="Al menos 8 caracteres."
+                        required=true
+                    />
+                }
+            })
+        };
+        let html = field(false);
+        let input = tag_of(&html, "<input");
+        assert!(input.contains(r#"type="password""#), "{input}");
+        assert!(input.contains(r#"id="clave""#), "{input}");
+        assert!(input.contains(" required"), "{input}");
+        assert!(
+            input.contains(r#"placeholder="Escribí una contraseña""#),
+            "{input}"
+        );
+        assert!(
+            input.contains(r#"aria-describedby="clave-help""#),
+            "{input}"
+        );
+        assert!(html.contains(r#"<label for="clave""#), "{html}");
+        let toggle = tag_of(&html, "aria-pressed");
+        assert!(
+            toggle.contains(r#"aria-label="Mostrar la contraseña""#),
+            "{toggle}"
+        );
+        assert!(toggle.contains(r#"aria-pressed="false""#), "{toggle}");
+        assert!(toggle.contains(r#"type="button""#), "{toggle}");
+        assert!(html.contains(r#"data-icon="eye""#), "{html}");
+        let html = field(true);
+        let input = tag_of(&html, "<input");
+        assert!(input.contains(r#"type="text""#), "{input}");
+        let toggle = tag_of(&html, "aria-pressed");
+        assert!(
+            toggle.contains(r#"aria-label="Ocultar la contraseña""#),
+            "{toggle}"
+        );
+        assert!(toggle.contains(r#"aria-pressed="true""#), "{toggle}");
+        assert!(html.contains(r#"data-icon="eye-off""#), "{html}");
     }
 }

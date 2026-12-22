@@ -133,6 +133,24 @@ mod tests {
     // Áreas and Puestos of the settings (T5 of
     // `odd/tasks/usuarios-roles-ajustes.md`) through HTTP.
     mod catalog_http;
+    // The roles screen (T8 of `odd/tasks/usuarios-roles-ajustes.md`)
+    // through HTTP.
+    mod roles_http;
+    // A revoked permission leaves the collaborator's screens (T9 of
+    // `odd/tasks/usuarios-roles-ajustes.md`) through HTTP.
+    mod permissions_http;
+    // A revoked Líder permission leaves the leader's screens (T9, second
+    // part) through HTTP.
+    mod leader_http;
+    // Access links: invitation, reset and the public page (T10a of
+    // `odd/tasks/usuarios-roles-ajustes.md`) through HTTP.
+    mod access_http;
+    // The create-user wizard (T10c of `odd/tasks/usuarios-roles-ajustes.md`)
+    // through HTTP.
+    mod new_user_http;
+    // The user profile (T10d of `odd/tasks/usuarios-roles-ajustes.md`)
+    // through HTTP.
+    mod profile_http;
 
     use super::{build_router, build_router_with, build_router_with_limiter};
     use crate::auth::ssr::{hash_password, LoginRateLimiter, MAX_LOGIN_EMAIL_LEN};
@@ -435,7 +453,8 @@ mod tests {
             "an anonymous write must hit the session guard, got: {text}"
         );
 
-        // Signed in as an employee: `require_any_role(&[Admin])` rejects it.
+        // Signed in as an employee: the permission guard
+        // (`usuarios.editar`, Administrador's alone) rejects it.
         let employee_session = login(app.clone(), "empleado@nexo.test").await;
         let response = form_post(
             app.clone(),
@@ -1110,7 +1129,8 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn an_empty_role_list_admits_only_admins(pool: sqlx::PgPool) {
-        // `pending_redemptions` guards with `require_any_role(&[])`.
+        // `pending_redemptions` guards with `reconocimientos.decidir_canjes`,
+        // Administrador's alone.
         for (email, role) in [
             ("colabora@nexo.test", "employee"),
             ("lider@nexo.test", "leader"),
@@ -1399,25 +1419,54 @@ mod tests {
         seed_user(&pool, "admin@nexo.test", "admin").await;
         seed_user(&pool, "lider@nexo.test", "leader").await;
         seed_user(&pool, "colabora@nexo.test", "employee").await;
+        seed_user(&pool, "con-legajo@nexo.test", "employee").await;
+        let legajo: Uuid = sqlx::query_scalar(
+            "INSERT INTO employees (tenant_id, first_name, last_name, email, position, hire_date) \
+             VALUES ($1, 'Ana', 'Prueba', 'con-legajo@nexo.test', 'Analista', '2024-03-01') \
+             RETURNING id",
+        )
+        .bind(DEMO_ORG_ID)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE users SET employee_id = $1 WHERE email = 'con-legajo@nexo.test'")
+            .bind(legajo)
+            .execute(&pool)
+            .await
+            .unwrap();
         let app = test_router(pool.clone());
+        // What an account without a legajo keeps (S18 of
+        // `odd/tasks/usuarios-roles-ajustes.md`): the general reads and the
+        // page of its legajo, which says there is none.
+        const GENERAL: [&str; 6] = [
+            "/panel/legajo",
+            "/panel/organigrama",
+            "/panel/muro",
+            "/panel/noticias",
+            "/panel/reconocimientos",
+            "/panel/celebraciones",
+        ];
 
-        for (email, extra) in [
+        for (email, base, extra) in [
             // Legajos (`/panel/colaboradores`) moved to the admin console
             // (F0-24): admins reach it through the shell switcher. Control
             // horario (T6 of `odd/tasks/asistencia.md`) is RR.HH.'s and the
             // leaders'.
             (
                 "admin@nexo.test",
+                &EMPLOYEE_NAV[..],
                 &["/panel/aprobaciones", "/panel/control-horario"][..],
             ),
-            (
-                "lider@nexo.test",
-                &["/panel/aprobaciones", "/panel/control-horario"][..],
-            ),
-            ("colabora@nexo.test", &[][..]),
+            // A stored leader without a legajo: the general reads only.
+            // Without a legajo nobody reports to them, so they are no Líder
+            // ((a) of `crate::permissions`, T9): Turnos, Control horario and
+            // Aprobaciones left with their modules.
+            ("lider@nexo.test", &GENERAL[..], &[][..]),
+            ("colabora@nexo.test", &GENERAL[..], &[][..]),
+            ("con-legajo@nexo.test", &EMPLOYEE_NAV[..], &[][..]),
         ] {
             let session = login(app.clone(), email).await;
-            let mut expected: Vec<&str> = EMPLOYEE_NAV.iter().chain(extra).copied().collect();
+            let mut expected: Vec<&str> = base.iter().chain(extra).copied().collect();
             expected.sort_unstable();
 
             for path in ["/panel/legajo", "/panel/noticias"] {
@@ -1685,8 +1734,11 @@ mod tests {
 
         for (email, path, home, shows_jornada, shows_invite) in [
             (admin, "/panel/noticias", "/panel", true, true),
-            (leader, "/panel/noticias", "/panel", true, false),
-            (employee, "/panel/noticias", "/panel", true, false),
+            // Without a legajo there is nothing to punch for: only who holds
+            // `reloj.fichar` (an admin holds every permission) gets the
+            // link (S18 of `odd/tasks/usuarios-roles-ajustes.md`).
+            (leader, "/panel/noticias", "/panel", false, false),
+            (employee, "/panel/noticias", "/panel", false, false),
             (admin, "/admin", "/admin", false, true),
             (admin, "/admin/usuarios", "/admin", false, true),
             (admin, "/admin/vacaciones", "/admin", false, true),
@@ -1775,9 +1827,10 @@ mod tests {
     /// Notice every admin-only page shows to a leader or an employee.
     const DENIED: &str = "No tenés permisos para esta acción.";
     /// Every `/admin` URL the console serves.
-    const ADMIN_URLS: [&str; 5] = [
+    const ADMIN_URLS: [&str; 6] = [
         "/admin",
         "/admin/usuarios",
+        "/admin/roles",
         "/admin/vacaciones",
         "/admin/turnos",
         "/admin/ajustes",
@@ -1827,6 +1880,7 @@ mod tests {
                 hrefs,
                 [
                     "/admin/usuarios",
+                    "/admin/roles",
                     "/admin/vacaciones",
                     "/admin/turnos",
                     "/admin/ajustes"
@@ -1835,6 +1889,7 @@ mod tests {
             );
             for (group, label) in [
                 ("personas", "Usuarios"),
+                ("personas", "Roles y permisos"),
                 ("tiempo", "Vacaciones y permisos"),
                 ("tiempo", "Turnos"),
                 ("organizacion", "Ajustes"),
@@ -1889,11 +1944,12 @@ mod tests {
             .into_iter()
             .filter(|tag| has_class(tag, "rounded-card"))
             .collect();
-        assert_eq!(hub.len(), 4, "one hub card per admin section");
+        assert_eq!(hub.len(), 5, "one hub card per admin section");
         assert_eq!(attr(hub[0], "href"), Some("/admin/usuarios"));
-        assert_eq!(attr(hub[1], "href"), Some("/admin/vacaciones"));
-        assert_eq!(attr(hub[2], "href"), Some("/admin/turnos"));
-        assert_eq!(attr(hub[3], "href"), Some("/admin/ajustes"));
+        assert_eq!(attr(hub[1], "href"), Some("/admin/roles"));
+        assert_eq!(attr(hub[2], "href"), Some("/admin/vacaciones"));
+        assert_eq!(attr(hub[3], "href"), Some("/admin/turnos"));
+        assert_eq!(attr(hub[4], "href"), Some("/admin/ajustes"));
         assert!(main.contains(">Usuarios</span>"), "hub card title");
         assert!(
             main.contains(">Vacaciones y permisos</span>"),

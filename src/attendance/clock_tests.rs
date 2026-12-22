@@ -632,9 +632,15 @@ async fn every_day_of_the_reloj_equals_the_time_controls(pool: sqlx::PgPool) {
         people: vec![ana.to_string()],
         ..ControlInput::default()
     };
-    let evaluated = control::evaluate_at(&pool, &rrhh, &input, now)
-        .await
-        .unwrap();
+    let evaluated = control::evaluate_at(
+        &pool,
+        &rrhh,
+        crate::permissions::Permission::TimeControlTeam,
+        &input,
+        now,
+    )
+    .await
+    .unwrap();
     let control_days = &evaluated.days[&ana];
     assert_eq!(reloj.days.len(), 18);
     for row in &reloj.days {

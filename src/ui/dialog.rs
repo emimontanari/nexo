@@ -6,7 +6,8 @@
 //!   overlay of the [`super::Drawer`]: title (`<h2>`) and close button in
 //!   its header, the body (what will happen, or why not) and a footer slot
 //!   ([`DialogFooter`]) with the answers at the right. It is an
-//!   `alertdialog`, labelled by its title and described by its body.
+//!   `alertdialog` (or a `dialog`, for one that asks for data), labelled
+//!   by its title and described by its body.
 //! - It keeps the focus like the drawer (same helpers): Tab and Shift+Tab
 //!   stay inside, Escape (even with the focus outside), the close button
 //!   and a click on the overlay call `on_close`, the page behind does not
@@ -47,6 +48,10 @@ pub fn Dialog(
     /// generated when absent.
     #[prop(optional, into)]
     id: Option<String>,
+    /// `role` of the panel: `alertdialog` (asks before an action, says why
+    /// not) by default; `dialog` for one that asks for data.
+    #[prop(default = "alertdialog")]
+    role: &'static str,
     /// The answers.
     dialog_footer: DialogFooter,
     /// What will happen, or why it cannot.
@@ -83,7 +88,7 @@ pub fn Dialog(
                     ></div>
                     <div
                         node_ref=panel
-                        role="alertdialog"
+                        role=role
                         aria-modal="true"
                         aria-labelledby=title_id.clone()
                         aria-describedby=body_id.clone()
@@ -156,6 +161,33 @@ mod tests {
         // The answers come after the body.
         let body = html.find("Se borra de la lista").unwrap();
         assert!(html.find(">Cancelar<").unwrap() > body, "{html}");
+    }
+
+    #[test]
+    fn a_dialog_that_asks_for_data_is_a_plain_dialog() {
+        let html = Owner::new().with(|| {
+            view! {
+                <Dialog
+                    open=Signal::stored(true)
+                    on_close=|()| ()
+                    title="Invitar usuario"
+                    id="invitar"
+                    role="dialog"
+                >
+                    <p>"Generamos un enlace."</p>
+                    <DialogFooter slot>
+                        <Button>"Cancelar"</Button>
+                    </DialogFooter>
+                </Dialog>
+            }
+            .into_view()
+            .to_html()
+        });
+        let dialog = open_tags(&html, r#"aria-modal="true""#);
+        assert_eq!(dialog.len(), 1, "{html}");
+        assert_eq!(attr(dialog[0], "role"), Some("dialog"));
+        assert_eq!(attr(dialog[0], "aria-labelledby"), Some("invitar-title"));
+        assert!(!html.contains("alertdialog"), "{html}");
     }
 
     #[test]

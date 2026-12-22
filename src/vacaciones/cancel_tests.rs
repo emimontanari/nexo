@@ -367,7 +367,12 @@ async fn gestion_keeps_cancelled_out_of_the_queue_and_lists_it_filtered(pool: sq
     let leader = auth(&pool, "lidia@nexo.test").await;
 
     // The approval queue never carries it…
-    let queue = leaves::team_requests(&pool, &leader).await.unwrap();
+    let grants = crate::permissions::ssr::resolve(&pool, &leader)
+        .await
+        .unwrap();
+    let queue = leaves::team_requests(&pool, &leader, &grants)
+        .await
+        .unwrap();
     assert_eq!(
         queue
             .iter()

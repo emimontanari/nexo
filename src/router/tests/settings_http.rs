@@ -308,6 +308,14 @@ async fn both_shells_and_their_pages_render_in_place(pool: sqlx::PgPool) {
         "/admin/ajustes?tab=puestos",
         "/admin/ajustes?tab=areas&area=nueva",
         "/admin/ajustes?tab=puestos&puesto=nuevo",
+        // The roles screen's drawer, editor and picker (T8).
+        "/admin/roles?ver=lider&tab=asignacion",
+        "/admin/roles?ver=administrador&tab=permisos",
+        "/admin/roles?editar=lider&tab=info",
+        "/admin/roles?editar=administrador&tab=asignacion",
+        "/admin/roles?editar=lider&tab=permisos",
+        "/admin/roles?editar=lider&tab=permisos&elegir=turnos",
+        "/admin/roles?editar=colaborador&tab=permisos",
     ];
     let pages = PANEL_URLS
         .iter()
