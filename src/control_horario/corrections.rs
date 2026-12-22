@@ -327,9 +327,10 @@ pub mod ssr {
     };
     use crate::attendance::clock::ssr::lock_clock;
     use crate::attendance::marks::{ClockPhase, MarkKind};
-    use crate::auth::{AuthUser, Role};
+    use crate::auth::AuthUser;
     use crate::control_horario::ssr::evaluate_at;
     use crate::control_horario::{ControlInput, DENIED};
+    use crate::permissions::Permission;
     use crate::turnos::assignment::ssr::View;
     use crate::turnos::schedule::{parse_date, EMPLOYEE_NOT_FOUND};
 
@@ -355,7 +356,14 @@ pub mod ssr {
             people: vec![employee.to_string()],
             ..ControlInput::default()
         };
-        let mut evaluated = evaluate_at(pool, user, &input, now).await?;
+        let mut evaluated = evaluate_at(
+            pool,
+            user,
+            crate::permissions::Permission::TimeControlCorrect,
+            &input,
+            now,
+        )
+        .await?;
         let person = evaluated
             .report
             .rows
@@ -468,6 +476,15 @@ pub mod ssr {
 
     /// The record of `date`, oldest first; the author by name, or by e-mail
     /// when they have no legajo.
+    ///
+    /// "Oldest" is the order the corrections were recorded in (`seq`), not
+    /// `created_at`: that instant is taken before the correction waits for
+    /// the person's lock, and a clock can step back, so a later correction
+    /// can carry an earlier one. The rows of one correction (one instant
+    /// and author: [`apply`] writes them all with its `now`, under the
+    /// lock, so no other correction of the person falls between them) read
+    /// in the order of the day, by the punch's time: they are applied at
+    /// once, and the order they were listed in carries no meaning.
     async fn record(
         conn: &mut PgConnection,
         tenant_id: Uuid,
@@ -484,7 +501,8 @@ pub mod ssr {
              JOIN users u ON u.tenant_id = c.tenant_id AND u.id = c.author_id \
              LEFT JOIN employees e ON e.tenant_id = u.tenant_id AND e.id = u.employee_id \
              WHERE c.tenant_id = $1 AND c.employee_id = $2 AND c.day = $3 \
-             ORDER BY c.created_at, COALESCE(c.new_at, c.previous_at), c.id",
+             ORDER BY min(c.seq) OVER (PARTITION BY c.created_at, c.author_id), \
+                      COALESCE(c.new_at, c.previous_at), c.seq",
         )
         .bind(tenant_id)
         .bind(employee)
@@ -582,11 +600,12 @@ pub mod ssr {
         input: &CorrectionInput,
         now: DateTime<Utc>,
     ) -> Result<(), ServerFnError> {
-        if user.role == Role::Employee {
-            return Err(ServerFnError::new(DENIED));
-        }
+        // `control_horario.corregir`, over the people it reaches.
+        let grants = crate::permissions::ssr::resolve(pool, user).await?;
+        grants.check(Permission::TimeControlCorrect)?;
+        let view = View::over(&grants, Permission::TimeControlCorrect);
         let mut tx = pool.begin().await?;
-        apply(&mut tx, user, View::of(user), input, now, None).await?;
+        apply(&mut tx, user, view, input, now, None).await?;
         tx.commit().await?;
         Ok(())
     }

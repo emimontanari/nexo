@@ -13,18 +13,29 @@
 //! - [`UserState::Active`] (Activo): any other active legajo (its account
 //!   signed in at least once, or it has no account).
 //!
+//! Each row also says whether the legajo has an account and how the
+//! invitation link stored for it stands ([`Invitation`]): what its menu
+//! offers (T10b, [`super::access_page`]).
+//!
 //! The date of the state is when it started, in the company's zone: the
 //! deactivation for a deactivated legajo; the last change of status (its
 //! creation or its reactivation) for one without a sign-in; the later of
 //! that change and the first sign-in for an active one.
 //!
 //! The URL holds the search and the filters ([`UsersQuery`]): `buscar`, and
-//! the repeated keys `estado`, `area` and `puesto` (a puesto is free text,
-//! so it may hold a comma). The list and the CSV read the same filters and
-//! go through the same query, sorted by creation, newest first. Only RR.HH.
-//! (the admin role) reads them, always inside its company.
+//! the repeated keys `estado`, `area` and `puesto` (a puesto is the name of
+//! a position of the catalogue, so it may hold a comma). The list and the
+//! CSV read the same filters and go through the same query, sorted by
+//! creation, newest first. Only RR.HH. (the admin role) reads them, always
+//! inside its company.
+//!
+//! "Cargar más" asks for the rows after the last one shown ([`UsersCursor`],
+//! keyset on the sort key): a person created or leaving the filter
+//! meanwhile moves no row from one page to the next. The CSV refuses an
+//! `estado` or an `area` its URL cannot mean (like the list's server
+//! function), and carries up to [`MAX_CSV_ROWS`] people.
 
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use leptos::prelude::*;
 use leptos::server_fn::codec::Json;
 use leptos_router::params::ParamsMap;
@@ -47,8 +58,11 @@ pub const MAX_AREAS: usize = 50;
 pub const MAX_POSITIONS: usize = 50;
 /// The longest puesto of the filter, in characters.
 pub const MAX_POSITION_CHARS: usize = 200;
-/// The farthest row a page may start at.
-pub const MAX_OFFSET: i64 = 1_000_000;
+/// The most people one CSV carries. The file is built in memory for one
+/// request: 10.000 rows are about 1,5 MB, more than any company Nexo is
+/// sized for has today, and the cap keeps one download from holding the
+/// server for an unbounded time. Above it the filters narrow the file.
+pub const MAX_CSV_ROWS: usize = 10_000;
 /// The value of the área filter for the legajos without área.
 pub const NO_AREA: &str = "sin-area";
 
@@ -68,8 +82,9 @@ pub const TOO_MANY_AREAS: &str = "Podés filtrar por hasta 50 áreas.";
 pub const TOO_MANY_POSITIONS: &str = "Podés filtrar por hasta 50 puestos.";
 /// A puesto over [`MAX_POSITION_CHARS`].
 pub const POSITION_TOO_LONG: &str = "Cada puesto del filtro puede tener hasta 200 caracteres.";
-/// A page that starts before the first row or past [`MAX_OFFSET`].
-pub const BAD_OFFSET: &str = "La página pedida no existe.";
+/// A CSV over [`MAX_CSV_ROWS`].
+pub const CSV_TOO_MANY: &str = "La descarga puede tener hasta 10.000 personas. \
+    Usá los filtros o la búsqueda para achicarla y probá de nuevo.";
 
 const SEARCH: &str = "buscar";
 const STATE: &str = "estado";
@@ -271,6 +286,19 @@ impl UsersQuery {
     }
 }
 
+/// What a URL asks the server for, as it says it: unlike
+/// [`UsersQuery::from_params`] (the page, which drops what it cannot mean),
+/// every `estado` and `area` goes to the server, which refuses an unknown
+/// one, so a download never carries more than was asked.
+pub fn input_as_sent(params: &ParamsMap) -> UsersInput {
+    let all = |key: &str| params.get_all(key).unwrap_or_default();
+    UsersInput {
+        states: all(STATE),
+        areas: all(AREA),
+        ..UsersQuery::from_params(params).input()
+    }
+}
+
 /// The search and the filters as the server receives them (checked there).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct UsersInput {
@@ -282,10 +310,20 @@ pub struct UsersInput {
     pub positions: Vec<String>,
 }
 
+/// Where a page of the list starts: right after the row with this sort
+/// key (creation, then id, both newest first).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct UsersCursor {
+    pub created_at: DateTime<Utc>,
+    pub id: Uuid,
+}
+
 /// One row of the list and of the CSV.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserRow {
     pub id: Uuid,
+    /// When the legajo was created (the sort key, with the id).
+    pub created_at: DateTime<Utc>,
     pub first_name: String,
     pub last_name: String,
     pub email: String,
@@ -297,12 +335,34 @@ pub struct UserRow {
     pub state: UserState,
     /// The day its state started, in the company's zone.
     pub state_since: NaiveDate,
+    /// Whether the legajo has one account to sign in with: exactly one,
+    /// what the access links need (a legajo with several gets no link).
+    pub has_account: bool,
+    /// The invitation link of its account, when one is stored (T10b).
+    pub invitation: Option<Invitation>,
+}
+
+/// The invitation link stored for an account (S3 of
+/// `odd/tasks/usuarios-roles-ajustes.md`): when it stops working, in the
+/// company's zone, and whether it already did at the instant of the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Invitation {
+    pub expires_on: NaiveDate,
+    pub expired: bool,
 }
 
 impl UserRow {
     /// "Nombre Apellido".
     pub fn full_name(&self) -> String {
         format!("{} {}", self.first_name, self.last_name)
+    }
+
+    /// The page that follows this row starts here.
+    pub fn cursor(&self) -> UsersCursor {
+        UsersCursor {
+            created_at: self.created_at,
+            id: self.id,
+        }
     }
 }
 
@@ -389,28 +449,32 @@ fn push_row(out: &mut String, fields: &[String]) {
     out.push_str("\r\n");
 }
 
-/// One page of the list (RR.HH. only): the rows from `offset` on.
+/// One page of the list (RR.HH. only): the first rows, or those right
+/// after `after`.
 #[server(input = Json)]
-pub async fn list_users(filter: UsersInput, offset: i64) -> Result<UsersPage, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+pub async fn list_users(
+    filter: UsersInput,
+    after: Option<UsersCursor>,
+) -> Result<UsersPage, ServerFnError> {
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let user = require_any_role(&[Role::Admin]).await?;
+    let (user, _) = require(Permission::UsersView).await?;
     let pool = pool().await?;
     crate::leaves::failures::masked(
         "users_list",
         user.tenant_id,
-        ssr::page_at(&pool, &user, &filter, offset, chrono::Utc::now()).await,
+        ssr::page_at(&pool, &user, &filter, after, chrono::Utc::now()).await,
     )
 }
 
 /// The options of the Área and Puesto filters (RR.HH. only).
 #[server]
 pub async fn user_filters() -> Result<FilterOptions, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let user = require_any_role(&[Role::Admin]).await?;
+    let (user, _) = require(Permission::UsersView).await?;
     let pool = pool().await?;
     crate::leaves::failures::masked(
         "users_filters",
@@ -438,8 +502,9 @@ pub mod ssr {
 
     use super::*;
     use crate::auth::ssr::{session_user_by_token, SESSION_COOKIE};
-    use crate::auth::{AuthUser, Role};
+    use crate::auth::AuthUser;
     use crate::leaves::failures::{masked, UNEXPECTED_FAILURE};
+    use crate::permissions::{ssr::AdminOnly, Permission};
 
     /// A CSV ready to send.
     #[derive(Debug)]
@@ -517,10 +582,12 @@ pub mod ssr {
         })
     }
 
-    /// The legajos of company `$1` with their state, dates in zone `$2`,
-    /// kept by the search `$3` and the filters `$4` (states), `$5` and `$6`
-    /// (áreas and "sin área") and `$7` (puestos).
-    const FILTERED: &str = "\
+    /// The legajos of company `$1` with their state and dates in zone
+    /// `$2`, as `people`: the one statement of the rules of the state, read
+    /// by the list ([`FILTERED`]) and by one legajo ([`ONE`]).
+    macro_rules! people {
+        () => {
+            "\
         WITH people AS ( \
             SELECT e.id, e.first_name, e.last_name, e.email, d.id AS department_id, \
                    d.name AS area, e.position, e.hire_date, e.created_at, \
@@ -530,16 +597,33 @@ pub mod ssr {
                         ELSE 'activo' END AS state, \
                    (CASE WHEN e.status = 'inactive' THEN e.status_changed_at \
                          ELSE GREATEST(e.status_changed_at, a.first_sign_in) END \
-                    AT TIME ZONE $2)::date AS state_since \
+                    AT TIME ZONE $2)::date AS state_since, \
+                   a.accounts = 1 AS has_account, \
+                   i.expires_at AS invitation_expires_at, \
+                   (i.expires_at AT TIME ZONE $2)::date AS invitation_expires_on \
             FROM employees e \
             LEFT JOIN departments d ON d.id = e.department_id AND d.tenant_id = e.tenant_id \
             CROSS JOIN LATERAL ( \
                 SELECT count(*) AS accounts, min(u.first_sign_in_at) AS first_sign_in \
                 FROM users u WHERE u.tenant_id = e.tenant_id AND u.employee_id = e.id \
             ) a \
+            CROSS JOIN LATERAL ( \
+                SELECT min(l.expires_at) AS expires_at FROM access_links l \
+                JOIN users u ON u.id = l.user_id AND u.tenant_id = l.tenant_id \
+                WHERE u.tenant_id = e.tenant_id AND u.employee_id = e.id \
+                  AND l.purpose = 'invitation' \
+            ) i \
             WHERE e.tenant_id = $1 \
-        ) \
-        SELECT p.* FROM people p \
+        ) "
+        };
+    }
+
+    /// The legajos of `people` kept by the search `$3` and the filters
+    /// `$4` (states), `$5` and `$6` (áreas and "sin área") and `$7`
+    /// (puestos).
+    const FILTERED: &str = concat!(
+        people!(),
+        "SELECT p.* FROM people p \
         WHERE ($3::text IS NULL \
                OR (p.first_name || ' ' || p.last_name) ILIKE $3 \
                OR (p.last_name || ' ' || p.first_name) ILIKE $3 \
@@ -548,11 +632,16 @@ pub mod ssr {
           AND ((cardinality($5::uuid[]) = 0 AND NOT $6) \
                OR p.department_id = ANY($5::uuid[]) \
                OR ($6 AND p.department_id IS NULL)) \
-          AND (cardinality($7::text[]) = 0 OR p.position = ANY($7::text[]))";
+          AND (cardinality($7::text[]) = 0 OR p.position = ANY($7::text[]))"
+    );
+
+    /// Legajo `$3` of `people`, whatever the list's search and filters.
+    const ONE: &str = concat!(people!(), "SELECT p.* FROM people p WHERE p.id = $3");
 
     #[derive(sqlx::FromRow)]
     struct Row {
         id: Uuid,
+        created_at: DateTime<Utc>,
         first_name: String,
         last_name: String,
         email: String,
@@ -562,12 +651,26 @@ pub mod ssr {
         created_on: NaiveDate,
         state: String,
         state_since: NaiveDate,
+        has_account: bool,
+        invitation_expires_at: Option<DateTime<Utc>>,
+        invitation_expires_on: Option<NaiveDate>,
     }
 
     impl Row {
-        fn into_user(self) -> UserRow {
+        /// The row as the list shows it at instant `now` (an invitation
+        /// expired when its expiry is not after `now`, as the link page
+        /// decides).
+        fn into_user(self, now: DateTime<Utc>) -> UserRow {
+            let invitation = self
+                .invitation_expires_at
+                .zip(self.invitation_expires_on)
+                .map(|(at, expires_on)| Invitation {
+                    expires_on,
+                    expired: at <= now,
+                });
             UserRow {
                 id: self.id,
+                created_at: self.created_at,
                 first_name: self.first_name,
                 last_name: self.last_name,
                 email: self.email,
@@ -578,22 +681,27 @@ pub mod ssr {
                 // The query only writes the three slugs.
                 state: UserState::parse(&self.state).unwrap_or(UserState::Active),
                 state_since: self.state_since,
+                has_account: self.has_account,
+                invitation,
             }
         }
     }
 
-    /// The rows of `filter`, newest first, `limit` of them (all when
-    /// `None`) from `offset` on.
+    /// The rows of `filter`, newest first, `limit` of them, from the first
+    /// one or right after `after`, as at instant `now`.
     async fn rows(
         pool: &PgPool,
         tenant_id: Uuid,
         zone: &str,
         filter: &Filter,
-        limit: Option<i64>,
-        offset: i64,
+        limit: i64,
+        after: Option<UsersCursor>,
+        now: DateTime<Utc>,
     ) -> Result<Vec<UserRow>, ServerFnError> {
         let rows = sqlx::query_as::<_, Row>(&format!(
-            "{FILTERED} ORDER BY p.created_at DESC, p.id DESC LIMIT $8 OFFSET $9"
+            "{FILTERED} \
+               AND ($8::timestamptz IS NULL OR (p.created_at, p.id) < ($8, $9::uuid)) \
+             ORDER BY p.created_at DESC, p.id DESC LIMIT $10"
         ))
         .bind(tenant_id)
         .bind(zone)
@@ -602,11 +710,12 @@ pub mod ssr {
         .bind(&filter.areas)
         .bind(filter.no_area)
         .bind(&filter.positions)
+        .bind(after.map(|after| after.created_at))
+        .bind(after.map(|after| after.id))
         .bind(limit)
-        .bind(offset)
         .fetch_all(pool)
         .await?;
-        Ok(rows.into_iter().map(Row::into_user).collect())
+        Ok(rows.into_iter().map(|row| row.into_user(now)).collect())
     }
 
     /// How many rows `filter` keeps.
@@ -629,49 +738,57 @@ pub mod ssr {
         Ok(total.max(0) as u64)
     }
 
-    /// RR.HH. only.
-    fn allowed(actor: &AuthUser) -> Result<(), ServerFnError> {
-        if actor.role == Role::Admin {
-            Ok(())
-        } else {
-            Err(ServerFnError::new(DENIED))
-        }
+    /// RR.HH. only: `permission`, which only Administrador holds.
+    fn allowed(actor: &AuthUser, permission: AdminOnly) -> Result<(), ServerFnError> {
+        permission.check(actor)
     }
 
-    /// The page of `input` from `offset` on, for `actor` at instant `now`.
+    /// The page of `input` (the first, or the one right after `after`),
+    /// for `actor` at instant `now`.
     pub async fn page_at(
         pool: &PgPool,
         actor: &AuthUser,
         input: &UsersInput,
-        offset: i64,
+        after: Option<UsersCursor>,
         now: DateTime<Utc>,
     ) -> Result<UsersPage, ServerFnError> {
-        allowed(actor)?;
+        allowed(actor, const { AdminOnly::new(Permission::UsersView) })?;
         let filter = check(input).map_err(ServerFnError::new)?;
-        if !(0..=MAX_OFFSET).contains(&offset) {
-            return Err(ServerFnError::new(BAD_OFFSET));
-        }
         let zone = crate::leaves::clock::time_zone(pool, actor.tenant_id).await?;
         Ok(UsersPage {
-            rows: rows(
-                pool,
-                actor.tenant_id,
-                &zone,
-                &filter,
-                Some(PAGE_SIZE),
-                offset,
-            )
-            .await?,
+            rows: rows(pool, actor.tenant_id, &zone, &filter, PAGE_SIZE, after, now).await?,
             total: count(pool, actor.tenant_id, &zone, &filter).await?,
             today: crate::leaves::clock::today_at(pool, actor.tenant_id, now).await?,
         })
     }
 
+    /// The row of legajo `id` of `actor`'s company at instant `now`, with
+    /// its state as the list shows it (the profile's header, T10d), never
+    /// through the list's search, filters or pages; another company's id
+    /// is `None`, like an unknown one.
+    pub async fn one_at(
+        pool: &PgPool,
+        actor: &AuthUser,
+        id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<Option<UserRow>, ServerFnError> {
+        allowed(actor, const { AdminOnly::new(Permission::UsersView) })?;
+        let zone = crate::leaves::clock::time_zone(pool, actor.tenant_id).await?;
+        let row = sqlx::query_as::<_, Row>(ONE)
+            .bind(actor.tenant_id)
+            .bind(&zone)
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+        Ok(row.map(|row| row.into_user(now)))
+    }
+
     /// The options of the filters, for `actor`: every área of the company
-    /// by name, then "Sin área" when some legajo has none; every puesto
-    /// its legajos have.
+    /// by name, then "Sin área" when some legajo has none; every position
+    /// of the company's catalogue by name (S5), its name being the text the
+    /// legajos with it show, which the filter matches.
     pub async fn filters(pool: &PgPool, actor: &AuthUser) -> Result<FilterOptions, ServerFnError> {
-        allowed(actor)?;
+        allowed(actor, const { AdminOnly::new(Permission::UsersView) })?;
         let facets = |rows: Vec<(String, String, i64)>| {
             rows.into_iter()
                 .map(|(value, label, count)| Facet {
@@ -707,8 +824,9 @@ pub mod ssr {
         }
         let positions = facets(
             sqlx::query_as(
-                "SELECT position, position, count(*) FROM employees WHERE tenant_id = $1 \
-                 GROUP BY position ORDER BY position",
+                "SELECT p.name, p.name, count(e.id) FROM positions p \
+                 LEFT JOIN employees e ON e.position_id = p.id AND e.tenant_id = p.tenant_id \
+                 WHERE p.tenant_id = $1 GROUP BY p.id, p.name ORDER BY p.name, p.id",
             )
             .bind(actor.tenant_id)
             .fetch_all(pool)
@@ -717,17 +835,23 @@ pub mod ssr {
         Ok(FilterOptions { areas, positions })
     }
 
-    /// The CSV of `input` (every page), for `actor` at instant `now`.
+    /// The CSV of `input` (every page), for `actor` at instant `now`;
+    /// refused over [`MAX_CSV_ROWS`] people.
     pub async fn export_at(
         pool: &PgPool,
         actor: &AuthUser,
         input: &UsersInput,
         now: DateTime<Utc>,
     ) -> Result<CsvExport, ServerFnError> {
-        allowed(actor)?;
+        allowed(actor, const { AdminOnly::new(Permission::UsersExport) })?;
         let filter = check(input).map_err(ServerFnError::new)?;
         let zone = crate::leaves::clock::time_zone(pool, actor.tenant_id).await?;
-        let rows = rows(pool, actor.tenant_id, &zone, &filter, None, 0).await?;
+        // One more than the cap tells a file over it without counting.
+        let over = MAX_CSV_ROWS as i64 + 1;
+        let rows = rows(pool, actor.tenant_id, &zone, &filter, over, None, now).await?;
+        if rows.len() > MAX_CSV_ROWS {
+            return Err(ServerFnError::new(CSV_TOO_MANY));
+        }
         let today = crate::leaves::clock::today_at(pool, actor.tenant_id, now).await?;
         Ok(CsvExport {
             filename: filename(today),
@@ -737,7 +861,9 @@ pub mod ssr {
 
     /// The instant of the request: in test builds a fixed `x-test-now`
     /// header can inject it; production always reads the server's clock.
-    fn request_now(headers: &HeaderMap) -> DateTime<Utc> {
+    /// The access links read their instant here too
+    /// ([`crate::auth::access`]).
+    pub(crate) fn request_now(headers: &HeaderMap) -> DateTime<Utc> {
         #[cfg(test)]
         if let Some(raw) = headers
             .get("x-test-now")
@@ -779,11 +905,11 @@ pub mod ssr {
             Ok(None) => return text_response(StatusCode::UNAUTHORIZED, SIGN_IN),
             Err(_) => return text_response(StatusCode::INTERNAL_SERVER_ERROR, UNEXPECTED_FAILURE),
         };
-        let query = UsersQuery::from_params(&params(raw_query.as_deref().unwrap_or_default()));
+        let input = input_as_sent(&params(raw_query.as_deref().unwrap_or_default()));
         let result = masked(
             "users_csv",
             user.tenant_id,
-            export_at(&pool, &user, &query.input(), request_now(&headers)).await,
+            export_at(&pool, &user, &input, request_now(&headers)).await,
         );
         match result {
             Ok(export) => Response::builder()

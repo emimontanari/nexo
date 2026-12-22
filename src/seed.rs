@@ -269,17 +269,25 @@ pub async fn seed(pool: &sqlx::PgPool, demo_password: &str) -> Result<(), Server
                 continue;
             };
             let manager_id = manager_email.and_then(|m| emp_id.get(m)).copied();
+            // The position of the catalogue (S5 of `usuarios-roles-ajustes`),
+            // added the first time it is named.
+            let (position_id, position) = crate::settings::catalog::ssr::resolve_position(
+                &mut tx,
+                DEMO_ORG_ID,
+                crate::settings::catalog::ssr::PositionChoice::Named(position),
+            )
+            .await?;
             let (id,): (Uuid,) = sqlx::query_as(
                 "INSERT INTO employees \
-                 (tenant_id, first_name, last_name, email, position, department_id, \
-                  manager_id, location, hire_date) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
+                 (tenant_id, first_name, last_name, email, position, position_id, \
+                  department_id, manager_id, location, hire_date) \
+                 VALUES ($1, $2, $3, $4, $5, $10, $6, $7, $8, $9) RETURNING id",
             )
             .bind(DEMO_ORG_ID)
             .bind(first)
             .bind(last)
             .bind(*email)
-            .bind(position)
+            .bind(&position)
             .bind(department_id)
             .bind(manager_id)
             .bind(*location)
@@ -287,6 +295,7 @@ pub async fn seed(pool: &sqlx::PgPool, demo_password: &str) -> Result<(), Server
                 NaiveDate::parse_from_str(hire_date, "%Y-%m-%d")
                     .expect("hardcoded seed dates are valid"),
             )
+            .bind(position_id)
             .fetch_one(&mut *tx)
             .await?;
             emp_id.insert(email, id);
@@ -429,23 +438,41 @@ mod tests {
             employee_full_name: None,
         };
         let mut seen = Vec::new();
-        for offset in [0, 10] {
+        let mut after = None;
+        for _ in 0..2 {
             let page = ssr::page_at(
                 &pool,
                 &admin,
                 &UsersInput::default(),
-                offset,
+                after,
                 chrono::Utc::now(),
             )
             .await
             .unwrap();
             assert_eq!(page.total, 14);
+            after = page.rows.last().map(|row| row.cursor());
             seen.extend(page.rows.into_iter().map(|row| (row.email, row.state)));
         }
         assert_eq!(seen.len(), 14);
         for (email, state) in seen {
             assert_eq!(state, UserState::Active, "{email}");
         }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn every_demo_legajo_has_a_position_of_the_catalogue(pool: sqlx::PgPool) {
+        super::seed(&pool, DEFAULT_DEMO_PASSWORD).await.unwrap();
+        let (unlinked, mismatched, positions): (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM employees WHERE position_id IS NULL), \
+                    (SELECT COUNT(*) FROM employees e JOIN positions p ON p.id = e.position_id \
+                     WHERE p.name <> e.position OR p.tenant_id <> e.tenant_id), \
+                    (SELECT COUNT(*) FROM positions)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((unlinked, mismatched), (0, 0));
+        assert!(positions > 0);
     }
 
     #[sqlx::test(migrations = "./migrations")]

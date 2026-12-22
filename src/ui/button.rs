@@ -220,6 +220,13 @@ impl ButtonType {
     }
 }
 
+/// The classes of an enabled [`Button`] of `variant` and `size`, for a
+/// trigger the kit renders itself (a [`super::MenuButton`] that looks like
+/// a button: "Nuevo usuario").
+pub fn button_class(variant: ButtonVariant, size: ButtonSize) -> String {
+    classes(variant, size.padding(), false, None)
+}
+
 fn classes(variant: ButtonVariant, size: &str, disabled: bool, extra: Option<&str>) -> String {
     let colors = if disabled {
         variant.disabled()

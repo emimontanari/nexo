@@ -42,11 +42,12 @@ async fn rows(pool: &sqlx::PgPool, tenant: Uuid) -> Vec<String> {
     .unwrap()
 }
 
-/// `(field, old, new)` of `tenant`'s log, oldest first.
+/// `(field, old, new)` of `tenant`'s log, in the order it was recorded
+/// (`seq`; `changed_at` can step back between two writes).
 async fn log(pool: &sqlx::PgPool, tenant: Uuid) -> Vec<(String, String, String)> {
     sqlx::query_as(
         "SELECT field, old_value, new_value FROM leave_policy_changes WHERE tenant_id = $1 \
-         ORDER BY changed_at, field, seq",
+         ORDER BY seq",
     )
     .bind(tenant)
     .fetch_all(pool)
@@ -348,6 +349,90 @@ async fn blocked_dates_are_checked_and_every_change_is_logged(pool: sqlx::PgPool
     )
     .await;
     assert!(text.contains(BLOCKED_UNKNOWN), "{text}");
+}
+
+/// The log keeps the order the changes were recorded in, whatever the
+/// clock says. `changed_at` is the database's `now()`, and a clock can
+/// step back between two writes (the test VM's is re-synced with the host
+/// about every 10 s and goes back ~0.2 s), stamping a later change before
+/// an earlier one. Here every change is stamped a day before the one
+/// recorded before it (a day, so no slow run can undo the step); the history (newest first) and the log (oldest
+/// first) still follow the recording order.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_clock_that_steps_back_does_not_reorder_the_log(pool: sqlx::PgPool) {
+    sqlx::raw_sql(
+        "CREATE FUNCTION step_back() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN \
+             NEW.changed_at := now() - make_interval(days => \
+                 (SELECT count(*) FROM leave_policy_changes)::int); \
+             RETURN NEW; \
+         END $$; \
+         CREATE TRIGGER step_back BEFORE INSERT ON leave_policy_changes \
+             FOR EACH ROW EXECUTE FUNCTION step_back();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    user_with_legajo(&pool, "admin@nexo.test", "Ada", Role::Admin).await;
+    let app = app(pool.clone());
+    let admin = login(&app, "admin@nexo.test").await;
+    let (status, _, text) = post(
+        &app,
+        SaveBlockedDate::PATH,
+        &blocked_body("", "Cierre", "2030-12-20", "2031-01-05", "warn"),
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM leave_blocked_dates")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let id = id.to_string();
+    let edit = blocked_body(&id, "Cierre", "2030-12-20", "2031-01-05", "block");
+    let (status, _, text) = post(&app, SaveBlockedDate::PATH, &edit, Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let delete = form_body(&[("id", &id)]);
+    let (status, _, text) = post(&app, DeleteBlockedDate::PATH, &delete, Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    // The clock went back at every write: each stamp is before the last.
+    let stamps: Vec<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT changed_at FROM leave_policy_changes WHERE tenant_id = $1 ORDER BY seq",
+    )
+    .bind(DEMO_ORG_ID)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stamps.len(), 3);
+    assert!(stamps.windows(2).all(|w| w[1] < w[0]), "{stamps:?}");
+
+    let warn = "Cierre (del 20/12/2030 al 5/1/2031, Avisa)".to_owned();
+    let block = "Cierre (del 20/12/2030 al 5/1/2031, Impide pedir)".to_owned();
+    let field = "blocked_date".to_owned();
+    let recorded = vec![
+        (field.clone(), String::new(), warn.clone()),
+        (field.clone(), warn, block.clone()),
+        (field.clone(), block, String::new()),
+    ];
+    let (status, _, text) = post(&app, AdminLeavePolicy::PATH, "", Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let shown: leptos::serde_json::Value = leptos::serde_json::from_str(&text).unwrap();
+    let history: Vec<(String, String, String)> = shown["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            let text = |key: &str| c[key].as_str().unwrap().to_owned();
+            (text("field"), text("old_value"), text("new_value"))
+        })
+        .collect();
+    let newest_first: Vec<_> = recorded.iter().rev().cloned().collect();
+    assert_eq!(
+        (history, log(&pool, DEMO_ORG_ID).await),
+        (newest_first, recorded),
+        "(history, log)"
+    );
 }
 
 fn cards(quotas: Vec<AreaQuotaRow>, blocked: Vec<BlockedDateRow>) -> String {

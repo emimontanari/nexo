@@ -1,13 +1,17 @@
 //! Legajo digital: employee records — CRUD for admins (no physical deletes),
 //! self-view for every collaborator, and a manager-cycle guard.
 
-#[cfg(feature = "ssr")]
-use crate::auth::Role;
 use chrono::NaiveDate;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod access;
+pub mod access_page;
+pub mod new_user;
+pub mod new_user_page;
+pub mod profile;
+pub mod profile_page;
 pub mod users;
 pub mod users_page;
 
@@ -15,6 +19,15 @@ pub mod users_page;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
 pub struct Department {
+    pub id: Uuid,
+    pub name: String,
+}
+
+/// A position ("puesto") of the organization's catalogue (S5 of
+/// `odd/tasks/usuarios-roles-ajustes.md`), as the legajo form offers it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
+pub struct Position {
     pub id: Uuid,
     pub name: String,
 }
@@ -27,7 +40,13 @@ pub struct Employee {
     pub first_name: String,
     pub last_name: String,
     pub email: String,
+    /// The position's name, as every screen shows it (blank without one).
     pub position: String,
+    /// The position of the catalogue (`None`: sin puesto). A reader that
+    /// selects only the display text (the org chart's own query) gets
+    /// `None` here.
+    #[cfg_attr(feature = "ssr", sqlx(default))]
+    pub position_id: Option<Uuid>,
     pub department_id: Option<Uuid>,
     pub department: Option<String>,
     pub manager_id: Option<Uuid>,
@@ -45,6 +64,10 @@ pub struct EmployeeInput {
     pub first_name: String,
     pub last_name: String,
     pub email: String,
+    /// The position as a name (blank: none), for clients that write it as
+    /// text; the admin form chooses one of the catalogue instead
+    /// ([`POSITION_FIELD`] of [`save_employee`]), and then this is unused.
+    #[serde(default)]
     pub position: String,
     pub department_id: Option<String>,
     pub manager_id: Option<String>,
@@ -54,13 +77,31 @@ pub struct EmployeeInput {
     pub birth_date: Option<String>,
 }
 
+/// A legajo without first or last name.
+pub const NAMES_REQUIRED: &str = "Nombre y apellido son obligatorios.";
+/// An e-mail that does not look like one.
+pub const EMAIL_INVALID: &str = "El email no parece válido.";
+/// An e-mail another legajo or account already has, in this company or in
+/// another one (it never says which): the in-tenant pre-check and the
+/// global constraints of legajos and accounts give the same words.
+pub const DUPLICATE_EMAIL: &str = "Ya existe un legajo con ese email.";
+/// A hire date that is not `AAAA-MM-DD`.
+pub const HIRE_DATE_INVALID: &str = "La fecha de ingreso debe ser AAAA-MM-DD.";
+/// A birth date that is not `AAAA-MM-DD`.
+pub const BIRTH_DATE_INVALID: &str = "La fecha de nacimiento debe ser AAAA-MM-DD.";
+/// An área that is not one of the company's.
+pub const AREA_NOT_CHOSEN: &str = "El área seleccionada no existe.";
+/// A manager who is not a legajo of the company.
+pub const MANAGER_NOT_CHOSEN: &str = "El manager seleccionado no existe.";
+
 /// Lists all employees (admin only).
 #[server]
 pub async fn list_employees() -> Result<Vec<Employee>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::ssr::pool;
     use crate::employees::ssr as db;
+    use crate::permissions::{ssr::require, Permission};
 
-    let user = require_any_role(&[Role::Admin]).await?;
+    let (user, _) = require(Permission::UsersView).await?;
     let pool = pool().await?;
     db::list(&pool, user.tenant_id).await
 }
@@ -68,10 +109,12 @@ pub async fn list_employees() -> Result<Vec<Employee>, ServerFnError> {
 /// The current user's own record, if linked to one.
 #[server]
 pub async fn my_employee() -> Result<Option<Employee>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::employees::ssr as db;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check(Permission::OwnProfile)?;
     let pool = pool().await?;
     db::my_record(&pool, &user).await
 }
@@ -79,15 +122,17 @@ pub async fn my_employee() -> Result<Option<Employee>, ServerFnError> {
 /// Departments for the form's `<select>`.
 #[server]
 pub async fn list_departments() -> Result<Vec<Department>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::employees::ssr as db;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check(Permission::OrgChart)?;
     let pool = pool().await?;
     db::list_departments_in_tenant(&pool, user.tenant_id).await
 }
 
-/// What the legajo form shows (admin only): the catalogs of its two
+/// What the legajo form shows (admin only): the catalogs of its three
 /// selects, the legajo being edited (`None`: a new one), the server's
 /// date (the new legajo's default hire date) and the legajo's opening
 /// vacation balance (S7 of `odd/tasks/vacaciones-periodo-lct.md`; 0 for a
@@ -96,6 +141,8 @@ pub async fn list_departments() -> Result<Vec<Department>, ServerFnError> {
 pub struct EmployeeFormData {
     pub departments: Vec<Department>,
     pub managers: Vec<Employee>,
+    /// The positions of the catalogue, by name.
+    pub positions: Vec<Position>,
     pub employee: Option<Employee>,
     pub today: NaiveDate,
     pub opening_leave_days: i32,
@@ -104,6 +151,12 @@ pub struct EmployeeFormData {
 /// The field of the opening vacation balance (S7), outside
 /// [`EmployeeInput`] so only the admin form sends it.
 pub const OPENING_FIELD: &str = "opening_leave_days";
+
+/// The field of the position chosen from the catalogue (S5 of
+/// `odd/tasks/usuarios-roles-ajustes.md`): its id, or blank for none.
+/// Outside [`EmployeeInput`], so only the admin form sends it; without it
+/// the position is `input[position]`, a name.
+pub const POSITION_FIELD: &str = "position_id";
 
 /// The refusal of an opening balance that is not a whole number of days
 /// from 0 to 365.
@@ -127,20 +180,22 @@ pub fn parse_opening(raw: Option<&str>) -> Result<Option<i32>, String> {
     }
 }
 
-/// The [`OPENING_FIELD`] argument of [`save_employee`] as sent: `None`
-/// only when the request omits the field. Unlike `Option<String>`, which
-/// the form decoding turns into `None` for an empty value, a present but
-/// empty field stays `Some("")`, so [`parse_opening`] refuses it.
+/// An optional argument of [`save_employee`] as sent ([`OPENING_FIELD`],
+/// [`POSITION_FIELD`]): `None` only when the request omits the field.
+/// Unlike `Option<String>`, which the form decoding turns into `None` for
+/// an empty value, a present but empty field stays `Some("")`: an empty
+/// opening balance is refused ([`parse_opening`]), an empty position is
+/// none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct OpeningField(pub Option<String>);
+pub struct SentField(pub Option<String>);
 
-impl Serialize for OpeningField {
+impl Serialize for SentField {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.0.serialize(serializer)
     }
 }
 
-impl<'de> Deserialize<'de> for OpeningField {
+impl<'de> Deserialize<'de> for SentField {
     /// A present field is always `Some`, even empty; an omitted one gets
     /// [`Default`] through `#[server(default)]`.
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -188,10 +243,11 @@ impl EmployeeInput {
 /// only ([`ssr::form_data`]).
 #[server]
 pub async fn employee_form(id: Option<String>) -> Result<EmployeeFormData, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::employees::ssr as db;
+    use crate::permissions::{ssr::require, Permission};
 
-    let user = require_user().await?;
+    let (user, _) = require(Permission::UsersEdit).await?;
     let pool = pool().await?;
     let id = parse_id(id)?;
     let today = crate::leaves::clock::today(&pool, user.tenant_id).await?;
@@ -199,25 +255,29 @@ pub async fn employee_form(id: Option<String>) -> Result<EmployeeFormData, Serve
 }
 
 /// Creates (`id` empty) or updates (`id` set) an employee (admin only),
-/// with the opening vacation balance when sent ([`parse_opening`]).
+/// with the opening vacation balance when sent ([`parse_opening`]) and the
+/// position of the catalogue when chosen ([`POSITION_FIELD`]).
 #[server]
 pub async fn save_employee(
     id: Option<String>,
     input: EmployeeInput,
-    #[server(default)] opening_leave_days: OpeningField,
+    #[server(default)] opening_leave_days: SentField,
+    #[server(default)] position_id: SentField,
 ) -> Result<Uuid, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::ssr::pool;
     use crate::employees::ssr as db;
+    use crate::permissions::{ssr::require, Permission};
 
-    let user = require_any_role(&[Role::Admin]).await?;
+    let (user, _) = require(Permission::UsersEdit).await?;
     let pool = pool().await?;
     let id = parse_id(id)?;
-    db::save_with_opening(
+    db::save_legajo(
         &pool,
         user.tenant_id,
         id,
         &input,
         opening_leave_days.0.as_deref(),
+        position_id.0.as_deref(),
     )
     .await
 }
@@ -227,10 +287,11 @@ pub async fn save_employee(
 /// open sessions; returns how many requests (`ssr::deactivate`).
 #[server]
 pub async fn deactivate_employee(id: String) -> Result<u64, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::ssr::pool;
     use crate::employees::ssr as db;
+    use crate::permissions::{ssr::require, Permission};
 
-    let user = require_any_role(&[Role::Admin]).await?;
+    let (user, _) = require(Permission::UsersDeactivate).await?;
     let pool = pool().await?;
     let Some(id) = parse_id(Some(id))? else {
         return Err(ServerFnError::new("Id inválido."));
@@ -245,10 +306,11 @@ pub async fn deactivate_employee(id: String) -> Result<u64, ServerFnError> {
 /// `odd/tasks/vacaciones-cierre.md`).
 #[server]
 pub async fn reactivate_employee(id: String) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::ssr::pool;
     use crate::employees::ssr as db;
+    use crate::permissions::{ssr::require, Permission};
 
-    let user = require_any_role(&[Role::Admin]).await?;
+    let (user, _) = require(Permission::UsersDeactivate).await?;
     let pool = pool().await?;
     let Some(id) = parse_id(Some(id))? else {
         return Err(ServerFnError::new("Id inválido."));
@@ -263,10 +325,11 @@ pub async fn reactivate_employee(id: String) -> Result<(), ServerFnError> {
 pub async fn future_leave_to_cancel(
     id: String,
 ) -> Result<crate::leaves::offboarding::FutureLeave, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
+    use crate::auth::ssr::pool;
     use crate::employees::ssr as db;
+    use crate::permissions::{ssr::require, Permission};
 
-    let user = require_any_role(&[Role::Admin]).await?;
+    let (user, _) = require(Permission::UsersDeactivate).await?;
     let pool = pool().await?;
     let Some(id) = parse_id(Some(id))? else {
         return Err(ServerFnError::new("Id inválido."));
@@ -294,8 +357,10 @@ fn parse_id(id: Option<String>) -> Result<Option<Uuid>, ServerFnError> {
 
 #[cfg(feature = "ssr")]
 pub mod ssr {
-    use super::{Department, Employee, EmployeeInput};
+    use super::{Department, Employee, EmployeeInput, Position};
     use crate::auth::{AuthUser, Role};
+    use crate::permissions::{ssr::AdminOnly, Permission};
+    use crate::settings::catalog::ssr::{resolve_position, PositionChoice};
     use chrono::NaiveDate;
     use leptos::prelude::*;
     use sqlx::{PgConnection, PgPool};
@@ -303,7 +368,7 @@ pub mod ssr {
     use uuid::Uuid;
 
     const EMPLOYEE_SELECT: &str = "\
-        SELECT e.id, e.first_name, e.last_name, e.email, e.position, \
+        SELECT e.id, e.first_name, e.last_name, e.email, e.position, e.position_id, \
                e.department_id, d.name AS department, \
                e.manager_id, (m.first_name || ' ' || m.last_name) AS manager_name, \
                e.location, e.phone, e.hire_date, e.birth_date, e.status \
@@ -311,13 +376,46 @@ pub mod ssr {
         LEFT JOIN departments d ON d.id = e.department_id AND d.tenant_id = e.tenant_id \
         LEFT JOIN employees m ON m.id = e.manager_id AND m.tenant_id = e.tenant_id";
 
-    /// Generic duplicate-email error, shared by the in-tenant pre-check and
-    /// the global `employees_email_key` constraint (see [`save`]).
-    const DUPLICATE_EMAIL: &str = "Ya existe un legajo con ese email.";
+    use super::{
+        AREA_NOT_CHOSEN, BIRTH_DATE_INVALID, DUPLICATE_EMAIL, EMAIL_INVALID, HIRE_DATE_INVALID,
+        MANAGER_NOT_CHOSEN, NAMES_REQUIRED,
+    };
+
+    /// Why a legajo was not saved: its e-mail is taken (a typed answer,
+    /// so a caller can say who has it, [`super::access`]), or any other
+    /// refusal or failure.
+    #[derive(Debug)]
+    pub(crate) enum LegajoError {
+        DuplicateEmail,
+        Other(ServerFnError),
+    }
+
+    impl LegajoError {
+        /// The answer of a server function: the duplicate with
+        /// [`DUPLICATE_EMAIL`].
+        pub(crate) fn into_server(self) -> ServerFnError {
+            match self {
+                LegajoError::DuplicateEmail => ServerFnError::new(DUPLICATE_EMAIL),
+                LegajoError::Other(err) => err,
+            }
+        }
+    }
+
+    impl From<ServerFnError> for LegajoError {
+        fn from(err: ServerFnError) -> Self {
+            LegajoError::Other(err)
+        }
+    }
+
+    impl From<sqlx::Error> for LegajoError {
+        fn from(err: sqlx::Error) -> Self {
+            LegajoError::Other(err.into())
+        }
+    }
 
     /// The single error for writing to an unknown employee id; another
     /// tenant's id gets exactly this one too.
-    const EMPLOYEE_NOT_FOUND: &str = "El legajo no existe.";
+    pub(crate) const EMPLOYEE_NOT_FOUND: &str = "El legajo no existe.";
 
     /// An admin deactivating the legajo linked to their own account.
     const OWN_LEGAJO: &str = "No podés desactivar tu propio legajo. \
@@ -365,9 +463,7 @@ pub mod ssr {
         id: Option<Uuid>,
         today: NaiveDate,
     ) -> Result<super::EmployeeFormData, ServerFnError> {
-        if actor.role != Role::Admin {
-            return Err(ServerFnError::new("No tenés permisos para esta acción."));
-        }
+        const { AdminOnly::new(Permission::UsersEdit) }.check(actor)?;
         let employee = match id {
             None => None,
             Some(id) => Some(
@@ -388,9 +484,16 @@ pub mod ssr {
                 .await?
             }
         };
+        let positions = sqlx::query_as::<_, Position>(
+            "SELECT id, name FROM positions WHERE tenant_id = $1 ORDER BY name, id",
+        )
+        .bind(actor.tenant_id)
+        .fetch_all(pool)
+        .await?;
         Ok(super::EmployeeFormData {
             departments: list_departments_in_tenant(pool, actor.tenant_id).await?,
             managers: list(pool, actor.tenant_id).await?,
+            positions,
             employee,
             today,
             opening_leave_days,
@@ -413,7 +516,7 @@ pub mod ssr {
 
     /// Whether `id` names a department of `tenant_id`.
     async fn department_in_tenant(
-        pool: &PgPool,
+        conn: &mut PgConnection,
         tenant_id: Uuid,
         id: Uuid,
     ) -> Result<bool, ServerFnError> {
@@ -422,14 +525,14 @@ pub mod ssr {
         )
         .bind(id)
         .bind(tenant_id)
-        .fetch_one(pool)
+        .fetch_one(conn)
         .await?;
         Ok(found)
     }
 
     /// Whether `id` names an employee of `tenant_id`.
     async fn employee_in_tenant(
-        pool: &PgPool,
+        conn: &mut PgConnection,
         tenant_id: Uuid,
         id: Uuid,
     ) -> Result<bool, ServerFnError> {
@@ -438,7 +541,7 @@ pub mod ssr {
         )
         .bind(id)
         .bind(tenant_id)
-        .fetch_one(pool)
+        .fetch_one(conn)
         .await?;
         Ok(found)
     }
@@ -482,42 +585,105 @@ pub mod ssr {
         input: &EmployeeInput,
         opening: Option<&str>,
     ) -> Result<Uuid, ServerFnError> {
+        save_legajo(pool, tenant_id, id, input, opening, None).await
+    }
+
+    /// [`save_with_opening`] with the position as the admin form chooses it
+    /// ([`super::POSITION_FIELD`]: an id of the catalogue, blank for none);
+    /// not sent, the position is `input.position`, a name. Either way the
+    /// legajo stores the position and shows its name
+    /// ([`resolve_position`]), in one transaction with the rest.
+    pub async fn save_legajo(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        id: Option<Uuid>,
+        input: &EmployeeInput,
+        opening: Option<&str>,
+        position_id: Option<&str>,
+    ) -> Result<Uuid, ServerFnError> {
+        // The legajo's own rules need no database: checked before the
+        // transaction opens.
+        let opening = own_rules(input, opening)?;
+        let mut tx = pool.begin().await?;
+        let saved = save_checked_in(&mut tx, tenant_id, id, input, opening, position_id)
+            .await
+            .map_err(LegajoError::into_server)?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+
+    /// [`save_legajo`] inside the caller's transaction, which commits it
+    /// (an invitation creates the legajo and its account together,
+    /// [`super::access`]). A refusal returns before writing anything; a
+    /// taken e-mail is [`LegajoError::DuplicateEmail`].
+    pub(crate) async fn save_legajo_in(
+        conn: &mut PgConnection,
+        tenant_id: Uuid,
+        id: Option<Uuid>,
+        input: &EmployeeInput,
+        opening: Option<&str>,
+        position_id: Option<&str>,
+    ) -> Result<Uuid, LegajoError> {
+        let opening = own_rules(input, opening)?;
+        save_checked_in(conn, tenant_id, id, input, opening, position_id).await
+    }
+
+    /// The opening balance as sent ([`super::parse_opening`]), then the
+    /// legajo's own rules ([`validate`]): the first refusals of a save, in
+    /// that order, without the database (a new user checks them before its
+    /// password, [`super::new_user`]).
+    pub(crate) fn own_rules(
+        input: &EmployeeInput,
+        opening: Option<&str>,
+    ) -> Result<Option<i32>, ServerFnError> {
         let opening = super::parse_opening(opening).map_err(ServerFnError::new)?;
         validate(input)?;
+        Ok(opening)
+    }
+
+    /// The rest of a save, once [`own_rules`] passed (`opening` parsed).
+    async fn save_checked_in(
+        conn: &mut PgConnection,
+        tenant_id: Uuid,
+        id: Option<Uuid>,
+        input: &EmployeeInput,
+        opening: Option<i32>,
+        position_id: Option<&str>,
+    ) -> Result<Uuid, LegajoError> {
         if let Some(id) = id {
-            if !employee_in_tenant(pool, tenant_id, id).await? {
-                return Err(ServerFnError::new(EMPLOYEE_NOT_FOUND));
+            if !employee_in_tenant(&mut *conn, tenant_id, id).await? {
+                return Err(ServerFnError::new(EMPLOYEE_NOT_FOUND).into());
             }
         }
-        let email = input.email.trim().to_lowercase();
+        let email = normalized_email(&input.email);
         let hire_date = NaiveDate::parse_from_str(&input.hire_date, "%Y-%m-%d")
-            .map_err(|_| ServerFnError::new("La fecha de ingreso debe ser AAAA-MM-DD."))?;
+            .map_err(|_| ServerFnError::new(HIRE_DATE_INVALID))?;
         // Optional birth date: empty means "sin fecha" (NULL).
-        let birth_date =
-            match normalize_optional(&input.birth_date) {
-                None => None,
-                Some(text) => Some(NaiveDate::parse_from_str(&text, "%Y-%m-%d").map_err(|_| {
-                    ServerFnError::new("La fecha de nacimiento debe ser AAAA-MM-DD.")
-                })?),
-            };
+        let birth_date = match normalize_optional(&input.birth_date) {
+            None => None,
+            Some(text) => Some(
+                NaiveDate::parse_from_str(&text, "%Y-%m-%d")
+                    .map_err(|_| ServerFnError::new(BIRTH_DATE_INVALID))?,
+            ),
+        };
         let department_id = parse_opt_uuid(input.department_id.as_deref())?;
         let manager_id = parse_opt_uuid(input.manager_id.as_deref())?;
         let location = normalize_optional(&input.location);
         let phone = normalize_optional(&input.phone);
 
         if let Some(department_id) = department_id {
-            if !department_in_tenant(pool, tenant_id, department_id).await? {
-                return Err(ServerFnError::new("El área seleccionada no existe."));
+            if !department_in_tenant(&mut *conn, tenant_id, department_id).await? {
+                return Err(ServerFnError::new(AREA_NOT_CHOSEN).into());
             }
         }
         if let Some(manager_id) = manager_id {
-            if !employee_in_tenant(pool, tenant_id, manager_id).await? {
-                return Err(ServerFnError::new("El manager seleccionado no existe."));
+            if !employee_in_tenant(&mut *conn, tenant_id, manager_id).await? {
+                return Err(ServerFnError::new(MANAGER_NOT_CHOSEN).into());
             }
         }
 
         if let Some(id) = id {
-            ensure_no_cycle(pool, tenant_id, id, manager_id).await?;
+            ensure_no_cycle(&mut *conn, tenant_id, id, manager_id).await?;
         }
 
         // employees.email is globally unique (decision L8: one user = one
@@ -532,13 +698,18 @@ pub mod ssr {
         .bind(tenant_id)
         .bind(&email)
         .bind(id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await?;
         if duplicate.is_some() {
-            return Err(ServerFnError::new(DUPLICATE_EMAIL));
+            return Err(LegajoError::DuplicateEmail);
         }
 
-        match id {
+        let choice = match position_id {
+            Some(chosen) => PositionChoice::Chosen(chosen),
+            None => PositionChoice::Named(&input.position),
+        };
+        let (position_id, position) = resolve_position(&mut *conn, tenant_id, choice).await?;
+        let saved = match id {
             Some(id) => {
                 // Scoped to the tenant: another tenant's id matches no row,
                 // and a row gone since the check above is rejected too.
@@ -547,13 +718,14 @@ pub mod ssr {
                      SET first_name = $1, last_name = $2, email = $3, position = $4, \
                          department_id = $5, manager_id = $6, location = $7, phone = $8, \
                          hire_date = $9, birth_date = $10, \
-                         opening_leave_days = COALESCE($13, opening_leave_days) \
+                         opening_leave_days = COALESCE($13, opening_leave_days), \
+                         position_id = $14 \
                      WHERE id = $11 AND tenant_id = $12",
                 )
                 .bind(input.first_name.trim())
                 .bind(input.last_name.trim())
                 .bind(&email)
-                .bind(input.position.trim())
+                .bind(&position)
                 .bind(department_id)
                 .bind(manager_id)
                 .bind(&location)
@@ -563,27 +735,29 @@ pub mod ssr {
                 .bind(id)
                 .bind(tenant_id)
                 .bind(opening)
-                .execute(pool)
+                .bind(position_id)
+                .execute(&mut *conn)
                 .await
                 .map_err(email_conflict)?;
                 if updated.rows_affected() == 0 {
-                    return Err(ServerFnError::new(EMPLOYEE_NOT_FOUND));
+                    return Err(ServerFnError::new(EMPLOYEE_NOT_FOUND).into());
                 }
-                Ok(id)
+                id
             }
             None => {
                 let (new_id,): (Uuid,) = sqlx::query_as(
                     "INSERT INTO employees \
                      (tenant_id, first_name, last_name, email, position, department_id, \
-                      manager_id, location, phone, hire_date, birth_date, opening_leave_days) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12, 0)) \
+                      manager_id, location, phone, hire_date, birth_date, opening_leave_days, \
+                      position_id) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12, 0), $13) \
                      RETURNING id",
                 )
                 .bind(tenant_id)
                 .bind(input.first_name.trim())
                 .bind(input.last_name.trim())
                 .bind(&email)
-                .bind(input.position.trim())
+                .bind(&position)
                 .bind(department_id)
                 .bind(manager_id)
                 .bind(&location)
@@ -591,22 +765,31 @@ pub mod ssr {
                 .bind(hire_date)
                 .bind(birth_date)
                 .bind(opening)
-                .fetch_one(pool)
+                .bind(position_id)
+                .fetch_one(&mut *conn)
                 .await
                 .map_err(email_conflict)?;
-                Ok(new_id)
+                new_id
             }
-        }
+        };
+        Ok(saved)
     }
 
-    /// Maps a violation of the global email constraint to the generic
-    /// duplicate error (see [`save`]); any other error passes through.
-    fn email_conflict(err: sqlx::Error) -> ServerFnError {
+    /// Maps a violation of the global email constraint of the legajos or of
+    /// the accounts (an invitation creates both) to
+    /// [`LegajoError::DuplicateEmail`] (see [`save`]); any other error
+    /// passes through.
+    pub(crate) fn email_conflict(err: sqlx::Error) -> LegajoError {
         match &err {
-            sqlx::Error::Database(db) if db.constraint() == Some("employees_email_key") => {
-                ServerFnError::new(DUPLICATE_EMAIL)
+            sqlx::Error::Database(db)
+                if matches!(
+                    db.constraint(),
+                    Some("employees_email_key" | "users_email_key")
+                ) =>
+            {
+                LegajoError::DuplicateEmail
             }
-            _ => ServerFnError::from(err),
+            _ => err.into(),
         }
     }
 
@@ -614,7 +797,10 @@ pub mod ssr {
     /// A change dates itself (`status_changed_at`, migration 0039); writing
     /// the status it already has keeps the date. Scoped to `tenant_id`:
     /// another tenant's id matches no row and is rejected exactly like a
-    /// nonexistent one.
+    /// nonexistent one. Tests only: it bypasses every rule of [`deactivate`]
+    /// (lock, refusals, sessions, links, the Administrador role), which the
+    /// app's only way to deactivate a legajo is.
+    #[cfg(test)]
     pub async fn set_status(
         pool: &PgPool,
         tenant_id: Uuid,
@@ -648,9 +834,7 @@ pub mod ssr {
         id: Uuid,
         today: NaiveDate,
     ) -> Result<crate::leaves::offboarding::FutureLeave, ServerFnError> {
-        if actor.role != Role::Admin {
-            return Err(ServerFnError::new("No tenés permisos para esta acción."));
-        }
+        const { AdminOnly::new(Permission::UsersDeactivate) }.check(actor)?;
         let status: Option<String> =
             sqlx::query_scalar("SELECT status FROM employees WHERE id = $1 AND tenant_id = $2")
                 .bind(id)
@@ -720,7 +904,7 @@ pub mod ssr {
     /// ends (transaction-scoped advisory lock): two admins deactivating each
     /// other check [`refusal`] one after the other, so the second one sees
     /// the first one's legajo inactive and at least one admin remains.
-    async fn lock_deactivations(
+    pub(crate) async fn lock_deactivations(
         conn: &mut PgConnection,
         tenant_id: Uuid,
     ) -> Result<(), ServerFnError> {
@@ -736,8 +920,13 @@ pub mod ssr {
     /// leave requests that start after `today`
     /// ([`crate::leaves::offboarding::cancel_future_requests`], S6 of
     /// `odd/tasks/vacaciones-periodo-lct.md`) and deletes the sessions of
-    /// the accounts linked to it (S11 of `odd/tasks/vacaciones-cierre.md`);
-    /// deactivating an inactive legajo again changes nothing. Returns how many were cancelled.
+    /// the accounts linked to it (S11 of `odd/tasks/vacaciones-cierre.md`)
+    /// and their access links ([`crate::auth::access`]), and takes the
+    /// Administrador role from those accounts through the roles screen's
+    /// own removal ([`crate::permissions::roles::ssr::take_admin`], S21 of
+    /// `odd/tasks/usuarios-roles-ajustes.md`; reactivating does not give
+    /// it back); deactivating an inactive legajo again changes nothing.
+    /// Returns how many were cancelled.
     /// Another tenant's id is rejected like a nonexistent one. Refused,
     /// writing nothing, when [`refusal`] says so.
     pub async fn deactivate(
@@ -746,9 +935,7 @@ pub mod ssr {
         id: Uuid,
         today: NaiveDate,
     ) -> Result<u64, ServerFnError> {
-        if actor.role != Role::Admin {
-            return Err(ServerFnError::new("No tenés permisos para esta acción."));
-        }
+        const { AdminOnly::new(Permission::UsersDeactivate) }.check(actor)?;
         let tenant_id = actor.tenant_id;
         let mut tx = pool.begin().await?;
         // The tenant's deactivation lock first (only deactivations take it),
@@ -784,17 +971,36 @@ pub mod ssr {
             &mut tx, tenant_id, id, actor.id, today,
         )
         .await?;
-        // S11 of `odd/tasks/vacaciones-cierre.md`: the person loses access.
-        // The session lookup already refuses an inactive legajo; deleting
-        // the sessions of the accounts linked to it is defence in depth.
-        sqlx::query(
-            "DELETE FROM sessions WHERE user_id IN \
-             (SELECT id FROM users WHERE tenant_id = $1 AND employee_id = $2)",
+        // S21: a deactivated person holds no Administrador role. [`refusal`]
+        // already kept an administrator able to sign in outside this legajo,
+        // so the removal's own last-administrator rule never refuses here.
+        let admins: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM users \
+             WHERE tenant_id = $1 AND employee_id = $2 AND role = 'admin' ORDER BY id",
         )
         .bind(tenant_id)
         .bind(id)
-        .execute(&mut *tx)
+        .fetch_all(&mut *tx)
         .await?;
+        for user in admins {
+            crate::permissions::roles::ssr::take_admin(&mut tx, actor, user).await?;
+        }
+        // S11 of `odd/tasks/vacaciones-cierre.md`: the person loses access.
+        // The session lookup already refuses an inactive legajo; deleting
+        // the sessions of the accounts linked to it is defence in depth.
+        // Their access links go too (T10a of
+        // `odd/tasks/usuarios-roles-ajustes.md`), so a reactivation brings
+        // none back.
+        for table in ["sessions", "access_links"] {
+            sqlx::query(&format!(
+                "DELETE FROM {table} WHERE user_id IN \
+                 (SELECT id FROM users WHERE tenant_id = $1 AND employee_id = $2)"
+            ))
+            .bind(tenant_id)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        }
         tx.commit().await?;
         Ok(cancelled)
     }
@@ -811,9 +1017,7 @@ pub mod ssr {
         actor: &AuthUser,
         id: Uuid,
     ) -> Result<(), ServerFnError> {
-        if actor.role != Role::Admin {
-            return Err(ServerFnError::new("No tenés permisos para esta acción."));
-        }
+        const { AdminOnly::new(Permission::UsersDeactivate) }.check(actor)?;
         let tenant_id = actor.tenant_id;
         let mut tx = pool.begin().await?;
         // The same lock the deactivations take: a reactivation and a
@@ -847,7 +1051,7 @@ pub mod ssr {
     /// Rejects a manager chain that loops back to `employee_id` (or itself).
     /// The walk stays inside `tenant_id`: a chain never leaves the tenant.
     pub async fn ensure_no_cycle(
-        pool: &PgPool,
+        conn: &mut PgConnection,
         tenant_id: Uuid,
         employee_id: Uuid,
         new_manager_id: Option<Uuid>,
@@ -874,7 +1078,7 @@ pub mod ssr {
                 sqlx::query_as("SELECT manager_id FROM employees WHERE id = $1 AND tenant_id = $2")
                     .bind(current)
                     .bind(tenant_id)
-                    .fetch_optional(pool)
+                    .fetch_optional(&mut *conn)
                     .await?;
             match next {
                 Some((Some(next_id),)) => current = next_id,
@@ -885,21 +1089,21 @@ pub mod ssr {
 
     fn validate(input: &EmployeeInput) -> Result<(), ServerFnError> {
         if input.first_name.trim().is_empty() || input.last_name.trim().is_empty() {
-            return Err(ServerFnError::new("Nombre y apellido son obligatorios."));
+            return Err(ServerFnError::new(NAMES_REQUIRED));
         }
-        let email = input.email.trim().to_lowercase();
+        let email = normalized_email(&input.email);
         if !email.contains('@') || email.len() < 5 {
-            return Err(ServerFnError::new("El email no parece válido."));
-        }
-        if input.position.trim().is_empty() {
-            return Err(ServerFnError::new("El puesto es obligatorio."));
+            return Err(ServerFnError::new(EMAIL_INVALID));
         }
         if NaiveDate::parse_from_str(&input.hire_date, "%Y-%m-%d").is_err() {
-            return Err(ServerFnError::new(
-                "La fecha de ingreso debe ser AAAA-MM-DD.",
-            ));
+            return Err(ServerFnError::new(HIRE_DATE_INVALID));
         }
         Ok(())
+    }
+
+    /// An e-mail as legajos and accounts store it: trimmed, in lower case.
+    pub(crate) fn normalized_email(raw: &str) -> String {
+        raw.trim().to_lowercase()
     }
 
     fn normalize_optional(value: &Option<String>) -> Option<String> {
@@ -931,12 +1135,30 @@ pub mod ssr {
 // ---------------------------------------------------------------------------
 
 /// Admin page `/admin/usuarios`: the user list
-/// ([`users_page::UsersDirectory`]) and the legajo form that "Nuevo
-/// usuario" (a new legajo) and "Ver perfil" (that legajo) open.
+/// ([`users_page::UsersDirectory`]), the profile of a person that "Ver
+/// perfil" opens ([`profile_page`], T10d: it shows and edits the legajo),
+/// the create-user wizard of "Nuevo usuario › Crear usuario"
+/// ([`new_user_page`], T10c) and the dialogs of the access links
+/// ([`access_page`]: "Invitar usuario", "Recordar ingreso", "Restablecer
+/// contraseña"). The wizard and the profile cover the list while the URL
+/// has them; the dialogs come last, over both.
 #[component]
 pub fn LegajosPage() -> impl IntoView {
-    let creating = RwSignal::new(false);
-    let editing_id = RwSignal::new(None::<Uuid>);
+    let access = access_page::AccessUi::new();
+    let query = leptos_router::hooks::use_query_map();
+    let held = crate::permissions::held();
+    let editor = held.has(crate::permissions::Permission::UsersEdit);
+    let viewer = held.has(crate::permissions::Permission::UsersView);
+    // The create-user wizard, while the URL has it (only for who may
+    // create users).
+    let wizard = Memo::new(move |_| {
+        editor
+            && query.with(|query| {
+                query.get_str(new_user_page::WIZARD_KEY) == Some(new_user_page::WIZARD_VALUE)
+            })
+    });
+    // The profile of the legajo the URL names (only for who reads users).
+    let profile = Memo::new(move |_| query.with(profile_page::profile_of).filter(|_| viewer));
 
     view! {
         <div class="mx-auto max-w-content">
@@ -945,69 +1167,19 @@ pub fn LegajosPage() -> impl IntoView {
                 subtitle="Mirá a todas las personas de la organización, sumá nuevas y cambiá su estado."
             >
                 <PageActions slot>
-                    <Button
-                        icon=IconName::Plus
-                        on:click=move |_| creating.set(true)
-                    >
-                        "Nuevo usuario"
-                    </Button>
+                    <access_page::NewUserActions access/>
                 </PageActions>
             </PageHeader>
-
-            {move || {
-                let creating_now = creating.get();
-                let editing_now = editing_id.get();
-                if creating_now || editing_now.is_some() {
-                    // The form opens only once the legajo it edits (and
-                    // the selects' options) arrived: a resource keyed by
-                    // the legajo on screen, created anew for each one, so
-                    // another legajo's answer never fills it.
-                    let data = Resource::new(
-                        move || editing_now,
-                        |id| employee_form(id.map(|id| id.to_string())),
-                    );
-                    view! {
-                        <Suspense fallback=move || {
-                            view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-                        }>
-                            {Suspend::new(async move {
-                                match data.await {
-                                    Ok(data) => view! {
-                                        <EmployeeForm creating editing_id data/>
-                                    }
-                                    .into_any(),
-                                    Err(e) => view! {
-                                        <div class="max-w-2xl flex items-center justify-between gap-3 rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                            <p>{e.to_string()}</p>
-                                            <button
-                                                type="button"
-                                                on:click=move |_| {
-                                                    creating.set(false);
-                                                    editing_id.set(None);
-                                                }
-                                                class="font-medium hover:underline"
-                                            >
-                                                "Volver"
-                                            </button>
-                                        </div>
-                                    }
-                                    .into_any(),
-                                }
-                            })}
-                        </Suspense>
-                    }
-                    .into_any()
-                } else {
-                    // The list has its own boundary: it streams its rows.
-                    view! { <users_page::UsersDirectory editing=editing_id/> }.into_any()
-                }
-            }}
+            // The list has its own boundary: it streams its rows.
+            <users_page::UsersDirectory access/>
+            {move || wizard.get().then(|| view! { <new_user_page::NewUserWizard access/> })}
+            {move || profile.get().map(|id| view! { <profile_page::UserProfilePage id access/> })}
+            <access_page::AccessDialogs access/>
         </div>
     }
 }
 
-use crate::leaves::offboarding_view::DeactivateLegajo;
-use crate::ui::{Button, IconName, PageActions, PageHeader};
+use crate::ui::{PageActions, PageHeader};
 
 /// One option of a select: `(value, label)`.
 type Choice = (String, String);
@@ -1040,240 +1212,329 @@ fn choices(
     catalog
 }
 
-/// The `<option>`s of `choices`, `current` selected.
-fn options(choices: Vec<Choice>, current: Option<&str>) -> impl IntoView {
-    choices
-        .into_iter()
-        .map(|(id, label)| {
-            let selected = current == Some(id.as_str());
-            view! { <option value=id selected=selected>{label}</option> }
-        })
-        .collect_view()
+/// Which card of the profile a legajo form edits
+/// (`design/usuarios-roles-ajustes/04-perfil-de-usuario.html`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LegajoCard {
+    /// "Información básica": names, dates, e-mail and phone.
+    Basic,
+    /// "Trabajo": position, área, direct manager, sede and the vacation
+    /// days brought from before.
+    Work,
 }
 
-/// Create/edit form for an employee, opened with `data`: the legajo as
-/// stored when editing (every field, both selects and both dates), blank
-/// and hired on the server's date when new. Its values are the elements'
-/// initial ones (rendered fresh for each legajo), so saving it untouched
-/// writes back exactly what is stored.
+impl LegajoCard {
+    /// Its value in the URL.
+    pub const fn slug(self) -> &'static str {
+        match self {
+            LegajoCard::Basic => "basica",
+            LegajoCard::Work => "trabajo",
+        }
+    }
+
+    /// The card of the URL's value, if it is one.
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        [LegajoCard::Basic, LegajoCard::Work]
+            .into_iter()
+            .find(|card| card.slug() == slug)
+    }
+
+    /// Its heading while it is edited.
+    pub const fn title(self) -> &'static str {
+        match self {
+            LegajoCard::Basic => "Editar información básica",
+            LegajoCard::Work => "Editar trabajo",
+        }
+    }
+}
+
+/// A field of the legajo as its form posts it, and the card that changes
+/// it: the one list each card takes its own fields from, posting every
+/// other one as stored (a field added here is posted by both cards).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LegajoField {
+    FirstName,
+    LastName,
+    BirthDate,
+    HireDate,
+    Email,
+    Phone,
+    Position,
+    Area,
+    Manager,
+    Location,
+    Opening,
+}
+
+impl LegajoField {
+    /// Every field, in the order the cards show them.
+    pub const ALL: [LegajoField; 11] = [
+        LegajoField::FirstName,
+        LegajoField::LastName,
+        LegajoField::BirthDate,
+        LegajoField::HireDate,
+        LegajoField::Email,
+        LegajoField::Phone,
+        LegajoField::Position,
+        LegajoField::Area,
+        LegajoField::Manager,
+        LegajoField::Location,
+        LegajoField::Opening,
+    ];
+
+    /// Its name in the form ([`SaveEmployee`]'s arguments).
+    pub const fn name(self) -> &'static str {
+        match self {
+            LegajoField::FirstName => "input[first_name]",
+            LegajoField::LastName => "input[last_name]",
+            LegajoField::BirthDate => "input[birth_date]",
+            LegajoField::HireDate => "input[hire_date]",
+            LegajoField::Email => "input[email]",
+            LegajoField::Phone => "input[phone]",
+            LegajoField::Position => POSITION_FIELD,
+            LegajoField::Area => "input[department_id]",
+            LegajoField::Manager => "input[manager_id]",
+            LegajoField::Location => "input[location]",
+            LegajoField::Opening => OPENING_FIELD,
+        }
+    }
+
+    /// The card that changes it.
+    pub const fn card(self) -> LegajoCard {
+        match self {
+            LegajoField::FirstName
+            | LegajoField::LastName
+            | LegajoField::BirthDate
+            | LegajoField::HireDate
+            | LegajoField::Email
+            | LegajoField::Phone => LegajoCard::Basic,
+            LegajoField::Position
+            | LegajoField::Area
+            | LegajoField::Manager
+            | LegajoField::Location
+            | LegajoField::Opening => LegajoCard::Work,
+        }
+    }
+}
+
+/// The edit form of one card of a legajo, opened with `data` (the legajo
+/// as stored, every field): the card's fields to change, and every other
+/// field of the legajo as stored, so it posts to [`SaveEmployee`] exactly
+/// what the whole legajo form posted (the one write path: its checks and
+/// its transaction). Its values are the elements' initial ones (rendered
+/// fresh for each legajo), so saving it untouched writes back exactly what
+/// is stored. Creating is the wizard's ([`new_user_page`]).
 #[component]
-fn EmployeeForm(
-    creating: RwSignal<bool>,
-    editing_id: RwSignal<Option<Uuid>>,
+pub fn LegajoForm(
+    card: LegajoCard,
+    /// The legajo as stored.
+    employee: Employee,
+    /// The options of its selects and the days brought from before.
     data: EmployeeFormData,
+    /// Called once the save worked.
+    on_saved: Callback<()>,
+    on_cancel: Callback<()>,
 ) -> impl IntoView {
-    let editing = data.employee.as_ref().map(|employee| employee.id);
-    // S11: a deactivated legajo offers its reactivation instead of the
-    // deactivation.
-    let active = data
-        .employee
-        .as_ref()
-        .is_none_or(|employee| employee.status == "active");
-    let values = EmployeeInput::for_form(&data);
+    use crate::ui::{
+        Button, ButtonType, ButtonVariant, DateField, InputKind, SelectField, SelectOption,
+        TextField,
+    };
+
+    let values = EmployeeInput::from_employee(&employee);
     let opening = data.opening_leave_days.to_string();
     let EmployeeFormData {
         departments,
         managers,
-        employee,
+        positions,
         ..
     } = data;
-    let stored = |name: fn(&Employee) -> Option<String>, fallback: &str| {
-        employee
-            .as_ref()
-            .and_then(name)
-            .unwrap_or_else(|| fallback.to_owned())
-    };
-    let departments = departments
+    let position_id = employee
+        .position_id
+        .map(|id| id.to_string())
+        .unwrap_or_default();
+    let positions: Vec<SelectOption> = positions
         .into_iter()
-        .map(|d| (d.id.to_string(), d.name))
+        .map(|position| SelectOption::new(position.id.to_string(), position.name))
         .collect();
-    let department_options = options(
-        choices(departments, values.department_id.as_deref(), || {
-            stored(|e| e.department.clone(), "Área actual")
-        }),
+    let departments = choices(
+        departments
+            .into_iter()
+            .map(|d| (d.id.to_string(), d.name))
+            .collect(),
         values.department_id.as_deref(),
+        || {
+            employee
+                .department
+                .clone()
+                .unwrap_or_else(|| "Área actual".to_owned())
+        },
     );
-    let managers = managers.into_iter().map(manager_choice).collect();
-    let manager_options = options(
-        choices(managers, values.manager_id.as_deref(), || {
-            stored(|e| e.manager_name.clone(), "Manager actual")
-        }),
+    let managers = choices(
+        managers.into_iter().map(manager_choice).collect(),
         values.manager_id.as_deref(),
+        || {
+            employee
+                .manager_name
+                .clone()
+                .unwrap_or_else(|| "Jefe directo actual".to_owned())
+        },
     );
-    let no_department = values.department_id.is_none();
-    let no_manager = values.manager_id.is_none();
+    let select = |choices: Vec<Choice>| {
+        choices
+            .into_iter()
+            .map(|(value, label)| SelectOption::new(value, label))
+            .collect::<Vec<_>>()
+    };
     let save_action = ServerAction::<SaveEmployee>::new();
-    let deactivate_action = ServerAction::<DeactivateEmployee>::new();
-    let reactivate_action = ServerAction::<ReactivateEmployee>::new();
     let save_value = save_action.value();
-    let deactivate_value = deactivate_action.value();
-    let reactivate_value = reactivate_action.value();
-
-    // On success, close the form; the list branch re-fetches because the
-    // branch signal flips.
     Effect::new(move |_| {
         if let Some(Ok(_)) = save_value.get() {
             save_value.set(None);
-            creating.set(false);
-            editing_id.set(None);
-        }
-        if let Some(Ok(_)) = deactivate_value.get() {
-            deactivate_value.set(None);
-            creating.set(false);
-            editing_id.set(None);
-        }
-        if let Some(Ok(_)) = reactivate_value.get() {
-            reactivate_value.set(None);
-            creating.set(false);
-            editing_id.set(None);
+            on_saved.run(());
         }
     });
-
-    let title = if editing.is_some() {
-        "Editar legajo"
-    } else {
-        "Nuevo legajo"
+    let failed = move || {
+        save_value.get().and_then(Result::err).map(|err| {
+            view! {
+                <p role="alert" class="rounded-control bg-danger-subtle px-3 py-2 text-sm text-danger-fg">
+                    {crate::attendance::clock::refusal_text(&err)}
+                </p>
+            }
+        })
     };
-    let id_value = editing.map(|id| id.to_string()).unwrap_or_default();
-
+    // What each field holds as stored, as the form posts it.
+    let stored = |field: LegajoField| match field {
+        LegajoField::FirstName => values.first_name.clone(),
+        LegajoField::LastName => values.last_name.clone(),
+        LegajoField::BirthDate => values.birth_date.clone().unwrap_or_default(),
+        LegajoField::HireDate => values.hire_date.clone(),
+        LegajoField::Email => values.email.clone(),
+        LegajoField::Phone => values.phone.clone().unwrap_or_default(),
+        LegajoField::Position => position_id.clone(),
+        LegajoField::Area => values.department_id.clone().unwrap_or_default(),
+        LegajoField::Manager => values.manager_id.clone().unwrap_or_default(),
+        LegajoField::Location => values.location.clone().unwrap_or_default(),
+        LegajoField::Opening => opening.clone(),
+    };
+    // The card's own fields, to change: each one once.
+    let mut positions = Some(positions);
+    let mut departments = Some(departments);
+    let mut managers = Some(managers);
+    let visible = LegajoField::ALL
+        .into_iter()
+        .filter(|field| field.card() == card)
+        .map(|field| {
+            let name = field.name();
+            let value = RwSignal::new(stored(field));
+            match field {
+                LegajoField::FirstName => view! { <TextField label="Nombre" name value required=true/> }.into_any(),
+                LegajoField::LastName => view! { <TextField label="Apellido" name value required=true/> }.into_any(),
+                LegajoField::BirthDate => view! { <DateField label="Fecha de nacimiento" name value/> }.into_any(),
+                LegajoField::HireDate => view! { <DateField label="Fecha de ingreso" name value required=true/> }.into_any(),
+                LegajoField::Email => view! {
+                    <TextField
+                        label="Email"
+                        name
+                        kind=InputKind::Email
+                        value
+                        required=true
+                        help="Es su usuario: si lo cambiás, entra con el email nuevo."
+                    />
+                }
+                .into_any(),
+                LegajoField::Phone => view! { <TextField label="Celular" name kind=InputKind::Tel value/> }.into_any(),
+                LegajoField::Position => view! {
+                    <SelectField
+                        label="Puesto"
+                        name
+                        value
+                        options=positions.take().unwrap_or_default()
+                        placeholder="Sin puesto"
+                        help="Los puestos se cargan en Ajustes › Puestos."
+                    />
+                }
+                .into_any(),
+                LegajoField::Area => view! {
+                    <SelectField
+                        label="Área"
+                        name
+                        value
+                        options=select(departments.take().unwrap_or_default())
+                        placeholder="Sin área"
+                    />
+                }
+                .into_any(),
+                LegajoField::Manager => view! {
+                    <SelectField
+                        label="Jefe directo"
+                        name
+                        value
+                        options=select(managers.take().unwrap_or_default())
+                        placeholder="Sin jefe directo"
+                    />
+                }
+                .into_any(),
+                LegajoField::Location => view! { <TextField label="Sede" name value/> }.into_any(),
+                LegajoField::Opening => view! {
+                    <div class="sm:col-span-2">
+                        <TextField
+                            label="Días de vacaciones pendientes de períodos anteriores"
+                            name
+                            kind=InputKind::Number
+                            value
+                            required=true
+                            help="Los que la persona ya traía sin tomar cuando la empresa empezó a usar Nexo. Se suman a su saldo."
+                        />
+                    </div>
+                }
+                .into_any(),
+            }
+        })
+        .collect_view();
+    // Every other field of the legajo, as stored.
+    let hidden = LegajoField::ALL
+        .into_iter()
+        .filter(|field| field.card() != card)
+        .map(|field| view! { <input type="hidden" name=field.name() value=stored(field)/> })
+        .collect_view();
+    let fields = view! {
+        <div class="grid gap-5 sm:grid-cols-2">{visible}</div>
+        {hidden}
+    };
     view! {
-        <div class="max-w-2xl rounded-xl border border-slate-200 bg-white p-5">
-            <div class="flex items-center justify-between mb-4">
-                <h2 class="text-lg font-semibold">{title}</h2>
-                <button
-                    on:click=move |_| {
-                        creating.set(false);
-                        editing_id.set(None);
-                    }
-                    class="text-sm text-slate-500 hover:text-slate-800"
-                >
-                    "Cancelar"
-                </button>
-            </div>
-            <div class="space-y-4">
-                <ActionForm action=save_action>
-                    <input type="hidden" name="id" value=id_value/>
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <label class="block">
-                            <span class="block text-sm font-medium text-slate-700 mb-1">"Nombre"</span>
-                            <input name="input[first_name]" required=true value=values.first_name class=FIELD_CLASS/>
-                        </label>
-                        <label class="block">
-                            <span class="block text-sm font-medium text-slate-700 mb-1">"Apellido"</span>
-                            <input name="input[last_name]" required=true value=values.last_name class=FIELD_CLASS/>
-                        </label>
-                        <label class="block sm:col-span-2">
-                            <span class="block text-sm font-medium text-slate-700 mb-1">"Email"</span>
-                            <input name="input[email]" type="email" required=true value=values.email class=FIELD_CLASS/>
-                        </label>
-                        <label class="block">
-                            <span class="block text-sm font-medium text-slate-700 mb-1">"Puesto"</span>
-                            <input name="input[position]" required=true value=values.position class=FIELD_CLASS/>
-                        </label>
-                        <label class="block">
-                            <span class="block text-sm font-medium text-slate-700 mb-1">"Área"</span>
-                            <select name="input[department_id]" class=FIELD_CLASS>
-                                <option value="" selected=no_department>"— Sin área —"</option>
-                                {department_options}
-                            </select>
-                        </label>
-                        <label class="block">
-                            <span class="block text-sm font-medium text-slate-700 mb-1">"Manager"</span>
-                            <select name="input[manager_id]" class=FIELD_CLASS>
-                                <option value="" selected=no_manager>"— Sin manager —"</option>
-                                {manager_options}
-                            </select>
-                        </label>
-                        <label class="block">
-                            <span class="block text-sm font-medium text-slate-700 mb-1">"Sede"</span>
-                            <input name="input[location]" value=values.location.unwrap_or_default() class=FIELD_CLASS/>
-                        </label>
-                        <label class="block">
-                            <span class="block text-sm font-medium text-slate-700 mb-1">"Teléfono"</span>
-                            <input name="input[phone]" value=values.phone.unwrap_or_default() class=FIELD_CLASS/>
-                        </label>
-                        <label class="block">
-                            <span class="block text-sm font-medium text-slate-700 mb-1">"Fecha de ingreso"</span>
-                            <input
-                                name="input[hire_date]"
-                                type="date"
-                                required=true
-                                value=values.hire_date
-                                class=FIELD_CLASS
-                            />
-                        </label>
-                        <label class="block">
-                            <span class="block text-sm font-medium text-slate-700 mb-1">"Fecha de nacimiento"</span>
-                            <input
-                                name="input[birth_date]"
-                                type="date"
-                                value=values.birth_date.unwrap_or_default()
-                                class=FIELD_CLASS
-                            />
-                        </label>
-                        // S7: the days the person brought pending.
-                        <label class="block sm:col-span-2">
-                            <span class="block text-sm font-medium text-slate-700 mb-1">
-                                "Días de vacaciones pendientes de períodos anteriores"
-                            </span>
-                            <input
-                                name=OPENING_FIELD
-                                type="number"
-                                min="0"
-                                max="365"
-                                step="1"
-                                required=true
-                                inputmode="numeric"
-                                aria-describedby="opening-leave-help"
-                                value=opening
-                                class=FIELD_CLASS
-                            />
-                            <span id="opening-leave-help" class="mt-1 block text-xs text-slate-500">
-                                "Los que la persona ya traía sin tomar cuando la empresa empezó a usar Nexo. Se suman a su saldo."
-                            </span>
-                        </label>
+        <section
+            data-legajo=card.slug()
+            aria-labelledby=format!("legajo-{}", card.slug())
+            class="rounded-card border border-line bg-surface p-6 shadow-card"
+        >
+            <h3 id=format!("legajo-{}", card.slug()) class="mb-4 text-lg font-semibold text-ink">
+                {card.title()}
+            </h3>
+            <ActionForm action=save_action>
+                <div class="flex flex-col gap-5">
+                    <input type="hidden" name="id" value=employee.id.to_string()/>
+                    {fields}
+                    {failed}
+                    <div class="flex justify-end gap-3">
+                        <Button variant=ButtonVariant::Text on:click=move |_| on_cancel.run(())>
+                            "Cancelar"
+                        </Button>
+                        <Button kind=ButtonType::Submit>"Guardar cambios"</Button>
                     </div>
-                    <div class="mt-4 flex items-center gap-3">
-                        <button
-                            type="submit"
-                            class="rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold px-4 py-2 transition-colors"
-                        >
-                            "Guardar"
-                        </button>
-                        {move || match save_value.get() {
-                            Some(Err(ref e)) => view! {
-                                <span class="text-sm text-red-600">{e.to_string()}</span>
-                            }
-                            .into_any(),
-                            _ => ().into_any(),
-                        }}
-                    </div>
-                </ActionForm>
-                // Asks first: how much leave it cancels (S6), or that it
-                // reactivates a deactivated legajo (S11).
-                {match (editing, active) {
-                    (Some(id), true) => view! {
-                        <DeactivateLegajo id action=deactivate_action/>
-                    }
-                    .into_any(),
-                    (Some(id), false) => view! {
-                        <ReactivateLegajo id action=reactivate_action/>
-                    }
-                    .into_any(),
-                    (None, _) => ().into_any(),
-                }}
-            </div>
-        </div>
+                </div>
+            </ActionForm>
+        </section>
     }
+    .into_any()
 }
 
-/// "Reactivar legajo" in the legajo form (S11 of
+/// "Reactivar usuario" in the profile of a deactivated person (S11 of
 /// `odd/tasks/vacaciones-cierre.md`): it asks first, inline, and only "Sí,
 /// reactivar" posts to [`ReactivateEmployee`]. Reactivating gives the
 /// person their access back; the leave requests the deactivation cancelled
 /// are not restored, and neither are their sessions.
 #[component]
-fn ReactivateLegajo(
+pub(crate) fn ReactivateLegajo(
     id: Uuid,
     action: ServerAction<ReactivateEmployee>,
     /// Whether the confirmation is open (fresh when absent): the test opens
@@ -1299,8 +1560,9 @@ fn ReactivateLegajo(
     move || {
         if !confirm.get() {
             return view! {
-                <button type="button" on:click=ask class="text-sm text-blue-600 hover:underline">
-                    "Reactivar legajo"
+                <button type="button" on:click=ask class=crate::ui::button_class(crate::ui::ButtonVariant::Outline, crate::ui::ButtonSize::Md)>
+                    <crate::ui::Icon name=crate::ui::IconName::RotateCcw size=18 class="shrink-0"/>
+                    "Reactivar usuario"
                 </button>
             }
             .into_any();
@@ -1402,10 +1664,6 @@ pub fn MiLegajoPage() -> impl IntoView {
     }
 }
 
-/// Shared Tailwind class for form fields.
-const FIELD_CLASS: &str =
-    "w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500";
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -1421,9 +1679,18 @@ pub(crate) mod users_tests;
 mod users_page_tests;
 
 #[cfg(all(test, feature = "ssr"))]
+mod access_page_tests;
+
+#[cfg(all(test, feature = "ssr"))]
+mod new_user_tests;
+
+#[cfg(all(test, feature = "ssr"))]
+mod profile_tests;
+
+#[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::ssr;
-    use super::{EmployeeFormData, EmployeeInput, ReactivateEmployee, ReactivateLegajo};
+    use super::{EmployeeInput, ReactivateEmployee, ReactivateLegajo};
     use crate::auth::{AuthUser, Role};
     use crate::tenant::DEMO_ORG_ID;
     use crate::test_support::{attr, nesting_violations, open_tags};
@@ -1966,15 +2233,30 @@ mod tests {
         }
     }
 
-    /// The form, rendered with `data` as it arrived.
+    /// The profile's "Trabajo" form, rendered with `data` as it arrived:
+    /// its selects and the days brought from before to change, every other
+    /// field of the legajo as stored (T10d moved the legajo form into the
+    /// profile's cards; the rules pinned here stay).
     fn render_form(data: super::EmployeeFormData) -> String {
+        render_card(super::LegajoCard::Work, data)
+    }
+
+    /// The profile's form of `card`, rendered with `data` (of a legajo).
+    fn render_card(card: super::LegajoCard, data: super::EmployeeFormData) -> String {
         use leptos::prelude::*;
+        let employee = data.employee.clone().expect("the data of a legajo");
         Owner::new().with(move || {
-            let creating = RwSignal::new(data.employee.is_none());
-            let editing_id = RwSignal::new(data.employee.as_ref().map(|e| e.id));
-            view! { <super::EmployeeForm creating editing_id data/> }
-                .into_view()
-                .to_html()
+            view! {
+                <super::LegajoForm
+                    card
+                    employee
+                    data
+                    on_saved=Callback::new(|()| ())
+                    on_cancel=Callback::new(|()| ())
+                />
+            }
+            .into_view()
+            .to_html()
         })
     }
 
@@ -1988,8 +2270,16 @@ mod tests {
 
     /// The value the `<select>` named `name` submits: its option marked
     /// `selected`, else its first one (as a browser does).
+    /// A field the card does not change goes as stored, hidden.
     fn selected(html: &str, name: &str) -> String {
-        let start = html.find(&format!(r#"<select name="{name}""#)).unwrap();
+        let named = format!(r#"name="{name}""#);
+        let Some(tag) = open_tags(html, &named)
+            .into_iter()
+            .find(|tag| tag.starts_with("<select"))
+        else {
+            return input_value(html, name);
+        };
+        let start = html.find(tag).unwrap();
         let block = &html[start..start + html[start..].find("</select>").unwrap()];
         let options = open_tags(block, "<option");
         let marked: Vec<&&str> = options
@@ -2001,14 +2291,16 @@ mod tests {
         attr(chosen, "value").unwrap().to_string()
     }
 
-    /// What submitting the form untouched sends, as the server fn reads it.
+    /// What submitting the form untouched sends, as the server fn reads it
+    /// (the position goes apart: [`chosen_position`]).
     fn submitted(html: &str) -> (String, EmployeeInput) {
         let text = |name: &str| input_value(html, &format!("input[{name}]"));
+        assert!(!html.contains(r#"name="input[position]""#), "{html}");
         let input = EmployeeInput {
             first_name: text("first_name"),
             last_name: text("last_name"),
             email: text("email"),
-            position: text("position"),
+            position: String::new(),
             department_id: Some(selected(html, "input[department_id]")),
             manager_id: Some(selected(html, "input[manager_id]")),
             location: Some(text("location")),
@@ -2017,6 +2309,37 @@ mod tests {
             birth_date: Some(text("birth_date")),
         };
         (input_value(html, "id"), input)
+    }
+
+    /// The position the form sends untouched ([`super::POSITION_FIELD`]).
+    fn chosen_position(html: &str) -> String {
+        selected(html, super::POSITION_FIELD)
+    }
+
+    /// Saves what the form `html` of legajo `id` sends untouched.
+    async fn save_untouched(pool: &sqlx::PgPool, id: Uuid, html: &str) {
+        let (_, sent) = submitted(html);
+        let opening = input_value(html, super::OPENING_FIELD);
+        ssr::save_legajo(
+            pool,
+            DEMO_ORG_ID,
+            Some(id),
+            &sent,
+            Some(&opening),
+            Some(&chosen_position(html)),
+        )
+        .await
+        .unwrap();
+    }
+
+    /// The id of position `name` of the demo company.
+    async fn position_named(pool: &sqlx::PgPool, name: &str) -> Uuid {
+        sqlx::query_scalar("SELECT id FROM positions WHERE tenant_id = $1 AND name = $2")
+            .bind(DEMO_ORG_ID)
+            .bind(name)
+            .fetch_one(pool)
+            .await
+            .unwrap()
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -2029,20 +2352,29 @@ mod tests {
             let data = ssr::form_data(&pool, &demo_admin(None), Some(id), day(2026, 12, 7))
                 .await
                 .unwrap();
-            let html = render_form(data);
-            assert!(html.contains(">Editar legajo</h2>"), "{html}");
+            let html = render_form(data.clone());
+            assert!(html.contains(">Editar trabajo</h3>"), "{html}");
+            // The other card sends the same legajo, and saving it
+            // untouched changes nothing either.
+            let basic = render_card(super::LegajoCard::Basic, data);
+            assert!(basic.contains(">Editar información básica</h3>"), "{basic}");
+            assert_eq!(submitted(&basic), submitted(&html));
+            assert_eq!(chosen_position(&basic), chosen_position(&html));
+            assert_eq!(
+                input_value(&basic, super::OPENING_FIELD),
+                input_value(&html, super::OPENING_FIELD)
+            );
             let (sent_id, input) = submitted(&html);
             assert_eq!(sent_id, id.to_string());
             if id == person {
                 assert_eq!(
-                    [
-                        &input.first_name,
-                        &input.last_name,
-                        &input.email,
-                        &input.position
-                    ],
-                    ["Rita", "Ríos Paz", "rita@nexo.dev", "Analista Sr"]
+                    [&input.first_name, &input.last_name, &input.email],
+                    ["Rita", "Ríos Paz", "rita@nexo.dev"]
                 );
+                // The position of the catalogue, chosen in its select.
+                let analista_sr = position_named(&pool, "Analista Sr").await;
+                assert_eq!(chosen_position(&html), analista_sr.to_string());
+                assert!(html.contains(">Analista Sr</option>"), "{html}");
                 assert_eq!(input.department_id, Some(department.to_string()));
                 assert_eq!(input.manager_id, Some(manager.to_string()));
                 assert_eq!(input.location.as_deref(), Some("Córdoba"));
@@ -2065,39 +2397,9 @@ mod tests {
             }
             // Saving it untouched leaves the stored row byte-identical.
             let before = row_snapshot(&pool, id).await;
-            ssr::save(&pool, DEMO_ORG_ID, Some(id), &input)
-                .await
-                .unwrap();
+            save_untouched(&pool, id, &html).await;
             assert_eq!(row_snapshot(&pool, id).await, before, "{id}");
         }
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn the_create_form_is_blank_hired_today(pool: sqlx::PgPool) {
-        full_legajo(&pool).await;
-        let data = ssr::form_data(&pool, &demo_admin(None), None, day(2026, 12, 7))
-            .await
-            .unwrap();
-        let html = render_form(data);
-        assert!(html.contains(">Nuevo legajo</h2>"), "{html}");
-        let (id, input) = submitted(&html);
-        assert_eq!(id, "");
-        let blank = Some(String::new());
-        assert_eq!(
-            input,
-            EmployeeInput {
-                hire_date: "2026-12-07".into(),
-                department_id: blank.clone(),
-                manager_id: blank.clone(),
-                location: blank.clone(),
-                phone: blank.clone(),
-                birth_date: blank,
-                ..EmployeeInput::default()
-            }
-        );
-        assert!(!html.contains("Desactivar legajo"), "{html}");
-        // S7: no days brought from before unless RR.HH. loads them.
-        assert_eq!(input_value(&html, super::OPENING_FIELD), "0");
     }
 
     async fn opening_of(pool: &sqlx::PgPool, id: Uuid) -> i32 {
@@ -2166,12 +2468,14 @@ mod tests {
              Se suman a su saldo."
         ));
         let (_, sent) = submitted(&html);
-        let opening = input_value(&html, super::OPENING_FIELD);
-        ssr::save_with_opening(&pool, DEMO_ORG_ID, Some(ana), &sent, Some(&opening))
-            .await
-            .unwrap();
+        save_untouched(&pool, ana, &html).await;
         assert_eq!(row_snapshot(&pool, ana).await, before);
-        ssr::save(&pool, DEMO_ORG_ID, Some(ana), &sent)
+        // Any other caller names the position (and sends no opening).
+        let named = EmployeeInput {
+            position: "Analista".into(),
+            ..sent.clone()
+        };
+        ssr::save(&pool, DEMO_ORG_ID, Some(ana), &named)
             .await
             .unwrap();
         assert_eq!(row_snapshot(&pool, ana).await, before);
@@ -2217,6 +2521,57 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn every_field_of_the_legajo_is_in_one_card_and_hidden_in_the_other(pool: sqlx::PgPool) {
+        use super::{LegajoCard, LegajoField};
+        let names: Vec<&str> = LegajoField::ALL.iter().map(|field| field.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "input[first_name]",
+                "input[last_name]",
+                "input[birth_date]",
+                "input[hire_date]",
+                "input[email]",
+                "input[phone]",
+                super::POSITION_FIELD,
+                "input[department_id]",
+                "input[manager_id]",
+                "input[location]",
+                super::OPENING_FIELD,
+            ]
+        );
+        let (_, _, person) = full_legajo(&pool).await;
+        let data = ssr::form_data(&pool, &demo_admin(None), Some(person), day(2026, 12, 7))
+            .await
+            .unwrap();
+        for card in [LegajoCard::Basic, LegajoCard::Work] {
+            let html = render_card(card, data.clone());
+            for field in LegajoField::ALL {
+                let tags = open_tags(&html, &format!(r#"name="{}""#, field.name()));
+                assert_eq!(tags.len(), 1, "{card:?}: {}: {html}", field.name());
+                let hidden = tags[0].contains(r#"type="hidden""#);
+                assert_eq!(hidden, field.card() != card, "{card:?}: {}", field.name());
+            }
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_stored_manager_without_a_name_is_the_current_direct_manager(pool: sqlx::PgPool) {
+        let (_, manager, person) = full_legajo(&pool).await;
+        let mut data = ssr::form_data(&pool, &demo_admin(None), Some(person), day(2026, 12, 7))
+            .await
+            .unwrap();
+        data.managers.clear();
+        if let Some(employee) = data.employee.as_mut() {
+            employee.manager_name = None;
+        }
+        let html = render_form(data);
+        assert_eq!(selected(&html, "input[manager_id]"), manager.to_string());
+        assert!(html.contains(">Jefe directo actual</option>"), "{html}");
+        assert!(!html.contains("Manager"), "{html}");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn the_stored_manager_and_area_stay_options_even_inactive(pool: sqlx::PgPool) {
         let (department, manager, person) = full_legajo(&pool).await;
         ssr::set_status(&pool, DEMO_ORG_ID, manager, "inactive")
@@ -2229,10 +2584,7 @@ mod tests {
         assert_eq!(selected(&html, "input[manager_id]"), manager.to_string());
         assert!(html.contains(">Ana Ríos (inactivo)</option>"), "{html}");
         let before = row_snapshot(&pool, person).await;
-        let (_, sent) = submitted(&html);
-        ssr::save(&pool, DEMO_ORG_ID, Some(person), &sent)
-            .await
-            .unwrap();
+        save_untouched(&pool, person, &html).await;
         assert_eq!(row_snapshot(&pool, person).await, before);
 
         // Even when the catalogs lack them, the stored ones are offered
@@ -2414,46 +2766,12 @@ mod tests {
         })
     }
 
-    #[sqlx::test(migrations = "./migrations")]
-    async fn the_form_offers_reactivation_only_for_a_deactivated_legajo(pool: sqlx::PgPool) {
-        let (_, _, person) = full_legajo(&pool).await;
-        let today = day(2026, 12, 7);
-        let form = |data| render_form(data);
-
-        // Active: the deactivation, never the reactivation.
-        let data: EmployeeFormData = ssr::form_data(&pool, &demo_admin(None), Some(person), today)
-            .await
-            .unwrap();
-        let html = form(data);
-        assert!(html.contains(">Desactivar legajo</button>"), "{html}");
-        assert!(!html.contains("Reactivar legajo"), "{html}");
-
-        // Inactive: the reactivation, never the deactivation.
-        ssr::set_status(&pool, DEMO_ORG_ID, person, "inactive")
-            .await
-            .unwrap();
-        let data = ssr::form_data(&pool, &demo_admin(None), Some(person), today)
-            .await
-            .unwrap();
-        let html = form(data);
-        assert!(html.contains(">Reactivar legajo</button>"), "{html}");
-        assert!(!html.contains("Desactivar legajo"), "{html}");
-
-        // A new legajo offers neither.
-        let blank = ssr::form_data(&pool, &demo_admin(None), None, today)
-            .await
-            .unwrap();
-        let html = form(blank);
-        assert!(!html.contains("Desactivar legajo"), "{html}");
-        assert!(!html.contains("Reactivar legajo"), "{html}");
-    }
-
     #[test]
     fn the_reactivation_confirmation_says_what_comes_back_and_what_does_not() {
         let id = Uuid::new_v4();
         // Closed: only the button that asks.
         let html = render_reactivation(id, false);
-        assert!(html.contains(">Reactivar legajo</button>"), "{html}");
+        assert!(html.contains("Reactivar usuario</button>"), "{html}");
         assert!(!html.contains("¿Reactivar este legajo?"), "{html}");
         assert!(!html.contains("Sí, reactivar"), "{html}");
 
@@ -2478,5 +2796,30 @@ mod tests {
         assert_eq!(forms, 1, "{html}");
         let hidden = open_tags(&html, r#"name="id""#)[0];
         assert_eq!(attr(hidden, "value"), Some(id.to_string().as_str()));
+    }
+
+    /// A legajo its own rules refuse is refused before the database is
+    /// needed (the pool here is closed), with the same messages in the same
+    /// order: the opening balance, then the names.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_legajo_its_rules_refuse_needs_no_database(pool: sqlx::PgPool) {
+        pool.close().await;
+        let blank = EmployeeInput {
+            first_name: " ".into(),
+            last_name: "Paz".into(),
+            email: "eva@nexo.test".into(),
+            hire_date: "2026-01-01".into(),
+            ..EmployeeInput::default()
+        };
+        for (opening, message) in [
+            (None, "Nombre y apellido son obligatorios."),
+            (Some("x"), super::OPENING_INVALID),
+        ] {
+            let refused = ssr::save_legajo(&pool, DEMO_ORG_ID, None, &blank, opening, None)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(refused.contains(message), "{refused}");
+        }
     }
 }

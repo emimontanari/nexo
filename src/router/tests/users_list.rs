@@ -68,7 +68,7 @@ async fn list(app: axum::Router, body: &str, session: Option<&str>) -> (StatusCo
     (status, body_text(response).await)
 }
 
-const ALL: &str = r#"{"filter":{"search":"","states":[],"areas":[],"positions":[]},"offset":0}"#;
+const ALL: &str = r#"{"filter":{"search":"","states":[],"areas":[],"positions":[]},"after":null}"#;
 
 #[sqlx::test(migrations = "./migrations")]
 async fn the_list_answers_rrhh_of_its_company_only(pool: sqlx::PgPool) {
@@ -103,7 +103,7 @@ async fn the_list_answers_rrhh_of_its_company_only(pool: sqlx::PgPool) {
 
     // The bounds answer in Spanish through the boundary too.
     let long = format!(
-        r#"{{"filter":{{"search":"{}","states":[],"areas":[],"positions":[]}},"offset":0}}"#,
+        r#"{{"filter":{{"search":"{}","states":[],"areas":[],"positions":[]}},"after":null}}"#,
         "a".repeat(101)
     );
     let session = login(app.clone(), admin).await;
@@ -199,6 +199,46 @@ async fn the_csv_route_has_the_lists_guard_and_filters(pool: sqlx::PgPool) {
             crate::employees::users::SEARCH_TOO_LONG
         )
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_csv_refuses_what_its_url_cannot_mean(pool: sqlx::PgPool) {
+    use crate::employees::users::{UNKNOWN_AREA, UNKNOWN_STATE};
+    let [admin, ..] = seed_roles(&pool).await;
+    named(&pool, DEMO_ORG_ID, "Alba", "2026-12-12T15:00:00Z").await;
+    let app = test_router(pool.clone());
+    let session = login(app.clone(), admin).await;
+
+    // Dropping them would export more than was asked: refused like the
+    // list's server function refuses them, with its messages.
+    for (query, message) in [
+        ("estado=borrado", UNKNOWN_STATE),
+        ("estado=activo&estado=borrado", UNKNOWN_STATE),
+        ("area=no-es-un-id", UNKNOWN_AREA),
+        ("estado=activo&area=sin-area&area=123", UNKNOWN_AREA),
+    ] {
+        let (status, headers, text) = csv_get(
+            app.clone(),
+            &format!("{EXPORT_PATH}?{query}"),
+            Some(&session),
+        )
+        .await;
+        assert_eq!(
+            (status, text.as_str()),
+            (StatusCode::BAD_REQUEST, message),
+            "{query}"
+        );
+        assert!(!headers.contains_key(axum::http::header::CONTENT_DISPOSITION));
+    }
+    // What the URL can mean still narrows the file.
+    let (status, _, text) = csv_get(
+        app.clone(),
+        &format!("{EXPORT_PATH}?estado=activo&area=sin-area"),
+        Some(&session),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("Alba,Prueba"), "{text}");
 }
 
 #[sqlx::test(migrations = "./migrations")]

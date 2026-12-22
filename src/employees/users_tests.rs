@@ -10,9 +10,10 @@ use leptos::prelude::ServerFnError;
 use uuid::Uuid;
 
 use super::users::{
-    csv, filename, ssr, Facet, FilterOptions, UserRow, UserState, UsersInput, UsersPage,
-    UsersQuery, BAD_OFFSET, DENIED, EXPORT_PATH, NO_AREA, POSITION_TOO_LONG, SEARCH_TOO_LONG,
-    TOO_MANY_AREAS, TOO_MANY_POSITIONS, TOO_MANY_STATES, UNKNOWN_AREA, UNKNOWN_STATE,
+    csv, filename, ssr, Facet, FilterOptions, Invitation, UserRow, UserState, UsersCursor,
+    UsersInput, UsersPage, UsersQuery, CSV_TOO_MANY, DENIED, EXPORT_PATH, NO_AREA,
+    POSITION_TOO_LONG, SEARCH_TOO_LONG, TOO_MANY_AREAS, TOO_MANY_POSITIONS, TOO_MANY_STATES,
+    UNKNOWN_AREA, UNKNOWN_STATE,
 };
 use crate::auth::{AuthUser, Role};
 use crate::tenant::DEMO_ORG_ID;
@@ -72,11 +73,22 @@ pub(crate) struct Person<'a> {
     pub created: &'a str,
 }
 
+/// Its position is one of the company's catalogue (S5), added when new.
 pub(crate) async fn person(pool: &sqlx::PgPool, tenant: Uuid, p: Person<'_>) -> Uuid {
+    sqlx::query(
+        "INSERT INTO positions (tenant_id, name) VALUES ($1, $2) \
+         ON CONFLICT (tenant_id, lower(name)) DO NOTHING",
+    )
+    .bind(tenant)
+    .bind(p.position)
+    .execute(pool)
+    .await
+    .unwrap();
     sqlx::query_scalar(
-        "INSERT INTO employees (tenant_id, first_name, last_name, email, position, \
+        "INSERT INTO employees (tenant_id, first_name, last_name, email, position, position_id, \
              department_id, hire_date, created_at, status_changed_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7::date, $8::timestamptz, $8::timestamptz) \
+         SELECT $1, $2, $3, $4, p.name, p.id, $6, $7::date, $8::timestamptz, $8::timestamptz \
+         FROM positions p WHERE p.tenant_id = $1 AND lower(p.name) = lower($5) \
          RETURNING id",
     )
     .bind(tenant)
@@ -146,10 +158,15 @@ pub(crate) async fn account(
     .unwrap()
 }
 
-async fn page(pool: &sqlx::PgPool, input: &UsersInput, offset: i64) -> UsersPage {
-    ssr::page_at(pool, &admin(), input, offset, at(NOW))
+async fn page(pool: &sqlx::PgPool, input: &UsersInput, after: Option<UsersCursor>) -> UsersPage {
+    ssr::page_at(pool, &admin(), input, after, at(NOW))
         .await
         .unwrap()
+}
+
+/// Where "Cargar más" goes on after `page`: its last row.
+fn next(page: &UsersPage) -> Option<UsersCursor> {
+    page.rows.last().map(UserRow::cursor)
 }
 
 fn names(page: &UsersPage) -> Vec<String> {
@@ -226,7 +243,7 @@ async fn six(pool: &sqlx::PgPool) -> [Uuid; 6] {
 #[sqlx::test(migrations = "./migrations")]
 async fn each_state_comes_with_the_day_it_started(pool: sqlx::PgPool) {
     six(&pool).await;
-    let page = page(&pool, &UsersInput::default(), 0).await;
+    let page = page(&pool, &UsersInput::default(), None).await;
     let seen: Vec<(String, UserState, NaiveDate, NaiveDate)> = page
         .rows
         .iter()
@@ -282,7 +299,7 @@ async fn company_day(pool: &sqlx::PgPool, instant: DateTime<Utc>) -> NaiveDate {
 }
 
 async fn row_of(pool: &sqlx::PgPool, id: Uuid) -> UserRow {
-    let page = ssr::page_at(pool, &admin(), &UsersInput::default(), 0, Utc::now())
+    let page = ssr::page_at(pool, &admin(), &UsersInput::default(), None, Utc::now())
         .await
         .unwrap();
     page.rows.into_iter().find(|row| row.id == id).unwrap()
@@ -356,15 +373,24 @@ async fn deactivating_and_reactivating_date_the_new_state(pool: sqlx::PgPool) {
     super::ssr::reactivate(&pool, &actor, alba).await.unwrap();
     assert_eq!(changed_at(&pool, alba).await, reactivated);
 
-    // The soft status write dates a change, and only a change.
+    // The soft status write dates a change, and only a change. The date
+    // starts from a value the test sets, long past, so the check never
+    // compares two readings of a clock that can step back.
+    let long_ago: DateTime<Utc> = "2000-01-01T00:00:00Z".parse().unwrap();
+    sqlx::query("UPDATE employees SET status_changed_at = $2 WHERE id = $1")
+        .bind(alba)
+        .bind(long_ago)
+        .execute(&pool)
+        .await
+        .unwrap();
     super::ssr::set_status(&pool, DEMO_ORG_ID, alba, "active")
         .await
         .unwrap();
-    assert_eq!(changed_at(&pool, alba).await, reactivated);
+    assert_eq!(changed_at(&pool, alba).await, long_ago);
     super::ssr::set_status(&pool, DEMO_ORG_ID, alba, "inactive")
         .await
         .unwrap();
-    assert!(changed_at(&pool, alba).await > reactivated);
+    assert!(changed_at(&pool, alba).await > long_ago);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -431,7 +457,7 @@ async fn only_rrhh_reads_the_list_and_only_its_company(pool: sqlx::PgPool) {
         let user = reader(DEMO_ORG_ID, role);
         let input = UsersInput::default();
         assert_eq!(
-            refusal(ssr::page_at(&pool, &user, &input, 0, at(NOW)).await),
+            refusal(ssr::page_at(&pool, &user, &input, None, at(NOW)).await),
             DENIED
         );
         assert_eq!(refusal(ssr::filters(&pool, &user).await), DENIED);
@@ -442,7 +468,7 @@ async fn only_rrhh_reads_the_list_and_only_its_company(pool: sqlx::PgPool) {
     }
 
     // RR.HH. of the demo company: its six, never the other company's.
-    let all = page(&pool, &UsersInput::default(), 0).await;
+    let all = page(&pool, &UsersInput::default(), None).await;
     assert_eq!(all.total, 6);
     assert!(all.rows.iter().all(|row| row.id != stranger));
     let csv = ssr::export_at(&pool, &admin(), &UsersInput::default(), at(NOW))
@@ -456,7 +482,7 @@ async fn only_rrhh_reads_the_list_and_only_its_company(pool: sqlx::PgPool) {
             areas: vec![other_area.to_string()],
             ..UsersInput::default()
         },
-        0,
+        None,
     )
     .await;
     assert_eq!((foreign.total, foreign.rows.len()), (0, 0));
@@ -471,7 +497,7 @@ async fn only_rrhh_reads_the_list_and_only_its_company(pool: sqlx::PgPool) {
         &pool,
         &reader(other, Role::Admin),
         &UsersInput::default(),
-        0,
+        None,
         at(NOW),
     )
     .await
@@ -552,7 +578,7 @@ async fn every_filter_alone_and_combined(pool: sqlx::PgPool) {
     let shown = |input: UsersInput| {
         let pool = pool.clone();
         async move {
-            let page = page(&pool, &input, 0).await;
+            let page = page(&pool, &input, None).await;
             assert_eq!(page.total as usize, page.rows.len());
             names(&page)
         }
@@ -643,7 +669,7 @@ async fn newest_first_ten_per_page_with_the_total(pool: sqlx::PgPool) {
         named(&pool, DEMO_ORG_ID, &format!("P{n:02}"), &created).await;
     }
     let all = UsersInput::default();
-    let first = page(&pool, &all, 0).await;
+    let first = page(&pool, &all, None).await;
     assert_eq!(first.total, 25);
     assert_eq!(
         names(&first),
@@ -652,7 +678,7 @@ async fn newest_first_ten_per_page_with_the_total(pool: sqlx::PgPool) {
             .map(|n| format!("P{n:02}"))
             .collect::<Vec<_>>()
     );
-    let second = page(&pool, &all, 10).await;
+    let second = page(&pool, &all, next(&first)).await;
     assert_eq!(
         names(&second),
         (6..=15)
@@ -661,10 +687,10 @@ async fn newest_first_ten_per_page_with_the_total(pool: sqlx::PgPool) {
             .collect::<Vec<_>>()
     );
     // The last page is partial, and past it there is nothing.
-    let last = page(&pool, &all, 20).await;
+    let last = page(&pool, &all, next(&second)).await;
     assert_eq!(names(&last), ["P05", "P04", "P03", "P02", "P01"]);
     assert_eq!(last.total, 25);
-    let past = page(&pool, &all, 25).await;
+    let past = page(&pool, &all, next(&last)).await;
     assert_eq!((past.rows.len(), past.total), (0, 25));
 
     // Exactly two pages: the second is full and the third is empty.
@@ -680,8 +706,10 @@ async fn newest_first_ten_per_page_with_the_total(pool: sqlx::PgPool) {
         states: vec!["activo".into()],
         ..narrowed
     };
-    assert_eq!(page(&pool, &active, 10).await.rows.len(), 10);
-    let after = page(&pool, &active, 20).await;
+    let one = page(&pool, &active, None).await;
+    let two = page(&pool, &active, next(&one)).await;
+    assert_eq!(two.rows.len(), 10);
+    let after = page(&pool, &active, next(&two)).await;
     assert_eq!((after.rows.len(), after.total), (0, 20));
 
     // Nothing at all: no rows, total 0.
@@ -691,7 +719,7 @@ async fn newest_first_ten_per_page_with_the_total(pool: sqlx::PgPool) {
             search: "zapata".into(),
             ..UsersInput::default()
         },
-        0,
+        None,
     )
     .await;
     assert_eq!((none.rows.len(), none.total), (0, 0));
@@ -703,12 +731,10 @@ async fn newest_first_ten_per_page_with_the_total(pool: sqlx::PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let again = [
-        page(&pool, &all, 0).await,
-        page(&pool, &all, 10).await,
-        page(&pool, &all, 20).await,
-    ];
-    let mut seen: Vec<String> = again.iter().flat_map(names).collect();
+    let one = page(&pool, &all, None).await;
+    let two = page(&pool, &all, next(&one)).await;
+    let three = page(&pool, &all, next(&two)).await;
+    let mut seen: Vec<String> = [one, two, three].iter().flat_map(names).collect();
     assert_eq!(seen.len(), 25);
     seen.sort();
     seen.dedup();
@@ -716,29 +742,105 @@ async fn newest_first_ten_per_page_with_the_total(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn a_person_created_or_deactivated_between_two_pages_moves_no_row(pool: sqlx::PgPool) {
+    // 15 legajos, one a day, newest first: P15 … P01.
+    for n in 1..=15u32 {
+        let created = format!("2026-11-{n:02}T15:00:00Z");
+        named(&pool, DEMO_ORG_ID, &format!("P{n:02}"), &created).await;
+    }
+    let expected: Vec<String> = (1..=15).rev().map(|n| format!("P{n:02}")).collect();
+    let all = UsersInput::default();
+    let first = page(&pool, &all, None).await;
+    assert_eq!(names(&first), expected[..10]);
+    // Somebody is created before "Cargar más": the next page goes on
+    // right after the last row shown, never repeating it.
+    named(&pool, DEMO_ORG_ID, "Nueva", "2026-12-13T15:00:00Z").await;
+    let second = page(&pool, &all, next(&first)).await;
+    assert_eq!(names(&second), expected[10..]);
+    assert_eq!(second.total, 16, "the total counts the new one");
+
+    // Somebody leaves the filter before "Cargar más": no row is skipped.
+    let active = states(&["activo"]);
+    let first = page(&pool, &active, None).await;
+    assert_eq!(names(&first)[0], "Nueva");
+    let shown_last = first.rows.last().unwrap().first_name.clone();
+    assert_eq!(shown_last, "P07");
+    sqlx::query("UPDATE employees SET status = 'inactive' WHERE first_name = 'Nueva'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let second = page(&pool, &active, next(&first)).await;
+    assert_eq!(names(&second), ["P06", "P05", "P04", "P03", "P02", "P01"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_csv_carries_up_to_ten_thousand_people(pool: sqlx::PgPool) {
+    let bulk = |from: i32, to: i32| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO employees (tenant_id, first_name, last_name, email, position, \
+                     hire_date, created_at, status_changed_at) \
+                 SELECT $1, 'P' || g, 'Masiva', 'p' || g || '@masivo.test', 'Analista', \
+                        '2024-03-01', '2026-11-01T15:00:00Z', '2026-11-01T15:00:00Z' \
+                 FROM generate_series($2::int, $3::int) g",
+            )
+            .bind(DEMO_ORG_ID)
+            .bind(from)
+            .bind(to)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    bulk(1, 10_000).await;
+    let export = ssr::export_at(&pool, &admin(), &UsersInput::default(), at(NOW))
+        .await
+        .unwrap();
+    assert_eq!(export.body.matches("\r\n").count(), 1 + 10_000);
+
+    // One more: refused in Spanish, asking to narrow it.
+    bulk(10_001, 10_001).await;
+    let too_many = "La descarga puede tener hasta 10.000 personas. \
+                    Usá los filtros o la búsqueda para achicarla y probá de nuevo.";
+    assert_eq!(CSV_TOO_MANY, too_many);
+    assert_eq!(
+        refusal(ssr::export_at(&pool, &admin(), &UsersInput::default(), at(NOW)).await),
+        too_many
+    );
+    // Narrowed under the cap, it goes through.
+    let narrowed = UsersInput {
+        search: "p1000".into(),
+        ..UsersInput::default()
+    };
+    let export = ssr::export_at(&pool, &admin(), &narrowed, at(NOW))
+        .await
+        .unwrap();
+    // P1000 and P10000, P10001.
+    assert_eq!(export.body.matches("\r\n").count(), 1 + 3);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn bounds_are_refused_in_spanish(pool: sqlx::PgPool) {
     let many = |n: usize, f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<Vec<_>>();
-    let cases: Vec<(UsersInput, i64, &str)> = vec![
+    let cases: Vec<(UsersInput, &str)> = vec![
         (
             UsersInput {
                 search: "a".repeat(101),
                 ..UsersInput::default()
             },
-            0,
             SEARCH_TOO_LONG,
         ),
         (
             states(&["activo", "sin-ingresar", "desactivado", "activo"]),
-            0,
             TOO_MANY_STATES,
         ),
-        (states(&["borrado"]), 0, UNKNOWN_STATE),
+        (states(&["borrado"]), UNKNOWN_STATE),
         (
             UsersInput {
                 areas: many(51, &|_| Uuid::new_v4().to_string()),
                 ..UsersInput::default()
             },
-            0,
             TOO_MANY_AREAS,
         ),
         (
@@ -746,7 +848,6 @@ async fn bounds_are_refused_in_spanish(pool: sqlx::PgPool) {
                 areas: vec!["no-es-un-id".into()],
                 ..UsersInput::default()
             },
-            0,
             UNKNOWN_AREA,
         ),
         (
@@ -754,7 +855,6 @@ async fn bounds_are_refused_in_spanish(pool: sqlx::PgPool) {
                 positions: many(51, &|n| format!("Puesto {n}")),
                 ..UsersInput::default()
             },
-            0,
             TOO_MANY_POSITIONS,
         ),
         (
@@ -762,34 +862,29 @@ async fn bounds_are_refused_in_spanish(pool: sqlx::PgPool) {
                 positions: vec!["x".repeat(201)],
                 ..UsersInput::default()
             },
-            0,
             POSITION_TOO_LONG,
         ),
-        (UsersInput::default(), -1, BAD_OFFSET),
-        (UsersInput::default(), 1_000_001, BAD_OFFSET),
     ];
-    for (input, offset, message) in cases {
+    for (input, message) in cases {
         assert_eq!(
-            refusal(ssr::page_at(&pool, &admin(), &input, offset, at(NOW)).await),
+            refusal(ssr::page_at(&pool, &admin(), &input, None, at(NOW)).await),
             message,
-            "{input:?} {offset}"
+            "{input:?}"
         );
-        if offset == 0 {
-            assert_eq!(
-                refusal(ssr::export_at(&pool, &admin(), &input, at(NOW)).await),
-                message
-            );
-        }
+        assert_eq!(
+            refusal(ssr::export_at(&pool, &admin(), &input, at(NOW)).await),
+            message
+        );
     }
     // The limits themselves pass: 100 characters (not bytes), 50 áreas and
-    // puestos, a puesto of 200 characters, the last offset.
+    // puestos, a puesto of 200 characters.
     let edge = UsersInput {
         search: "ñ".repeat(100),
         states: vec!["activo".into(), "sin-ingresar".into(), "desactivado".into()],
         areas: many(50, &|_| Uuid::new_v4().to_string()),
         positions: [vec!["é".repeat(200)], many(49, &|n| format!("Puesto {n}"))].concat(),
     };
-    let page = ssr::page_at(&pool, &admin(), &edge, 1_000_000, at(NOW))
+    let page = ssr::page_at(&pool, &admin(), &edge, None, at(NOW))
         .await
         .unwrap();
     assert_eq!((page.rows.len(), page.total), (0, 0));
@@ -799,6 +894,20 @@ async fn bounds_are_refused_in_spanish(pool: sqlx::PgPool) {
 async fn the_filters_offer_every_area_and_puesto_with_their_counts(pool: sqlx::PgPool) {
     let (deposito, atencion) = staffed(&pool).await;
     let vacia = area(&pool, DEMO_ORG_ID, "Vacía").await;
+    // A position of the catalogue nobody has is offered too (S5); another
+    // company's never.
+    let other: Uuid = sqlx::query_scalar(
+        "INSERT INTO organizations (name, slug) VALUES ('Otra', 'otra') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO positions (tenant_id, name) VALUES ($1, 'Vacante'), ($2, 'Ajeno')")
+        .bind(DEMO_ORG_ID)
+        .bind(other)
+        .execute(&pool)
+        .await
+        .unwrap();
     let filters = ssr::filters(&pool, &admin()).await.unwrap();
     let facet = |value: String, label: &str, count: u64| Facet {
         value,
@@ -818,6 +927,7 @@ async fn the_filters_offer_every_area_and_puesto_with_their_counts(pool: sqlx::P
                 facet("Analista".into(), "Analista", 1),
                 facet("Cajero, turno tarde".into(), "Cajero, turno tarde", 1),
                 facet("Repositor".into(), "Repositor", 2),
+                facet("Vacante".into(), "Vacante", 0),
             ],
         }
     );
@@ -984,6 +1094,76 @@ async fn the_csv_keeps_the_filters_and_every_page(pool: sqlx::PgPool) {
     }
     let all = only(UsersInput::default()).await;
     assert_eq!(all.matches("\r\n").count(), 1 + 14);
-    let page = page(&pool, &UsersInput::default(), 0).await;
+    let page = page(&pool, &UsersInput::default(), None).await;
     assert_eq!((page.rows.len(), page.total), (10, 14));
+}
+
+/// Stores a link of `purpose` for account `user`, expiring at `expires`.
+async fn link(pool: &sqlx::PgPool, user: Uuid, purpose: &str, expires: &str) {
+    sqlx::query(
+        "INSERT INTO access_links (user_id, purpose, tenant_id, token_hash, expires_at) \
+         SELECT id, $2, tenant_id, sha256(id::text::bytea || $2::bytea), $3::timestamptz \
+         FROM users WHERE id = $1",
+    )
+    .bind(user)
+    .bind(purpose)
+    .bind(expires)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn each_row_says_whether_it_has_an_account_and_how_its_invitation_stands(pool: sqlx::PgPool) {
+    // NOW is 14/12/2026 12:00 in Buenos Aires (15:00 UTC).
+    let alba = named(&pool, DEMO_ORG_ID, "Alba", "2026-12-01T15:00:00Z").await;
+    let bruno = named(&pool, DEMO_ORG_ID, "Bruno", "2026-12-02T15:00:00Z").await;
+    account(
+        &pool,
+        DEMO_ORG_ID,
+        "bruno@cuenta.test",
+        bruno,
+        Some("2026-12-03T15:00:00Z"),
+    )
+    .await;
+    let cata = named(&pool, DEMO_ORG_ID, "Cata", "2026-12-03T15:00:00Z").await;
+    let user = account(&pool, DEMO_ORG_ID, "cata@cuenta.test", cata, None).await;
+    // Live: it expires on the 19th at 00:30 local (03:30 UTC).
+    link(&pool, user, "invitation", "2026-12-19T03:30:00Z").await;
+    link(&pool, user, "reset", "2026-12-15T15:00:00Z").await;
+    let dora = named(&pool, DEMO_ORG_ID, "Dora", "2026-12-04T15:00:00Z").await;
+    let user = account(&pool, DEMO_ORG_ID, "dora@cuenta.test", dora, None).await;
+    // Exactly NOW: it no longer works.
+    link(&pool, user, "invitation", NOW).await;
+    let eva = named(&pool, DEMO_ORG_ID, "Eva", "2026-12-05T15:00:00Z").await;
+    account(&pool, DEMO_ORG_ID, "eva@cuenta.test", eva, None).await;
+
+    let rows = page(&pool, &UsersInput::default(), None).await.rows;
+    let of = |id: Uuid| {
+        let row = rows.iter().find(|row| row.id == id).unwrap();
+        (row.has_account, row.invitation)
+    };
+    assert_eq!(of(alba), (false, None));
+    assert_eq!(of(bruno), (true, None));
+    assert_eq!(
+        of(cata),
+        (
+            true,
+            Some(Invitation {
+                expires_on: day("2026-12-19"),
+                expired: false
+            })
+        )
+    );
+    assert_eq!(
+        of(dora),
+        (
+            true,
+            Some(Invitation {
+                expires_on: day("2026-12-14"),
+                expired: true
+            })
+        )
+    );
+    assert_eq!(of(eva), (true, None));
 }

@@ -223,6 +223,9 @@ pub fn Sheet(sheet: Timesheet, url: Memo<Query>, ui: Ui) -> impl IntoView {
 /// One day of the timesheet.
 #[component]
 fn SheetRow(total: DayTotal, person: uuid::Uuid, ui: Ui) -> impl IntoView {
+    // Opening the day to correct it is `control_horario.corregir`'s.
+    let corrects =
+        crate::permissions::held().has(crate::permissions::Permission::TimeControlCorrect);
     let date = total.day.date;
     let (day, weekday) = date_cell(date);
     let pills = total
@@ -251,15 +254,17 @@ fn SheetRow(total: DayTotal, person: uuid::Uuid, ui: Ui) -> impl IntoView {
             </td>
             <td class=TD><span class="flex flex-wrap gap-1.5">{pills}</span></td>
             <td class=format!("{TD} px-2 text-center")>
-                <button
-                    type="button"
-                    aria-label=format!("Abrir el {}", spoken_day(date))
-                    title=format!("Abrir el {}", spoken_day(date))
-                    class="inline-flex size-8 items-center justify-center rounded-control text-ink hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-brand-600"
-                    on:click=move |_| ui.editing.set(Some(EditTarget { employee: person, date }))
-                >
-                    <Icon name=IconName::ChevronRight size=16/>
-                </button>
+                {corrects.then(|| view! {
+                    <button
+                        type="button"
+                        aria-label=format!("Abrir el {}", spoken_day(date))
+                        title=format!("Abrir el {}", spoken_day(date))
+                        class="inline-flex size-8 items-center justify-center rounded-control text-ink hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-brand-600"
+                        on:click=move |_| ui.editing.set(Some(EditTarget { employee: person, date }))
+                    >
+                        <Icon name=IconName::ChevronRight size=16/>
+                    </button>
+                })}
             </td>
         </tr>
     }
