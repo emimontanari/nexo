@@ -94,10 +94,10 @@ impl Sort {
 pub struct PeopleQuery {
     /// As typed (the server trims it).
     pub search: String,
-    /// The `orden` of the URL as it came, empty without one: read it
-    /// through [`Self::sort`] (what it means) or [`Self::input`] (what is
-    /// sent).
-    pub orden: String,
+    /// The sort's slug as the URL's `orden` brought it, empty without one:
+    /// read it through [`Self::sort`] (what it means) or [`Self::input`]
+    /// (what is sent).
+    pub sort_slug: String,
 }
 
 impl PeopleQuery {
@@ -105,16 +105,16 @@ impl PeopleQuery {
     pub fn from_params(params: &ParamsMap) -> Self {
         Self {
             search: params.get_str(SEARCH).unwrap_or_default().to_owned(),
-            orden: params.get_str(SORT).unwrap_or_default().to_owned(),
+            sort_slug: params.get_str(SORT).unwrap_or_default().to_owned(),
         }
     }
 
     /// The slug asked for: the `orden` of the URL, or the name's without
     /// one (the one place the default is decided).
     fn requested(&self) -> &str {
-        match self.orden.trim() {
+        match self.sort_slug.trim() {
             "" => Sort::Name.slug(),
-            orden => orden,
+            slug => slug,
         }
     }
 
@@ -145,7 +145,7 @@ impl PeopleQuery {
     pub fn sorted(&self, sort: Sort) -> Self {
         Self {
             search: self.search.clone(),
-            orden: sort.slug().to_owned(),
+            sort_slug: sort.slug().to_owned(),
         }
     }
 
@@ -154,7 +154,7 @@ impl PeopleQuery {
     pub fn input(&self) -> PeopleInput {
         PeopleInput {
             search: self.search.clone(),
-            sort: self.requested().to_owned(),
+            sort_slug: self.requested().to_owned(),
         }
     }
 }
@@ -164,7 +164,7 @@ impl PeopleQuery {
 pub struct PeopleInput {
     pub search: String,
     /// A [`Sort::slug`].
-    pub sort: String,
+    pub sort_slug: String,
 }
 
 /// Where a page starts: right after the row with this sort key (the name
@@ -266,7 +266,7 @@ pub mod ssr {
         if search.chars().count() > MAX_SEARCH_CHARS {
             return Err(SEARCH_TOO_LONG);
         }
-        let sort = Sort::parse(&input.sort).ok_or(UNKNOWN_SORT)?;
+        let sort = Sort::parse(&input.sort_slug).ok_or(UNKNOWN_SORT)?;
         Ok(Filter {
             pattern: (!search.is_empty()).then(|| format!("%{}%", literal(search))),
             sort,

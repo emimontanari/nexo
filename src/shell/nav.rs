@@ -58,6 +58,9 @@ pub const DIRECTORY_ROUTE: &str = panel_path!("personas");
 /// Personas › Organigrama.
 pub const ORG_CHART_ROUTE: &str = panel_path!("organigrama");
 
+/// Personas › Mi legajo: one's own legajo, read-only.
+pub const OWN_LEGAJO_ROUTE: &str = panel_path!("legajo");
+
 /// URL of the admin console home (a landing with one card per section).
 pub const ADMIN_HOME: &str = admin_path!();
 
@@ -287,7 +290,7 @@ pub const COLLAB_NAV: &[NavItem] = &[
     },
     NavItem {
         label: "Mi legajo",
-        route: "/panel/legajo",
+        route: OWN_LEGAJO_ROUTE,
         icon: IconName::User,
         group: NavGroup::Personas,
         roles: NOBODY,

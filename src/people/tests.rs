@@ -83,7 +83,7 @@ fn admin(tenant: Uuid) -> AuthUser {
 fn input(search: &str, sort: &str) -> PeopleInput {
     PeopleInput {
         search: search.into(),
-        sort: sort.into(),
+        sort_slug: sort.into(),
     }
 }
 
@@ -891,7 +891,7 @@ fn the_url_sort_has_one_default() {
     ] {
         let query = PeopleQuery::from_params(&params(raw));
         assert_eq!(query.sort(), sort, "{raw}");
-        assert_eq!(query.input().sort, sent, "{raw}");
+        assert_eq!(query.input().sort_slug, sent, "{raw}");
         assert_eq!(query.href(), href, "{raw}");
     }
 }

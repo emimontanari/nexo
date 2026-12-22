@@ -8,6 +8,7 @@ use super::*;
 use crate::people::profile::PersonProfile;
 use crate::people::tests::person;
 use crate::permissions::roles::DENIED;
+use crate::shell::nav::OWN_LEGAJO_ROUTE;
 
 /// 22/12/2026 at noon in Buenos Aires.
 const NOW: &str = "2026-12-22T15:00:00Z";
@@ -229,6 +230,26 @@ async fn the_server_function_answers_the_projection_and_hides_alike(pool: sqlx::
     assert_eq!(status, StatusCode::OK);
 }
 
+/// The page's own content (after the shell): `data-personas="perfil"`.
+fn page_body(body: &str) -> &str {
+    let start = body.find(r#"data-personas="perfil""#).expect("the page");
+    &body[start..]
+}
+
+/// The not-found section of a rendered profile, if any.
+fn not_found(body: &str) -> Option<&str> {
+    let start = body.find(r#"data-perfil="no-encontrado""#)?;
+    let end = start + body[start..].find("</section>")?;
+    Some(&body[start..end])
+}
+
+/// The `href` of the first link of `html` whose text ends with `text`.
+fn anchor_href<'a>(html: &'a str, text: &str) -> Option<&'a str> {
+    let close = html.find(&format!(">{text}</a>"))?;
+    let open = html[..close].rfind("<a ")?;
+    attr(&html[open..=close], "href")
+}
+
 /// The header's action links of a rendered profile.
 fn actions(body: &str) -> Vec<(String, bool)> {
     let start = body.find(r#"data-perfil="acciones""#).expect("the actions");
@@ -293,8 +314,9 @@ async fn the_page_renders_every_state_the_server_knows(pool: sqlx::PgPool) {
     assert!(body.contains(r#"href="mailto:camila@nexo.test""#), "{body}");
     assert!(body.contains("17/05/2023"), "{body}");
     assert!(body.contains(">14 de julio</dd>"), "{body}");
-    assert!(
-        body.contains(r#"href="/panel/personas""#),
+    assert_eq!(
+        anchor_href(page_body(&body), "Directorio"),
+        Some("/panel/personas"),
         "the way back: {body}"
     );
     assert!(!body.contains("Así te ven tus compañeros"), "{body}");
@@ -341,6 +363,16 @@ async fn the_page_renders_every_state_the_server_knows(pool: sqlx::PgPool) {
         "{body}"
     );
     assert!(!body.contains("<input"), "nothing to edit: {body}");
+    // "Ver mi legajo" leads to the page of one's legajo.
+    let target = anchor_href(page_body(&body), "Ver mi legajo").expect("the link");
+    assert_eq!(target, OWN_LEGAJO_ROUTE);
+    let (status, legajo) = page_at(app.clone(), target, &own).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(legajo.contains(">Mi legajo</h1>"), "{legajo}");
+    assert!(
+        legajo.contains("camila@nexo.test"),
+        "her own legajo: {legajo}"
+    );
 
     // Nobody to show: the same page for every case.
     let other = seed_org(&pool, "otra").await;
@@ -353,15 +385,20 @@ async fn the_page_renders_every_state_the_server_knows(pool: sqlx::PgPool) {
     ] {
         let (status, body) = page_at(app.clone(), &format!("/panel/personas/{id}"), &session).await;
         assert_eq!(status, StatusCode::OK, "{id}");
+        let section = not_found(&body).expect("the not-found section");
         assert!(
-            body.contains(">No encontramos a esta persona</h1>"),
+            section.contains(">No encontramos a esta persona</h1>"),
             "{body}"
         );
-        assert!(body.contains("Ir al directorio"), "{body}");
         assert!(!body.contains("Zoe"), "{body}");
-        pages.push(body.contains(r#"href="/panel/personas""#));
+        pages.push(anchor_href(section, "Ir al directorio").map(str::to_owned));
     }
-    assert!(pages.iter().all(|has| *has));
+    assert!(
+        pages
+            .iter()
+            .all(|href| href.as_deref() == Some("/panel/personas")),
+        "{pages:?}"
+    );
 
     // Without the organigrama: no button to it.
     revoke(&pool, "organigrama.ver").await;

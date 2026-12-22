@@ -157,6 +157,9 @@ mod tests {
     // The public profile of a person (T3 of `odd/tasks/personas.md`)
     // through HTTP.
     mod public_profile_http;
+    // The organigrama on its canvas (T4 of `odd/tasks/personas.md`)
+    // through HTTP.
+    mod orgchart_http;
 
     use super::{build_router, build_router_with, build_router_with_limiter};
     use crate::auth::ssr::{hash_password, LoginRateLimiter, MAX_LOGIN_EMAIL_LEN};

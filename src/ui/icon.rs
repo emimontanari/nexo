@@ -231,6 +231,8 @@ lucide_icons! {
     UserX => "user-x", r#"<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="17" x2="22" y1="8" y2="13"/><line x1="22" x2="17" y1="8" y2="13"/>"#;
     /// "Escribirle un email" (the public profile, T3 of `personas`).
     Mail => "mail", r#"<rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>"#;
+    /// "Ir al perfil" of a card of the organigrama (T4 of `personas`).
+    ArrowUpRight => "arrow-up-right", r#"<path d="M7 7h10v10"/><path d="M7 17 17 7"/>"#;
 }
 
 /// Inline SVG icon.
@@ -353,7 +355,7 @@ mod tests {
 
     #[test]
     fn every_icon_renders_non_empty_shapes() {
-        assert_eq!(IconName::ALL.len(), 84);
+        assert_eq!(IconName::ALL.len(), 85);
         assert!(IconName::ALL.contains(&IconName::ArrowRight));
         assert_eq!(IconName::ArrowRight.slug(), "arrow-right");
         let mut slugs = std::collections::HashSet::new();

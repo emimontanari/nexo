@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::people::tests::person;
-use crate::people::{ListPeople, UNKNOWN_SORT};
+use crate::people::{ListPeople, PAGE_SIZE, UNKNOWN_SORT};
 use crate::permissions::roles::DENIED;
 
 /// POSTs the directory's server function as the page does (JSON).
@@ -26,7 +26,7 @@ async fn list(app: axum::Router, body: &str, session: Option<&str>) -> (StatusCo
     (status, body_text(response).await)
 }
 
-const ALL: &str = r#"{"filter":{"search":"","sort":"nombre"},"after":null}"#;
+const ALL: &str = r#"{"filter":{"search":"","sort_slug":"nombre"},"after":null}"#;
 
 /// Links the account `email` to legajo `legajo`.
 async fn link(pool: &sqlx::PgPool, email: &str, legajo: Uuid) {
@@ -157,7 +157,7 @@ async fn the_directory_answers_its_company_with_the_public_data_only(pool: sqlx:
 
     // An unknown sort is refused through the boundary too.
     let session = login(app.clone(), "colabora@nexo.test").await;
-    let body = r#"{"filter":{"search":"","sort":"apellido"},"after":null}"#;
+    let body = r#"{"filter":{"search":"","sort_slug":"apellido"},"after":null}"#;
     let (status, text) = list(app.clone(), body, Some(&session)).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(text.contains(UNKNOWN_SORT), "{text}");
@@ -256,9 +256,11 @@ async fn the_page_renders_every_state_the_server_knows(pool: sqlx::PgPool) {
         body.contains(&format!(r#"href="/panel/personas/{colab}""#)),
         "{body}"
     );
+    // One link per row shown: the first page of the eleven people seeded.
+    const { assert!(11 > PAGE_SIZE, "the seed fills more than a page") };
     assert_eq!(
         body.matches(r#"href="/panel/personas/"#).count(),
-        10,
+        PAGE_SIZE as usize,
         "{body}"
     );
     assert!(body.contains("Ingresó el 17/05/2023"), "{body}");
@@ -381,7 +383,8 @@ async fn the_org_chart_shares_the_tabs_and_ignores_the_persona_parameter(pool: s
             ("/panel/organigrama".to_owned(), true)
         ]
     );
-    assert!(plain.contains(">Organigrama</h1>"), "{plain}");
+    // The page is a tab of Personas (T4, artboard 03).
+    assert!(plain.contains(">Personas</h1>"), "{plain}");
     // `?persona=` (the directory's link, honoured in T5) changes nothing
     // today, whatever it carries.
     for query in [
