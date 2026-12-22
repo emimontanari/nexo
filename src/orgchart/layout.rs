@@ -16,11 +16,12 @@
 //! «Otra área» card whose branch stays open (it has no button), and the
 //! connector below it is dashed too.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use chrono::{Datelike, NaiveDate};
 use uuid::Uuid;
 
+use super::tree::{chain_to, find};
 use super::{node_visible, OrgNode};
 
 /// Width of a card, in px.
@@ -268,7 +269,7 @@ pub fn initial_open(
     }
     open.extend(forest.iter().map(|root| root.id));
     if let Some(me) = me {
-        if let Some(chain) = super::view::chain_to(forest, me, None) {
+        if let Some(chain) = chain_to(forest, me, None) {
             open.extend(chain);
             if find(forest, me).is_some_and(|node| !node.children.is_empty()) {
                 open.insert(me);
@@ -276,70 +277,83 @@ pub fn initial_open(
         }
     }
     if let Some(focus) = focus {
-        open.extend(super::view::chain_to(forest, focus, None).unwrap_or_default());
+        open.extend(chain_to(forest, focus, None).unwrap_or_default());
     }
     open
 }
 
-/// The node of `id` in `forest`.
-pub fn find(forest: &[OrgNode], id: Uuid) -> Option<&OrgNode> {
-    forest.iter().find_map(|node| {
-        if node.id == id {
-            Some(node)
-        } else {
-            find(&node.children, id)
-        }
-    })
-}
-
-/// The branches the reader opened or closed, for one filter: changing the
-/// filter starts again from [`initial_open`].
+/// The branches the reader opened or closed by hand, for one filter
+/// (changing the filter starts again from [`initial_open`]): each one's
+/// state, which wins over what the page opens by itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Flips {
     filter: Option<Uuid>,
-    ids: BTreeSet<Uuid>,
+    states: BTreeMap<Uuid, bool>,
 }
 
 impl Flips {
-    /// The reader pressed the counter of `id` under `filter`.
-    pub fn toggle(&mut self, filter: Option<Uuid>, id: Uuid) {
+    /// Starts again when the filter changed.
+    fn under(&mut self, filter: Option<Uuid>) {
         if self.filter != filter {
             self.filter = filter;
-            self.ids.clear();
-        }
-        if !self.ids.remove(&id) {
-            self.ids.insert(id);
+            self.states.clear();
         }
     }
 
-    /// Opens every one of `ids` that is closed under `filter` (the chains
-    /// "Ir a mí", the search and a person asked for open), from `initial`:
-    /// the same changes a press of each counter would make.
-    pub fn open(
-        &mut self,
-        filter: Option<Uuid>,
-        initial: &HashSet<Uuid>,
-        ids: impl IntoIterator<Item = Uuid>,
-    ) {
-        let current = self.apply(filter, initial.clone());
+    /// The reader pressed the counter of `id` under `filter`, while the
+    /// open branches were `current`.
+    pub fn toggle(&mut self, filter: Option<Uuid>, current: &HashSet<Uuid>, id: Uuid) {
+        self.under(filter);
+        self.states.insert(id, !current.contains(&id));
+    }
+
+    /// Opens every one of `ids` under `filter` and keeps them open ("Ir a
+    /// mí" and the person the URL asks for open their chains this way).
+    pub fn open(&mut self, filter: Option<Uuid>, ids: impl IntoIterator<Item = Uuid>) {
+        self.under(filter);
         for id in ids {
-            if !current.contains(&id) {
-                self.toggle(filter, id);
+            self.states.insert(id, true);
+        }
+    }
+
+    /// Forgets what the reader did to `ids` under `filter`: the search
+    /// releases the chains of its matches, so a branch closed by hand opens
+    /// for a match below it.
+    pub fn release(&mut self, filter: Option<Uuid>, ids: impl IntoIterator<Item = Uuid>) {
+        if self.filter == filter {
+            for id in ids {
+                self.states.remove(&id);
             }
         }
     }
 
-    /// `initial` with the reader's changes under `filter`.
-    pub fn apply(&self, filter: Option<Uuid>, mut initial: HashSet<Uuid>) -> HashSet<Uuid> {
+    /// `base` with the reader's changes under `filter`.
+    pub fn apply(&self, filter: Option<Uuid>, mut base: HashSet<Uuid>) -> HashSet<Uuid> {
         if self.filter == filter {
-            for id in &self.ids {
-                if !initial.remove(id) {
-                    initial.insert(*id);
+            for (id, open) in &self.states {
+                if *open {
+                    base.insert(*id);
+                } else {
+                    base.remove(id);
                 }
             }
         }
-        initial
+        base
     }
+}
+
+/// The open branches (R2-002 of the T5 review): what the page opens by
+/// itself (`initial`) and the chains of the search's CURRENT matches
+/// (`searched`; earlier keystrokes' chains are not kept), with the reader's
+/// changes by hand on top.
+pub fn open_branches(
+    initial: &HashSet<Uuid>,
+    searched: &HashSet<Uuid>,
+    flips: &Flips,
+    filter: Option<Uuid>,
+) -> HashSet<Uuid> {
+    let base: HashSet<Uuid> = initial.union(searched).copied().collect();
+    flips.apply(filter, base)
 }
 
 /// The seniority chip of a card: «3 años», «1 año», «6 meses», «1 mes»,

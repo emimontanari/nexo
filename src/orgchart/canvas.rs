@@ -24,12 +24,16 @@ use leptos::prelude::*;
 use leptos_router::hooks::{use_navigate, use_query_map};
 use uuid::Uuid;
 
-use super::layout::{find, initial_open, layout, seniority_chip, Flips, Layout, CARD_H, CARD_W};
-use super::view::{
-    can_zoom_in, can_zoom_out, centre_on, chain_to, chains, clamp_zoom, fit_zoom, hits_text,
-    keep_centre, search, stage_style, step_match, wheel_zoom, zoom_in, zoom_label, zoom_out,
+use super::layout::{
+    initial_open, layout, open_branches, seniority_chip, Flips, Layout, CARD_H, CARD_W,
 };
-use super::{org_chart, parse_filter, ChartData, OrgNode};
+use super::tree::{chain_to, chains, find};
+use super::view::{
+    can_zoom_in, can_zoom_out, centre_on, clamp_zoom, current_match, fit_zoom, hits_text,
+    keep_centre, ringed_card, same_zoom, search, stage_style, step_match, wheel_zoom, zoom_in,
+    zoom_label, zoom_out, Selected,
+};
+use super::{org_chart, parse_filter, parse_person_id, ChartData, OrgNode};
 use crate::attendance::clock::refusal_text;
 use crate::people::page::highlight;
 use crate::people::profile::profile_href;
@@ -174,19 +178,33 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
     let persona = Memo::new(move |_| {
         let filter = filter.get();
         query
-            .with(|query| query.get_str(PERSON_PARAM).and_then(parse_filter))
+            .with(|query| query.get_str(PERSON_PARAM).and_then(parse_person_id))
             .filter(|id| forest.with_value(|forest| chain_to(forest, *id, filter).is_some()))
     });
-    // The one source of the open branches: what the page opens at first
-    // and the reader's changes (counters, "Ir a mí", the search).
+    // The one source of the open branches (R2-002): what the page opens by
+    // itself, the chains of the search's current matches, and the reader's
+    // changes by hand (counters, "Ir a mí") on top.
     let flips = RwSignal::new(Flips::default());
     let initial = Memo::new(move |_| {
         let (filter, focus) = (filter.get(), persona.get());
         forest.with_value(|forest| initial_open(forest, me, filter, focus))
     });
+    let search_text = RwSignal::new(String::new());
+    let matches = Memo::new(move |_| {
+        let filter = filter.get();
+        search_text.with(|text| forest.with_value(|forest| search(forest, text, filter)))
+    });
+    let searched = Memo::new(move |_| {
+        let filter = filter.get();
+        matches.with(|found| forest.with_value(|forest| chains(forest, found, filter)))
+    });
     let open = Memo::new(move |_| {
         let filter = filter.get();
-        flips.with(|flips| flips.apply(filter, initial.get()))
+        initial.with(|initial| {
+            searched.with(|searched| {
+                flips.with(|flips| open_branches(initial, searched, flips, filter))
+            })
+        })
     });
     let canvas_layout = Memo::new(move |_| {
         let filter = filter.get();
@@ -194,27 +212,33 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
     });
     let directory = held().has(Permission::Directory);
     let zoom = RwSignal::new(1.0_f64);
-    let search_text = RwSignal::new(String::new());
-    let current = RwSignal::new(0_usize);
-    let matches = Memo::new(move |_| {
-        let filter = filter.get();
-        search_text.with(|text| forest.with_value(|forest| search(forest, text, filter)))
-    });
+    let selected = RwSignal::new(Selected::default());
     let searching = Memo::new(move |_| search_text.with(|text| !text.trim().is_empty()));
-    // The ringed card: the match shown, or the person the URL asks for.
+    // The match shown: the one moved to while the search and the filter
+    // stay; the first after either changes (R3-001).
+    let current = Memo::new(move |_| {
+        let filter = filter.get();
+        let total = matches.with(Vec::len);
+        selected
+            .with(|selected| search_text.with(|text| current_match(selected, filter, text, total)))
+    });
     let ringed = Memo::new(move |_| {
-        if searching.get() {
-            matches.with(|found| found.get(current.get()).copied())
-        } else {
-            persona.get()
-        }
+        matches.with(|found| ringed_card(searching.get(), found, current.get(), persona.get()))
+    });
+    // "Ir a mí" while the filter shows the reader (R3-003).
+    let me_shown = Memo::new(move |_| {
+        let filter = filter.get();
+        me.filter(|me| forest.with_value(|forest| chain_to(forest, *me, filter).is_some()))
     });
     let surface = NodeRef::<html::Section>::new();
 
-    // Puts the card of `id` in the centre of the canvas once it is drawn,
-    // and gives it the focus when `focus`.
-    let centre = move |id: Uuid, focus: bool| {
-        request_animation_frame(move || {
+    // The one centring routine (R2-001): puts the card of `id` in the
+    // centre of the canvas (or, with `top`, centred across and at the top),
+    // and gives it the focus when `focus`. It acts at once, so the view and
+    // the focus are right in the same task (defects B and C of L15), and
+    // again on the next frame, once a branch it opened is drawn.
+    let centre = move |id: Uuid, focus: bool, top: bool| {
+        let apply = move || {
             let Some(surface) = surface.get_untracked() else {
                 return;
             };
@@ -224,7 +248,7 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
             if focus {
                 focus_card(id);
             }
-            let (left, top) = centre_on(
+            let (left, down) = centre_on(
                 card.x,
                 card.y,
                 zoom.get_untracked(),
@@ -232,43 +256,27 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
                 f64::from(surface.client_height()),
             );
             surface.set_scroll_left(left as i32);
-            surface.set_scroll_top(top as i32);
-        });
+            surface.set_scroll_top(if top { 0 } else { down as i32 });
+        };
+        apply();
+        request_animation_frame(apply);
     };
     // Opens the chain down to `id` and centres it.
     let go_to = move |id: Uuid, focus: bool| {
         let filter = filter.get_untracked();
         if let Some(chain) = forest.with_value(|forest| chain_to(forest, id, filter)) {
-            let initial = initial.get_untracked();
-            flips.update(|flips| flips.open(filter, &initial, chain));
+            flips.update(|flips| flips.open(filter, chain));
         }
-        centre(id, focus);
+        centre(id, focus, false);
     };
     // The view the reader arrives at: the person asked for, or oneself
     // (S9), or the top of the company.
     let home = move |focus_asked: bool| match (persona.get_untracked(), me) {
-        (Some(id), _) => centre(id, focus_asked),
-        (None, Some(me)) => centre(me, false),
+        (Some(id), _) => centre(id, focus_asked, false),
+        (None, Some(me)) => centre(me, false, false),
         (None, None) => {
-            let root = canvas_layout.with_untracked(|l| l.cards.first().map(|card| card.id));
-            if let Some(root) = root {
-                request_animation_frame(move || {
-                    let (Some(surface), Some(card)) = (
-                        surface.get_untracked(),
-                        canvas_layout.with_untracked(|l| l.card(root).cloned()),
-                    ) else {
-                        return;
-                    };
-                    let (left, _) = centre_on(
-                        card.x,
-                        card.y,
-                        zoom.get_untracked(),
-                        f64::from(surface.client_width()),
-                        f64::from(surface.client_height()),
-                    );
-                    surface.set_scroll_left(left as i32);
-                    surface.set_scroll_top(0);
-                });
+            if let Some(root) = canvas_layout.with_untracked(|l| l.cards.first().map(|c| c.id)) {
+                centre(root, false, true);
             }
         }
     };
@@ -282,7 +290,7 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
     let zoom_to = move |next: f64| {
         let old = zoom.get_untracked();
         let next = clamp_zoom(next);
-        if (next - old).abs() < f64::EPSILON {
+        if same_zoom(next, old) {
             return;
         }
         let scroll = surface.get_untracked().map(|surface| {
@@ -329,24 +337,26 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
             }
         });
     };
-    // The search: every match's chain opens and the first is centred.
+    // The search: the chains of the current matches open (a branch the
+    // reader closed by hand above one opens again) and the match shown is
+    // centred.
     let show_match = move |index: usize| {
+        let filter = filter.get_untracked();
+        let query = search_text.with_untracked(|text| text.trim().to_owned());
+        selected.set(Selected {
+            filter,
+            query,
+            index,
+        });
         if let Some(id) = matches.with_untracked(|found| found.get(index).copied()) {
-            current.set(index);
-            centre(id, false);
+            centre(id, false, false);
         }
     };
     let on_search = move |text: String| {
         search_text.set(text);
-        current.set(0);
         let filter = filter.get_untracked();
-        let found = matches.get_untracked();
-        if found.is_empty() {
-            return;
-        }
-        let chains = forest.with_value(|forest| chains(forest, &found, filter));
-        let initial = initial.get_untracked();
-        flips.update(|flips| flips.open(filter, &initial, chains));
+        let opened = searched.get_untracked();
+        flips.update(|flips| flips.release(filter, opened));
         show_match(0);
     };
     let step = move |forward: bool| {
@@ -355,7 +365,7 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
     };
     let clear = move || {
         search_text.set(String::new());
-        current.set(0);
+        selected.set(Selected::default());
         home(false);
     };
 
@@ -438,7 +448,9 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
                     <label for="org-buscar" class="sr-only">"Buscar en el organigrama"</label>
                     <input
                         id="org-buscar"
-                        type="search"
+                        type="text"
+                        role="searchbox"
+                        enterkeyhint="search"
                         placeholder=placeholder
                         autocomplete="off"
                         class="h-full min-w-0 flex-1 border-0 bg-transparent text-sm text-ink outline-none placeholder:text-ink-subtle"
@@ -580,7 +592,7 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
                 <button type="button" aria-label="Ver todo el organigrama" title="Ver todo" class=CONTROL on:click=move |_| fit()>
                     <Icon name=IconName::Scan size=20/>
                 </button>
-                {me.map(|me| view! {
+                {move || me_shown.get().map(|me| view! {
                     <button type="button" aria-label="Ir a mí" title="Ir a mí" class=CONTROL on:click=move |_| go_to(me, true)>
                         <Icon name=IconName::CircleUser size=20/>
                     </button>
@@ -603,8 +615,8 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
         .into_any()
     } else {
         view! {
-            <div class="relative" style=move || canvas_layout.with(|l| stage_style(l, zoom.get()).0)>
-                <div class="absolute top-0 left-0" style=move || canvas_layout.with(|l| stage_style(l, zoom.get()).1)>
+            <div class="relative" style=move || canvas_layout.with(|l| stage_style(l, zoom.get()).outer)>
+                <div class="absolute top-0 left-0" style=move || canvas_layout.with(|l| stage_style(l, zoom.get()).inner)>
                     <svg
                         aria-hidden="true"
                         class="pointer-events-none absolute top-0 left-0 overflow-visible"
@@ -784,15 +796,14 @@ fn Card(
             style=style
             aria-labelledby=labelled_by
             data-card=id.to_string()
-            data-ringed=move || (ringed.get() == Some(id)).then_some("")
+            data-ringed=move || (ringed.get() == Some(id)).then_some("true")
         >
-            <Avatar
-                name=data.name.clone()
-                size=AvatarSize::Lg
-                decorative=true
-                class=if me { "absolute -top-[26px] left-3.5 rounded-pill ring-[3px] ring-surface" } else { "absolute -top-6 left-4 rounded-pill ring-[3px] ring-surface" }
-            />
-            <div class="flex min-w-0 items-center gap-1">
+            // The avatar rises over the top edge: its own wrapper is
+            // positioned (the avatar's root is `relative`, defect A of L15).
+            <span class=if me { "absolute -top-[26px] left-3.5 inline-flex rounded-pill ring-[3px] ring-surface" } else { "absolute -top-6 left-4 inline-flex rounded-pill ring-[3px] ring-surface" }>
+                <Avatar name=data.name.clone() size=AvatarSize::Lg decorative=true/>
+            </span>
+            <div class="flex min-w-0 shrink-0 items-center gap-1">
                 <h3 id=heading class="min-w-0 flex-1 truncate text-[0.9375rem] leading-[1.375rem] font-bold text-ink" title=data.name.clone()>
                     {
                         let name = data.name.clone();
@@ -801,17 +812,17 @@ fn Card(
                 </h3>
                 {go}
             </div>
-            <p class="truncate text-[0.8125rem] leading-5 text-ink-muted">{position}</p>
+            <p class="shrink-0 truncate text-[0.8125rem] leading-5 text-ink-muted">{position}</p>
             {data.email.clone().map(|email| {
                 let title = email.clone();
                 view! {
-                    <p class="truncate text-[0.8125rem] leading-5 text-ink-muted" title=title>
+                    <p class="shrink-0 truncate text-[0.8125rem] leading-5 text-ink-muted" title=title>
                         {move || search_text.with(|text| highlight(&email, text))}
                     </p>
                 }
             })}
             {data.manager.clone().map(|manager| view! { <span class="sr-only">{format!("Reporta a {manager}.")}</span> })}
-            <div class="mt-auto flex items-center gap-1.5">
+            <div class="mt-auto flex shrink-0 items-center gap-1.5">
                 <span class=PILL title="Antigüedad">{data.chip.clone()}</span>
                 {me.then(|| view! { <span class=PILL_BRAND>"Vos"</span> })}
                 {move || other_area.get().then(|| view! { <span class=PILL>"Otra área"</span> })}
@@ -827,7 +838,8 @@ fn Card(
                             class="inline-flex h-8 items-center gap-1 rounded-pill border border-line-strong bg-surface pr-1.5 pl-2 text-[0.8125rem] font-semibold text-ink hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-brand-600"
                             on:click=move |_| {
                                 let filter = filter.get_untracked();
-                                flips.update(|flips| flips.toggle(filter, id));
+                                let current = open.get_untracked();
+                                flips.update(|flips| flips.toggle(filter, &current, id));
                             }
                         >
                             <Icon name=IconName::Users size=14/>

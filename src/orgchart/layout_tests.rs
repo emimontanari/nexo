@@ -261,20 +261,23 @@ fn the_page_opens_the_top_and_the_chain_down_to_the_reader() {
 fn the_readers_changes_hold_until_the_filter_changes() {
     let initial: HashSet<Uuid> = [1, 2].map(id).into_iter().collect();
     let mut flips = Flips::default();
-    flips.toggle(None, id(2));
-    flips.toggle(None, id(3));
+    // A press flips what is shown: 2 open → closed, 3 closed → open.
+    flips.toggle(None, &initial, id(2));
+    let now = flips.apply(None, initial.clone());
+    flips.toggle(None, &now, id(3));
     assert_eq!(
         flips.apply(None, initial.clone()),
         [1, 3].map(id).into_iter().collect()
     );
-    flips.toggle(None, id(3));
+    let now = flips.apply(None, initial.clone());
+    flips.toggle(None, &now, id(3));
     assert_eq!(
         flips.apply(None, initial.clone()),
         [1].map(id).into_iter().collect()
     );
     // Another filter starts from what it opens.
     assert_eq!(flips.apply(Some(area(1)), initial.clone()), initial);
-    flips.toggle(Some(area(1)), id(1));
+    flips.toggle(Some(area(1)), &initial, id(1));
     assert_eq!(
         flips.apply(Some(area(1)), initial.clone()),
         [2].map(id).into_iter().collect()

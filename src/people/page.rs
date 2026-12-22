@@ -32,7 +32,7 @@ use crate::permissions::{held, Permission};
 use crate::shell::nav::{DIRECTORY_ROUTE, ORG_CHART_ROUTE};
 use crate::ui::{
     copy_text, Avatar, AvatarSize, Button, ButtonSize, ButtonVariant, EmptyState, Icon, IconButton,
-    IconName, LoadMoreFooter, PageHeader, SearchInput, Skeleton, SkeletonKind, ToastRegion, Toasts,
+    IconName, LoadMoreFooter, PageHeader, SearchInput, Skeleton, SkeletonKind,
 };
 
 /// The id of the search input (its visible label points at it).
@@ -84,7 +84,8 @@ struct Ui {
     search: RwSignal<String>,
     /// The person whose e-mail was copied last.
     copied: RwSignal<Option<Uuid>>,
-    toasts: Toasts,
+    /// What the copy status region says (defect F of L15).
+    copy_note: RwSignal<String>,
     /// Whether the reader sees the organigrama (the row's link to it).
     org_chart: bool,
 }
@@ -136,7 +137,7 @@ pub fn PersonasPage() -> impl IntoView {
         input,
         search: RwSignal::new(url.with_untracked(|url| url.search.clone())),
         copied: RwSignal::new(None),
-        toasts: Toasts::new(),
+        copy_note: RwSignal::new(String::new()),
         org_chart: held().has(Permission::OrgChart),
     };
     follow_search(url, ui.search);
@@ -215,7 +216,7 @@ pub fn PersonasPage() -> impl IntoView {
         <div data-personas="directorio" class="pb-6">
             <PageHeader title="Personas"/>
             {body()}
-            <ToastRegion toasts=ui.toasts/>
+            <CopyStatus note=ui.copy_note/>
         </div>
     }
 }
@@ -608,13 +609,12 @@ fn PersonLine(row: PersonRow, ui: Ui, needle: StoredValue<String>) -> impl IntoV
         copy_text(email.get_value(), move |done| {
             if done {
                 ui.copied.try_set(Some(id));
-                ui.toasts
-                    .push(format!("Copiaste el email de {name}."), None);
+                say(ui.copy_note, format!("Copiaste el email de {name}."));
             } else {
                 select_text(email_node);
-                ui.toasts.push(
+                say(
+                    ui.copy_note,
                     "No se pudo copiar el email. Seleccionalo y copialo.".to_owned(),
-                    None,
                 );
             }
         });
@@ -772,4 +772,44 @@ fn select_text(node: NodeRef<leptos::html::Span>) {
 #[cfg(not(feature = "hydrate"))]
 fn select_text(node: NodeRef<leptos::html::Span>) {
     let _ = node;
+}
+
+/// How long the copy's message stays on screen, as a toast.
+const NOTE_MS: u64 = 4000;
+
+/// Says `text` in the copy status region, and takes it off the screen
+/// after [`NOTE_MS`] unless something newer was said.
+fn say(note: RwSignal<String>, text: String) {
+    note.try_set(text.clone());
+    set_timeout(
+        move || {
+            if note.try_with_untracked(|now| *now == text) == Some(true) {
+                note.try_set(String::new());
+            }
+        },
+        std::time::Duration::from_millis(NOTE_MS),
+    );
+}
+
+/// The status region of the copy (defect F of L15): always on the page,
+/// like `CopyField`'s, so a copy is announced as a change of its text;
+/// while it says something it shows as the artboard's toast.
+#[component]
+fn CopyStatus(note: RwSignal<String>) -> impl IntoView {
+    view! {
+        <p
+            role="status"
+            data-personas="copiado"
+            class=move || if note.with(String::is_empty) {
+                "sr-only"
+            } else {
+                "fixed bottom-6 left-1/2 z-40 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-control bg-ink px-4 py-3 text-sm font-medium text-white shadow-overlay"
+            }
+        >
+            {move || note.with(|text| (!text.is_empty()).then(|| view! {
+                <Icon name=IconName::CircleCheck size=16 class="shrink-0 text-success-subtle"/>
+            }))}
+            {move || note.get()}
+        </p>
+    }
 }

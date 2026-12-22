@@ -7,8 +7,6 @@
 //! ([`stage_style`], the one place it is applied) and keeps the point under
 //! the centre of the viewport where it was ([`keep_centre`]).
 
-use std::collections::HashSet;
-
 use uuid::Uuid;
 
 use super::layout::{Layout, CARD_H, CARD_W};
@@ -26,11 +24,19 @@ pub const MAX_ZOOM: f64 = ZOOM_STEPS[ZOOM_STEPS.len() - 1];
 pub const FIT_MAX: f64 = 1.0;
 /// Room left around the tree by "Ver todo", on each side, in px.
 pub const FIT_MARGIN: f64 = 24.0;
-/// What one notch of Ctrl/⌘ + wheel (or a pinch on a trackpad) multiplies.
-pub const WHEEL_FACTOR: f64 = 1.1;
+/// How fast Ctrl/⌘ + wheel (or a pinch on a trackpad) zooms: the zoom is
+/// multiplied by `exp(-delta_y × WHEEL_RATE)`, about one level per notch of
+/// a mouse wheel (`delta_y` ≈ 100) and a little per pinch event.
+pub const WHEEL_RATE: f64 = 0.002;
 
 /// Two zooms closer than this are the same level.
 const EPSILON: f64 = 1e-6;
+
+/// Whether two zooms are the same level (R2-003 of the T5 review: the one
+/// comparison of zooms).
+pub fn same_zoom(a: f64, b: f64) -> bool {
+    (a - b).abs() < EPSILON
+}
 
 /// `zoom` within [`MIN_ZOOM`] and [`MAX_ZOOM`].
 pub fn clamp_zoom(zoom: f64) -> f64 {
@@ -41,7 +47,7 @@ pub fn clamp_zoom(zoom: f64) -> f64 {
 pub fn zoom_in(zoom: f64) -> f64 {
     ZOOM_STEPS
         .into_iter()
-        .find(|step| *step > zoom + EPSILON)
+        .find(|step| *step > zoom && !same_zoom(*step, zoom))
         .unwrap_or(MAX_ZOOM)
 }
 
@@ -50,29 +56,25 @@ pub fn zoom_out(zoom: f64) -> f64 {
     ZOOM_STEPS
         .into_iter()
         .rev()
-        .find(|step| *step < zoom - EPSILON)
+        .find(|step| *step < zoom && !same_zoom(*step, zoom))
         .unwrap_or(MIN_ZOOM)
 }
 
 /// Whether "Acercar" can do anything.
 pub fn can_zoom_in(zoom: f64) -> bool {
-    zoom < MAX_ZOOM - EPSILON
+    zoom < MAX_ZOOM && !same_zoom(zoom, MAX_ZOOM)
 }
 
 /// Whether "Alejar" can do anything.
 pub fn can_zoom_out(zoom: f64) -> bool {
-    zoom > MIN_ZOOM + EPSILON
+    zoom > MIN_ZOOM && !same_zoom(zoom, MIN_ZOOM)
 }
 
-/// The zoom after one notch of Ctrl/⌘ + wheel: in when the wheel goes up
-/// (`delta_y` < 0), out otherwise.
+/// The zoom after Ctrl/⌘ + wheel turned `delta_y` (R3-002 of the T5
+/// review): in when it goes up (negative), out when it goes down, in
+/// proportion to the turn; no turn changes nothing.
 pub fn wheel_zoom(zoom: f64, delta_y: f64) -> f64 {
-    let factor = if delta_y < 0.0 {
-        WHEEL_FACTOR
-    } else {
-        1.0 / WHEEL_FACTOR
-    };
-    clamp_zoom(zoom * factor)
+    clamp_zoom(zoom * (-delta_y * WHEEL_RATE).exp())
 }
 
 /// "85 %".
@@ -113,21 +115,30 @@ pub fn centre_on(x: f64, y: f64, zoom: f64, client_w: f64, client_h: f64) -> (f6
     )
 }
 
-/// The styles of the stage at `zoom`: the outer box takes the scaled size
-/// (what the canvas scrolls over; centred when narrower than it) and the
-/// inner one, where the cards sit, is scaled from its top-left corner.
-pub fn stage_style(layout: &Layout, zoom: f64) -> (String, String) {
-    (
-        format!(
+/// The styles of the stage at a zoom (R2-005 of the T5 review).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StageStyle {
+    /// The box the canvas scrolls over: the scaled size, centred when
+    /// narrower than the canvas.
+    pub outer: String,
+    /// Where the cards sit: the layout's size, scaled from its top-left
+    /// corner.
+    pub inner: String,
+}
+
+/// The stage of `layout` at `zoom`.
+pub fn stage_style(layout: &Layout, zoom: f64) -> StageStyle {
+    StageStyle {
+        outer: format!(
             "width:{}px;height:{}px;margin:0 auto",
             layout.width * zoom,
             layout.height * zoom
         ),
-        format!(
+        inner: format!(
             "width:{}px;height:{}px;transform:scale({zoom});transform-origin:0 0",
             layout.width, layout.height
         ),
-    )
+    }
 }
 
 /// Whether `node` matches the search `query`: its name, in either order,
@@ -166,41 +177,6 @@ pub fn search(forest: &[OrgNode], query: &str, filter: Option<Uuid>) -> Vec<Uuid
     out
 }
 
-/// The managers above `id`, from the top down, when `id` is in the chart
-/// and shows under `filter`; `None` otherwise.
-pub fn chain_to(forest: &[OrgNode], id: Uuid, filter: Option<Uuid>) -> Option<Vec<Uuid>> {
-    fn walk(node: &OrgNode, id: Uuid, filter: Option<Uuid>, path: &mut Vec<Uuid>) -> bool {
-        if !node_visible(node, filter) {
-            return false;
-        }
-        if node.id == id {
-            return true;
-        }
-        path.push(node.id);
-        if node
-            .children
-            .iter()
-            .any(|child| walk(child, id, filter, path))
-        {
-            return true;
-        }
-        path.pop();
-        false
-    }
-    forest.iter().find_map(|root| {
-        let mut path = Vec::new();
-        walk(root, id, filter, &mut path).then_some(path)
-    })
-}
-
-/// The managers above every one of `ids`: what opening their chains opens.
-pub fn chains(forest: &[OrgNode], ids: &[Uuid], filter: Option<Uuid>) -> HashSet<Uuid> {
-    ids.iter()
-        .filter_map(|id| chain_to(forest, *id, filter))
-        .flatten()
-        .collect()
-}
-
 /// "1 de 3".
 pub fn hits_text(current: usize, total: usize) -> String {
     if total == 0 {
@@ -217,5 +193,46 @@ pub fn step_match(current: usize, total: usize, forward: bool) -> usize {
         (0, _) => 0,
         (_, true) => (current + 1) % total,
         (_, false) => (current + total - 1) % total,
+    }
+}
+
+/// The match the reader moved to, remembered with the filter and the
+/// search it belongs to (R3-001 of the T5 review).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Selected {
+    pub filter: Option<Uuid>,
+    pub query: String,
+    pub index: usize,
+}
+
+/// Which of `total` matches is shown for the search `query` under
+/// `filter`: the one the reader moved to while neither changed, the first
+/// otherwise (a new search or another filter starts again; never «3 de
+/// 2»).
+pub fn current_match(
+    selected: &Selected,
+    filter: Option<Uuid>,
+    query: &str,
+    total: usize,
+) -> usize {
+    if total == 0 || selected.filter != filter || selected.query != query.trim() {
+        0
+    } else {
+        selected.index.min(total - 1)
+    }
+}
+
+/// The card with the ring: while searching, the match shown; otherwise
+/// the person the URL asks for.
+pub fn ringed_card(
+    searching: bool,
+    matches: &[Uuid],
+    current: usize,
+    persona: Option<Uuid>,
+) -> Option<Uuid> {
+    if searching {
+        matches.get(current).copied()
+    } else {
+        persona
     }
 }

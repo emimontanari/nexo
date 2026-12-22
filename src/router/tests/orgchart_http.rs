@@ -651,7 +651,10 @@ async fn a_person_asked_for_opens_their_chain_and_nothing_else_does(pool: sqlx::
     .map(Uuid::to_string)
     .collect();
     assert_eq!(drawn, expected, "Diego's chain open, his branch closed");
-    assert!(card(&body, people.diego).contains("data-ringed"), "{body}");
+    assert!(
+        card(&body, people.diego).contains(r#"data-ringed="true""#),
+        "the ring on the card itself: {body}"
+    );
     assert_eq!(body.matches("data-ringed").count(), 1, "{body}");
     assert!(
         body.contains(r#"<span>Mostrando a <b class="font-semibold">Diego Fernández</b></span>"#),
@@ -683,4 +686,48 @@ async fn a_person_asked_for_opens_their_chain_and_nothing_else_does(pool: sqlx::
             "{value}"
         );
     }
+}
+
+/// Defect A of the first browser check (L15): the avatar must rise over
+/// the card's top edge (positioned by its own wrapper, not by the
+/// avatar's root, which is `relative`), and the text lines must keep
+/// their height inside the 156-px card (they never shrink).
+#[sqlx::test(migrations = "./migrations")]
+async fn a_card_keeps_its_avatar_over_the_edge_and_every_line(pool: sqlx::PgPool) {
+    let people = seed(&pool).await;
+    let app = test_router(pool.clone());
+    let session = login(app.clone(), "martina@nexo.test").await;
+    let (_, body) = page_at(app.clone(), "/panel/organigrama", &session).await;
+    for id in [people.carolina, people.martina] {
+        let html = card(&body, id);
+        let risen: Vec<&str> = open_tags(html, "-top-")
+            .into_iter()
+            .filter(|tag| has_class(tag, "absolute"))
+            .collect();
+        assert_eq!(risen.len(), 1, "one positioned avatar wrapper: {html}");
+        assert!(!has_class(risen[0], "relative"), "{}", risen[0]);
+        let lines = open_tags(html, "<p ");
+        assert_eq!(lines.len(), 2, "position and e-mail: {html}");
+        for line in lines {
+            assert!(has_class(line, "shrink-0"), "{line}");
+        }
+        let footer = open_tags(html, "mt-auto");
+        assert!(has_class(footer[0], "shrink-0"), "{}", footer[0]);
+    }
+}
+
+/// R3-003 of the T5 review: when the área filter does not show the
+/// reader, "Ir a mí" is not offered (it would have nowhere to go).
+#[sqlx::test(migrations = "./migrations")]
+async fn ir_a_mi_hides_when_the_filter_hides_the_reader(pool: sqlx::PgPool) {
+    let people = seed(&pool).await;
+    let app = test_router(pool.clone());
+    let session = login(app.clone(), "martina@nexo.test").await;
+    let (_, body) = page_at(app.clone(), "/panel/organigrama", &session).await;
+    assert!(control(&body, "Ir a mí").is_some());
+    let path = format!("/panel/organigrama?area={}", people.operaciones);
+    let (_, body) = page_at(app.clone(), &path, &session).await;
+    assert!(!cards(&body).contains(&people.martina.to_string().as_str()));
+    assert!(control(&body, "Ir a mí").is_none(), "{body}");
+    assert!(control(&body, "Acercar").is_some());
 }

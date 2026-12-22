@@ -403,3 +403,21 @@ async fn the_org_chart_shares_the_tabs_and_ignores_the_persona_parameter(pool: s
         assert_eq!(tabs(&body), tabs(&plain), "{query}");
     }
 }
+
+/// Defect F of the first browser check (L15): a copy is announced by a
+/// status region that is always on the page (like `CopyField`), whose text
+/// changes; on arrival it says nothing.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_directory_has_a_status_region_for_the_copy(pool: sqlx::PgPool) {
+    seed_people(&pool).await;
+    let app = test_router(pool.clone());
+    let session = login(app.clone(), "colabora@nexo.test").await;
+    let (status, _, body) = page_get(app.clone(), "/panel/personas", Some(&session)).await;
+    assert_eq!(status, StatusCode::OK);
+    let region = open_tags(&body, r#"data-personas="copiado""#);
+    assert_eq!(region.len(), 1, "{body}");
+    assert_eq!(attr(region[0], "role"), Some("status"));
+    let start = body.find(r#"data-personas="copiado""#).unwrap();
+    let end = start + body[start..].find("</p>").unwrap();
+    assert!(!body[start..end].contains("Copiaste"), "silent on arrival");
+}

@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 pub mod canvas;
 pub mod layout;
+pub mod tree;
 pub mod view;
 
 pub use canvas::OrgChartPage;
@@ -83,10 +84,21 @@ pub async fn org_chart() -> Result<ChartData, ServerFnError> {
     )
 }
 
-/// The filter's value as a department id; an empty or unparsable value
-/// means "no filter".
-fn parse_filter(value: &str) -> Option<Uuid> {
+/// The id a URL parameter carries, if it is one (an empty or unparsable
+/// value is none).
+fn parse_id(value: &str) -> Option<Uuid> {
     Uuid::parse_str(value.trim()).ok()
+}
+
+/// The área filter's value (`?area=`) as a department id; an empty or
+/// unparsable value means "no filter".
+fn parse_filter(value: &str) -> Option<Uuid> {
+    parse_id(value)
+}
+
+/// The person the URL asks for (`?persona=`), if the value is an id.
+fn parse_person_id(value: &str) -> Option<Uuid> {
+    parse_id(value)
 }
 
 /// Whether `node` is shown under the active department filter: a member of
@@ -122,6 +134,26 @@ pub mod ssr {
     use std::collections::{HashMap, HashSet};
     use uuid::Uuid;
 
+    /// Whether the nodes carry each person's e-mail (R1-001 and R2-007 of
+    /// the reviews of T4 and T5): a colleague's e-mail is directory data,
+    /// so only a reader who holds `usuarios.ver_directorio` gets it.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum EmailAccess {
+        Shown,
+        Hidden,
+    }
+
+    impl EmailAccess {
+        /// What the holder of `grants` gets.
+        pub fn of(grants: &Grants) -> Self {
+            if grants.holds(Permission::Directory) {
+                EmailAccess::Shown
+            } else {
+                EmailAccess::Hidden
+            }
+        }
+    }
+
     // Same join shape as employees::ssr::EMPLOYEE_SELECT, duplicated on
     // purpose so this unit stays disjoint from src/employees.rs.
     const EMPLOYEE_SELECT: &str = "\
@@ -146,7 +178,7 @@ pub mod ssr {
         let rows = fetch_employees(pool, user.tenant_id).await?;
         let all: Vec<&Employee> = rows.iter().collect();
         // A colleague's e-mail is directory data.
-        let emails = grants.holds(Permission::Directory);
+        let emails = EmailAccess::of(grants);
         let tree = build_forest(&all, emails);
         let departments =
             crate::employees::ssr::list_departments_in_tenant(pool, user.tenant_id).await?;
@@ -189,7 +221,7 @@ pub mod ssr {
     /// emitted again — the build always terminates and a cycle member
     /// appears exactly once, at its first position. Rows no root reaches
     /// (a pure cycle has no root) become extra roots in fetch order.
-    fn build_forest(rows: &[&Employee], emails: bool) -> Vec<OrgNode> {
+    fn build_forest(rows: &[&Employee], emails: EmailAccess) -> Vec<OrgNode> {
         let ids: HashSet<Uuid> = rows.iter().map(|employee| employee.id).collect();
         let mut children_of: HashMap<Uuid, Vec<&Employee>> = HashMap::new();
         let mut roots: Vec<&Employee> = Vec::new();
@@ -225,7 +257,7 @@ pub mod ssr {
         employee: &Employee,
         children_of: &HashMap<Uuid, Vec<&Employee>>,
         visited: &mut HashSet<Uuid>,
-        emails: bool,
+        emails: EmailAccess,
     ) -> OrgNode {
         let mut children = Vec::new();
         let mut reports = 0;
@@ -247,7 +279,7 @@ pub mod ssr {
             position: employee.position.clone(),
             department: employee.department.clone(),
             department_id: employee.department_id,
-            email: emails.then(|| employee.email.clone()),
+            email: (emails == EmailAccess::Shown).then(|| employee.email.clone()),
             hire_date: employee.hire_date,
             reports,
             children,

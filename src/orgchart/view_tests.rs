@@ -8,11 +8,12 @@ use std::collections::HashSet;
 use chrono::NaiveDate;
 use uuid::Uuid;
 
-use super::layout::{initial_open, layout, Flips, CARD_H, CARD_W, GAP_X, PAD};
+use super::layout::{initial_open, layout, open_branches, Flips, CARD_H, CARD_W, GAP_X, PAD};
+use super::tree::{chain_to, chains};
 use super::view::{
-    can_zoom_in, can_zoom_out, centre_on, chain_to, chains, clamp_zoom, fit_zoom, hits_text,
-    keep_centre, person_matches, search, stage_style, step_match, wheel_zoom, zoom_in, zoom_label,
-    zoom_out, FIT_MARGIN, MAX_ZOOM, MIN_ZOOM,
+    can_zoom_in, can_zoom_out, centre_on, clamp_zoom, current_match, fit_zoom, hits_text,
+    keep_centre, person_matches, ringed_card, same_zoom, search, stage_style, step_match,
+    wheel_zoom, zoom_in, zoom_label, zoom_out, Selected, FIT_MARGIN, MAX_ZOOM, MIN_ZOOM,
 };
 use super::OrgNode;
 
@@ -104,12 +105,12 @@ fn zoom_steps_between_30_and_150_and_stop_at_the_limits() {
     assert!(can_zoom_in(1.0) && can_zoom_out(1.0));
     assert_eq!(clamp_zoom(9.0), 1.5);
     assert_eq!(clamp_zoom(0.01), 0.3);
-    assert_eq!(wheel_zoom(1.0, -3.0), 1.1);
-    assert!((wheel_zoom(1.0, 3.0) - 1.0 / 1.1).abs() < 1e-9);
-    assert_eq!(wheel_zoom(1.45, -1.0), 1.5);
-    assert_eq!(wheel_zoom(0.31, 1.0), 0.3);
+    // The wheel: `the_wheel_zooms_in_proportion_to_its_turn` (R3-002).
     assert_eq!(zoom_label(0.85), "85 %");
     assert_eq!(zoom_label(1.0), "100 %");
+    // One comparison of zooms (R2-003).
+    assert!(same_zoom(0.85, 0.85 + 1e-9));
+    assert!(!same_zoom(0.85, 0.86));
 }
 
 #[test]
@@ -160,7 +161,8 @@ fn a_card_is_centred_and_never_scrolled_past_the_start() {
 fn the_stage_scales_from_its_corner_and_its_box_follows() {
     let forest = company();
     let l = layout(&forest, &set(&[1, 2, 5, 6]), None);
-    let (outer, inner) = stage_style(&l, 0.5);
+    let style = stage_style(&l, 0.5);
+    let (outer, inner) = (style.outer, style.inner);
     assert_eq!(
         outer,
         format!(
@@ -226,20 +228,90 @@ fn a_search_opens_the_chain_of_every_match() {
     let initial = initial_open(&forest, Some(id(3)), None, None);
     assert_eq!(initial, set(&[1, 2]));
     let matches = search(&forest, "gonz", None);
+    let searched = chains(&forest, &matches, None);
     let mut flips = Flips::default();
-    flips.open(None, &initial, chains(&forest, &matches, None));
-    let open = flips.apply(None, initial.clone());
+    let open = open_branches(&initial, &searched, &flips, None);
     assert_eq!(open, set(&[1, 2, 5, 6]));
     let drawn = layout(&forest, &open, None);
     for found in &matches {
         assert!(drawn.card(*found).is_some(), "{found}");
     }
-    // A counter closed afterwards stays closed: one set of flips.
-    flips.toggle(None, id(6));
-    assert_eq!(flips.apply(None, initial.clone()), set(&[1, 2, 5]));
-    // Opening what is already open changes nothing.
-    flips.open(None, &initial, [id(1), id(2)]);
-    assert_eq!(flips.apply(None, initial), set(&[1, 2, 5]));
+    // A counter closed afterwards stays closed: one set of changes.
+    flips.toggle(None, &open, id(6));
+    assert_eq!(
+        open_branches(&initial, &searched, &flips, None),
+        set(&[1, 2, 5])
+    );
+    // A new search releases the chains of its matches: they open again.
+    flips.release(None, searched.clone());
+    assert_eq!(
+        open_branches(&initial, &searched, &flips, None),
+        set(&[1, 2, 5, 6])
+    );
+}
+
+/// R2-002 of the T5 review: the search opens the chains of its CURRENT
+/// matches only; what earlier keystrokes opened closes when it no longer
+/// matches, and what the reader opened by hand stays.
+#[test]
+fn a_narrower_search_closes_what_no_longer_matches() {
+    let forest = company();
+    let initial = initial_open(&forest, Some(id(3)), None, None);
+    let mut flips = Flips::default();
+    // The reader opened Natalia (5) by hand.
+    flips.toggle(None, &initial, id(5));
+    // «gonz»: Camila, Gonzalo and Lucía; Diego (6) opens for the last two.
+    let wide = chains(&forest, &search(&forest, "gonz", None), None);
+    assert_eq!(
+        open_branches(&initial, &wide, &flips, None),
+        set(&[1, 2, 5, 6])
+    );
+    // «camila»: only Camila, whose chain is already open; Diego closes,
+    // Natalia stays open (by hand).
+    let narrow = chains(&forest, &search(&forest, "camila", None), None);
+    assert_eq!(
+        open_branches(&initial, &narrow, &flips, None),
+        set(&[1, 2, 5])
+    );
+    // Cleared: what the page opens and what the reader opened.
+    assert_eq!(
+        open_branches(&initial, &HashSet::new(), &flips, None),
+        set(&[1, 2, 5])
+    );
+}
+
+/// R3-001 of the T5 review: another filter (or another search) starts at
+/// the first match; never «3 de 2».
+#[test]
+fn the_match_shown_starts_again_when_the_filter_or_the_search_changes() {
+    let moved = Selected {
+        filter: None,
+        query: "gonz".into(),
+        index: 2,
+    };
+    assert_eq!(current_match(&moved, None, "gonz", 3), 2);
+    assert_eq!(current_match(&moved, None, " gonz ", 3), 2);
+    // Under área 2 the same search finds two: the first.
+    assert_eq!(current_match(&moved, Some(area(2)), "gonz", 2), 0);
+    assert_eq!(
+        hits_text(current_match(&moved, Some(area(2)), "gonz", 2), 2),
+        "1 de 2"
+    );
+    // Another search, or fewer matches than the index.
+    assert_eq!(current_match(&moved, None, "gon", 3), 0);
+    assert_eq!(current_match(&moved, None, "gonz", 2), 1);
+    assert_eq!(current_match(&moved, None, "gonz", 0), 0);
+}
+
+/// Defects B and D of L15: the ring is on the match shown while
+/// searching, otherwise on the person the URL asks for.
+#[test]
+fn the_ring_marks_the_match_shown_or_the_person_asked_for() {
+    let found = [id(4), id(7), id(8)];
+    assert_eq!(ringed_card(true, &found, 1, Some(id(3))), Some(id(7)));
+    assert_eq!(ringed_card(true, &[], 0, Some(id(3))), None);
+    assert_eq!(ringed_card(false, &found, 1, Some(id(3))), Some(id(3)));
+    assert_eq!(ringed_card(false, &[], 0, None), None);
 }
 
 #[test]
@@ -248,13 +320,13 @@ fn ir_a_mi_opens_the_chain_from_a_collapsed_state() {
     let initial = initial_open(&forest, Some(id(3)), None, None);
     let mut flips = Flips::default();
     // The reader closed the top.
-    flips.toggle(None, id(1));
+    flips.toggle(None, &initial, id(1));
     assert!(layout(&forest, &flips.apply(None, initial.clone()), None)
         .card(id(3))
         .is_none());
     let chain = chain_to(&forest, id(3), None).unwrap();
     assert_eq!(chain, [id(1), id(2)]);
-    flips.open(None, &initial, chain);
+    flips.open(None, chain);
     let open = flips.apply(None, initial);
     assert!(layout(&forest, &open, None).card(id(3)).is_some());
 }
@@ -294,4 +366,21 @@ fn a_person_asked_for_opens_their_chain_and_any_other_id_is_ignored() {
         initial_open(&forest, Some(id(3)), Some(area(2)), Some(id(4))),
         initial_open(&forest, Some(id(3)), Some(area(2)), None)
     );
+}
+
+/// R3-002 of the T5 review: the wheel zooms in proportion to how far it
+/// turned, so a light pinch moves a little and no turn does nothing.
+#[test]
+fn the_wheel_zooms_in_proportion_to_its_turn() {
+    assert_eq!(wheel_zoom(1.0, 0.0), 1.0);
+    let light = wheel_zoom(1.0, -2.0);
+    assert!(light > 1.0 && light < 1.01, "{light}");
+    let light_out = wheel_zoom(1.0, 2.0);
+    assert!(light_out < 1.0 && light_out > 0.99, "{light_out}");
+    // A notch of a mouse wheel (about 100) moves about one level.
+    let notch = wheel_zoom(1.0, -100.0);
+    assert!(notch > 1.15 && notch < 1.3, "{notch}");
+    // Far turns stop at the limits.
+    assert_eq!(wheel_zoom(1.0, -10_000.0), MAX_ZOOM);
+    assert_eq!(wheel_zoom(1.0, 10_000.0), MIN_ZOOM);
 }
