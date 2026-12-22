@@ -173,6 +173,7 @@ pub enum Permission {
     UsersEdit,
     UsersDeactivate,
     OwnProfile,
+    Directory,
     SettingsGeneral,
     SettingsCatalog,
     LeaveRequestOwn,
@@ -242,7 +243,8 @@ pub struct Info {
     /// legajo too. Exactly what `require_user` let such an account see
     /// before: the Muro, Noticias, the values and recognitions, the
     /// celebrations, the organigrama and the page of one's legajo (which
-    /// explains there is none).
+    /// explains there is none); and the directory of people (T2 of
+    /// `odd/tasks/personas.md`), a read of the company like the organigrama.
     pub general: bool,
     /// Why Colaborador always holds it: it may not be revoked, so a person
     /// always reaches a page of their own (the floor of the product). The
@@ -337,6 +339,9 @@ pub const CATALOGUE: &[Info] = &[
     info(P::OwnProfile, "usuarios.ver_mi_legajo", M::Usuarios, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Ver su legajo",
         "Sus propios datos personales y de trabajo.").applied().general().locked(LEGAJO_FLOOR),
+    info(P::Directory, "usuarios.ver_directorio", M::Usuarios, S::App, R::Company, COLLABORATOR, BY_COLLABORATOR,
+        "Ver el directorio de personas",
+        "Las personas activas de la empresa y su perfil público: puesto, área, jefe, sede, email, ingreso y cumpleaños sin el año.").applied().general(),
     // Ajustes
     info(P::SettingsGeneral, "ajustes.generales", M::Ajustes, S::Consola, R::Company, ADMIN, NONE,
         "Editar los ajustes de la empresa",

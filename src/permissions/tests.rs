@@ -418,6 +418,7 @@ fn every_permission_is_applied_once_t9_migrated_every_guard() {
             "reconocimientos.ver",
             "reconocimientos.ver_celebraciones",
             "organigrama.ver",
+            "usuarios.ver_directorio",
         ])
     );
     for info in CATALOGUE
@@ -611,6 +612,51 @@ async fn migration_0043_numbers_the_existing_changes_in_their_shown_order(pool: 
     .await
     .unwrap();
     assert!(unique);
+}
+
+/// Migration 0045 over a database at 0044 (T2 of `odd/tasks/personas.md`):
+/// Colaborador of every existing company gets `usuarios.ver_directorio`,
+/// also where RR.HH. already changed Colaborador's grants, and nothing else
+/// of anybody's grants changes; a company created afterwards starts with
+/// it among the defaults, and no change is recorded.
+#[sqlx::test(migrations = false)]
+async fn migration_0045_grants_the_directory_to_every_companys_collaborator(pool: sqlx::PgPool) {
+    migrate(&pool, 1, 44).await;
+    let edited = company(&pool, "editada").await;
+    // RR.HH. of `edited` took the organigrama from Colaborador and gave
+    // Líder nothing more: their grants stay as they are.
+    sqlx::query(
+        "DELETE FROM role_permissions \
+         WHERE tenant_id = $1 AND role = 'collaborator' AND permission = 'organigrama.ver'",
+    )
+    .bind(edited)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let before_demo = stored(&pool, DEMO_ORG_ID).await;
+    let before_edited = stored(&pool, edited).await;
+    assert!(!before_demo.contains(&"collaborator:usuarios.ver_directorio".to_owned()));
+
+    migrate(&pool, 45, 45).await;
+    let added = |before: &[String]| {
+        let mut after = before.to_vec();
+        after.push("collaborator:usuarios.ver_directorio".to_owned());
+        after.sort();
+        after
+    };
+    assert_eq!(stored(&pool, DEMO_ORG_ID).await, added(&before_demo));
+    assert_eq!(stored(&pool, edited).await, added(&before_edited));
+    assert!(!stored(&pool, edited)
+        .await
+        .contains(&"collaborator:organigrama.ver".to_owned()));
+    // The defaults are the catalogue's again, for a company created now.
+    let later = company(&pool, "posterior").await;
+    assert_eq!(stored(&pool, later).await, catalogue_defaults());
+    let recorded: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM role_changes")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(recorded, 0, "the backfill records no change");
 }
 
 // ---------------------------------------------------------------------------

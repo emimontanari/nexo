@@ -610,12 +610,13 @@ mod tests {
         assert_tenant_columns(&pool, &LATER_DATA_TABLES).await;
 
         let demo = Uuid::parse_str(DEMO).unwrap();
-        // 0042 grants the demo org's editable roles their 29 defaults.
+        // 0042 grants the demo org's editable roles their 29 defaults, and
+        // 0045 Colaborador's directory (T2 of `odd/tasks/personas.md`).
         for (table, expected) in [
             ("leave_types", 9),
             ("shifts", 4),
             ("company_values", 4),
-            ("role_permissions", 29),
+            ("role_permissions", 30),
         ] {
             let in_demo: i64 = sqlx::query_scalar(&format!(
                 "SELECT COUNT(*) FROM {table} WHERE tenant_id = $1"

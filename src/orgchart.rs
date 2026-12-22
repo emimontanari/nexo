@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use uuid::Uuid;
 
+use crate::people::{PeopleTab, PeopleTabs};
+
 /// One node of the org chart: an employee plus their direct reports.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OrgNode {
@@ -233,9 +235,12 @@ pub fn OrgChartPage() -> impl IntoView {
     view! {
         <div class="max-w-3xl mx-auto">
             <h1 class="text-2xl font-bold">"Organigrama"</h1>
-            <p class="mt-1 mb-4 text-sm text-slate-500">
+            <p class="mt-1 text-sm text-slate-500">
                 "Líneas de reporte del equipo. Tocá la flecha para expandir o colapsar cada rama."
             </p>
+            <div class="mb-4">
+                <PeopleTabs active=PeopleTab::OrgChart/>
+            </div>
             <Await future=org_chart() let:data>
                 {match data.clone() {
                     Ok((tree, departments)) => view! {
