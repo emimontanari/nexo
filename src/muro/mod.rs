@@ -19,7 +19,7 @@
 
 mod aside;
 mod composer;
-mod data;
+pub(crate) mod data;
 mod feed;
 mod page;
 

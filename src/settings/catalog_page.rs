@@ -14,9 +14,6 @@
 //! (the search, the dialog, its answer and the messages); the table is
 //! rebuilt from each answer and writes nothing when it mounts.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-
 use leptos::ev::SubmitEvent;
 use leptos::prelude::*;
 use leptos_router::hooks::use_navigate;
@@ -31,9 +28,9 @@ use super::PAGE_HREF;
 use crate::attendance::clock::refusal_text;
 use crate::employees::users::UsersQuery;
 use crate::ui::{
-    Button, ButtonType, ButtonVariant, Column, DataTable, Dialog, DialogFooter, EmptyState, Icon,
-    IconButton, IconName, MenuItem, RowActions, SearchInput, Skeleton, SkeletonKind, TableEmpty,
-    TextAreaField, TextField, ToastRegion, Toasts,
+    keep_shell_inert, Button, ButtonType, ButtonVariant, Column, DataTable, Dialog, DialogFooter,
+    EmptyState, Icon, IconButton, IconName, MenuItem, RowActions, SearchInput, Skeleton,
+    SkeletonKind, TableEmpty, TextAreaField, TextField, ToastRegion, Toasts,
 };
 
 /// The note of the Puestos tab: where the list came from.
@@ -764,37 +761,5 @@ pub fn EntryForm(kind: Kind, entry: Option<Entry>, draft: Draft) -> impl IntoVie
                 </Button>
             </div>
         </form>
-    }
-}
-
-/// While the full-screen form is on screen, the shell's top bar and
-/// sidebar behind it are `inert` (out of the Tab order and of screen
-/// readers); they come back when it goes. Effects only run in the browser.
-fn keep_shell_inert() {
-    let inert = Arc::new(AtomicBool::new(false));
-    Effect::new({
-        let inert = Arc::clone(&inert);
-        move |_| {
-            set_shell_inert(true);
-            inert.store(true, Ordering::Relaxed);
-        }
-    });
-    on_cleanup(move || {
-        if inert.swap(false, Ordering::Relaxed) {
-            set_shell_inert(false);
-        }
-    });
-}
-
-fn set_shell_inert(on: bool) {
-    for selector in ["[data-shell] > header", "[data-shell] aside"] {
-        let Ok(Some(element)) = document().query_selector(selector) else {
-            continue;
-        };
-        let _ = if on {
-            element.set_attribute("inert", "")
-        } else {
-            element.remove_attribute("inert")
-        };
     }
 }

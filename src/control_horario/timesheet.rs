@@ -103,7 +103,14 @@ pub mod ssr {
             people: vec![employee.to_string()],
             areas: Vec::new(),
         };
-        let mut evaluated = evaluate_at(pool, user, &control, now).await?;
+        let mut evaluated = evaluate_at(
+            pool,
+            user,
+            crate::permissions::Permission::TimeControlTeam,
+            &control,
+            now,
+        )
+        .await?;
         let window = evaluated.report.window();
         let row = evaluated
             .report

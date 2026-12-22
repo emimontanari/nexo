@@ -178,8 +178,6 @@ pub(super) struct Someone {
 pub(super) struct World {
     pub a: Uuid,
     pub b: Uuid,
-    pub sales: Uuid,
-    pub tech: Uuid,
     /// The admin's legajo (Tecnología).
     pub admin_legajo: Uuid,
     /// The leader's legajo (Ventas).
@@ -194,9 +192,6 @@ pub(super) struct World {
     pub boss: Uuid,
     /// Their active report (Tecnología), without an account.
     pub r3: Uuid,
-    /// The other company's área of its leader and report, and another.
-    pub b_area: Uuid,
-    pub b_other_area: Uuid,
     /// The other company's leader and their report.
     pub b_lead: Uuid,
     pub b_report: Uuid,
@@ -227,7 +222,7 @@ impl World {
         let boss = legajo(pool, a, "beto@a.dev", Some(tech), None, "active").await;
         let r3 = legajo(pool, a, "caro@a.dev", Some(tech), Some(boss), "active").await;
         let b_area = area(pool, b, "Planta").await;
-        let b_other_area = area(pool, b, "Oficina").await;
+        area(pool, b, "Oficina").await;
         let b_admin_legajo = legajo(pool, b, "olga@b.dev", None, None, "active").await;
         let b_lead = legajo(pool, b, "omar@b.dev", Some(b_area), None, "active").await;
         let b_report = legajo(pool, b, "otto@b.dev", Some(b_area), Some(b_lead), "active").await;
@@ -265,8 +260,6 @@ impl World {
         World {
             a,
             b,
-            sales,
-            tech,
             admin_legajo,
             lead,
             r1,
@@ -274,8 +267,6 @@ impl World {
             lone,
             boss,
             r3,
-            b_area,
-            b_other_area,
             b_lead,
             b_report,
             b_admin_legajo,
@@ -325,15 +316,16 @@ async fn snapshot(pool: &sqlx::PgPool, tenant: Uuid) -> Vec<String> {
     .unwrap()
 }
 
-/// Every change recorded in `tenant`, oldest first: (who, role, action,
-/// permission, member).
+/// Every change recorded in `tenant`, in the order it was recorded
+/// (`seq`; `changed_at` can step back between two writes): (who, role,
+/// action, permission, member).
 async fn changes(
     pool: &sqlx::PgPool,
     tenant: Uuid,
 ) -> Vec<(Uuid, String, String, Option<String>, Option<Uuid>)> {
     sqlx::query_as(
         "SELECT changed_by, role, action, permission, member_id FROM role_changes \
-         WHERE tenant_id = $1 ORDER BY changed_at, action, permission",
+         WHERE tenant_id = $1 ORDER BY seq",
     )
     .bind(tenant)
     .fetch_all(pool)
@@ -394,6 +386,52 @@ fn the_catalogue_is_one_entry_per_permission_with_consistent_holders() {
     }
 }
 
+/// T9 migrated every guard of the inventory: every permission is applied,
+/// so `ENFORCED` holds and every role's screen saves what the app applies
+/// (the notice of a role whose permissions are not applied keeps its own
+/// test in `super::page_tests`).
+#[test]
+fn every_permission_is_applied_once_t9_migrated_every_guard() {
+    let pending: Vec<&str> = CATALOGUE
+        .iter()
+        .filter(|info| !info.applied)
+        .map(|info| info.key)
+        .collect();
+    assert!(pending.is_empty(), "not applied: {pending:?}");
+    // `ENFORCED` is derived: true exactly when nothing is pending.
+    assert_eq!(super::ENFORCED, pending.is_empty());
+    for role in SystemRole::ALL {
+        assert!(role.applied(), "{role:?}");
+    }
+    // The general reads (S18) and the floor.
+    let general: BTreeSet<&str> = CATALOGUE
+        .iter()
+        .filter(|info| info.general)
+        .map(|info| info.key)
+        .collect();
+    assert_eq!(
+        general,
+        BTreeSet::from([
+            "usuarios.ver_mi_legajo",
+            "comunicacion.ver_muro",
+            "comunicacion.ver_noticias",
+            "reconocimientos.ver",
+            "reconocimientos.ver_celebraciones",
+            "organigrama.ver",
+        ])
+    );
+    for info in CATALOGUE
+        .iter()
+        .filter(|info| info.general || info.locked.is_some())
+    {
+        assert!(
+            info.defaults.contains(&SystemRole::Collaborator),
+            "{}",
+            info.label
+        );
+    }
+}
+
 #[sqlx::test]
 async fn migration_0042_seeds_the_catalogue_defaults_for_every_company(pool: sqlx::PgPool) {
     let defaults = catalogue_defaults();
@@ -416,6 +454,163 @@ async fn migration_0042_seeds_the_catalogue_defaults_for_every_company(pool: sql
         .await
         .unwrap();
     assert_eq!(recorded, 0, "seeding the defaults records no change");
+}
+
+/// Applies the migrations from `first` to `last` on the database of `pool`.
+async fn migrate(pool: &sqlx::PgPool, first: i64, last: i64) {
+    let migrator = sqlx::migrate!("./migrations");
+    for migration in migrator
+        .iter()
+        .filter(|m| (first..=last).contains(&m.version))
+    {
+        sqlx::raw_sql(&migration.sql)
+            .execute(pool)
+            .await
+            .unwrap_or_else(|e| panic!("migration {} failed: {e}", migration.version));
+    }
+}
+
+/// Migration 0043 over a database at 0042 with recorded changes: every
+/// existing change is numbered in the order the roles list read it (the
+/// instant, and within one instant the lowest id shown as the last), so
+/// the list shows the same last change; a change written afterwards, even
+/// at an old instant, is the new last one.
+#[sqlx::test(migrations = false)]
+async fn migration_0043_numbers_the_existing_changes_in_their_shown_order(pool: sqlx::PgPool) {
+    migrate(&pool, 1, 42).await;
+    let mut admins = Vec::new();
+    for email in ["uno@0043.test", "dos@0043.test", "tres@0043.test"] {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (tenant_id, email, password_hash, role) \
+             VALUES ($1, $2, 'x', 'admin') RETURNING id",
+        )
+        .bind(DEMO_ORG_ID)
+        .bind(email)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        admins.push(id);
+    }
+    let (uno, dos, tres) = (admins[0], admins[1], admins[2]);
+    // Stored in an order unlike the list's: `(id, day at 10:00, author,
+    // role, action, permission, member)`.
+    let rows = [
+        (
+            "b1",
+            "02",
+            tres,
+            "leader",
+            "grant",
+            Some("turnos.publicar"),
+            None,
+        ),
+        ("b4", "03", uno, "admin", "add", None, Some(dos)),
+        (
+            "b3",
+            "01",
+            uno,
+            "leader",
+            "grant",
+            Some("turnos.asignar"),
+            None,
+        ),
+        (
+            "b2",
+            "02",
+            dos,
+            "leader",
+            "revoke",
+            Some("turnos.publicar"),
+            None,
+        ),
+    ];
+    for (id, day, by, role, action, permission, member) in rows {
+        sqlx::query(
+            "INSERT INTO role_changes \
+                 (id, tenant_id, changed_by, changed_at, role, action, permission, member_id) \
+             VALUES (('00000000-0000-0000-0000-0000000000' || $1)::uuid, $2, $3, \
+                     ('2026-12-' || $4 || ' 10:00+00')::timestamptz, $5, $6, $7, $8)",
+        )
+        .bind(id)
+        .bind(DEMO_ORG_ID)
+        .bind(by)
+        .bind(day)
+        .bind(role)
+        .bind(action)
+        .bind(permission)
+        .bind(member)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    migrate(&pool, 43, 43).await;
+    let numbered: Vec<(String, i64)> =
+        sqlx::query_as("SELECT right(id::text, 2), seq FROM role_changes ORDER BY seq")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let numbered: Vec<(&str, i64)> = numbered.iter().map(|(id, n)| (id.as_str(), *n)).collect();
+    assert_eq!(numbered, [("b3", 1), ("b2", 2), ("b1", 3), ("b4", 4)]);
+
+    let actor = AuthUser {
+        id: uno,
+        tenant_id: DEMO_ORG_ID,
+        email: "uno@0043.test".into(),
+        role: Role::Admin,
+        employee_id: None,
+        employee_full_name: None,
+    };
+    let last = |overview: Vec<roles::RoleSummary>| -> Vec<Option<(NaiveDate, String)>> {
+        overview
+            .into_iter()
+            .map(|row| row.last.map(|last| (last.on, last.by)))
+            .collect()
+    };
+    let day = |text: &str| NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap();
+    assert_eq!(
+        last(screen::overview(&pool, &actor).await.unwrap()),
+        vec![
+            Some((day("2026-12-03"), "uno@0043.test".into())),
+            Some((day("2026-12-02"), "tres@0043.test".into())),
+            None,
+        ],
+        "the list shows the last change it showed before"
+    );
+
+    // A change written now, at an old instant, is the new last one.
+    let next: i64 = sqlx::query_scalar(
+        "INSERT INTO role_changes (tenant_id, changed_by, changed_at, role, action, permission) \
+         VALUES ($1, $2, '2026-01-01 10:00+00', 'leader', 'revoke', 'turnos.asignar') \
+         RETURNING seq",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(dos)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(next, 5);
+    assert_eq!(
+        last(screen::overview(&pool, &actor).await.unwrap())[1],
+        Some((day("2026-01-01"), "dos@0043.test".into()))
+    );
+    // `seq` is the database's to give, required and unique.
+    let column: (String, String, String) = sqlx::query_as(
+        "SELECT is_nullable, is_identity, identity_generation \
+         FROM information_schema.columns \
+         WHERE table_name = 'role_changes' AND column_name = 'seq'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(column, ("NO".into(), "YES".into(), "ALWAYS".into()));
+    let unique: bool = sqlx::query_scalar(
+        "SELECT indisunique FROM pg_index WHERE indexrelid = 'role_changes_seq'::regclass",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(unique);
 }
 
 // ---------------------------------------------------------------------------
@@ -448,13 +643,17 @@ async fn roles_accumulate_and_are_read_from_data(pool: sqlx::PgPool) {
         .await
         .unwrap();
     assert_eq!(boss.roles(), vec![Collaborator]);
-    // Without a legajo: an admin is only Administrador, anyone else nothing.
+    // Without a legajo: an admin is only Administrador, anyone else has no
+    // role and keeps only Colaborador's general reads (S18).
     let (admin, _) = account(&pool, w.a, "sin-legajo@a.dev", "admin", None).await;
     let (leader, _) = account(&pool, w.a, "nadie@a.dev", "leader", None).await;
     assert_eq!(resolve(&pool, &admin).await.unwrap().roles(), vec![Admin]);
     let nobody = resolve(&pool, &leader).await.unwrap();
     assert_eq!(nobody.roles(), Vec::<SystemRole>::new());
-    assert!(Permission::all().all(|p| !nobody.holds(p)));
+    for p in Permission::all() {
+        let general = p.default_for(Collaborator) && p.info().general;
+        assert_eq!(nobody.holds(p), general, "{}", p.info().label);
+    }
     let admin = resolve(&pool, &admin).await.unwrap();
     assert!(Permission::all().all(|p| admin.holds(p)));
 }
@@ -562,7 +761,9 @@ async fn the_scope_fragment_lists_what_the_schedule_lists(pool: sqlx::PgPool) {
         let user = &w.get(situation).user;
         let grants = resolve(&pool, user).await.unwrap();
         // The schedule's own view of this user, read by its own query.
-        let view = people(&pool, user.tenant_id, View::of(user)).await.unwrap();
+        let view = people(&pool, user.tenant_id, View::reading(&grants))
+            .await
+            .unwrap();
         let view: BTreeSet<Uuid> = view.into_iter().map(|person| person.id).collect();
         let team = listed(
             &pool,
@@ -582,22 +783,23 @@ async fn the_scope_fragment_lists_what_the_schedule_lists(pool: sqlx::PgPool) {
                 assert_eq!(team, view, "{situation:?}");
                 assert_eq!(own, view, "{situation:?}");
             }
-            // A leader's team: the same set; their own row is (c).
+            // A leader's team and, (c), their own row.
             Situation::Leader | Situation::OtherLeader => {
-                assert_eq!(team, view, "{situation:?}");
-                assert_eq!(own, BTreeSet::from([user.employee_id.unwrap()]));
+                let me = user.employee_id.unwrap();
+                assert_eq!(own, BTreeSet::from([me]));
+                assert_eq!(team.union(&own).copied().collect::<BTreeSet<_>>(), view);
             }
             // (a): no team any more, their own row instead.
             Situation::StoredLeaderWithoutReports => {
-                assert_eq!(view, BTreeSet::new());
+                assert_eq!(view, BTreeSet::from([w.lone]));
                 assert_eq!(team, BTreeSet::new());
-                assert_eq!(own, BTreeSet::from([w.lone]));
-            }
-            // (b): their team, newly.
-            Situation::EmployeeWithReports => {
-                assert_eq!(view, BTreeSet::from([w.boss]));
-                assert_eq!(team, BTreeSet::from([w.r3]));
                 assert_eq!(own, view);
+            }
+            // (b): their team, newly, beside their own row.
+            Situation::EmployeeWithReports => {
+                assert_eq!(view, BTreeSet::from([w.boss, w.r3]));
+                assert_eq!(team, BTreeSet::from([w.r3]));
+                assert_eq!(own, BTreeSet::from([w.boss]));
             }
             Situation::Plain => {
                 assert_eq!(team, BTreeSet::new());
@@ -633,7 +835,8 @@ async fn revoking_a_default_flips_exactly_that_permission(pool: sqlx::PgPool) {
         let user = &w.get(situation).user;
         let before = resolve(&pool, user).await.unwrap();
         let defaults: Vec<Permission> = Permission::all().filter(|p| p.default_for(role)).collect();
-        for revoked in &defaults {
+        // The locked one is never revoked (`a_revoked_collaborator_...`).
+        for revoked in defaults.iter().filter(|p| p.info().locked.is_none()) {
             let keys: Vec<String> = defaults
                 .iter()
                 .filter(|p| *p != revoked)
@@ -647,7 +850,13 @@ async fn revoking_a_default_flips_exactly_that_permission(pool: sqlx::PgPool) {
                 .filter(|(was, is)| was != is)
                 .map(|(was, _)| was.0)
                 .collect();
-            assert_eq!(flipped, BTreeSet::from([*revoked]), "{}", revoked.key());
+            // Exporting requires seeing: `control_horario.exportar` goes
+            // with `control_horario.ver_equipo`.
+            let mut expected = BTreeSet::from([*revoked]);
+            if *revoked == Permission::TimeControlTeam {
+                expected.insert(Permission::TimeControlExport);
+            }
+            assert_eq!(flipped, expected, "{}", revoked.key());
             assert!(!after.holds(*revoked));
             // Granting it back restores everything.
             let all: Vec<String> = defaults.iter().map(|p| p.key().to_owned()).collect();
@@ -701,7 +910,12 @@ async fn grants_and_reach_stay_within_the_company(pool: sqlx::PgPool) {
     screen::save(&pool, admin, SystemRole::Leader, &[])
         .await
         .unwrap();
-    screen::save(&pool, admin, SystemRole::Collaborator, &[])
+    // (all but what Colaborador always holds)
+    let floor: Vec<String> = Permission::all()
+        .filter(|p| p.info().locked.is_some())
+        .map(|p| p.info().key.to_owned())
+        .collect();
+    screen::save(&pool, admin, SystemRole::Collaborator, &floor)
         .await
         .unwrap();
     assert_eq!(resolve(&pool, b_leader).await.unwrap(), before);
@@ -892,21 +1106,22 @@ async fn a_save_records_who_changed_what(pool: sqlx::PgPool) {
         .collect();
     assert!(granted.contains(&Permission::LeaveException));
     assert!(!granted.contains(&Permission::SchedulePublish));
+    // One save records its revocations, then its grants.
     assert_eq!(
         changes(&pool, w.a).await,
         vec![
             (
                 admin.user.id,
                 "leader".into(),
-                "grant".into(),
-                Some("vacaciones.cargar_excepcion".into()),
+                "revoke".into(),
+                Some("turnos.publicar".into()),
                 None
             ),
             (
                 admin.user.id,
                 "leader".into(),
-                "revoke".into(),
-                Some("turnos.publicar".into()),
+                "grant".into(),
+                Some("vacaciones.cargar_excepcion".into()),
                 None
             ),
         ]
@@ -1148,4 +1363,24 @@ async fn a_deactivation_waits_for_a_removal_in_progress(pool: sqlx::PgPool) {
         .await
         .unwrap();
     assert_eq!(status, "active");
+}
+
+/// Líder needs the legajo the account signs in with: an account resolved
+/// without one (no legajo, or one the session lookup does not give it) is
+/// never Líder, even when its stored legajo leads; with it, it is.
+#[sqlx::test]
+async fn the_resolver_never_makes_a_leader_without_a_legajo(pool: sqlx::PgPool) {
+    let w = World::build(&pool).await;
+    let leader = w.get(Situation::Leader).user.clone();
+    assert_eq!(leader.employee_id, Some(w.lead));
+    let with = resolve(&pool, &leader).await.unwrap();
+    assert!(with.has_role(SystemRole::Leader));
+    assert!(with.roles().contains(&SystemRole::Leader));
+    let without = AuthUser {
+        employee_id: None,
+        ..leader
+    };
+    let without = resolve(&pool, &without).await.unwrap();
+    assert!(!without.has_role(SystemRole::Leader));
+    assert_eq!(without.roles(), Vec::<SystemRole>::new());
 }

@@ -397,9 +397,11 @@ mod tests {
 #[server]
 pub async fn clock_state() -> Result<TodayClock, ServerFnError> {
     use crate::attendance::clock::ssr as db;
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::Clock)?;
     let result = async {
         let pool = pool().await?;
         let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
@@ -413,9 +415,11 @@ pub async fn clock_state() -> Result<TodayClock, ServerFnError> {
 #[server]
 pub async fn start_shift() -> Result<(), ServerFnError> {
     use crate::attendance::clock::ssr::{self as db, Action};
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::Clock)?;
     let result = async {
         let pool = pool().await?;
         let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
@@ -428,9 +432,11 @@ pub async fn start_shift() -> Result<(), ServerFnError> {
 #[server]
 pub async fn pause_shift() -> Result<(), ServerFnError> {
     use crate::attendance::clock::ssr::{self as db, Action};
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::Clock)?;
     let result = async {
         let pool = pool().await?;
         let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
@@ -443,9 +449,11 @@ pub async fn pause_shift() -> Result<(), ServerFnError> {
 #[server]
 pub async fn resume_shift() -> Result<(), ServerFnError> {
     use crate::attendance::clock::ssr::{self as db, Action};
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::Clock)?;
     let result = async {
         let pool = pool().await?;
         let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
@@ -458,9 +466,11 @@ pub async fn resume_shift() -> Result<(), ServerFnError> {
 #[server]
 pub async fn stop_shift() -> Result<(), ServerFnError> {
     use crate::attendance::clock::ssr::{self as db, Action};
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::Clock)?;
     let result = async {
         let pool = pool().await?;
         let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
@@ -474,9 +484,11 @@ pub async fn stop_shift() -> Result<(), ServerFnError> {
 #[server]
 pub async fn attendance_month(month: String) -> Result<MonthHistory, ServerFnError> {
     use crate::attendance::clock::ssr as db;
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::ClockHistory)?;
     let result = async {
         let pool = pool().await?;
         let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;

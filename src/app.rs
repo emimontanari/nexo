@@ -1,4 +1,5 @@
 use crate::attendance::AsistenciaPage;
+use crate::auth::access::{InvitationPage, ResetPage};
 use crate::auth::{LoginPage, WithAuth};
 use crate::comms::{MuroPage, NoticiasPage};
 use crate::control_horario::{ApprovalsPage, ControlHorarioPage, ReportesPage, TimesheetPage};
@@ -8,6 +9,7 @@ use crate::landing::LandingPage;
 use crate::layout::{AdminShell, PanelShell};
 use crate::leaves::{AprobacionesPage, VacacionesPage};
 use crate::orgchart::OrgChartPage;
+use crate::permissions::RolesPage;
 use crate::settings::SettingsPage;
 use crate::shell::{admin_session, AdminAccess, AdminDenied, AdminHomePage, ADMIN_USERS_ROUTE};
 use crate::showcase::ComponentsPage;
@@ -17,7 +19,7 @@ use leptos::prelude::*;
 use leptos_meta::{provide_meta_context, MetaTags, Stylesheet, Title};
 use leptos_router::{
     components::{Outlet, ParentRoute, Redirect, Route, Router, Routes},
-    StaticSegment,
+    ParamSegment, StaticSegment,
 };
 
 pub fn shell(options: LeptosOptions) -> impl IntoView {
@@ -53,6 +55,16 @@ pub fn App() -> impl IntoView {
                 <Routes fallback=|| "Página no encontrada.".into_view()>
                     <Route path=StaticSegment("") view=LandingPage/>
                     <Route path=StaticSegment("acceso") view=LoginPage/>
+                    // Public: choosing a password through an access link
+                    // (T10a of `odd/tasks/usuarios-roles-ajustes.md`).
+                    <Route
+                        path=(StaticSegment("invitacion"), ParamSegment("token"))
+                        view=InvitationPage
+                    />
+                    <Route
+                        path=(StaticSegment("restablecer"), ParamSegment("token"))
+                        view=ResetPage
+                    />
                     // Authenticated area: one parent route renders the guard and
                     // the persistent shell; each page is a child in its <Outlet/>,
                     // so navigating between pages does not re-render the shell.
@@ -98,6 +110,7 @@ pub fn App() -> impl IntoView {
                     <ParentRoute path=StaticSegment("admin") view=AdminLayout>
                         <Route path=StaticSegment("") view=AdminHomePage/>
                         <Route path=StaticSegment("usuarios") view=LegajosPage/>
+                        <Route path=StaticSegment("roles") view=RolesPage/>
                         <Route path=StaticSegment("vacaciones") view=LeaveTypesAdminPage/>
                         <Route path=StaticSegment("turnos") view=ShiftTemplatesAdminPage/>
                         <Route path=StaticSegment("ajustes") view=SettingsPage/>
@@ -131,14 +144,14 @@ fn AdminLayout() -> impl IntoView {
     view! {
         <Await future=admin_session() blocking=true let:session>
             {match session.clone() {
-                Ok((AdminAccess::Admin(user), brand)) => view! {
-                    <AdminShell user brand>
+                Ok((AdminAccess::Admin(user), brand, held)) => view! {
+                    <AdminShell user brand held>
                         <Outlet/>
                     </AdminShell>
                 }
                 .into_any(),
-                Ok((AdminAccess::Denied { user, notice }, brand)) => view! {
-                    <PanelShell user brand>
+                Ok((AdminAccess::Denied { user, notice }, brand, held)) => view! {
+                    <PanelShell user brand held>
                         <AdminDenied notice/>
                     </PanelShell>
                 }
@@ -158,9 +171,9 @@ fn LegacyLegajos() -> impl IntoView {
     view! {
         <Await future=admin_session() blocking=true let:session>
             {match session.clone() {
-                Ok((AdminAccess::Admin(_), _)) => view! { <Redirect path=ADMIN_USERS_ROUTE/> }.into_any(),
-                Ok((AdminAccess::Denied { user, notice }, brand)) => view! {
-                    <PanelShell user brand>
+                Ok((AdminAccess::Admin(_), ..)) => view! { <Redirect path=ADMIN_USERS_ROUTE/> }.into_any(),
+                Ok((AdminAccess::Denied { user, notice }, brand, held)) => view! {
+                    <PanelShell user brand held>
                         <AdminDenied notice/>
                     </PanelShell>
                 }

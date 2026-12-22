@@ -15,6 +15,7 @@
 
 use crate::attendance::clock::ClockRevision;
 use crate::auth::AuthUser;
+use crate::permissions::Held;
 use crate::settings::{OrgBrand, ShellBrand};
 use crate::shell::{ShellKind, ShellPrefs, Sidebar, TopBar};
 use leptos::prelude::*;
@@ -33,8 +34,12 @@ pub fn PanelShell(
     user: AuthUser,
     /// The organization of `user`, as the session call brought it.
     brand: OrgBrand,
+    /// What `user` holds, as the session call brought it.
+    held: Held,
     children: Children,
 ) -> impl IntoView {
+    // What the navigation and the pages offer.
+    provide_context(held.clone());
     // Rail mode and collapsed groups, shared by the sidebar and the top bar.
     ShellPrefs::provide();
     // The revision of the clocks on screen: the chip of the bar and the
@@ -49,10 +54,10 @@ pub fn PanelShell(
         // otherwise: the default tokens).
         <div data-shell="panel" class=ROOT style=move || brand.style()>
             // Top bar (F0-23), full width: hamburger, brand, actions, avatar menu.
-            <TopBar user/>
+            <TopBar user held=held.clone()/>
             <div class="flex items-start">
                 // Sidebar (desktop): light, icons, active pill (F0-20).
-                <Sidebar role/>
+                <Sidebar role held/>
                 <main class=MAIN>{children()}</main>
             </div>
         </div>
@@ -70,8 +75,12 @@ pub fn AdminShell(
     user: AuthUser,
     /// The organization of `user`, as the session call brought it.
     brand: OrgBrand,
+    /// What `user` holds, as the session call brought it.
+    held: Held,
     children: Children,
 ) -> impl IntoView {
+    // What the navigation and the pages offer.
+    provide_context(held.clone());
     // Rail mode and collapsed groups (the same stored preference as the app).
     ShellPrefs::provide();
     // The top bar is the same component in both shells: it finds the
@@ -82,9 +91,9 @@ pub fn AdminShell(
 
     view! {
         <div data-shell="admin" class=ROOT style=move || brand.style()>
-            <TopBar user kind=ShellKind::Admin/>
+            <TopBar user held=held.clone() kind=ShellKind::Admin/>
             <div class="flex items-start">
-                <Sidebar role kind=ShellKind::Admin/>
+                <Sidebar role held kind=ShellKind::Admin/>
                 <main class=MAIN>{children()}</main>
             </div>
         </div>
