@@ -30,8 +30,8 @@ use super::layout::{
 use super::tree::{chain_to, chains, find};
 use super::view::{
     can_zoom_in, can_zoom_out, centre_on, clamp_zoom, current_match, fit_zoom, hits_text,
-    keep_centre, ringed_card, same_zoom, search, stage_style, step_match, wheel_zoom, zoom_in,
-    zoom_label, zoom_out, Selected,
+    keep_centre, ringed_card, same_zoom, search, stage_style, step_match, wheel_pixels, wheel_zoom,
+    zoom_in, zoom_label, zoom_out, Selected,
 };
 use super::{org_chart, parse_filter, parse_person_id, ChartData, OrgNode};
 use crate::attendance::clock::refusal_text;
@@ -62,7 +62,10 @@ pub fn chart_href(filter: Option<Uuid>) -> String {
 #[component]
 pub fn OrgChartPage() -> impl IntoView {
     view! {
-        <div data-organigrama="pagina" class="pb-6">
+        <div
+            data-organigrama="pagina"
+            class="flex h-[calc(100dvh-var(--spacing-topbar)-3rem)] min-h-[36rem] flex-col gap-3 sm:gap-4"
+        >
             <PageHeader title="Personas"/>
             <Await future=org_chart() let:data>
                 {match data.clone() {
@@ -233,11 +236,11 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
     let surface = NodeRef::<html::Section>::new();
 
     // The one centring routine (R2-001): puts the card of `id` in the
-    // centre of the canvas (or, with `top`, centred across and at the top),
-    // and gives it the focus when `focus`. It acts at once, so the view and
-    // the focus are right in the same task (defects B and C of L15), and
-    // again on the next frame, once a branch it opened is drawn.
-    let centre = move |id: Uuid, focus: bool, top: bool| {
+    // centre of the canvas (or, at the top, centred across) and gives it
+    // the focus when asked. It acts at once, so the view and the focus are
+    // right in the same task (defects B and C of L15), and again on the
+    // next frame, once a branch it opened is drawn.
+    let centre = move |id: Uuid, focus: Focus, rest: Rest| {
         let apply = move || {
             let Some(surface) = surface.get_untracked() else {
                 return;
@@ -245,7 +248,7 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
             let Some(card) = canvas_layout.with_untracked(|l| l.card(id).cloned()) else {
                 return;
             };
-            if focus {
+            if focus == Focus::Give {
                 focus_card(id);
             }
             let (left, down) = centre_on(
@@ -256,27 +259,30 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
                 f64::from(surface.client_height()),
             );
             surface.set_scroll_left(left as i32);
-            surface.set_scroll_top(if top { 0 } else { down as i32 });
+            surface.set_scroll_top(match rest {
+                Rest::Centred => down as i32,
+                Rest::AtTop => 0,
+            });
         };
         apply();
         request_animation_frame(apply);
     };
     // Opens the chain down to `id` and centres it.
-    let go_to = move |id: Uuid, focus: bool| {
+    let go_to = move |id: Uuid, focus: Focus| {
         let filter = filter.get_untracked();
         if let Some(chain) = forest.with_value(|forest| chain_to(forest, id, filter)) {
             flips.update(|flips| flips.open(filter, chain));
         }
-        centre(id, focus, false);
+        centre(id, focus, Rest::Centred);
     };
     // The view the reader arrives at: the person asked for, or oneself
     // (S9), or the top of the company.
-    let home = move |focus_asked: bool| match (persona.get_untracked(), me) {
-        (Some(id), _) => centre(id, focus_asked, false),
-        (None, Some(me)) => centre(me, false, false),
+    let home = move |focus: Focus| match (persona.get_untracked(), me) {
+        (Some(id), _) => centre(id, focus, Rest::Centred),
+        (None, Some(me)) => centre(me, Focus::Keep, Rest::Centred),
         (None, None) => {
             if let Some(root) = canvas_layout.with_untracked(|l| l.cards.first().map(|c| c.id)) {
-                centre(root, false, true);
+                centre(root, Focus::Keep, Rest::AtTop);
             }
         }
     };
@@ -284,7 +290,7 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
     // person: the view of S9, or that person with the focus.
     Effect::new(move |_| {
         persona.track();
-        home(true);
+        home(Focus::Give);
     });
     // The zoom keeps the point under the centre of the viewport in place.
     let zoom_to = move |next: f64| {
@@ -349,7 +355,7 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
             index,
         });
         if let Some(id) = matches.with_untracked(|found| found.get(index).copied()) {
-            centre(id, false, false);
+            centre(id, Focus::Keep, Rest::Centred);
         }
     };
     let on_search = move |text: String| {
@@ -363,10 +369,22 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
         let total = matches.with_untracked(Vec::len);
         show_match(step_match(current.get_untracked(), total, forward));
     };
+    // Another área during a search (defect 4 of L16): the match shown is
+    // the first under the new filter; it is centred too. Only the view
+    // moves; nothing is written.
+    Effect::new(move |previous: Option<Option<Uuid>>| {
+        let now = filter.get();
+        if previous.is_some_and(|before| before != now) && searching.get_untracked() {
+            if let Some(id) = matches.with_untracked(|found| found.first().copied()) {
+                centre(id, Focus::Keep, Rest::Centred);
+            }
+        }
+        now
+    });
     let clear = move || {
         search_text.set(String::new());
         selected.set(Selected::default());
-        home(false);
+        home(Focus::Keep);
     };
 
     let navigate = use_navigate();
@@ -486,6 +504,7 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
                 <label for="org-area" class="sr-only">"Filtrar por área"</label>
                 <select
                     id="org-area"
+                    prop:value=move || filter.get().map(|area| area.to_string()).unwrap_or_default()
                     class=move || if filter.get().is_some() {
                         "h-11 flex-1 rounded-control border border-brand-600 bg-brand-50 px-3 text-sm font-semibold text-brand-700 sm:h-10 sm:flex-none"
                     } else {
@@ -540,7 +559,8 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
     let on_wheel = move |ev: leptos::ev::WheelEvent| {
         if ev.ctrl_key() || ev.meta_key() {
             ev.prevent_default();
-            zoom_to(wheel_zoom(zoom.get_untracked(), ev.delta_y()));
+            let pixels = wheel_pixels(ev.delta_y(), ev.delta_mode());
+            zoom_to(wheel_zoom(zoom.get_untracked(), pixels));
         }
     };
     let on_canvas_key = move |ev: leptos::ev::KeyboardEvent| {
@@ -593,7 +613,7 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
                     <Icon name=IconName::Scan size=20/>
                 </button>
                 {move || me_shown.get().map(|me| view! {
-                    <button type="button" aria-label="Ir a mí" title="Ir a mí" class=CONTROL on:click=move |_| go_to(me, true)>
+                    <button type="button" aria-label="Ir a mí" title="Ir a mí" class=CONTROL on:click=move |_| go_to(me, Focus::Give)>
                         <Icon name=IconName::CircleUser size=20/>
                     </button>
                 })}
@@ -639,17 +659,24 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
         .into_any()
     };
     view! {
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div class="flex shrink-0 flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <PeopleTabs active=PeopleTab::OrgChart/>
             {tools}
         </div>
-        <div class="relative mt-3 sm:mt-4">
+        // The banners never sit over the cards (defects 1 and 2 of L16):
+        // they take their own row above the canvas.
+        <div data-organigrama="avisos" class="flex shrink-0 flex-col items-start gap-2 empty:hidden">
+            {person_banner}
+            {nobody_banner}
+            {filter_banner}
+        </div>
+        <div class="relative min-h-80 flex-1">
             <section
                 node_ref=surface
                 tabindex="0"
                 aria-label="Organigrama de la empresa. Arrastrá o usá las flechas para moverte; + y − acercan y alejan."
                 data-organigrama="lienzo"
-                class="org-dots relative h-[calc(100vh-19rem)] min-h-[26rem] cursor-grab overflow-auto rounded-card border border-line bg-canvas focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-600 active:cursor-grabbing sm:h-[calc(100vh-15rem)]"
+                class="org-dots relative h-full cursor-grab overflow-auto rounded-card border border-line bg-canvas focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-600 active:cursor-grabbing"
                 on:pointerdown=on_down
                 on:pointermove=on_move
                 on:pointerup=on_up
@@ -659,17 +686,12 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
             >
                 {body}
             </section>
-            <div class="pointer-events-none absolute top-3 left-3 z-10 flex max-w-[calc(100%-5.5rem)] flex-col items-start gap-2">
-                {person_banner}
-                {nobody_banner}
-                {filter_banner}
-            </div>
             {controls}
         </div>
     }
 }
 
-const BANNER: &str = "pointer-events-auto flex items-center gap-3 rounded-control border border-line bg-surface py-2 pr-2 pl-3.5 text-sm shadow-overlay";
+const BANNER: &str = "flex max-w-full flex-wrap items-center gap-x-3 gap-y-1 rounded-control border border-line bg-surface py-2 pr-2 pl-3.5 text-sm";
 const BANNER_ACTION: &str = "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-control px-2 text-sm font-semibold text-brand-600 hover:bg-brand-50 focus-visible:outline-2 focus-visible:outline-brand-600";
 const MINI: &str = "inline-flex size-8 shrink-0 items-center justify-center rounded-control text-ink-muted hover:bg-surface-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-brand-600";
 const CONTROL: &str = "inline-flex size-11 items-center justify-center text-ink hover:bg-surface-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-600 disabled:cursor-not-allowed disabled:text-ink-subtle disabled:hover:bg-transparent sm:size-10";
@@ -855,4 +877,20 @@ fn Card(
         </article>
     }
     .into_any()
+}
+
+/// Whether centring a card also gives it the focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Focus {
+    Give,
+    Keep,
+}
+
+/// Where a centred card rests vertically.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rest {
+    /// In the middle of the canvas.
+    Centred,
+    /// At the top (the top of the company on arrival).
+    AtTop,
 }

@@ -421,3 +421,18 @@ async fn the_directory_has_a_status_region_for_the_copy(pool: sqlx::PgPool) {
     let end = start + body[start..].find("</p>").unwrap();
     assert!(!body[start..end].contains("Copiaste"), "silent on arrival");
 }
+
+/// Defect 6 of L16: on a narrow screen the "Ordenar por" select shrinks
+/// with the row instead of widening the page.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_sort_select_never_widens_the_page(pool: sqlx::PgPool) {
+    seed_people(&pool).await;
+    let app = test_router(pool.clone());
+    let session = login(app.clone(), "colabora@nexo.test").await;
+    let (_, _, body) = page_get(app.clone(), "/panel/personas", Some(&session)).await;
+    let select = open_tags(&body, r#"id="personas-orden""#);
+    assert_eq!(select.len(), 1, "{body}");
+    for class in ["min-w-0", "flex-1"] {
+        assert!(has_class(select[0], class), "{class}: {}", select[0]);
+    }
+}

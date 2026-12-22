@@ -731,3 +731,64 @@ async fn ir_a_mi_hides_when_the_filter_hides_the_reader(pool: sqlx::PgPool) {
     assert!(control(&body, "Ir a mí").is_none(), "{body}");
     assert!(control(&body, "Acercar").is_some());
 }
+
+/// Defects 1 and 2 of L16: a banner never sits over the cards. Every
+/// banner («Mostrando a …», the área's, the empty search's) is in the
+/// banner row above the canvas, outside the surface that scrolls; the
+/// canvas holds nothing but the stage and the controls.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_banners_sit_above_the_canvas_never_over_the_cards(pool: sqlx::PgPool) {
+    let people = seed(&pool).await;
+    let app = test_router(pool.clone());
+    let session = login(app.clone(), "martina@nexo.test").await;
+    for (path, text) in [
+        (
+            format!("/panel/organigrama?persona={}", people.diego),
+            "Mostrando a ",
+        ),
+        (
+            format!("/panel/organigrama?area={}", people.operaciones),
+            "3 personas. Las tarjetas punteadas son jefes de otra área.",
+        ),
+    ] {
+        let (_, body) = page_at(app.clone(), &path, &session).await;
+        let row = body
+            .find(r#"data-organigrama="avisos""#)
+            .unwrap_or_else(|| panic!("{path}: the banner row: {body}"));
+        let canvas = body.find(r#"data-organigrama="lienzo""#).unwrap();
+        let banner = body.find(text).unwrap_or_else(|| panic!("{path}: {body}"));
+        assert!(
+            row < banner && banner < canvas,
+            "{path}: the banner above the canvas"
+        );
+        // Nothing floats over the canvas but its controls.
+        assert!(!body.contains("absolute top-3 left-3"), "{path}");
+    }
+}
+
+/// Defect 3 of L16: the área select says what the URL says (the browser
+/// keeps it in step on Back and Forward through its value).
+#[sqlx::test(migrations = "./migrations")]
+async fn the_area_select_says_the_urls_area(pool: sqlx::PgPool) {
+    let people = seed(&pool).await;
+    let app = test_router(pool.clone());
+    let session = login(app.clone(), "martina@nexo.test").await;
+    let path = format!("/panel/organigrama?area={}", people.operaciones);
+    let (_, body) = page_at(app.clone(), &path, &session).await;
+    let selected: Vec<&str> = open_tags(&body, "<option")
+        .into_iter()
+        .filter(|tag| tag.contains(" selected"))
+        .collect();
+    assert_eq!(selected.len(), 1, "{body}");
+    assert_eq!(
+        attr(selected[0], "value"),
+        Some(people.operaciones.to_string().as_str())
+    );
+    let (_, body) = page_at(app.clone(), "/panel/organigrama", &session).await;
+    let selected: Vec<&str> = open_tags(&body, "<option")
+        .into_iter()
+        .filter(|tag| tag.contains(" selected"))
+        .collect();
+    assert_eq!(selected.len(), 1, "{body}");
+    assert_eq!(attr(selected[0], "value"), Some(""));
+}

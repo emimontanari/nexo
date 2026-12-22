@@ -895,3 +895,36 @@ fn the_url_sort_has_one_default() {
         assert_eq!(query.href(), href, "{raw}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// The copy's note (`super::page::CopyNote`)
+// ---------------------------------------------------------------------------
+
+use super::page::{CopyNote, NoteKind};
+
+/// R3-copy-same-text and R3-copy-failure-icon of the 7867dba review: each
+/// copy is a new note (a second copy of the same e-mail too), an older
+/// note's timer never clears a newer one, and a failure says so.
+#[test]
+fn each_copy_is_its_own_note_with_its_kind() {
+    let mut note = CopyNote::default();
+    assert_eq!(note.text(), "");
+    let first = note.say(NoteKind::Copied("Camila González".into()));
+    assert_eq!(note.text(), "Copiaste el email de Camila González.");
+    assert!(!note.failed());
+    // The same e-mail again: another note, with its own time.
+    let second = note.say(NoteKind::Copied("Camila González".into()));
+    assert_ne!(first, second);
+    assert!(!note.expire(first), "the first copy's timer is stale");
+    assert_eq!(note.text(), "Copiaste el email de Camila González.");
+    assert!(note.expire(second));
+    assert_eq!(note.text(), "");
+    let failed = note.say(NoteKind::Failed);
+    assert!(note.failed());
+    assert_eq!(
+        note.text(),
+        "No se pudo copiar el email. Seleccionalo y copialo."
+    );
+    assert!(note.expire(failed));
+    assert!(!note.failed());
+}

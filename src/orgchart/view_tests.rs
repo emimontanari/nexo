@@ -384,3 +384,22 @@ fn the_wheel_zooms_in_proportion_to_its_turn() {
     assert_eq!(wheel_zoom(1.0, -10_000.0), MAX_ZOOM);
     assert_eq!(wheel_zoom(1.0, 10_000.0), MIN_ZOOM);
 }
+
+/// R3-wheel-delta-mode of the 7867dba review: a wheel that reports lines
+/// (Firefox) or pages is turned into pixels first, so a notch zooms about
+/// one level whatever the browser.
+#[test]
+fn a_wheel_in_lines_or_pages_zooms_like_one_in_pixels() {
+    use super::view::{wheel_pixels, WHEEL_LINE_PX, WHEEL_PAGE_PX};
+    assert_eq!(wheel_pixels(-100.0, 0), -100.0);
+    assert_eq!(wheel_pixels(-3.0, 1), -3.0 * WHEEL_LINE_PX);
+    assert_eq!(wheel_pixels(1.0, 2), WHEEL_PAGE_PX);
+    // A Firefox notch (3 lines) and a Chrome notch (100 px) land within
+    // one level of each other.
+    let lines = wheel_zoom(1.0, wheel_pixels(-3.0, 1));
+    let pixels = wheel_zoom(1.0, wheel_pixels(-100.0, 0));
+    assert!(lines > 1.15 && lines < 1.35, "{lines}");
+    assert!((lines - pixels).abs() < 0.1, "{lines} vs {pixels}");
+    // An unknown mode is taken as pixels.
+    assert_eq!(wheel_pixels(-7.0, 9), -7.0);
+}

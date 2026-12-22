@@ -70,8 +70,25 @@ pub fn can_zoom_out(zoom: f64) -> bool {
     zoom > MIN_ZOOM && !same_zoom(zoom, MIN_ZOOM)
 }
 
-/// The zoom after Ctrl/⌘ + wheel turned `delta_y` (R3-002 of the T5
-/// review): in when it goes up (negative), out when it goes down, in
+/// Pixels per line of a wheel that reports lines (`WheelEvent.deltaMode`
+/// 1, Firefox's mouse wheel: 3 lines a notch).
+pub const WHEEL_LINE_PX: f64 = 40.0;
+/// Pixels per page of a wheel that reports pages (`deltaMode` 2).
+pub const WHEEL_PAGE_PX: f64 = 800.0;
+
+/// A wheel's `delta` in pixels, whatever unit its `mode` reports
+/// (`WheelEvent.deltaMode`: 0 pixels, 1 lines, 2 pages; anything else is
+/// taken as pixels): what [`wheel_zoom`] expects.
+pub fn wheel_pixels(delta: f64, mode: u32) -> f64 {
+    match mode {
+        1 => delta * WHEEL_LINE_PX,
+        2 => delta * WHEEL_PAGE_PX,
+        _ => delta,
+    }
+}
+
+/// The zoom after Ctrl/⌘ + wheel turned `delta_y` pixels
+/// ([`wheel_pixels`]; R3-002 of the T5 review): in when it goes up (negative), out when it goes down, in
 /// proportion to the turn; no turn changes nothing.
 pub fn wheel_zoom(zoom: f64, delta_y: f64) -> f64 {
     clamp_zoom(zoom * (-delta_y * WHEEL_RATE).exp())
