@@ -337,7 +337,8 @@ async fn only_rrhh_issues_links_and_a_refusal_writes_nothing(pool: sqlx::PgPool)
                 ("last_name", "Paz"),
                 ("email", "Reporte@nexo.test"),
             ],
-            DUPLICATE_EMAIL,
+            // A person of this company with an account is named (T10b).
+            "Test Prueba ya tiene un usuario con este email.",
         ),
         // An account of another company: the same words, nothing about it.
         (
@@ -854,7 +855,7 @@ async fn admin_user(pool: &sqlx::PgPool) -> AuthUser {
 
 /// Holds the company's deactivation lock (connection 1) until the
 /// returned transaction ends.
-async fn hold_lock(pool: &sqlx::PgPool) -> sqlx::Transaction<'static, sqlx::Postgres> {
+pub(super) async fn hold_lock(pool: &sqlx::PgPool) -> sqlx::Transaction<'static, sqlx::Postgres> {
     let mut held = pool.begin().await.unwrap();
     crate::employees::ssr::lock_deactivations(&mut held, DEMO_ORG_ID)
         .await
@@ -863,13 +864,15 @@ async fn hold_lock(pool: &sqlx::PgPool) -> sqlx::Transaction<'static, sqlx::Post
 }
 
 /// Whether `n` lock requests of this test's database end up waiting (the
-/// operations in flight reached the lock; a use hashes its password first,
-/// slow in a debug build, so this waits up to 30 s).
-async fn lock_waiters(pool: &sqlx::PgPool, n: i64) -> bool {
+/// operations in flight reached the company's advisory lock; only those
+/// count, not a row lock or any other wait; a use hashes its password
+/// first, slow in a debug build, so this waits up to 30 s).
+pub(super) async fn lock_waiters(pool: &sqlx::PgPool, n: i64) -> bool {
     for _ in 0..1_500 {
         let waiting: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database \
-             WHERE d.datname = current_database() AND NOT l.granted",
+             WHERE d.datname = current_database() AND l.locktype = 'advisory' \
+               AND NOT l.granted",
         )
         .fetch_one(pool)
         .await
@@ -1409,4 +1412,80 @@ async fn a_reset_for_someone_not_signed_in_yet_ends_the_invitation_too(pool: sql
             .await
             .unwrap();
     assert!(signed.is_some());
+}
+
+// ---------------------------------------------------------------------------
+// T10b: the admin side in the users list
+// ---------------------------------------------------------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn inviting_an_email_of_this_company_says_who_has_it(pool: sqlx::PgPool) {
+    let app = test_router(pool.clone());
+    let (admin, ..) = people(&pool, app.clone()).await;
+    let now = at(NOW);
+    // A person of the company with an account (seeded as "Test Prueba"),
+    // one without an account, and a person of another company.
+    seed_linked_user(&pool, DEMO_ORG_ID, "kevin.mora@nexo.test", "employee").await;
+    sqlx::query(
+        "INSERT INTO employees (tenant_id, first_name, last_name, email, position, hire_date) \
+         VALUES ($1, 'Sin', 'Cuenta', 'sin.cuenta@nexo.test', '', '2026-01-01')",
+    )
+    .bind(DEMO_ORG_ID)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let other = seed_org(&pool, "otra").await;
+    seed_linked_user(&pool, other, "ajena@otra.test", "employee").await;
+    sqlx::query("UPDATE employees SET first_name = 'Zoe', last_name = 'Ajena' WHERE email = 'ajena@otra.test'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let before = snapshot(&pool).await;
+    for (email, message) in [
+        (
+            "  Kevin.Mora@Nexo.TEST ",
+            "Test Prueba ya tiene un usuario con este email. Si no puede entrar, \
+             restablecé su contraseña desde su perfil.",
+        ),
+        ("sin.cuenta@nexo.test", DUPLICATE_EMAIL),
+        ("ajena@otra.test", DUPLICATE_EMAIL),
+    ] {
+        let (status, _, _, body) = call(
+            app.clone(),
+            InviteUser::PATH,
+            &[
+                ("first_name", "Kevin"),
+                ("last_name", "Mora"),
+                ("email", email),
+            ],
+            Some(&admin),
+            now,
+        )
+        .await;
+        refused(status, &body, message);
+        for leak in ["Zoe", "Ajena", "otra"] {
+            assert!(!body.contains(leak), "{leak}: {body}");
+        }
+    }
+    assert_eq!(snapshot(&pool).await, before);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_users_page_offers_rrhh_the_new_user_menu(pool: sqlx::PgPool) {
+    let app = test_router(pool.clone());
+    let (admin, ..) = people(&pool, app.clone()).await;
+    let (status, _, body) = page_get(app.clone(), "/admin/usuarios", Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK);
+    let main = element(&body, "main");
+    let trigger = open_tags(main, r#"aria-haspopup="menu""#)
+        .into_iter()
+        .find(|tag| tag.contains("usuarios-nuevo"))
+        .unwrap_or_else(|| panic!("no Nuevo usuario menu: {main}"));
+    assert_eq!(attr(trigger, "aria-expanded"), Some("false"));
+    assert!(main.contains("Nuevo usuario"), "{main}");
+    // Closed: no entry, no dialog, no link.
+    for absent in ["Invitar usuario", "aria-modal", "/invitacion/"] {
+        assert!(!body.contains(absent), "{absent}: {body}");
+    }
+    assert_eq!(nesting_violations(&body), Vec::<String>::new());
 }

@@ -110,6 +110,19 @@ pub const MIN_PASSWORD_CHARS: usize = 8;
 pub const EXPIRED: &str = "Este enlace venció.";
 /// A password under [`MIN_PASSWORD_CHARS`].
 pub const TOO_SHORT: &str = "La contraseña tiene que tener al menos 8 caracteres.";
+/// The help of a password field: "Al menos 8 caracteres.".
+pub fn min_password_help() -> String {
+    format!("Al menos {MIN_PASSWORD_CHARS} caracteres.")
+}
+
+/// Why `password` may not be a password: [`TOO_SHORT`] under
+/// [`MIN_PASSWORD_CHARS`] characters. The one rule of every password Nexo
+/// stores: chosen through a link, or by RR.HH. creating a user
+/// ([`crate::employees::new_user`]).
+pub fn password_refusal(password: &str) -> Option<&'static str> {
+    (password.chars().count() < MIN_PASSWORD_CHARS).then_some(TOO_SHORT)
+}
+
 /// A confirmation that differs from the password.
 pub const MISMATCH: &str = "Las contraseñas no coinciden.";
 
@@ -163,9 +176,7 @@ pub async fn choose_password(
 
 #[cfg(feature = "ssr")]
 pub mod ssr {
-    use super::{
-        IssuedLink, LinkInfo, LinkPurpose, EXPIRED, MIN_PASSWORD_CHARS, MISMATCH, TOO_SHORT,
-    };
+    use super::{password_refusal, IssuedLink, LinkInfo, LinkPurpose, EXPIRED, MISMATCH};
     use crate::auth::ssr::{create_session_row, hash_password, hash_token, LEGAJO_ALLOWS_SIGN_IN};
     use argon2::password_hash::rand_core::{OsRng, RngCore};
     use axum::http::HeaderMap;
@@ -316,7 +327,7 @@ pub mod ssr {
     /// is deleted, every other session of it ends and the first sign-in is
     /// recorded if there was none. Refused, writing nothing: a link that
     /// does not work with [`EXPIRED`], whatever the password; then
-    /// [`TOO_SHORT`] or [`MISMATCH`].
+    /// [`super::TOO_SHORT`] or [`MISMATCH`].
     pub async fn choose_at(
         pool: &PgPool,
         purpose: LinkPurpose,
@@ -337,8 +348,8 @@ pub mod ssr {
         let Some(tenant) = tenant else {
             return Err(ServerFnError::new(EXPIRED));
         };
-        if password.chars().count() < MIN_PASSWORD_CHARS {
-            return Err(ServerFnError::new(TOO_SHORT));
+        if let Some(refusal) = password_refusal(password) {
+            return Err(ServerFnError::new(refusal));
         }
         if password != confirmation {
             return Err(ServerFnError::new(MISMATCH));
@@ -617,7 +628,7 @@ fn NewPassword(value: RwSignal<String>, error: Signal<Option<String>>) -> impl I
                     <Icon name=IconName::Eye/>
                 </button>
             </div>
-            <p id=help_id class="text-sm text-ink-muted">"Al menos 8 caracteres."</p>
+            <p id=help_id class="text-sm text-ink-muted">{min_password_help()}</p>
             {move || error.get().map(|message| view! {
                 <p id=error_id.clone() class="flex items-center gap-1 text-sm text-danger-fg">
                     <Icon name=IconName::TriangleAlert size=14 class="shrink-0"/>

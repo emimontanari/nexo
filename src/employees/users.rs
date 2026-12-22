@@ -13,6 +13,10 @@
 //! - [`UserState::Active`] (Activo): any other active legajo (its account
 //!   signed in at least once, or it has no account).
 //!
+//! Each row also says whether the legajo has an account and how the
+//! invitation link stored for it stands ([`Invitation`]): what its menu
+//! offers (T10b, [`super::access_page`]).
+//!
 //! The date of the state is when it started, in the company's zone: the
 //! deactivation for a deactivated legajo; the last change of status (its
 //! creation or its reactivation) for one without a sign-in; the later of
@@ -331,6 +335,20 @@ pub struct UserRow {
     pub state: UserState,
     /// The day its state started, in the company's zone.
     pub state_since: NaiveDate,
+    /// Whether the legajo has one account to sign in with: exactly one,
+    /// what the access links need (a legajo with several gets no link).
+    pub has_account: bool,
+    /// The invitation link of its account, when one is stored (T10b).
+    pub invitation: Option<Invitation>,
+}
+
+/// The invitation link stored for an account (S3 of
+/// `odd/tasks/usuarios-roles-ajustes.md`): when it stops working, in the
+/// company's zone, and whether it already did at the instant of the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Invitation {
+    pub expires_on: NaiveDate,
+    pub expired: bool,
 }
 
 impl UserRow {
@@ -564,10 +582,12 @@ pub mod ssr {
         })
     }
 
-    /// The legajos of company `$1` with their state, dates in zone `$2`,
-    /// kept by the search `$3` and the filters `$4` (states), `$5` and `$6`
-    /// (áreas and "sin área") and `$7` (puestos).
-    const FILTERED: &str = "\
+    /// The legajos of company `$1` with their state and dates in zone
+    /// `$2`, as `people`: the one statement of the rules of the state, read
+    /// by the list ([`FILTERED`]) and by one legajo ([`ONE`]).
+    macro_rules! people {
+        () => {
+            "\
         WITH people AS ( \
             SELECT e.id, e.first_name, e.last_name, e.email, d.id AS department_id, \
                    d.name AS area, e.position, e.hire_date, e.created_at, \
@@ -577,16 +597,33 @@ pub mod ssr {
                         ELSE 'activo' END AS state, \
                    (CASE WHEN e.status = 'inactive' THEN e.status_changed_at \
                          ELSE GREATEST(e.status_changed_at, a.first_sign_in) END \
-                    AT TIME ZONE $2)::date AS state_since \
+                    AT TIME ZONE $2)::date AS state_since, \
+                   a.accounts = 1 AS has_account, \
+                   i.expires_at AS invitation_expires_at, \
+                   (i.expires_at AT TIME ZONE $2)::date AS invitation_expires_on \
             FROM employees e \
             LEFT JOIN departments d ON d.id = e.department_id AND d.tenant_id = e.tenant_id \
             CROSS JOIN LATERAL ( \
                 SELECT count(*) AS accounts, min(u.first_sign_in_at) AS first_sign_in \
                 FROM users u WHERE u.tenant_id = e.tenant_id AND u.employee_id = e.id \
             ) a \
+            CROSS JOIN LATERAL ( \
+                SELECT min(l.expires_at) AS expires_at FROM access_links l \
+                JOIN users u ON u.id = l.user_id AND u.tenant_id = l.tenant_id \
+                WHERE u.tenant_id = e.tenant_id AND u.employee_id = e.id \
+                  AND l.purpose = 'invitation' \
+            ) i \
             WHERE e.tenant_id = $1 \
-        ) \
-        SELECT p.* FROM people p \
+        ) "
+        };
+    }
+
+    /// The legajos of `people` kept by the search `$3` and the filters
+    /// `$4` (states), `$5` and `$6` (áreas and "sin área") and `$7`
+    /// (puestos).
+    const FILTERED: &str = concat!(
+        people!(),
+        "SELECT p.* FROM people p \
         WHERE ($3::text IS NULL \
                OR (p.first_name || ' ' || p.last_name) ILIKE $3 \
                OR (p.last_name || ' ' || p.first_name) ILIKE $3 \
@@ -595,7 +632,11 @@ pub mod ssr {
           AND ((cardinality($5::uuid[]) = 0 AND NOT $6) \
                OR p.department_id = ANY($5::uuid[]) \
                OR ($6 AND p.department_id IS NULL)) \
-          AND (cardinality($7::text[]) = 0 OR p.position = ANY($7::text[]))";
+          AND (cardinality($7::text[]) = 0 OR p.position = ANY($7::text[]))"
+    );
+
+    /// Legajo `$3` of `people`, whatever the list's search and filters.
+    const ONE: &str = concat!(people!(), "SELECT p.* FROM people p WHERE p.id = $3");
 
     #[derive(sqlx::FromRow)]
     struct Row {
@@ -610,10 +651,23 @@ pub mod ssr {
         created_on: NaiveDate,
         state: String,
         state_since: NaiveDate,
+        has_account: bool,
+        invitation_expires_at: Option<DateTime<Utc>>,
+        invitation_expires_on: Option<NaiveDate>,
     }
 
     impl Row {
-        fn into_user(self) -> UserRow {
+        /// The row as the list shows it at instant `now` (an invitation
+        /// expired when its expiry is not after `now`, as the link page
+        /// decides).
+        fn into_user(self, now: DateTime<Utc>) -> UserRow {
+            let invitation = self
+                .invitation_expires_at
+                .zip(self.invitation_expires_on)
+                .map(|(at, expires_on)| Invitation {
+                    expires_on,
+                    expired: at <= now,
+                });
             UserRow {
                 id: self.id,
                 created_at: self.created_at,
@@ -627,12 +681,14 @@ pub mod ssr {
                 // The query only writes the three slugs.
                 state: UserState::parse(&self.state).unwrap_or(UserState::Active),
                 state_since: self.state_since,
+                has_account: self.has_account,
+                invitation,
             }
         }
     }
 
     /// The rows of `filter`, newest first, `limit` of them, from the first
-    /// one or right after `after`.
+    /// one or right after `after`, as at instant `now`.
     async fn rows(
         pool: &PgPool,
         tenant_id: Uuid,
@@ -640,6 +696,7 @@ pub mod ssr {
         filter: &Filter,
         limit: i64,
         after: Option<UsersCursor>,
+        now: DateTime<Utc>,
     ) -> Result<Vec<UserRow>, ServerFnError> {
         let rows = sqlx::query_as::<_, Row>(&format!(
             "{FILTERED} \
@@ -658,7 +715,7 @@ pub mod ssr {
         .bind(limit)
         .fetch_all(pool)
         .await?;
-        Ok(rows.into_iter().map(Row::into_user).collect())
+        Ok(rows.into_iter().map(|row| row.into_user(now)).collect())
     }
 
     /// How many rows `filter` keeps.
@@ -699,10 +756,31 @@ pub mod ssr {
         let filter = check(input).map_err(ServerFnError::new)?;
         let zone = crate::leaves::clock::time_zone(pool, actor.tenant_id).await?;
         Ok(UsersPage {
-            rows: rows(pool, actor.tenant_id, &zone, &filter, PAGE_SIZE, after).await?,
+            rows: rows(pool, actor.tenant_id, &zone, &filter, PAGE_SIZE, after, now).await?,
             total: count(pool, actor.tenant_id, &zone, &filter).await?,
             today: crate::leaves::clock::today_at(pool, actor.tenant_id, now).await?,
         })
+    }
+
+    /// The row of legajo `id` of `actor`'s company at instant `now`, with
+    /// its state as the list shows it (the profile's header, T10d), never
+    /// through the list's search, filters or pages; another company's id
+    /// is `None`, like an unknown one.
+    pub async fn one_at(
+        pool: &PgPool,
+        actor: &AuthUser,
+        id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<Option<UserRow>, ServerFnError> {
+        allowed(actor, const { AdminOnly::new(Permission::UsersView) })?;
+        let zone = crate::leaves::clock::time_zone(pool, actor.tenant_id).await?;
+        let row = sqlx::query_as::<_, Row>(ONE)
+            .bind(actor.tenant_id)
+            .bind(&zone)
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+        Ok(row.map(|row| row.into_user(now)))
     }
 
     /// The options of the filters, for `actor`: every área of the company
@@ -770,7 +848,7 @@ pub mod ssr {
         let zone = crate::leaves::clock::time_zone(pool, actor.tenant_id).await?;
         // One more than the cap tells a file over it without counting.
         let over = MAX_CSV_ROWS as i64 + 1;
-        let rows = rows(pool, actor.tenant_id, &zone, &filter, over, None).await?;
+        let rows = rows(pool, actor.tenant_id, &zone, &filter, over, None, now).await?;
         if rows.len() > MAX_CSV_ROWS {
             return Err(ServerFnError::new(CSV_TOO_MANY));
         }

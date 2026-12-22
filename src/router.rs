@@ -145,6 +145,12 @@ mod tests {
     // Access links: invitation, reset and the public page (T10a of
     // `odd/tasks/usuarios-roles-ajustes.md`) through HTTP.
     mod access_http;
+    // The create-user wizard (T10c of `odd/tasks/usuarios-roles-ajustes.md`)
+    // through HTTP.
+    mod new_user_http;
+    // The user profile (T10d of `odd/tasks/usuarios-roles-ajustes.md`)
+    // through HTTP.
+    mod profile_http;
 
     use super::{build_router, build_router_with, build_router_with_limiter};
     use crate::auth::ssr::{hash_password, LoginRateLimiter, MAX_LOGIN_EMAIL_LEN};
