@@ -647,6 +647,10 @@ pub struct ScheduleRange {
     pub drafts: i64,
     /// Days of the range where somebody is in conflict ("Conflictos (n)").
     pub conflicts: i64,
+    /// The reader's own row when the range shows it: published entries
+    /// only, read-only (a leader never writes their own schedule).
+    #[serde(default)]
+    pub own: Option<Uuid>,
 }
 
 impl ScheduleRange {

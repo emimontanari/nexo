@@ -145,14 +145,14 @@ fn headers_are_matched_without_case_accents_or_spaces() {
     );
     assert_eq!(
         columns(SheetKind::Absences, &header("Desde;Hasta;Tipo;Email")),
-        Ok(vec![Some(3), Some(2), Some(0), Some(1), None])
+        Ok(vec![Some(3), Some(2), Some(0), Some(1), None, None])
     );
     assert_eq!(
         columns(
             SheetKind::Absences,
             &header("email;tipo;desde;hasta;Comentario")
         ),
-        Ok(vec![Some(0), Some(1), Some(2), Some(3), Some(4)])
+        Ok(vec![Some(0), Some(1), Some(2), Some(3), None, Some(4)])
     );
     assert_eq!(
         columns(SheetKind::Balances, &header("email")),

@@ -17,7 +17,7 @@
 //! filter them, so no day boundary is the server's.
 //!
 //! Every reader here sees only the effective punches: a punch voided by a
-//! correction of RR.HH. or the leader (migration 0036,
+//! correction of RR.HH. or the leader (migration 0037,
 //! [`crate::control_horario::corrections`]) is never read, and the punch
 //! that replaced it is read like any other.
 //!
@@ -397,9 +397,11 @@ mod tests {
 #[server]
 pub async fn clock_state() -> Result<TodayClock, ServerFnError> {
     use crate::attendance::clock::ssr as db;
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::Clock)?;
     let result = async {
         let pool = pool().await?;
         let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
@@ -413,9 +415,11 @@ pub async fn clock_state() -> Result<TodayClock, ServerFnError> {
 #[server]
 pub async fn start_shift() -> Result<(), ServerFnError> {
     use crate::attendance::clock::ssr::{self as db, Action};
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::Clock)?;
     let result = async {
         let pool = pool().await?;
         let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
@@ -428,9 +432,11 @@ pub async fn start_shift() -> Result<(), ServerFnError> {
 #[server]
 pub async fn pause_shift() -> Result<(), ServerFnError> {
     use crate::attendance::clock::ssr::{self as db, Action};
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::Clock)?;
     let result = async {
         let pool = pool().await?;
         let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
@@ -443,9 +449,11 @@ pub async fn pause_shift() -> Result<(), ServerFnError> {
 #[server]
 pub async fn resume_shift() -> Result<(), ServerFnError> {
     use crate::attendance::clock::ssr::{self as db, Action};
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::Clock)?;
     let result = async {
         let pool = pool().await?;
         let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
@@ -458,9 +466,11 @@ pub async fn resume_shift() -> Result<(), ServerFnError> {
 #[server]
 pub async fn stop_shift() -> Result<(), ServerFnError> {
     use crate::attendance::clock::ssr::{self as db, Action};
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::Clock)?;
     let result = async {
         let pool = pool().await?;
         let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
@@ -474,9 +484,11 @@ pub async fn stop_shift() -> Result<(), ServerFnError> {
 #[server]
 pub async fn attendance_month(month: String) -> Result<MonthHistory, ServerFnError> {
     use crate::attendance::clock::ssr as db;
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::ClockHistory)?;
     let result = async {
         let pool = pool().await?;
         let employee_id = crate::leaves::ssr::linked_employee_id(&user)?;
@@ -845,6 +857,13 @@ pub mod ssr {
     /// does not allow. One open shift per person: the advisory lock
     /// serializes every write of this person's clock, so two simultaneous
     /// starts cannot both pass the check.
+    ///
+    /// Every reader orders a person's punches by their instant, so the
+    /// punch is stamped never earlier than one microsecond after the
+    /// person's latest one: the server's clock can step back (a VM's is set
+    /// to its host's every few seconds) and `now()` is the instant the
+    /// transaction began, before it waited for the lock. Under the lock,
+    /// the order of the instants is the order the punches were recorded in.
     pub async fn act(
         pool: &PgPool,
         tenant_id: Uuid,
@@ -878,7 +897,9 @@ pub mod ssr {
         }
         sqlx::query(
             "INSERT INTO attendance_events (tenant_id, employee_id, event_time, kind) \
-             VALUES ($1, $2, now(), $3)",
+             SELECT $1, $2, GREATEST(now(), max(event_time) + interval '1 microsecond'), $3 \
+             FROM attendance_events \
+             WHERE tenant_id = $1 AND employee_id = $2 AND voided_at IS NULL",
         )
         .bind(tenant_id)
         .bind(employee_id)

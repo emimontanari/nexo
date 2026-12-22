@@ -40,6 +40,8 @@ mod absences_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod balances_tests;
 #[cfg(all(test, feature = "ssr"))]
+mod hours_tests;
+#[cfg(all(test, feature = "ssr"))]
 mod http_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod imports_tests;

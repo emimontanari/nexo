@@ -647,8 +647,14 @@ async fn a_leader_sees_their_team_and_the_controls_that_write_it(pool: sqlx::PgP
     let body = page(&app, WEEK, &session).await;
     let grid = grid(&body);
 
-    // Only the team, drafts included, with its counters.
-    assert!(grid.contains(">Colaborador (2/2)<"), "{grid}");
+    // The team, drafts included, with its counters, and the leader's own
+    // published row (S17), which is no control.
+    assert!(grid.contains(">Colaborador (3/3)<"), "{grid}");
+    assert!(grid.contains(&format!(r#"data-person="{}""#, c.leo)));
+    assert!(
+        !cell(grid, c.leo, "2026-12-11").contains("<button"),
+        "{grid}"
+    );
     assert!(grid.contains(&format!(r#"data-person="{}""#, c.ana)));
     assert!(grid.contains(&format!(r#"data-person="{}""#, c.bruno)));
     for outside in [c.carla, c.paula] {
@@ -1705,7 +1711,7 @@ async fn the_monthly_view_keeps_each_profiles_scope(pool: sqlx::PgPool) {
     let leader = login(&app, "lider@nexo.test").await;
     let body = page(&app, MONTH, &leader).await;
     let grid = grid_of(&body);
-    assert!(grid.contains(">Colaborador (2/2)<"), "{grid}");
+    assert!(grid.contains(">Colaborador (3/3)<"), "{grid}");
     assert!(!body.contains("Carla"), "{body}");
     assert!(cell(grid, c.ana, "2026-12-10").contains(">22:00<"));
     assert!(grid.contains(">Conflictos (1)<"), "{grid}");
@@ -1842,7 +1848,7 @@ async fn the_filters_travel_in_the_url_and_keep_the_matching_rows(pool: sqlx::Pg
     let leader = login(&app, "lider@nexo.test").await;
     let body = page(&app, &format!("{WEEK}&conflictos=1"), &leader).await;
     let grid = grid_of(&body);
-    assert!(grid.contains(">Colaborador (1/2)<"), "{grid}");
+    assert!(grid.contains(">Colaborador (1/3)<"), "{grid}");
     assert!(shows(grid, c.bruno) && !shows(grid, c.ana), "{grid}");
     let ana = login(&app, "ana@nexo.test").await;
     let body = page(&app, &format!("{WEEK}&conflictos=1"), &ana).await;

@@ -50,7 +50,6 @@ pub mod ssr {
         overlap_message, COMMENT_MAX, COMMENT_TOO_LONG, MAX_DAYS, OWN_INACTIVE, PAST_DATES,
         TARGET_INACTIVE, TOO_LONG,
     };
-    use crate::auth::Role;
     use crate::leaves::exception::ExceptionGrant;
     use crate::leaves::LeaveRequestInput;
     use chrono::{DateTime, NaiveDate, Utc};
@@ -70,8 +69,11 @@ pub mod ssr {
         /// The person asks for themselves; `user` is their account (none
         /// when it is not known, as in a load without a session).
         Own { user: Option<Uuid> },
-        /// User `user`, with `role`, loads it for someone else.
-        OnBehalf { user: Uuid, role: Role },
+        /// User `user` loads it for someone else; `past`: they hold
+        /// `vacaciones.cargar_fechas_pasadas` over the person (T9 of
+        /// `odd/tasks/usuarios-roles-ajustes.md`), so it may start before
+        /// today.
+        OnBehalf { user: Uuid, past: bool },
     }
 
     impl Author {
@@ -86,15 +88,10 @@ pub mod ssr {
             matches!(self, Author::OnBehalf { .. })
         }
 
-        /// Only RR.HH. loading for someone else may start in the past.
+        /// Only who holds `vacaciones.cargar_fechas_pasadas` over the person,
+        /// loading for them, may start in the past.
         fn may_load_past(self) -> bool {
-            matches!(
-                self,
-                Author::OnBehalf {
-                    role: Role::Admin,
-                    ..
-                }
-            )
+            matches!(self, Author::OnBehalf { past: true, .. })
         }
     }
 

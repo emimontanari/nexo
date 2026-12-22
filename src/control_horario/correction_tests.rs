@@ -636,7 +636,7 @@ async fn every_change_is_recorded_with_its_previous_and_new_values(pool: sqlx::P
                     (c.created_at AT TIME ZONE $1)::timestamp, \
                     c.punch_id = ANY(SELECT id FROM attendance_events WHERE voided_at IS NOT NULL) \
              FROM attendance_corrections c \
-             ORDER BY c.created_at, COALESCE(c.new_at, c.previous_at)",
+             ORDER BY c.seq",
     )
     .bind(ZONE)
     .fetch_all(&pool)
@@ -963,6 +963,257 @@ async fn a_punch_is_never_deleted_nor_rewritten_and_the_record_never_changes(poo
             .expect_err(sql);
     }
     assert_eq!(stored(&pool).await.1, 1);
+}
+
+/// The record keeps the order the corrections were recorded in, whatever
+/// their instant says. That instant is taken when the request arrives,
+/// before it waits for the person's lock, and a clock can step back (the
+/// test VM's goes back ~0.2 s about every 10 s): a correction recorded
+/// later can carry an earlier instant. Here the second correction is
+/// stamped five minutes before the first. Inside one correction, its
+/// changes still read in the order of the day, not the order they were
+/// listed in.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_clock_that_steps_back_does_not_reorder_the_record(pool: sqlx::PgPool) {
+    let c = people(&pool).await;
+    let rrhh = signed(&pool, "admin@control.test").await;
+    let lidia = signed(&pool, "lidia@control.test").await;
+    mark(&pool, c.ana, D, "09:00", "in").await;
+    mark(&pool, c.ana, D, "17:00", "out").await;
+    correct(
+        &pool,
+        &rrhh,
+        &request(
+            c.ana,
+            D,
+            "Almuerzo sin marcar",
+            vec![
+                add(MarkKind::Resume, "12:30"),
+                add(MarkKind::Pause, "12:00"),
+            ],
+        ),
+        NEXT,
+        "12:05",
+    )
+    .await
+    .unwrap();
+    let resume = punch(&pool, c.ana, D, "12:30", "resume").await;
+    correct(
+        &pool,
+        &lidia,
+        &request(c.ana, D, "El regreso no fue a esa hora", vec![void(resume)]),
+        NEXT,
+        "12:00",
+    )
+    .await
+    .unwrap();
+
+    let day = editor(&pool, &rrhh, c.ana, D, NEXT, "13:00").await.unwrap();
+    let record: Vec<(ShownChange, NaiveDateTime)> = day
+        .changes
+        .iter()
+        .map(|change| {
+            (
+                (
+                    change.author.as_str(),
+                    change.action,
+                    change.kind,
+                    change.before,
+                    change.after,
+                ),
+                change.when,
+            )
+        })
+        .collect();
+    assert_eq!(
+        record,
+        vec![
+            (
+                (
+                    "admin@control.test",
+                    ChangeAction::Add,
+                    MarkKind::Pause,
+                    None,
+                    Some(at(D, "12:00"))
+                ),
+                at(NEXT, "12:05")
+            ),
+            (
+                (
+                    "admin@control.test",
+                    ChangeAction::Add,
+                    MarkKind::Resume,
+                    None,
+                    Some(at(D, "12:30"))
+                ),
+                at(NEXT, "12:05")
+            ),
+            (
+                (
+                    "Lidia Prueba",
+                    ChangeAction::Void,
+                    MarkKind::Resume,
+                    Some(at(D, "12:30")),
+                    None
+                ),
+                at(NEXT, "12:00")
+            ),
+        ]
+    );
+}
+
+/// Applies the migrations from `first` to `last` on the database of `pool`.
+async fn migrate(pool: &sqlx::PgPool, first: i64, last: i64) {
+    let migrator = sqlx::migrate!("./migrations");
+    for migration in migrator
+        .iter()
+        .filter(|m| (first..=last).contains(&m.version))
+    {
+        sqlx::raw_sql(&migration.sql)
+            .execute(pool)
+            .await
+            .unwrap_or_else(|e| panic!("migration {} failed: {e}", migration.version));
+    }
+}
+
+/// Migration 0043 over a database at 0042 with a record: every existing
+/// correction is numbered in the order the record showed it (instant,
+/// then the punch's time, then id), a correction written afterwards comes
+/// after all of them, and the record still refuses every UPDATE and
+/// DELETE (its trigger is back on).
+#[sqlx::test(migrations = false)]
+async fn migration_0043_numbers_the_existing_record_in_its_shown_order(pool: sqlx::PgPool) {
+    migrate(&pool, 1, 42).await;
+    let ana: Uuid = sqlx::query_scalar(
+        "INSERT INTO employees (tenant_id, first_name, last_name, email, position, hire_date) \
+         VALUES ($1, 'Ana', 'Prueba', 'ana@0043.test', 'Analista', '2024-03-01') RETURNING id",
+    )
+    .bind(DEMO_ORG_ID)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let author: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (tenant_id, email, password_hash, role) \
+         VALUES ($1, 'rrhh@0043.test', 'x', 'admin') RETURNING id",
+    )
+    .bind(DEMO_ORG_ID)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let punch: Uuid = sqlx::query_scalar(
+        "INSERT INTO attendance_events (tenant_id, employee_id, event_time, kind) \
+         VALUES ($1, $2, '2026-12-09 12:00:00+00', 'pause') RETURNING id",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(ana)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    // Stored in an order unlike the record's: `(id, instant, punch time)`.
+    let rows = [
+        ("00000000-0000-0000-0000-00000000c005", "10:00", "12:30"),
+        ("00000000-0000-0000-0000-00000000c003", "10:00", "12:00"),
+        ("00000000-0000-0000-0000-00000000c002", "11:00", "08:00"),
+        ("00000000-0000-0000-0000-00000000c001", "11:00", "08:00"),
+        ("00000000-0000-0000-0000-00000000c004", "09:00", "18:00"),
+    ];
+    for (id, created, new) in rows {
+        sqlx::query(
+            "INSERT INTO attendance_corrections (id, tenant_id, employee_id, day, action, kind, \
+                 punch_id, new_at, reason, author_id, created_at) \
+             VALUES ($1::uuid, $2, $3, '2026-12-09', 'add', 'pause', $4, \
+                     ('2026-12-09 ' || $5)::timestamptz, 'Motivo', $6, \
+                     ('2026-12-10 ' || $7)::timestamptz)",
+        )
+        .bind(id)
+        .bind(DEMO_ORG_ID)
+        .bind(ana)
+        .bind(punch)
+        .bind(new)
+        .bind(author)
+        .bind(created)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    migrate(&pool, 43, 43).await;
+    let numbered: Vec<(String, i64)> =
+        sqlx::query_as("SELECT right(id::text, 4), seq FROM attendance_corrections ORDER BY seq")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let numbered: Vec<(&str, i64)> = numbered.iter().map(|(id, n)| (id.as_str(), *n)).collect();
+    assert_eq!(
+        numbered,
+        [
+            ("c004", 1),
+            ("c003", 2),
+            ("c005", 3),
+            ("c001", 4),
+            ("c002", 5)
+        ]
+    );
+
+    // A correction written now, at an old instant, comes after them all.
+    let next: i64 = sqlx::query_scalar(
+        "INSERT INTO attendance_corrections (tenant_id, employee_id, day, action, kind, \
+             punch_id, new_at, reason, author_id, created_at) \
+         VALUES ($1, $2, '2026-12-09', 'add', 'pause', $3, '2026-12-09 13:00+00', 'Motivo', \
+                 $4, '2026-01-01 00:00+00') RETURNING seq",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(ana)
+    .bind(punch)
+    .bind(author)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(next, 6);
+    // `seq` is the database's to give, required and unique.
+    let column: (String, String, String) = sqlx::query_as(
+        "SELECT is_nullable, is_identity, identity_generation \
+         FROM information_schema.columns \
+         WHERE table_name = 'attendance_corrections' AND column_name = 'seq'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(column, ("NO".into(), "YES".into(), "ALWAYS".into()));
+    let unique: bool = sqlx::query_scalar(
+        "SELECT indisunique FROM pg_index WHERE indexrelid = 'attendance_corrections_seq'::regclass",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(unique);
+
+    // The record is still never changed nor deleted, not even its `seq`.
+    let enabled: String = sqlx::query_scalar(
+        "SELECT tgenabled::text FROM pg_trigger WHERE tgname = 'attendance_corrections_immutable'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(enabled, "O", "the trigger fires again");
+    for sql in [
+        "UPDATE attendance_corrections SET reason = 'Otro'",
+        "UPDATE attendance_corrections SET created_at = created_at",
+        "UPDATE attendance_corrections SET seq = DEFAULT",
+        "DELETE FROM attendance_corrections",
+    ] {
+        let err = sqlx::query(sql).execute(&pool).await.expect_err(sql);
+        assert!(
+            err.to_string()
+                .contains("attendance corrections are never changed nor deleted"),
+            "{sql}: {err}"
+        );
+    }
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM attendance_corrections")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 6);
 }
 
 /// How many backends of this test's database are waiting on a lock.
