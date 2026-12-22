@@ -4,6 +4,11 @@
 //!   (end of a table row, a card or a page header; README §2.6 "Kebab").
 //! - [`SplitButton`]: a main action plus a chevron that opens the same menu
 //!   with its variants (README §2.7 "Alta en varias vías").
+//! - [`MenuButton`]: the same menu behind any content as its trigger (a
+//!   cell of a grid, an icon of a toolbar).
+//!
+//! An item may carry a line under its label that says what it does
+//! ([`MenuItem::with_detail`]).
 //!
 //! Both follow the WAI-ARIA menu button pattern. The trigger has
 //! `aria-haspopup="menu"`, `aria-expanded` and, while open,
@@ -18,6 +23,7 @@
 //!
 //! Styling only uses the design tokens in `style/tailwind.css`.
 
+use leptos::either::Either;
 use leptos::html;
 use leptos::prelude::*;
 use leptos::wasm_bindgen::JsCast;
@@ -40,6 +46,8 @@ pub struct MenuItem {
     pub danger: bool,
     /// Shown but not selectable (skipped by the keyboard).
     pub disabled: bool,
+    /// A line under the label that says what the item does.
+    pub detail: Option<String>,
 }
 
 impl MenuItem {
@@ -51,7 +59,14 @@ impl MenuItem {
             icon: None,
             danger: false,
             disabled: false,
+            detail: None,
         }
+    }
+
+    /// Adds a line under the label that says what the item does.
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
     }
 
     /// Adds a decorative icon before the label.
@@ -189,6 +204,57 @@ pub fn SplitButton(
                 on:click=move |_| menu.toggle()
                 on:keydown=move |ev| menu.on_trigger_keydown(&ev)
             />
+            {move || menu.open.get().then(|| menu_list(menu, items.clone(), on_select))}
+        </div>
+    }
+}
+
+/// A menu whose trigger is the given content: a grid cell, a toolbar icon.
+/// Same pattern, keyboard and outside click as [`KebabMenu`].
+#[component]
+pub fn MenuButton(
+    /// The actions, in order.
+    items: Vec<MenuItem>,
+    /// Called with the key of the chosen item.
+    #[prop(into)]
+    on_select: Callback<String>,
+    /// Accessible name of the trigger (it also names the menu).
+    #[prop(into)]
+    label: String,
+    /// Classes of the trigger.
+    #[prop(optional, into)]
+    class: Option<String>,
+    /// Layout of the wrapper of trigger and menu (`inline-flex` by
+    /// default); it is always `relative`, the menu's anchor.
+    #[prop(optional, into)]
+    wrapper_class: Option<String>,
+    /// Base of the trigger and menu ids; generated when absent.
+    #[prop(optional, into)]
+    id: Option<String>,
+    /// Content of the trigger.
+    children: Children,
+) -> impl IntoView {
+    let menu = Menu::new(id, &items);
+    menu.close_on_outside_click();
+    let wrapper = format!(
+        "relative {}",
+        wrapper_class.as_deref().unwrap_or("inline-flex")
+    );
+    view! {
+        <div node_ref=menu.root class=wrapper>
+            <button
+                type="button"
+                id=menu.trigger_id()
+                class=class
+                aria-label=label
+                aria-haspopup="menu"
+                aria-expanded=move || menu.expanded()
+                aria-controls=move || menu.controls()
+                on:click=move |_| menu.toggle()
+                on:keydown=move |ev| menu.on_trigger_keydown(&ev)
+            >
+                {children()}
+            </button>
             {move || menu.open.get().then(|| menu_list(menu, items.clone(), on_select))}
         </div>
     }
@@ -388,7 +454,17 @@ fn menu_list(menu: Menu, items: Vec<MenuItem>, on_select: Callback<String>) -> i
                     }
                 >
                     {item.icon.map(|name| view! { <Icon name=name size=16 class="shrink-0"/> })}
-                    {item.label}
+                    {match item.detail {
+                        None => Either::Left(item.label),
+                        Some(detail) => Either::Right(view! {
+                            <span class="flex flex-col">
+                                <span>{item.label}</span>
+                                <small class="text-xs font-normal whitespace-normal text-ink-muted">
+                                    {detail}
+                                </small>
+                            </span>
+                        }),
+                    }}
                 </button>
             }
         })
@@ -602,6 +678,83 @@ mod tests {
             assert!(has_flag(button, "disabled"), "{button}");
         }
         assert_eq!(attr(buttons[1], "aria-label"), Some("Otras formas de alta"));
+    }
+
+    #[test]
+    fn menu_button_wraps_any_content_in_a_closed_menu_button() {
+        let html = render(|| {
+            view! {
+                <MenuButton
+                    items=acciones()
+                    on_select=|_: String| {}
+                    label="Ana, lunes 7: Mañana"
+                    class="h-13 w-full"
+                    wrapper_class="flex w-full"
+                    id="celda-1"
+                >
+                    <span>"Mañana"</span>
+                </MenuButton>
+            }
+        });
+
+        let wrapper = tags_with(&html, "<div")[0];
+        assert_has_classes(attr(wrapper, "class").unwrap(), "relative flex w-full");
+        let triggers = tags_with(&html, "aria-haspopup");
+        assert_eq!(triggers.len(), 1, "{html}");
+        let trigger = triggers[0];
+        assert!(trigger.starts_with(r#"<button type="button""#), "{trigger}");
+        assert_eq!(attr(trigger, "id"), Some("celda-1-trigger"));
+        assert_eq!(attr(trigger, "aria-label"), Some("Ana, lunes 7: Mañana"));
+        assert_eq!(attr(trigger, "aria-haspopup"), Some("menu"));
+        assert_eq!(attr(trigger, "aria-expanded"), Some("false"));
+        assert_eq!(attr(trigger, "aria-controls"), None, "{trigger}");
+        assert_has_classes(attr(trigger, "class").unwrap(), "h-13 w-full");
+        assert!(html.contains("<span>Mañana</span></button>"), "{html}");
+        assert!(!html.contains(r#"role="menu""#), "{html}");
+
+        // Without a layout the wrapper is inline, like the kebab's.
+        let html = render(|| {
+            view! {
+                <MenuButton items=acciones() on_select=|_: String| {} label="Asignar">
+                    "+"
+                </MenuButton>
+            }
+        });
+        let wrapper = tags_with(&html, "<div")[0];
+        assert_has_classes(attr(wrapper, "class").unwrap(), "relative inline-flex");
+    }
+
+    #[test]
+    fn an_item_may_explain_itself_under_its_label() {
+        let items = vec![
+            MenuItem::new("invitar", "Invitar usuario")
+                .with_icon(IconName::Link)
+                .with_detail("Generás un enlace para que elija su contraseña."),
+            MenuItem::new("perfil", "Ver perfil"),
+        ];
+        assert_eq!(
+            items[0].detail.as_deref(),
+            Some("Generás un enlace para que elija su contraseña.")
+        );
+        assert_eq!(items[1].detail, None);
+        let html = render(move || {
+            let menu = Menu::new(Some("nuevo".into()), &items);
+            menu_list(menu, items.clone(), Callback::new(|_: String| {}))
+        });
+        let entries = tags_with(&html, r#"role="menuitem""#);
+        assert_eq!(entries.len(), 2, "{html}");
+        let label = html.find("Invitar usuario").unwrap();
+        let detail = html
+            .find("<small")
+            .unwrap_or_else(|| panic!("no detail: {html}"));
+        assert!(label < detail, "{html}");
+        assert!(
+            html[detail..].starts_with("<small")
+                && html[detail..]
+                    .contains(">Generás un enlace para que elija su contraseña.</small>"),
+            "{html}"
+        );
+        assert_eq!(html.matches("<small").count(), 1, "{html}");
     }
 
     #[test]

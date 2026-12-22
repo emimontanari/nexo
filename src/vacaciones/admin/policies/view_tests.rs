@@ -8,7 +8,7 @@ use leptos::prelude::*;
 use super::page::{PolicySections, PolicyState};
 use super::types::{
     BalanceValues, ChangeEntry, PolicyPage, MIN_STRETCH_HELP, MIN_STRETCH_INVALID, NOTICE_HELP,
-    NOTICE_INVALID, SAVED,
+    NOTICE_INVALID,
 };
 use crate::leaves::hours::CompanyHoursMovement;
 use crate::leaves::rules::{RequestRules, MIN_STRETCH_MAX, NOTICE_MAX};
@@ -64,7 +64,7 @@ fn the_hours_bank_card_has_its_switch_form_and_movements() {
         minutes: 90,
         reason: "Horas extra".into(),
     }];
-    let html = render(page, false);
+    let html = render(page);
     assert_eq!(nesting_violations(&html), Vec::<String>::new());
     let card = section(&html, r#"data-politicas="bolsa-horas""#);
     assert!(card.contains(">Bolsa de horas</h3>"), "{card}");
@@ -79,10 +79,9 @@ fn the_hours_bank_card_has_its_switch_form_and_movements() {
     assert!(card.contains("Horas extra"), "{card}");
 }
 
-fn render(page: PolicyPage, saved: bool) -> String {
+fn render(page: PolicyPage) -> String {
     Owner::new().with(move || {
         let state = PolicyState::new();
-        state.zone.saved.set(saved);
         view! { <PolicySections page state/> }.into_view().to_html()
     })
 }
@@ -122,7 +121,7 @@ fn rule_block<'a>(balance: &'a str, key: &str) -> &'a str {
 
 #[test]
 fn the_four_sections_with_their_help() {
-    let html = render(page(None, Vec::new()), false);
+    let html = render(page(None, Vec::new()));
     assert_eq!(nesting_violations(&html), Vec::<String>::new());
     for (marker, title) in [
         (r#"data-politicas="saldo""#, ">Saldo</h3>"),
@@ -160,14 +159,15 @@ fn the_four_sections_with_their_help() {
         balance.contains(">Arrastre desde el período 2027"),
         "{balance}"
     );
-    // Nothing changed yet: one save per section, disabled until a change.
+    // Nothing changed yet: one save per section, disabled until a change
+    // (the zone has none: it is changed in Ajustes).
     let saves: Vec<_> = open_tags(&html, r#"type="submit""#);
-    assert_eq!(saves.len(), 4, "the hours card's extra-hours form too");
-    // The three section saves start disabled; the hours card's extra-hours
+    assert_eq!(saves.len(), 3, "the hours card's extra-hours form too");
+    // The two section saves start disabled; the hours card's extra-hours
     // form has its own submit, enabled until it is sent.
     assert_eq!(
         saves.iter().filter(|tag| tag.contains(" disabled")).count(),
-        3,
+        2,
         "{saves:?}"
     );
     assert_eq!(
@@ -178,16 +178,13 @@ fn the_four_sections_with_their_help() {
         1,
         "{saves:?}"
     );
-    assert_eq!(html.matches(">Guardar cambios").count(), 3);
+    assert_eq!(html.matches(">Guardar cambios").count(), 2);
     assert!(html.contains("Todavía no hay cambios"), "{html}");
 }
 
 #[test]
 fn a_pending_change_says_from_which_period_it_rules() {
-    let html = render(
-        page(Some(values("third", "proportional")), Vec::new()),
-        false,
-    );
+    let html = render(page(Some(values("third", "proportional")), Vec::new()));
     let balance = section(&html, r#"data-politicas="saldo""#);
     // Only the carry-over changes: one pending line, in its block, with
     // its value; the first year shows none.
@@ -217,7 +214,7 @@ fn a_pending_change_says_from_which_period_it_rules() {
 
 #[test]
 fn a_pending_first_year_change_shows_only_its_own_line() {
-    let html = render(page(Some(values("all", "full")), Vec::new()), false);
+    let html = render(page(Some(values("all", "full")), Vec::new()));
     let balance = section(&html, r#"data-politicas="saldo""#);
     assert_eq!(
         lines(
@@ -244,7 +241,7 @@ fn a_stored_value_says_since_which_period_it_rules() {
     let mut stored = page(None, Vec::new());
     stored.balance_now = values("third", "proportional");
     stored.carry_over_since = Some(2025);
-    let html = render(stored, false);
+    let html = render(stored);
     let balance = section(&html, r#"data-politicas="saldo""#);
     assert_eq!(
         lines(rule_block(balance, "arrastre"), r#"data-politicas="rige""#),
@@ -261,7 +258,7 @@ fn a_stored_value_says_since_which_period_it_rules() {
 
 #[test]
 fn the_monday_help_says_what_the_check_does() {
-    let html = render(page(None, Vec::new()), false);
+    let html = render(page(None, Vec::new()));
     let rules = section(&html, r#"data-politicas="reglas""#);
     let start = rules.find(r#"data-regla="lunes""#).unwrap();
     let monday = &rules[start..start + rules[start..].find("</fieldset>").unwrap()];
@@ -287,7 +284,7 @@ fn the_bounds_texts_follow_the_limits() {
     );
     assert_eq!(MIN_STRETCH_HELP, format!("De 1 a {MIN_STRETCH_MAX}."));
     assert_eq!(NOTICE_HELP, format!("De 0 a {NOTICE_MAX}."));
-    let html = render(page(None, Vec::new()), false);
+    let html = render(page(None, Vec::new()));
     let rules = section(&html, r#"data-politicas="reglas""#);
     for help in [MIN_STRETCH_HELP, NOTICE_HELP] {
         assert!(rules.contains(&format!(">{help}</")), "{help}: {rules}");
@@ -296,7 +293,7 @@ fn the_bounds_texts_follow_the_limits() {
 
 #[test]
 fn each_request_rule_has_a_level_select_and_its_numbers() {
-    let html = render(page(None, Vec::new()), false);
+    let html = render(page(None, Vec::new()));
     let rules = section(&html, r#"data-politicas="reglas""#);
     for key in ["lunes", "tramo", "ventana", "anticipacion"] {
         let id = format!(r#"id="politicas-{key}-nivel""#);
@@ -348,23 +345,24 @@ fn each_request_rule_has_a_level_select_and_its_numbers() {
 }
 
 #[test]
-fn the_zone_list_starts_with_the_company_zone_and_saves_in_place() {
-    let html = render(page(None, Vec::new()), true);
+fn the_zone_is_changed_in_ajustes_and_only_shown_here() {
+    let html = render(page(None, Vec::new()));
     let zone = section(&html, r#"data-politicas="zona""#);
-    let options = open_tags(zone, "<option");
-    assert_eq!(options.len(), 3);
-    assert_eq!(
-        attr(options[0], "value"),
-        Some("America/Argentina/Buenos_Aires")
-    );
-    assert!(options[0].contains(" selected"));
+    // No form any more: the zone also rules attendance and shifts, so it
+    // is changed in one place, the organization's settings.
+    for control in ["<select", "<form", "<button", "Guardar cambios"] {
+        assert!(!zone.contains(control), "{control}: {zone}");
+    }
+    assert!(zone.contains(">Zona horaria</h3>"), "{zone}");
     assert!(
-        zone.contains(">America/Argentina/Buenos Aires</option>"),
-        "{zone}"
+        zone.contains(">America/Argentina/Buenos Aires</b>"),
+        "the company's zone: {zone}"
     );
-    let saved = open_tags(zone, r#"data-politicas="guardado""#);
-    assert_eq!(saved.len(), 1, "{zone}");
-    assert!(zone.contains(SAVED));
+    let links = open_tags(zone, "<a ");
+    assert_eq!(links.len(), 1, "{zone}");
+    assert_eq!(attr(links[0], "href"), Some("/admin/ajustes"));
+    assert!(zone.contains("Cambiar en Ajustes"), "{zone}");
+    assert_eq!(nesting_violations(&html), Vec::<String>::new());
 }
 
 #[test]
@@ -377,24 +375,21 @@ fn the_history_lists_who_when_what_and_before_after() {
         old_value: old.into(),
         new_value: new.into(),
     };
-    let html = render(
-        page(
-            None,
-            vec![
-                entry("notice", None, "warn", "block"),
-                entry("window_from", None, "10-01", "11-15"),
-                entry("min_stretch_days", None, "7", "1"),
-                entry("carry_over", Some(2027), "all", "third"),
-                entry(
-                    "time_zone",
-                    None,
-                    "America/Argentina/Buenos_Aires",
-                    "Europe/Madrid",
-                ),
-            ],
-        ),
-        false,
-    );
+    let html = render(page(
+        None,
+        vec![
+            entry("notice", None, "warn", "block"),
+            entry("window_from", None, "10-01", "11-15"),
+            entry("min_stretch_days", None, "7", "1"),
+            entry("carry_over", Some(2027), "all", "third"),
+            entry(
+                "time_zone",
+                None,
+                "America/Argentina/Buenos_Aires",
+                "Europe/Madrid",
+            ),
+        ],
+    ));
     let history = section(&html, r#"data-politicas="historial-cambios""#);
     let rows = open_tags(history, "data-cambio=");
     assert_eq!(rows.len(), 5, "{history}");
@@ -426,16 +421,13 @@ fn the_history_names_the_sheets_and_a_dash_for_no_previous_value() {
         old_value: String::new(),
         new_value: new.into(),
     };
-    let html = render(
-        page(
-            None,
-            vec![
-                entry("sheet_balances", "2 filas"),
-                entry("sheet_absences", "1 fila"),
-            ],
-        ),
-        false,
-    );
+    let html = render(page(
+        None,
+        vec![
+            entry("sheet_balances", "2 filas"),
+            entry("sheet_absences", "1 fila"),
+        ],
+    ));
     let history = section(&html, r#"data-politicas="historial-cambios""#);
     assert_eq!(open_tags(history, "data-cambio=").len(), 2, "{history}");
     for expected in [

@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "chosen": "02-filtros.html",
+  "handoffs": {
+    "01-colaboradores-diario.html": {
+      "status": "implemented",
+      "queued": true,
+      "sentAt": "2026-12-12T14:25:48.361Z",
+      "startedAt": "2026-12-12T14:28:39.524Z",
+      "implementedAt": "2026-12-14T13:56:20.639Z",
+      "feature": "odd/tasks/asistencia.md",
+      "note": "Tabla diaria con programado, trabajado, marcajes e incidencias; fila expandible. Sin menú de fila, Aprobaciones ni descarga: llegan con las tandas siguientes.",
+      "previewUrl": "http://127.0.0.1:3058/panel/control-horario"
+    },
+    "02-filtros.html": {
+      "status": "implemented",
+      "queued": true,
+      "sentAt": "2026-12-12T14:25:52.250Z",
+      "startedAt": "2026-12-12T14:28:51.722Z",
+      "implementedAt": "2026-12-14T13:56:20.650Z",
+      "feature": "odd/tasks/asistencia.md",
+      "note": "Estados, seis incidencias, períodos y panel de filtros por colaboradores y área, todo guardado en la URL.",
+      "previewUrl": "http://127.0.0.1:3058/panel/control-horario"
+    }
+  }
+}

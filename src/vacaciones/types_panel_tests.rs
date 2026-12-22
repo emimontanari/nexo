@@ -23,7 +23,7 @@ use super::data::{ssr as data, LeaveBalance};
 use super::format::days;
 use super::tests::{app, has_flag, login, page, region, user_with_legajo};
 use super::types_panel::{manages, ManageList, TypeSummaryList, HELP};
-use crate::auth::{AuthUser, Role};
+use crate::auth::Role;
 use crate::leaves::hours::hours_text;
 use crate::tenant::DEMO_ORG_ID;
 use crate::test_support::{attr, nesting_violations, open_tags};
@@ -70,24 +70,14 @@ async fn ver_mas_sits_next_to_solicitar_for_every_role(pool: sqlx::PgPool) {
     }
 }
 
-/// `user` with `role`.
-fn user(role: Role) -> AuthUser {
-    AuthUser {
-        id: Uuid::nil(),
-        tenant_id: DEMO_ORG_ID,
-        email: "x@nexo.test".into(),
-        role,
-        employee_id: None,
-        employee_full_name: None,
-    }
-}
-
 #[test]
-fn only_admins_manage_the_types() {
-    assert!(manages(Some(&user(Role::Admin))));
-    assert!(!manages(Some(&user(Role::Leader))));
-    assert!(!manages(Some(&user(Role::Employee))));
-    assert!(!manages(None));
+fn only_who_holds_the_types_permission_manages_them() {
+    use crate::permissions::{Held, Permission};
+    assert!(manages(&Held::of(Permission::all())));
+    assert!(manages(&Held::of([Permission::LeaveTypes])));
+    let others = Held::of(Permission::all().filter(|p| *p != Permission::LeaveTypes));
+    assert!(!manages(&others));
+    assert!(!manages(&Held::default()));
 }
 
 fn summary(balances: Vec<LeaveBalance>) -> String {
@@ -196,6 +186,7 @@ fn kind(code: &str, name: &str, visible: bool, archived: bool) -> AdminLeaveType
         visible,
         cap_level: "off".into(),
         cap_amount: None,
+        no_effect: false,
     }
 }
 
@@ -210,7 +201,7 @@ fn the_admin_list_turns_types_on_and_off_moves_and_edits_them() {
             kind("estudio", "Días de estudio", true, false),
             kind("permiso", "Permiso especial", true, true),
         ];
-        view! { <ManageList types state edit bank_off=false/> }
+        view! { <ManageList types state edit/> }
             .into_view()
             .to_html()
     });
@@ -247,16 +238,15 @@ fn the_admin_list_turns_types_on_and_off_moves_and_edits_them() {
 }
 
 /// The admin list of Vacaciones and the hours bank, with the company's
-/// hours bank off or on.
+/// hours bank off or on (as the admin list says, `no_effect`).
 fn manage_with_bank(bank_off: bool) -> String {
     Owner::new().with(move || {
         let state = CatalogState::new();
         let edit = Callback::new(|_: AdminLeaveType| {});
-        let types = vec![
-            kind("vacaciones", "Vacaciones", true, false),
-            kind("bolsa_horas", "Bolsa de horas", true, false),
-        ];
-        view! { <ManageList types state edit bank_off/> }
+        let mut bank = kind("bolsa_horas", "Bolsa de horas", true, false);
+        bank.no_effect = bank_off;
+        let types = vec![kind("vacaciones", "Vacaciones", true, false), bank];
+        view! { <ManageList types state edit/> }
             .into_view()
             .to_html()
     })

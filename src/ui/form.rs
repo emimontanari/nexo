@@ -9,7 +9,9 @@
 //!   `hide_label` keeps the label for screen readers only, when the
 //!   question is shown elsewhere (a drawer section heading).
 //! - [`TextAreaField`] with `max_length` shows a "n/max" counter (counted
-//!   like the browser's `maxlength`: UTF-16 units).
+//!   like the browser's `maxlength`: UTF-16 units); [`TextField`] shows the
+//!   same counter when it is also given `with_counter`.
+//! - [`PasswordField`]: a password input with the button that shows it.
 //! - [`Toggle`]: a `role="switch"` button with title and description at its
 //!   left (README §2.6).
 //! - [`RadioCardGroup`]: radio inputs styled as cards inside a
@@ -71,6 +73,8 @@ pub enum InputKind {
     Number,
     /// `search`.
     Search,
+    /// `time` (an hour of the day, `HH:MM`).
+    Time,
 }
 
 impl InputKind {
@@ -84,6 +88,7 @@ impl InputKind {
             InputKind::Url => "url",
             InputKind::Number => "number",
             InputKind::Search => "search",
+            InputKind::Time => "time",
         }
     }
 }
@@ -290,9 +295,16 @@ pub fn TextField(
     /// `maxlength`.
     #[prop(optional)]
     max_length: Option<usize>,
+    /// Shows the "n/max" counter of `max_length` under the input.
+    #[prop(optional)]
+    with_counter: bool,
 ) -> impl IntoView {
     let frame = Frame::new(id, label, help, error, optional, required).hidden_label(hide_label);
     let invalid = frame.invalid();
+    let count_id = (with_counter && max_length.is_some()).then(|| frame.count_id());
+    let counter = max_length
+        .zip(count_id.clone())
+        .map(|(max, count_id)| counter_view(count_id, value, max));
     let control = view! {
         <input
             type=kind.as_str()
@@ -306,9 +318,83 @@ pub fn TextField(
             required=required
             disabled=move || disabled.get()
             aria-invalid=move || invalid().then_some("true")
-            aria-describedby=frame.described_by(None)
+            aria-describedby=frame.described_by(count_id)
             class=move || control_class("h-11.5", invalid())
         />
+    };
+    frame.render(control, counter)
+}
+
+/// A password input with the button that shows or hides what was typed
+/// ("Mostrar la contraseña" / "Ocultar la contraseña", `aria-pressed`),
+/// inside the control; label, help and error as [`TextField`]'s.
+#[component]
+pub fn PasswordField(
+    /// Visible label.
+    #[prop(into)]
+    label: String,
+    /// The value, read and written by the input.
+    value: RwSignal<String>,
+    /// Whether it is shown as text (the button toggles it).
+    shown: RwSignal<bool>,
+    /// Id of the input (generated when absent).
+    #[prop(optional, into)]
+    id: Option<String>,
+    /// `name` (for native form submission).
+    #[prop(optional, into)]
+    name: Option<String>,
+    /// Placeholder.
+    #[prop(optional, into)]
+    placeholder: Option<String>,
+    /// Help line under the input.
+    #[prop(optional, into)]
+    help: Option<String>,
+    /// Error message; when present the input is `aria-invalid`.
+    #[prop(optional, into)]
+    error: MaybeProp<String>,
+    /// Sets `required` and marks the label with `*`.
+    #[prop(optional)]
+    required: bool,
+    /// `autocomplete` hint (`new-password` by default).
+    #[prop(default = "new-password".into(), into)]
+    autocomplete: String,
+) -> impl IntoView {
+    let frame = Frame::new(id, label, help, error, false, required);
+    let invalid = frame.invalid();
+    let control = view! {
+        <div class=move || {
+            let border = if invalid() { "border-danger" } else { "border-line-strong" };
+            format!(
+                "flex h-11.5 items-center gap-2 rounded-control border bg-surface px-3 \
+                 focus-within:outline-2 focus-within:outline-brand-600 {border}"
+            )
+        }>
+            <input
+                type=move || if shown.get() { "text" } else { "password" }
+                id=frame.id.clone()
+                name=name
+                value=value.get_untracked()
+                bind:value=value
+                placeholder=placeholder
+                autocomplete=autocomplete
+                required=required
+                aria-invalid=move || invalid().then_some("true")
+                aria-describedby=frame.described_by(None)
+                class="h-full min-w-0 flex-1 border-0 bg-transparent text-base text-ink outline-none placeholder:text-ink-subtle"
+            />
+            <button
+                type="button"
+                class="-mr-1.5 inline-flex size-8 shrink-0 items-center justify-center rounded-control text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink"
+                aria-label=move || if shown.get() { "Ocultar la contraseña" } else { "Mostrar la contraseña" }
+                aria-pressed=move || if shown.get() { "true" } else { "false" }
+                on:click=move |_| shown.update(|shown| *shown = !*shown)
+            >
+                {move || {
+                    let icon = if shown.get() { IconName::EyeOff } else { IconName::Eye };
+                    view! { <Icon name=icon/> }
+                }}
+            </button>
+        </div>
     };
     frame.render(control, None)
 }
@@ -432,6 +518,10 @@ pub fn SelectField(
     /// Disables the select.
     #[prop(optional, into)]
     disabled: Signal<bool>,
+    /// Drawn inside the control, at its left (a colour dot); the select
+    /// leaves room for it.
+    #[prop(optional, into)]
+    leading: Option<ViewFn>,
 ) -> impl IntoView {
     let frame = Frame::new(id, label, help, error, optional, required).hidden_label(hide_label);
     let invalid = frame.invalid();
@@ -449,8 +539,14 @@ pub fn SelectField(
             }
         })
         .collect_view();
+    let shape = if leading.is_some() {
+        "h-11.5 appearance-none pr-11 pl-10"
+    } else {
+        "h-11.5 appearance-none pr-11"
+    };
     let control = view! {
         <div class="relative">
+            {leading.map(|leading| leading.run())}
             <select
                 id=frame.id.clone()
                 name=name
@@ -460,7 +556,7 @@ pub fn SelectField(
                 disabled=move || disabled.get()
                 aria-invalid=move || invalid().then_some("true")
                 aria-describedby=frame.described_by(None)
-                class=move || control_class("h-11.5 appearance-none pr-11", invalid())
+                class=move || control_class(shape, invalid())
             >
                 {placeholder}
                 {options}
@@ -521,14 +617,9 @@ pub fn TextAreaField(
     let frame = Frame::new(id, label, help, error, optional, required).hidden_label(hide_label);
     let invalid = frame.invalid();
     let count_id = max_length.map(|_| frame.count_id());
-    let counter = max_length.zip(count_id.clone()).map(|(max, count_id)| {
-        view! {
-            <p id=count_id class="ml-auto shrink-0 text-xs tabular-nums text-ink-muted">
-                {move || format!("{}/{max}", value.with(|v| utf16_len(v)))}
-            </p>
-        }
-        .into_any()
-    });
+    let counter = max_length
+        .zip(count_id.clone())
+        .map(|(max, count_id)| counter_view(count_id, value, max));
     let control = view! {
         <textarea
             id=frame.id.clone()
@@ -552,6 +643,16 @@ pub fn TextAreaField(
 /// Length as the browser's `maxlength` counts it (UTF-16 code units).
 fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
+}
+
+/// The "n/max" line of a control that counts its characters.
+fn counter_view(id: String, value: RwSignal<String>, max: usize) -> AnyView {
+    view! {
+        <p id=id class="ml-auto shrink-0 text-xs tabular-nums text-ink-muted">
+            {move || format!("{}/{max}", value.with(|v| utf16_len(v)))}
+        </p>
+    }
+    .into_any()
 }
 
 /// On/off switch with its title (and description) at the left.
@@ -1037,6 +1138,35 @@ mod tests {
     }
 
     #[test]
+    fn text_field_counts_characters_only_when_asked() {
+        let html = render(|| {
+            view! {
+                <TextField label="Nombre" value=RwSignal::new("Lunes a viernes".to_owned())
+                    max_length=60 with_counter=true/>
+            }
+        });
+        let input = tag_of(&html, "<input");
+        let id = attr(input, "id").unwrap();
+        assert_eq!(attr(input, "maxlength"), Some("60"), "{input}");
+        assert_eq!(text_of_id(&html, &format!("{id}-count")), "15/60");
+        assert_eq!(
+            attr(input, "aria-describedby"),
+            Some(format!("{id}-count").as_str())
+        );
+
+        // A maximum without `with_counter` stays silent.
+        let html = render(|| {
+            view! { <TextField label="Nombre" value=RwSignal::new(String::new()) max_length=60/> }
+        });
+        assert!(
+            !html.contains("-count"),
+            "no counter unless it is asked for: {html}"
+        );
+        let input = tag_of(&html, "<input");
+        assert_eq!(attr(input, "aria-describedby"), None, "{input}");
+    }
+
+    #[test]
     fn select_marks_the_bound_option_as_selected() {
         let html = render(|| {
             view! {
@@ -1067,6 +1197,38 @@ mod tests {
         ));
         assert!(html.contains(">Día de estudio</option>"), "{html}");
         assert!(html.contains(r#"data-icon="chevron-down""#), "{html}");
+    }
+
+    #[test]
+    fn select_draws_a_leading_adornment_inside_the_control() {
+        let html = render(|| {
+            view! {
+                <SelectField label="Color" value=RwSignal::new("brand".to_owned())
+                    leading=ViewFn::from(|| view! { <span data-adorno=""></span> })
+                    options=vec![SelectOption::new("brand", "Azul")]/>
+            }
+        });
+        let adornment = html.find("data-adorno").expect("the adornment");
+        let select = html.find("<select").unwrap();
+        // Inside the control's wrapper, before the select, and the select
+        // leaves room for it.
+        assert!(adornment < select, "{html}");
+        assert!(
+            html[..adornment].rfind(r#"<div class="relative">"#)
+                > html[..adornment].rfind("<label"),
+            "{html}"
+        );
+        assert_has_classes(attr(tag_of(&html, "<select"), "class").unwrap(), "pl-10");
+
+        // Without one, the select keeps its own padding.
+        let plain = render(|| {
+            view! {
+                <SelectField label="Color" value=RwSignal::new(String::new())
+                    options=vec![SelectOption::new("brand", "Azul")]/>
+            }
+        });
+        let class = attr(tag_of(&plain, "<select"), "class").unwrap();
+        assert!(!class.split_whitespace().any(|c| c == "pl-10"), "{class}");
     }
 
     #[test]
@@ -1239,5 +1401,56 @@ mod tests {
         );
         assert!(html.contains("Elegí una opción"), "{html}");
         assert!(html.contains("(opcional)"), "{html}");
+    }
+
+    #[test]
+    fn a_password_field_shows_and_hides_what_was_typed() {
+        let field = |shown: bool| {
+            render(move || {
+                view! {
+                    <PasswordField
+                        label="Contraseña"
+                        value=RwSignal::new("Brisa-Lunes-42".to_owned())
+                        shown=RwSignal::new(shown)
+                        id="clave"
+                        placeholder="Escribí una contraseña"
+                        help="Al menos 8 caracteres."
+                        required=true
+                    />
+                }
+            })
+        };
+        let html = field(false);
+        let input = tag_of(&html, "<input");
+        assert!(input.contains(r#"type="password""#), "{input}");
+        assert!(input.contains(r#"id="clave""#), "{input}");
+        assert!(input.contains(" required"), "{input}");
+        assert!(
+            input.contains(r#"placeholder="Escribí una contraseña""#),
+            "{input}"
+        );
+        assert!(
+            input.contains(r#"aria-describedby="clave-help""#),
+            "{input}"
+        );
+        assert!(html.contains(r#"<label for="clave""#), "{html}");
+        let toggle = tag_of(&html, "aria-pressed");
+        assert!(
+            toggle.contains(r#"aria-label="Mostrar la contraseña""#),
+            "{toggle}"
+        );
+        assert!(toggle.contains(r#"aria-pressed="false""#), "{toggle}");
+        assert!(toggle.contains(r#"type="button""#), "{toggle}");
+        assert!(html.contains(r#"data-icon="eye""#), "{html}");
+        let html = field(true);
+        let input = tag_of(&html, "<input");
+        assert!(input.contains(r#"type="text""#), "{input}");
+        let toggle = tag_of(&html, "aria-pressed");
+        assert!(
+            toggle.contains(r#"aria-label="Ocultar la contraseña""#),
+            "{toggle}"
+        );
+        assert!(toggle.contains(r#"aria-pressed="true""#), "{toggle}");
+        assert!(html.contains(r#"data-icon="eye-off""#), "{html}");
     }
 }

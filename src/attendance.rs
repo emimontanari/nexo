@@ -1,16 +1,18 @@
 //! Control de asistencia + turnos: the Reloj (today's clock and the month
-//! history, [`clock`]) and weekly shift assignment from seeded templates.
+//! history, [`clock`]).
 //!
 //! The Reloj lives in [`clock`] and reads every "today", every day of a
 //! mark and the month it shows in the company's zone
 //! ([`crate::leaves::clock`], S12 of `odd/tasks/asistencia.md`); its text
 //! is in [`format`] and its rules in [`marks`], both pure so the server
 //! renders and the browser hydrates the same strings for the same input.
-//! The week of the shifts page still asks the database clock for its day
-//! (moved to the company's zone with the rest of the roster, later task).
+//!
+//! The old roster's endpoints (`assign_shift`, `assignable_employees`,
+//! `shift_templates`, `team_week`) are gone: the schedule belongs to
+//! [`crate::turnos`] and only RR.HH. writes it (L15). The rows they wrote
+//! (`shift_assignments`) are still read, as published manual entries, by
+//! the resolver every reader shares ([`crate::turnos::schedule`]).
 
-use chrono::{Datelike, NaiveDate, NaiveTime};
-use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -18,36 +20,15 @@ pub mod clock;
 pub mod format;
 pub mod marks;
 mod page;
+mod requests;
 
 pub use page::AsistenciaPage;
 
 #[cfg(all(test, feature = "ssr"))]
 mod clock_tests;
 
-/// A shift template (seeded by migration 0006).
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
-pub struct ShiftTemplateView {
-    pub id: Uuid,
-    pub name: String,
-    pub start_time: NaiveTime,
-    pub end_time: NaiveTime,
-}
-
-/// One employee's assigned shift on one date, as shown in the week view.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
-pub struct ShiftAssignmentView {
-    pub employee_id: Uuid,
-    pub employee_name: String,
-    pub date: NaiveDate,
-    pub shift_id: Uuid,
-    pub shift_name: String,
-    pub start_time: NaiveTime,
-    pub end_time: NaiveTime,
-}
-
-/// An employee option for the assign form's `<select>`.
+/// An employee option for a `<select>` of people (the wall of culture
+/// reads it; the schedule has its own [`crate::turnos::schedule::SchedulePerson`]).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
 pub struct EmployeeOption {
@@ -55,106 +36,15 @@ pub struct EmployeeOption {
     pub name: String,
 }
 
-/// The shift template catalog, for the week legend and the assign form.
-#[server]
-pub async fn shift_templates() -> Result<Vec<ShiftTemplateView>, ServerFnError> {
-    use crate::attendance::ssr as db;
-    use crate::auth::ssr::{pool, require_user};
-
-    let user = require_user().await?;
-    let pool = pool().await?;
-    db::list_templates(&pool, user.tenant_id).await
-}
-
-/// Employees the caller may assign shifts to: everyone for admins, the
-/// caller's reports for leaders. Employees are rejected by the role guard.
-#[server]
-pub async fn assignable_employees() -> Result<Vec<EmployeeOption>, ServerFnError> {
-    use crate::attendance::ssr as db;
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
-
-    let user = require_any_role(&[Role::Leader]).await?;
-    let pool = pool().await?;
-    db::assignable_for(&pool, &user).await
-}
-
-/// Assigns a shift template to an employee on a date. Admins assign anyone;
-/// leaders only their own reports. Reassigning a day replaces its shift
-/// (one shift per employee per day).
-#[server]
-pub async fn assign_shift(
-    employee_id: String,
-    date: String,
-    shift_id: String,
-) -> Result<(), ServerFnError> {
-    use crate::attendance::ssr as db;
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
-
-    let user = require_any_role(&[Role::Leader]).await?;
-    let pool = pool().await?;
-    let Some(employee_id) = Uuid::parse_str(employee_id.trim()).ok() else {
-        return Err(ServerFnError::new("Id inválido."));
-    };
-    let Some(shift_id) = Uuid::parse_str(shift_id.trim()).ok() else {
-        return Err(ServerFnError::new("Id inválido."));
-    };
-    let date = NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d")
-        .map_err(|_| ServerFnError::new("La fecha debe ser AAAA-MM-DD."))?;
-    db::assign(&pool, &user, employee_id, date, shift_id).await
-}
-
-/// The week's assignments from a start date (any date normalizes to its
-/// Monday; empty = the current week), plus the week's boundary dates.
-/// Scope: admins see everyone, leaders their reports, employees themselves.
-#[server]
-pub async fn team_week(
-    start_date: String,
-) -> Result<(NaiveDate, NaiveDate, Vec<ShiftAssignmentView>), ServerFnError> {
-    use crate::attendance::ssr as db;
-    use crate::auth::ssr::{pool, require_user};
-
-    let user = require_user().await?;
-    let pool = pool().await?;
-    let start = NaiveDate::parse_from_str(start_date.trim(), "%Y-%m-%d").ok();
-    db::week_for(&pool, &user, start).await
-}
-
-// ---------------------------------------------------------------------------
-// Shared view helpers (pure date/format logic; safe on the client too)
-// ---------------------------------------------------------------------------
-
-/// Spanish weekday name for a date.
-fn weekday_label(date: NaiveDate) -> &'static str {
-    use chrono::Weekday;
-    match date.weekday() {
-        Weekday::Mon => "Lunes",
-        Weekday::Tue => "Martes",
-        Weekday::Wed => "Miércoles",
-        Weekday::Thu => "Jueves",
-        Weekday::Fri => "Viernes",
-        Weekday::Sat => "Sábado",
-        Weekday::Sun => "Domingo",
-    }
-}
-
-/// Shared Tailwind class for form fields.
-const FIELD_CLASS: &str =
-    "w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500";
-
 // ---------------------------------------------------------------------------
 // Server-only implementation
 // ---------------------------------------------------------------------------
 
 #[cfg(feature = "ssr")]
 pub mod ssr {
-    use super::{EmployeeOption, ShiftAssignmentView, ShiftTemplateView};
-    use crate::auth::{AuthUser, Role};
-    use chrono::{Datelike, Days, NaiveDate};
+    use chrono::NaiveDate;
     use leptos::prelude::*;
     use sqlx::PgPool;
-    use uuid::Uuid;
 
     /// Today's date straight from the database clock — the single source of
     /// truth for day boundaries (the wasm build has no clock at all).
@@ -164,401 +54,6 @@ pub mod ssr {
             .await?;
         Ok(today)
     }
-
-    /// The tenant's shift template catalog ordered by start time.
-    pub async fn list_templates(
-        pool: &PgPool,
-        tenant_id: Uuid,
-    ) -> Result<Vec<ShiftTemplateView>, ServerFnError> {
-        let rows = sqlx::query_as::<_, ShiftTemplateView>(
-            "SELECT id, name, start_time, end_time FROM shifts \
-             WHERE tenant_id = $1 \
-             ORDER BY start_time, name",
-        )
-        .bind(tenant_id)
-        .fetch_all(pool)
-        .await?;
-        Ok(rows)
-    }
-
-    /// Employees of the caller's tenant the caller may assign: everyone for
-    /// admins, the caller's reports for anyone else (the server fn
-    /// role-guards callers).
-    pub async fn assignable_for(
-        pool: &PgPool,
-        user: &AuthUser,
-    ) -> Result<Vec<EmployeeOption>, ServerFnError> {
-        if user.role == Role::Admin {
-            let rows = sqlx::query_as::<_, EmployeeOption>(
-                "SELECT e.id, (e.first_name || ' ' || e.last_name) AS name \
-                 FROM employees e WHERE e.tenant_id = $1 \
-                 ORDER BY e.last_name, e.first_name",
-            )
-            .bind(user.tenant_id)
-            .fetch_all(pool)
-            .await?;
-            return Ok(rows);
-        }
-        // Non-admins only assign their own reports; unlinked callers see
-        // no options.
-        let Some(manager_id) = user.employee_id else {
-            return Ok(Vec::new());
-        };
-        let rows = sqlx::query_as::<_, EmployeeOption>(
-            "SELECT e.id, (e.first_name || ' ' || e.last_name) AS name \
-             FROM employees e WHERE e.tenant_id = $1 AND e.manager_id = $2 \
-             ORDER BY e.last_name, e.first_name",
-        )
-        .bind(user.tenant_id)
-        .bind(manager_id)
-        .fetch_all(pool)
-        .await?;
-        Ok(rows)
-    }
-
-    /// Assigns a shift: admins assign anyone, everyone else must be the
-    /// target's manager. Reassigning the same day replaces the shift (the
-    /// UNIQUE (employee_id, date) constraint enforces one shift per day).
-    /// Employee and shift must belong to the actor's tenant (another
-    /// tenant's id fails exactly like a nonexistent one), and an existing
-    /// row of another tenant on the same key is never rewritten.
-    pub async fn assign(
-        pool: &PgPool,
-        actor: &AuthUser,
-        employee_id: Uuid,
-        date: NaiveDate,
-        shift_id: Uuid,
-    ) -> Result<(), ServerFnError> {
-        let row: Option<(Option<Uuid>,)> =
-            sqlx::query_as("SELECT manager_id FROM employees WHERE id = $1 AND tenant_id = $2")
-                .bind(employee_id)
-                .bind(actor.tenant_id)
-                .fetch_optional(pool)
-                .await?;
-        let Some((manager_id,)) = row else {
-            return Err(ServerFnError::new("El legajo no existe."));
-        };
-
-        // Admins assign anyone; everyone else must manage the target
-        // (a leader from another team is denied here).
-        if actor.role != Role::Admin && actor.employee_id != manager_id {
-            return Err(ServerFnError::new("No tenés permisos para esta acción."));
-        }
-
-        // The shift must exist in the actor's catalog (friendlier than the
-        // FK error).
-        let shift: Option<(Uuid,)> =
-            sqlx::query_as("SELECT id FROM shifts WHERE id = $1 AND tenant_id = $2")
-                .bind(shift_id)
-                .bind(actor.tenant_id)
-                .fetch_optional(pool)
-                .await?;
-        if shift.is_none() {
-            return Err(ServerFnError::new("Ese turno no existe."));
-        }
-
-        // The conflict update only touches a row of the actor's tenant and
-        // never rewrites tenant_id: a key held by another tenant's row
-        // affects nothing and is reported instead of silently succeeding.
-        let written = sqlx::query(
-            "INSERT INTO shift_assignments (tenant_id, employee_id, date, shift_id) \
-             VALUES ($1, $2, $3, $4) \
-             ON CONFLICT (employee_id, date) DO UPDATE SET shift_id = EXCLUDED.shift_id \
-             WHERE shift_assignments.tenant_id = EXCLUDED.tenant_id",
-        )
-        .bind(actor.tenant_id)
-        .bind(employee_id)
-        .bind(date)
-        .bind(shift_id)
-        .execute(pool)
-        .await?
-        .rows_affected();
-        if written == 0 {
-            return Err(ServerFnError::new("No se pudo asignar el turno."));
-        }
-        Ok(())
-    }
-
-    /// The week's assignments from `start` (normalized to its Monday;
-    /// `None` = the database clock's current week), plus the week's first
-    /// and last day. Scope: admins see everyone, leaders their reports,
-    /// employees themselves.
-    pub async fn week_for(
-        pool: &PgPool,
-        user: &AuthUser,
-        start: Option<NaiveDate>,
-    ) -> Result<(NaiveDate, NaiveDate, Vec<ShiftAssignmentView>), ServerFnError> {
-        let today = db_today(pool).await?;
-        let first = monday_of(start.unwrap_or(today));
-        let last = first.checked_add_days(Days::new(6)).unwrap_or(first);
-
-        // Role scope: admins see everyone, leaders their reports, employees
-        // themselves.
-        let scope_sql = match user.role {
-            Role::Admin => "",
-            Role::Leader => " AND e.manager_id = $4",
-            Role::Employee => " AND sa.employee_id = $4",
-        };
-        // Only the caller's tenant rows, joined to an employee and a shift of
-        // that same tenant.
-        let sql = format!(
-            "SELECT sa.employee_id, \
-                    (e.first_name || ' ' || e.last_name) AS employee_name, \
-                    sa.date, sa.shift_id, s.name AS shift_name, \
-                    s.start_time, s.end_time \
-             FROM shift_assignments sa \
-             JOIN employees e ON e.id = sa.employee_id AND e.tenant_id = sa.tenant_id \
-             JOIN shifts s ON s.id = sa.shift_id AND s.tenant_id = sa.tenant_id \
-             WHERE sa.tenant_id = $3 AND sa.date BETWEEN $1 AND $2{scope_sql} \
-             ORDER BY sa.date, e.last_name, e.first_name"
-        );
-        let mut query = sqlx::query_as::<_, ShiftAssignmentView>(&sql)
-            .bind(first)
-            .bind(last)
-            .bind(user.tenant_id);
-        if user.role != Role::Admin {
-            let Some(linked) = user.employee_id else {
-                return Ok((first, last, Vec::new()));
-            };
-            query = query.bind(linked);
-        }
-        let rows = query.fetch_all(pool).await?;
-        Ok((first, last, rows))
-    }
-
-    /// The Monday of `date`'s week.
-    fn monday_of(date: NaiveDate) -> NaiveDate {
-        date.checked_sub_days(Days::new(date.weekday().num_days_from_monday() as u64))
-            .unwrap_or(date)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Pages
-// ---------------------------------------------------------------------------
-
-/// Shifts page for every role: the week view of the team's assignments.
-/// Admins and leaders additionally get the assign form; employees just
-/// read their own week.
-#[component]
-pub fn TurnosPage() -> impl IntoView {
-    // Bumped by the assign form: the week resource below re-fetches.
-    let refresh = RwSignal::new(0i64);
-    // "" means "the current week" until the server answers with boundaries.
-    let week = RwSignal::new(String::new());
-    // A resource, not a bare server-fn future: the server streams its value
-    // with the HTML, so the client hydrates the same content it received.
-    // `(can_assign, assignable, templates, week)`.
-    let data = Resource::new(
-        move || (refresh.get(), week.get()),
-        |(_, week_req)| async move {
-            // The assign form exists only for admins/leaders.
-            let me = crate::auth::current_user().await.ok().flatten();
-            let can_assign = me.is_some_and(|user| {
-                user.role == crate::auth::Role::Admin || user.role == crate::auth::Role::Leader
-            });
-            let (assignable, templates) = if can_assign {
-                let people = assignable_employees().await.ok().unwrap_or_default();
-                let shifts = shift_templates().await.ok().unwrap_or_default();
-                (people, shifts)
-            } else {
-                (Vec::new(), Vec::new())
-            };
-            (can_assign, assignable, templates, team_week(week_req).await)
-        },
-    );
-
-    view! {
-        <div class="max-w-4xl mx-auto space-y-8">
-            <div>
-                <h1 class="text-2xl font-bold">"Turnos"</h1>
-                <p class="mt-1 text-sm text-slate-500">
-                    "La semana del equipo: quién cubre cada turno, día por día."
-                </p>
-            </div>
-
-            <Suspense fallback=move || {
-                view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-            }>
-                {move || {
-                    Suspend::new(async move {
-                        let (can_assign, assignable, templates, week_data) = data.await;
-                        match week_data {
-                            Ok((start, end, assignments)) => view! {
-                                <div class="space-y-8">
-                                    <WeekView week start end assignments/>
-                                    {if can_assign {
-                                        view! { <AssignForm assignable templates start refresh/> }
-                                            .into_any()
-                                    } else {
-                                        ().into_any()
-                                    }}
-                                </div>
-                            }
-                            .into_any(),
-                            Err(err) => view! {
-                                <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                    {err.to_string()}
-                                </p>
-                            }
-                            .into_any(),
-                        }
-                    })
-                    .into_any()
-                }}
-            </Suspense>
-        </div>
-    }
-}
-
-/// The week's day groups plus the week picker (a date input defaulting to
-/// the shown week's Monday; the server normalizes any date to its Monday).
-#[component]
-fn WeekView(
-    week: RwSignal<String>,
-    start: NaiveDate,
-    end: NaiveDate,
-    assignments: Vec<ShiftAssignmentView>,
-) -> impl IntoView {
-    // The 7 days of the shown week; each day lists its assignments.
-    let days: Vec<NaiveDate> = (0..7)
-        .filter_map(|offset| start.checked_add_days(chrono::Days::new(offset)))
-        .collect();
-    let default_value = start.format("%Y-%m-%d").to_string();
-
-    view! {
-        <div class="rounded-xl border border-slate-200 bg-white p-5">
-            <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
-                <h2 class="text-lg font-semibold">
-                    "Semana del " {start.format("%d/%m/%Y").to_string()} " al " {end.format("%d/%m/%Y").to_string()}
-                </h2>
-                <input
-                    type="date"
-                    value=default_value
-                    on:change=move |ev| week.set(event_target_value(&ev))
-                    class="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-            </div>
-            <div class="space-y-3">
-                <For each=move || days.clone() key=|day| *day let:day>
-                    {let day_rows: Vec<ShiftAssignmentView> = assignments
-                        .iter()
-                        .filter(|assignment| assignment.date == day)
-                        .cloned()
-                        .collect();
-                     view! {
-                        <div class="rounded-lg border border-slate-100 bg-slate-50/50 px-4 py-3">
-                            <div class="text-sm font-semibold text-slate-500">
-                                {weekday_label(day)} " " {day.format("%d/%m/%Y").to_string()}
-                            </div>
-                            {if day_rows.is_empty() {
-                                view! {
-                                    <p class="mt-1 text-sm text-slate-400">"Sin asignaciones."</p>
-                                }
-                                .into_any()
-                            } else {
-                                view! {
-                                    <ul class="mt-1 space-y-1">
-                                        {day_rows.iter().map(|assignment| view! {
-                                            <li class="text-sm text-slate-700">
-                                                <span class="font-medium">{assignment.employee_name.clone()}</span>
-                                                " — " {assignment.shift_name.clone()}
-                                                " (" {assignment.start_time.format("%H:%M").to_string()}
-                                                " a " {assignment.end_time.format("%H:%M").to_string()} ")"
-                                            </li>
-                                        }).collect_view()}
-                                    </ul>
-                                }
-                                .into_any()
-                            }}
-                        </div>
-                     }}
-                </For>
-            </div>
-        </div>
-    }
-}
-
-/// The shift assignment form (admins and leaders only). The date defaults
-/// to the shown week's Monday.
-#[component]
-fn AssignForm(
-    assignable: Vec<EmployeeOption>,
-    templates: Vec<ShiftTemplateView>,
-    start: NaiveDate,
-    refresh: RwSignal<i64>,
-) -> impl IntoView {
-    let assign_action = ServerAction::<AssignShift>::new();
-    let assign_value = assign_action.value();
-
-    // A successful assignment re-fetches the week; the value is cleared so
-    // the same result does not re-trigger.
-    Effect::new(move |_| {
-        if let Some(Ok(_)) = assign_value.get() {
-            assign_value.set(None);
-            refresh.set(refresh.get_untracked() + 1);
-        }
-    });
-
-    let default_date = start.format("%Y-%m-%d").to_string();
-    let empty = assignable.is_empty() || templates.is_empty();
-
-    view! {
-        <div class="rounded-xl border border-slate-200 bg-white p-5">
-            <h2 class="text-lg font-semibold mb-4">"Asignar turno"</h2>
-            {if empty {
-                view! {
-                    <p class="text-sm text-slate-500">
-                        "No hay colaboradores o turnos para asignar."
-                    </p>
-                }
-                .into_any()
-            } else {
-                view! {
-                    <ActionForm action=assign_action>
-                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
-                            <label class="block">
-                                <span class="block text-sm font-medium text-slate-700 mb-1">"Colaborador"</span>
-                                <select name="employee_id" class=FIELD_CLASS>
-                                    {assignable.iter().map(|person| view! {
-                                        <option value=person.id.to_string()>{person.name.clone()}</option>
-                                    }).collect_view()}
-                                </select>
-                            </label>
-                            <label class="block">
-                                <span class="block text-sm font-medium text-slate-700 mb-1">"Fecha"</span>
-                                <input name="date" type="date" value=default_date.clone() required=true class=FIELD_CLASS/>
-                            </label>
-                            <label class="block">
-                                <span class="block text-sm font-medium text-slate-700 mb-1">"Turno"</span>
-                                <select name="shift_id" class=FIELD_CLASS>
-                                    {templates.iter().map(|template| view! {
-                                        <option value=template.id.to_string()>{template.name.clone()}</option>
-                                    }).collect_view()}
-                                </select>
-                            </label>
-                        </div>
-                        <div class="mt-4 flex items-center gap-3">
-                            <button
-                                type="submit"
-                                class="rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 transition-colors"
-                            >
-                                "Asignar"
-                            </button>
-                            {move || match assign_value.get() {
-                                Some(Err(ref err)) => view! {
-                                    <span class="text-sm text-red-600">{err.to_string()}</span>
-                                }
-                                .into_any(),
-                                _ => ().into_any(),
-                            }}
-                        </div>
-                    </ActionForm>
-                }
-                .into_any()
-            }}
-        </div>
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -567,217 +62,55 @@ fn AssignForm(
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
-    use super::clock::ssr::{self as clock_db, Action};
-    use super::ssr;
-    use crate::auth::{AuthUser, Role};
-    use crate::employees::ssr as legajo;
-    use crate::employees::EmployeeInput;
+    //! The rows of the old roster (`shift_assignments`, migration 0004) are
+    //! still read by the schedule every page shares, as published manual
+    //! entries, and another company's rows never are. What wrote them (the
+    //! old endpoints) is gone: only RR.HH. writes the schedule now (L15),
+    //! through [`crate::turnos::assignment`].
+
     use crate::tenant::DEMO_ORG_ID;
+    use crate::turnos::assignment::ssr::{range_for, View};
+    use crate::turnos::schedule::RuleOrigin;
     use chrono::NaiveDate;
     use uuid::Uuid;
 
-    /// A minimal employee form input with an optional manager line.
-    fn employee_input(
-        first: &str,
-        last: &str,
-        email: &str,
-        manager: Option<Uuid>,
-    ) -> EmployeeInput {
-        EmployeeInput {
-            first_name: first.into(),
-            last_name: last.into(),
-            email: email.into(),
-            position: "Analista".into(),
-            department_id: None,
-            manager_id: manager.map(|id| id.to_string()),
-            location: None,
-            phone: None,
-            hire_date: "2024-03-01".into(),
-            birth_date: None,
-        }
+    /// A Monday, so the whole fixture falls in one week.
+    fn monday() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, 7).unwrap()
     }
 
-    /// Inserts a user (optionally linked to an employee) and returns the
-    /// `AuthUser` the session resolver would produce, without HTTP.
-    async fn seed_user(
-        pool: &sqlx::PgPool,
-        email: &str,
-        role: Role,
-        employee_id: Option<Uuid>,
-    ) -> AuthUser {
-        let hash = crate::auth::ssr::hash_password("secreta-123").unwrap();
-        let (id,): (Uuid,) = sqlx::query_as(
-            "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
-             VALUES ($1, $2, $3, $4, $5) RETURNING id",
+    /// A legajo of the demo organization.
+    async fn employee(pool: &sqlx::PgPool, email: &str) -> Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO employees (tenant_id, first_name, last_name, email, position, hire_date) \
+             VALUES ($1, 'Ana', 'Ríos', $2, 'Analista', '2024-03-01') RETURNING id",
         )
         .bind(DEMO_ORG_ID)
         .bind(email)
-        .bind(&hash)
-        .bind(role.as_str())
-        .bind(employee_id)
         .fetch_one(pool)
         .await
-        .unwrap();
-        AuthUser {
-            id,
-            tenant_id: DEMO_ORG_ID,
-            email: email.to_string(),
-            role,
-            employee_id,
-            employee_full_name: None,
-        }
+        .unwrap()
     }
 
-    /// The id of a seeded shift template by name (migration 0006).
+    /// The id of the seeded shift `name`.
     async fn shift_id(pool: &sqlx::PgPool, name: &str) -> Uuid {
-        let (id,): (Uuid,) =
-            sqlx::query_as("SELECT id FROM shifts WHERE tenant_id = $1 AND name = $2")
-                .bind(DEMO_ORG_ID)
-                .bind(name)
-                .fetch_one(pool)
-                .await
-                .unwrap();
-        id
+        sqlx::query_scalar("SELECT id FROM shifts WHERE tenant_id = $1 AND name = $2")
+            .bind(DEMO_ORG_ID)
+            .bind(name)
+            .fetch_one(pool)
+            .await
+            .unwrap()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
-    async fn one_shift_per_employee_per_day(pool: sqlx::PgPool) {
-        let employee = legajo::save(
-            &pool,
-            DEMO_ORG_ID,
-            None,
-            &employee_input("Ana", "Ríos", "rios@nexo.dev", None),
-        )
-        .await
-        .unwrap();
-        let admin = seed_user(&pool, "paula@nexo.dev", Role::Admin, None).await;
-        let date = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
-        let manana = shift_id(&pool, "Mañana").await;
-        let tarde = shift_id(&pool, "Tarde").await;
-
-        ssr::assign(&pool, &admin, employee, date, manana)
-            .await
-            .unwrap();
-        ssr::assign(&pool, &admin, employee, date, tarde)
-            .await
-            .unwrap();
-
-        // Exactly one row, holding the LAST assigned shift.
-        let rows: Vec<(Uuid,)> = sqlx::query_as(
-            "SELECT shift_id FROM shift_assignments \
-             WHERE employee_id = $1 AND date = $2",
-        )
-        .bind(employee)
-        .bind(date)
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        assert_eq!(rows.len(), 1, "reassigning a day must not duplicate rows");
-        assert_eq!(
-            rows[0].0, tarde,
-            "the last assignment replaces the day's shift"
-        );
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn leader_assigns_only_own_reports(pool: sqlx::PgPool) {
-        let manager = legajo::save(
-            &pool,
-            DEMO_ORG_ID,
-            None,
-            &employee_input("Diego", "Fuentes", "fuentes@nexo.dev", None),
-        )
-        .await
-        .unwrap();
-        let report = legajo::save(
-            &pool,
-            DEMO_ORG_ID,
-            None,
-            &employee_input("Ana", "Ríos", "rios@nexo.dev", Some(manager)),
-        )
-        .await
-        .unwrap();
-        let outsider = legajo::save(
-            &pool,
-            DEMO_ORG_ID,
-            None,
-            &employee_input("Beto", "Soto", "soto@nexo.dev", None),
-        )
-        .await
-        .unwrap();
-
-        let leader = seed_user(&pool, "diego-lider@nexo.dev", Role::Leader, Some(manager)).await;
-        let admin = seed_user(&pool, "paula@nexo.dev", Role::Admin, None).await;
-
-        let date = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
-        let manana = shift_id(&pool, "Mañana").await;
-
-        // A leader assigning outside their reporting line is denied…
-        let denied = ssr::assign(&pool, &leader, outsider, date, manana).await;
-        let message = denied
-            .expect_err("a leader assigning a non-report must be denied")
-            .to_string();
-        assert!(
-            message.contains("No tenés permisos"),
-            "unexpected error: {message}"
-        );
-
-        // …and the denial leaves no row behind.
-        let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM shift_assignments WHERE employee_id = $1")
-                .bind(outsider)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(count, 0, "a denied assignment must not create a row");
-
-        // …but their own report is assignable, and an admin assigns anyone.
-        ssr::assign(&pool, &leader, report, date, manana)
-            .await
-            .unwrap();
-        ssr::assign(&pool, &admin, outsider, date, manana)
-            .await
-            .unwrap();
-
-        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shift_assignments")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(total, 2, "the leader's report and the admin's target");
-    }
-
-    // -----------------------------------------------------------------------
-    // Tenant isolation (org A = the demo organization, org B = a second one)
-    // -----------------------------------------------------------------------
-
-    /// A second tenant with its own shift catalog (migrations seed only the
-    /// demo org's) and one employee. B's employee may point at an A manager:
-    /// no composite FK prevents such a cross-tenant link, so the queries
-    /// must not rely on it.
-    struct OrgB {
-        tenant_id: Uuid,
-        employee_id: Uuid,
-        shift_id: Uuid,
-        night_shift_id: Uuid,
-    }
-
-    async fn create_org_b(pool: &sqlx::PgPool, manager_id: Option<Uuid>) -> OrgB {
+    /// A second company with its own shift and one legajo.
+    async fn other_org(pool: &sqlx::PgPool) -> (Uuid, Uuid, Uuid) {
         let (tenant_id,): (Uuid,) = sqlx::query_as(
             "INSERT INTO organizations (name, slug) VALUES ('Org B', 'org-b') RETURNING id",
         )
         .fetch_one(pool)
         .await
         .unwrap();
-        // A shared name (`Mañana`) and one A lacks (`Guardia`).
         let (shift_id,): (Uuid,) = sqlx::query_as(
-            "INSERT INTO shifts (tenant_id, name, start_time, end_time) \
-             VALUES ($1, 'Mañana', '06:00', '14:00') RETURNING id",
-        )
-        .bind(tenant_id)
-        .fetch_one(pool)
-        .await
-        .unwrap();
-        let (night_shift_id,): (Uuid,) = sqlx::query_as(
             "INSERT INTO shifts (tenant_id, name, start_time, end_time) \
              VALUES ($1, 'Guardia', '20:00', '08:00') RETURNING id",
         )
@@ -786,333 +119,80 @@ mod tests {
         .await
         .unwrap();
         let (employee_id,): (Uuid,) = sqlx::query_as(
-            "INSERT INTO employees \
-             (tenant_id, first_name, last_name, email, position, manager_id, hire_date) \
-             VALUES ($1, 'Bruno', 'Bravo', 'bruno@orgb.dev', 'Vendedor', $2, '2023-01-02') \
-             RETURNING id",
+            "INSERT INTO employees (tenant_id, first_name, last_name, email, position, hire_date) \
+             VALUES ($1, 'Bruno', 'Bravo', 'bruno@orgb.dev', 'Vendedor', '2023-01-02') RETURNING id",
         )
         .bind(tenant_id)
-        .bind(manager_id)
         .fetch_one(pool)
         .await
         .unwrap();
-        OrgB {
-            tenant_id,
-            employee_id,
-            shift_id,
-            night_shift_id,
-        }
+        (tenant_id, employee_id, shift_id)
     }
 
-    /// Inserts an assignment row directly (any tenant, any pairing).
+    /// Inserts a row of the old roster (any tenant, any pairing).
     async fn insert_assignment(
         pool: &sqlx::PgPool,
         tenant_id: Uuid,
         employee_id: Uuid,
         date: NaiveDate,
         shift_id: Uuid,
-    ) -> Uuid {
-        let (id,): (Uuid,) = sqlx::query_as(
+    ) {
+        sqlx::query(
             "INSERT INTO shift_assignments (tenant_id, employee_id, date, shift_id) \
-             VALUES ($1, $2, $3, $4) RETURNING id",
+             VALUES ($1, $2, $3, $4)",
         )
         .bind(tenant_id)
         .bind(employee_id)
         .bind(date)
         .bind(shift_id)
-        .fetch_one(pool)
-        .await
-        .unwrap();
-        id
-    }
-
-    /// Inserts a clock event at the database clock (any tenant).
-    async fn insert_event(pool: &sqlx::PgPool, tenant_id: Uuid, employee_id: Uuid, kind: &str) {
-        sqlx::query(
-            "INSERT INTO attendance_events (tenant_id, employee_id, event_time, kind) \
-             VALUES ($1, $2, now(), $3)",
-        )
-        .bind(tenant_id)
-        .bind(employee_id)
-        .bind(kind)
         .execute(pool)
         .await
         .unwrap();
     }
 
-    /// The full stored assignment row as JSON text, to prove it is unchanged.
-    async fn assignment_snapshot(pool: &sqlx::PgPool, id: Uuid) -> String {
-        let (json,): (String,) = sqlx::query_as(
-            "SELECT row_to_json(sa)::text FROM shift_assignments sa WHERE sa.id = $1",
-        )
-        .bind(id)
-        .fetch_one(pool)
-        .await
-        .unwrap();
-        json
-    }
-
-    async fn assignment_count(pool: &sqlx::PgPool) -> i64 {
-        sqlx::query_scalar("SELECT COUNT(*) FROM shift_assignments")
-            .fetch_one(pool)
-            .await
-            .unwrap()
-    }
-
-    /// `"ok"` or the error text, so a wrong success fails with a readable diff.
-    fn outcome<T>(result: Result<T, leptos::prelude::ServerFnError>) -> String {
-        match result {
-            Ok(_) => "ok".into(),
-            Err(e) => e.to_string(),
-        }
-    }
-
-    /// A Monday, so the whole fixture falls in one week view.
-    fn monday() -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 12, 7).unwrap()
-    }
-
-    fn day(offset: u64) -> NaiveDate {
-        monday()
-            .checked_add_days(chrono::Days::new(offset))
-            .unwrap()
-    }
-
     #[sqlx::test(migrations = "./migrations")]
-    async fn roster_and_admin_views_never_show_other_tenant_rows(pool: sqlx::PgPool) {
-        let admin_emp = legajo::save(
-            &pool,
-            DEMO_ORG_ID,
-            None,
-            &employee_input("Clara", "Admin", "clara@nexo.dev", None),
-        )
-        .await
-        .unwrap();
-        let manager = legajo::save(
-            &pool,
-            DEMO_ORG_ID,
-            None,
-            &employee_input("Diego", "Fuentes", "fuentes@nexo.dev", None),
-        )
-        .await
-        .unwrap();
-        let report = legajo::save(
-            &pool,
-            DEMO_ORG_ID,
-            None,
-            &employee_input("Ana", "Ríos", "rios@nexo.dev", Some(manager)),
-        )
-        .await
-        .unwrap();
-        let admin = seed_user(&pool, "admin-a@nexo.dev", Role::Admin, Some(admin_emp)).await;
-        let leader = seed_user(&pool, "jefe@nexo.dev", Role::Leader, Some(manager)).await;
-        let employee = seed_user(&pool, "ana@nexo.dev", Role::Employee, Some(report)).await;
-        // B's employee is (wrongly) linked to A's leader as manager.
-        let b = create_org_b(&pool, Some(manager)).await;
+    async fn legacy_rows_resolve_in_the_grid_and_other_companies_never_do(pool: sqlx::PgPool) {
+        let ana = employee(&pool, "ana@nexo.dev").await;
         let manana = shift_id(&pool, "Mañana").await;
+        let (other, foreign_employee, foreign_shift) = other_org(&pool).await;
 
-        // The only valid A row of the week…
-        insert_assignment(&pool, DEMO_ORG_ID, report, day(0), manana).await;
-        // …B's own row, a B row on A's employee, an A row typed with B's
-        // shift and an A row on B's employee.
-        insert_assignment(&pool, b.tenant_id, b.employee_id, day(0), b.shift_id).await;
-        insert_assignment(&pool, b.tenant_id, report, day(1), b.shift_id).await;
-        insert_assignment(&pool, DEMO_ORG_ID, report, day(2), b.night_shift_id).await;
-        insert_assignment(&pool, DEMO_ORG_ID, b.employee_id, day(3), manana).await;
+        let tuesday = monday().succ_opt().unwrap();
+        // Ana's own row of the old grid…
+        insert_assignment(&pool, DEMO_ORG_ID, ana, monday(), manana).await;
+        // …another company's own row, a foreign row on Ana's legajo and a
+        // row of this company on the foreign legajo: only the first one is
+        // a day of this company's grid.
+        insert_assignment(&pool, other, foreign_employee, monday(), foreign_shift).await;
+        insert_assignment(&pool, other, ana, tuesday, foreign_shift).await;
+        insert_assignment(&pool, DEMO_ORG_ID, foreign_employee, tuesday, manana).await;
 
-        // Weekly roster, for every role scope.
-        for user in [&admin, &leader, &employee] {
-            let (_, _, rows) = ssr::week_for(&pool, user, Some(monday())).await.unwrap();
-            let seen: Vec<(Uuid, NaiveDate, Uuid)> = rows
-                .iter()
-                .map(|r| (r.employee_id, r.date, r.shift_id))
-                .collect();
-            assert_eq!(
-                seen,
-                vec![(report, day(0), manana)],
-                "week view of {:?}",
-                user.role
-            );
-        }
-
-        // The assign form's employee options (admin: everyone; leader:
-        // reports) never offer B's employee.
-        let options = ssr::assignable_for(&pool, &admin).await.unwrap();
-        let mut option_ids: Vec<Uuid> = options.iter().map(|o| o.id).collect();
-        option_ids.sort();
-        let mut expected = vec![admin_emp, manager, report];
-        expected.sort();
-        assert_eq!(option_ids, expected, "admin options");
-        let options = ssr::assignable_for(&pool, &leader).await.unwrap();
-        let option_ids: Vec<Uuid> = options.iter().map(|o| o.id).collect();
-        assert_eq!(option_ids, vec![report], "leader options");
-
-        // B's clock marks (an open shift on A's employee and B's own) never
-        // reach A's clock or history…
-        insert_event(&pool, b.tenant_id, report, "in").await;
-        insert_event(&pool, b.tenant_id, b.employee_id, "in").await;
-        // …nor does an A mark on B's employee.
-        insert_event(&pool, DEMO_ORG_ID, b.employee_id, "in").await;
-
-        let clock = clock_db::today_clock(&pool, DEMO_ORG_ID, report)
+        let sunday = monday().checked_add_days(chrono::Days::new(6)).unwrap();
+        let range = range_for(&pool, DEMO_ORG_ID, View::Admin, monday(), sunday)
             .await
             .unwrap();
         assert_eq!(
-            clock.phase,
-            crate::attendance::marks::ClockPhase::Idle,
-            "B's open shift must not open A's"
+            range
+                .people
+                .iter()
+                .map(|person| person.id)
+                .collect::<Vec<_>>(),
+            vec![ana],
+            "only the company's own legajo"
         );
-
-        let own = clock_db::history(&pool, DEMO_ORG_ID, report, "")
-            .await
-            .unwrap();
+        let day = range.day(ana, monday()).unwrap();
+        assert_eq!(day.shifts.len(), 1, "the company's own row only");
+        assert_eq!(day.shifts[0].id, manana);
+        // A row of the old grid is a published manual entry: the person
+        // sees it and no draft counter counts it.
+        let rule = &day.rules[0];
+        assert_eq!(rule.origin, RuleOrigin::Legacy);
+        assert!(!rule.draft);
+        assert_eq!(day.source, crate::turnos::schedule::Source::Manual);
+        assert_eq!(range.drafts, 0);
+        // Another company's row on this legajo is not a day of this grid.
         assert!(
-            own.days.iter().all(|row| row.marks.is_empty()),
-            "A's month history shows B's marks"
+            range.day(ana, tuesday).unwrap().shifts.is_empty(),
+            "a row of another company reached the grid"
         );
-        let foreign = clock_db::history(&pool, DEMO_ORG_ID, b.employee_id, "")
-            .await
-            .unwrap();
-        let missing = clock_db::history(&pool, DEMO_ORG_ID, Uuid::new_v4(), "")
-            .await
-            .unwrap();
-        assert!(
-            foreign.days.iter().all(|row| row.marks.is_empty()),
-            "B's employee in A's tenant behaves like a nonexistent one"
-        );
-        assert!(
-            missing.days.iter().all(|row| row.marks.is_empty()),
-            "a nonexistent employee has no marks"
-        );
-
-        // A's start is judged on A's marks only (B's open `in` on the same
-        // employee must not block it).
-        clock_db::act(&pool, DEMO_ORG_ID, report, Action::Start)
-            .await
-            .unwrap();
-        let clock = clock_db::today_clock(&pool, DEMO_ORG_ID, report)
-            .await
-            .unwrap();
-        assert_eq!(clock.phase, crate::attendance::marks::ClockPhase::Running);
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn assigning_other_tenant_employee_behaves_like_nonexistent(pool: sqlx::PgPool) {
-        let manager = legajo::save(
-            &pool,
-            DEMO_ORG_ID,
-            None,
-            &employee_input("Diego", "Fuentes", "fuentes@nexo.dev", None),
-        )
-        .await
-        .unwrap();
-        let admin = seed_user(&pool, "admin-a@nexo.dev", Role::Admin, None).await;
-        let leader = seed_user(&pool, "jefe@nexo.dev", Role::Leader, Some(manager)).await;
-        // B's employee is (wrongly) linked to A's leader as manager.
-        let b = create_org_b(&pool, Some(manager)).await;
-        let manana = shift_id(&pool, "Mañana").await;
-
-        for actor in [&admin, &leader] {
-            let foreign = outcome(ssr::assign(&pool, actor, b.employee_id, monday(), manana).await);
-            let missing =
-                outcome(ssr::assign(&pool, actor, Uuid::new_v4(), monday(), manana).await);
-            assert_eq!(foreign, missing, "{:?}", actor.role);
-            assert!(
-                foreign.contains("El legajo no existe."),
-                "unexpected outcome: {foreign}"
-            );
-        }
-        assert_eq!(assignment_count(&pool).await, 0, "no row written");
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn assigning_other_tenant_shift_behaves_like_nonexistent(pool: sqlx::PgPool) {
-        let employee = legajo::save(
-            &pool,
-            DEMO_ORG_ID,
-            None,
-            &employee_input("Ana", "Ríos", "rios@nexo.dev", None),
-        )
-        .await
-        .unwrap();
-        let admin = seed_user(&pool, "admin-a@nexo.dev", Role::Admin, None).await;
-        let b = create_org_b(&pool, None).await;
-
-        let missing = outcome(ssr::assign(&pool, &admin, employee, monday(), Uuid::new_v4()).await);
-        assert!(
-            missing.contains("Ese turno no existe."),
-            "unexpected outcome: {missing}"
-        );
-        for shift in [b.shift_id, b.night_shift_id] {
-            let foreign = outcome(ssr::assign(&pool, &admin, employee, monday(), shift).await);
-            assert_eq!(foreign, missing, "shift {shift}");
-        }
-        assert_eq!(assignment_count(&pool).await, 0, "no row written");
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn assign_never_overwrites_other_tenant_assignment(pool: sqlx::PgPool) {
-        let report = legajo::save(
-            &pool,
-            DEMO_ORG_ID,
-            None,
-            &employee_input("Ana", "Ríos", "rios@nexo.dev", None),
-        )
-        .await
-        .unwrap();
-        let admin = seed_user(&pool, "admin-a@nexo.dev", Role::Admin, None).await;
-        let b = create_org_b(&pool, None).await;
-        let tarde = shift_id(&pool, "Tarde").await;
-
-        // B's own row, and a B row on A's employee: both hold an
-        // (employee, date) key A's admin may target.
-        let b_own = insert_assignment(&pool, b.tenant_id, b.employee_id, day(0), b.shift_id).await;
-        let b_on_a = insert_assignment(&pool, b.tenant_id, report, day(1), b.shift_id).await;
-        let own_before = assignment_snapshot(&pool, b_own).await;
-        let on_a_before = assignment_snapshot(&pool, b_on_a).await;
-
-        // B's employee: rejected exactly like a nonexistent one.
-        let foreign = outcome(ssr::assign(&pool, &admin, b.employee_id, day(0), tarde).await);
-        assert!(
-            foreign.contains("El legajo no existe."),
-            "unexpected outcome: {foreign}"
-        );
-
-        // A's employee on a key B already holds: the upsert must neither
-        // rewrite B's row nor move it into A.
-        let conflict = outcome(ssr::assign(&pool, &admin, report, day(1), tarde).await);
-        assert!(
-            conflict.contains("No se pudo asignar el turno."),
-            "unexpected outcome: {conflict}"
-        );
-
-        assert_eq!(assignment_snapshot(&pool, b_own).await, own_before);
-        assert_eq!(assignment_snapshot(&pool, b_on_a).await, on_a_before);
-        assert_eq!(assignment_count(&pool).await, 2, "no row written");
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn shift_catalog_excludes_other_tenant(pool: sqlx::PgPool) {
-        let b = create_org_b(&pool, None).await;
-
-        let shifts = ssr::list_templates(&pool, DEMO_ORG_ID).await.unwrap();
-        let mut names: Vec<&str> = shifts.iter().map(|s| s.name.as_str()).collect();
-        names.sort();
-        assert_eq!(names, vec!["Descanso", "Mañana", "Noche", "Tarde"]);
-        assert!(shifts
-            .iter()
-            .all(|s| s.id != b.shift_id && s.id != b.night_shift_id));
-
-        // B sees exactly its own catalog.
-        let mut b_ids: Vec<Uuid> = ssr::list_templates(&pool, b.tenant_id)
-            .await
-            .unwrap()
-            .iter()
-            .map(|s| s.id)
-            .collect();
-        b_ids.sort();
-        let mut expected = vec![b.shift_id, b.night_shift_id];
-        expected.sort();
-        assert_eq!(b_ids, expected);
     }
 }
