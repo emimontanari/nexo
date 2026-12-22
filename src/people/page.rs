@@ -23,7 +23,9 @@ use leptos_router::NavigateOptions;
 use uuid::Uuid;
 
 use super::profile::profile_href;
-use super::{list_people, PeopleCursor, PeopleInput, PeoplePage, PeopleQuery, PersonRow, Sort};
+use super::{
+    list_people, PeopleCursor, PeopleInput, PeoplePage, PeopleQuery, PersonRow, Sort, NO_POSITION,
+};
 use crate::attendance::clock::refusal_text;
 use crate::permissions::roles::DENIED;
 use crate::permissions::{held, Permission};
@@ -587,7 +589,7 @@ fn PersonLine(row: PersonRow, ui: Ui, needle: StoredValue<String>) -> impl IntoV
     let id = row.id;
     let search = needle.get_value();
     let position = if row.position.trim().is_empty() {
-        view! { <span class="text-ink-muted">"Sin puesto"</span> }.into_any()
+        view! { <span class="text-ink-muted">{NO_POSITION}</span> }.into_any()
     } else {
         row.position.clone().into_any()
     };

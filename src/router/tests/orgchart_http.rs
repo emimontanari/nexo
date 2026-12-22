@@ -308,11 +308,16 @@ async fn the_page_renders_every_state_the_server_knows(pool: sqlx::PgPool) {
     assert!(body.contains(r#"aria-label="Ir al perfil de Camila González""#));
     // The connectors' layer has the canvas's size: Lucas's two reports
     // side by side and Natalia beside them, three levels.
-    let layer = open_tags(&body, "pointer-events-none absolute");
+    let layer = open_tags(
+        &body,
+        "pointer-events-none absolute top-0 left-0 overflow-visible",
+    );
     assert_eq!(layer.len(), 1, "{body}");
     assert_eq!(attr(layer[0], "width"), Some("944"));
     assert_eq!(attr(layer[0], "height"), Some("708"));
-    let start = body.find("pointer-events-none absolute").unwrap();
+    let start = body
+        .find("pointer-events-none absolute top-0 left-0 overflow-visible")
+        .unwrap();
     let svg = &body[start..start + body[start..].find("</svg>").unwrap()];
     assert!(svg.contains(r#"<path d="M"#), "{svg}");
     let dashed = open_tags(svg, "stroke-dasharray");
@@ -462,4 +467,220 @@ async fn a_company_of_400_draws_only_the_open_branches(pool: sqlx::PgPool) {
     assert!(card(&body, leaf).contains(">Vos</span>"));
     eprintln!("400 people, leaf: {} cards, {} bytes", 40, body.len());
     assert!(body.len() < MAX_BODY, "{} bytes", body.len());
+}
+
+/// Follow-ups of the T4 review: the e-mail only with the directory
+/// (R1-001), an área id that is not one of the company's is no filter and
+/// an área nobody belongs to says only that (R2-001, R3-002).
+#[sqlx::test(migrations = "./migrations")]
+async fn the_email_needs_the_directory_and_a_foreign_area_is_no_filter(pool: sqlx::PgPool) {
+    let people = seed(&pool).await;
+    let other = seed_org(&pool, "otra").await;
+    let foreign_area = area(&pool, other, "Ventas").await;
+    let lone = area(&pool, DEMO_ORG_ID, "Vacía").await;
+    let app = test_router(pool.clone());
+    let session = login(app.clone(), "martina@nexo.test").await;
+
+    // With the directory: the e-mail in the answer and on the card.
+    let (_, text) = chart(app.clone(), Some(&session)).await;
+    assert!(text.contains(r#""email":"carolina@nexo.test""#), "{text}");
+    let (_, plain) = page_at(app.clone(), "/panel/organigrama", &session).await;
+    assert!(card(&plain, people.camila).contains(">camila@nexo.test</p>"));
+
+    // An área id that is not the company's, well formed or not: the page
+    // without a filter.
+    let expected = cards(&plain).len();
+    for query in [
+        format!("?area={}", Uuid::new_v4()),
+        format!("?area={foreign_area}"),
+        "?area=no-es-un-id".to_owned(),
+    ] {
+        let (status, body) =
+            page_at(app.clone(), &format!("/panel/organigrama{query}"), &session).await;
+        assert_eq!(status, StatusCode::OK, "{query}");
+        assert_eq!(cards(&body).len(), expected, "{query}");
+        assert!(!body.contains("Quitar filtro"), "{query}: {body}");
+        assert!(!body.contains("Área <b"), "{query}: {body}");
+        assert!(!body.contains("Nadie pertenece"), "{query}: {body}");
+    }
+    // An área of the company nobody belongs to: exactly that.
+    let (_, body) = page_at(
+        app.clone(),
+        &format!("/panel/organigrama?area={lone}"),
+        &session,
+    )
+    .await;
+    assert!(
+        body.contains("<span>Nadie pertenece al área seleccionada.</span>"),
+        "{body}"
+    );
+    assert!(!body.contains("Área <b"), "{body}");
+    assert!(body.contains(">Quitar filtro</a>"), "{body}");
+
+    // Without the directory: no e-mail in the answer nor on the cards;
+    // the seniority stays.
+    revoke(&pool, "usuarios.ver_directorio").await;
+    let session = login(app.clone(), "martina@nexo.test").await;
+    let (status, text) = chart(app.clone(), Some(&session)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        !text.contains("\"email\"") && !text.contains("@nexo.test"),
+        "{text}"
+    );
+    assert!(text.contains("\"hire_date\""), "{text}");
+    let (_, body) = page_at(app.clone(), "/panel/organigrama", &session).await;
+    let camila = card(&body, people.camila);
+    assert!(!camila.contains("@nexo.test"), "{camila}");
+    assert!(camila.contains(">6 meses</span>"), "{camila}");
+    let _ = people.operaciones;
+}
+
+/// The floating controls of a rendered chart, by accessible name.
+fn control(body: &str, label: &str) -> Option<String> {
+    open_tags(body, &format!(r#"aria-label="{label}""#))
+        .into_iter()
+        .next()
+        .map(str::to_owned)
+}
+
+/// T5 (S4 and S9): the reader arrives at their own card, with their
+/// manager above and their own branch open; the controls and the search.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_reader_arrives_at_their_card_with_the_controls(pool: sqlx::PgPool) {
+    let people = seed(&pool).await;
+    let app = test_router(pool.clone());
+    let session = login(app.clone(), "lucas@nexo.test").await;
+    let (status, body) = page_at(app.clone(), "/panel/organigrama", &session).await;
+    assert_eq!(status, StatusCode::OK);
+    // Lucas: Carolina above, his two reports below (his branch opens one
+    // level), Natalia's branch closed.
+    let drawn = cards(&body);
+    let expected: Vec<String> = [
+        people.carolina,
+        people.lucas,
+        people.camila,
+        people.martina,
+        people.natalia,
+    ]
+    .iter()
+    .map(Uuid::to_string)
+    .collect();
+    assert_eq!(drawn, expected);
+    let lucas = card(&body, people.lucas);
+    assert!(lucas.contains(">Vos</span>"), "{lucas}");
+    assert_eq!(attr(counter(lucas).unwrap(), "aria-expanded"), Some("true"));
+    assert!(
+        lucas.contains(&format!(r#"id="org-card-{}""#, people.lucas)),
+        "{lucas}"
+    );
+    assert!(lucas.contains(r#"tabindex="-1""#), "{lucas}");
+    // The controls, at 100 %: nothing disabled yet.
+    for label in ["Acercar", "Alejar", "Ver todo el organigrama", "Ir a mí"] {
+        let button = control(&body, label).unwrap_or_else(|| panic!("{label}: {body}"));
+        let class = attr(&button, "class").unwrap_or_default();
+        let without_class = button.replace(class, "");
+        assert!(!without_class.contains("disabled"), "{label}: {button}");
+    }
+    assert!(body.contains(r#"aria-label="Controles del organigrama""#));
+    assert!(body.contains(">100 %</output>"), "{body}");
+    // The search.
+    assert!(body.contains(">Buscar en el organigrama</label>"), "{body}");
+    assert!(
+        body.contains(r#"placeholder="Buscar por nombre o email""#),
+        "{body}"
+    );
+    assert!(!body.contains("data-ringed"), "nobody ringed: {body}");
+    assert!(!body.contains("Mostrando a"), "{body}");
+
+    // Without a legajo: the top, and no "Ir a mí".
+    let session = login(app.clone(), "sin-legajo@nexo.test").await;
+    let (_, body) = page_at(app.clone(), "/panel/organigrama", &session).await;
+    assert!(control(&body, "Ir a mí").is_none(), "{body}");
+    assert!(control(&body, "Acercar").is_some());
+    assert_eq!(cards(&body).len(), 3, "Carolina and her two reports");
+
+    // Without the directory: the search is by name only.
+    revoke(&pool, "usuarios.ver_directorio").await;
+    let session = login(app.clone(), "lucas@nexo.test").await;
+    let (_, body) = page_at(app.clone(), "/panel/organigrama", &session).await;
+    assert!(
+        body.contains(r#"placeholder="Buscar por nombre""#),
+        "{body}"
+    );
+}
+
+/// `?persona=<id>` (the links of the directory and of the profile): the
+/// chain opens and the card is ringed, already in the server's page; any
+/// other value is no parameter.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_person_asked_for_opens_their_chain_and_nothing_else_does(pool: sqlx::PgPool) {
+    let people = seed(&pool).await;
+    let other = seed_org(&pool, "otra").await;
+    let foreign = person(&pool, other, "Zoe", "Ajena", "zoe@otra.test", "2020-01-02").await;
+    let gone = person(
+        &pool,
+        DEMO_ORG_ID,
+        "Inactiva",
+        "Prueba",
+        "inactiva@nexo.test",
+        "2019-01-02",
+    )
+    .await;
+    place(&pool, gone, Some(people.diego), people.operaciones).await;
+    sqlx::query("UPDATE employees SET status = 'inactive' WHERE id = $1")
+        .bind(gone)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = test_router(pool.clone());
+    let session = login(app.clone(), "martina@nexo.test").await;
+
+    let path = format!("/panel/organigrama?persona={}", people.diego);
+    let (status, body) = page_at(app.clone(), &path, &session).await;
+    assert_eq!(status, StatusCode::OK);
+    let drawn = cards(&body);
+    let expected: Vec<String> = [
+        people.carolina,
+        people.lucas,
+        people.camila,
+        people.martina,
+        people.natalia,
+        people.diego,
+    ]
+    .iter()
+    .map(Uuid::to_string)
+    .collect();
+    assert_eq!(drawn, expected, "Diego's chain open, his branch closed");
+    assert!(card(&body, people.diego).contains("data-ringed"), "{body}");
+    assert_eq!(body.matches("data-ringed").count(), 1, "{body}");
+    assert!(
+        body.contains(r#"<span>Mostrando a <b class="font-semibold">Diego Fernández</b></span>"#),
+        "{body}"
+    );
+    assert!(body.contains(">Volver al directorio</a>"), "{body}");
+
+    // An unknown, malformed, inactive or another company's id: exactly
+    // the page without the parameter.
+    let (_, plain) = page_at(app.clone(), "/panel/organigrama", &session).await;
+    for value in [
+        Uuid::new_v4().to_string(),
+        "no-es-un-id".to_owned(),
+        gone.to_string(),
+        foreign.to_string(),
+    ] {
+        let (status, body) = page_at(
+            app.clone(),
+            &format!("/panel/organigrama?persona={value}"),
+            &session,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(cards(&body), cards(&plain), "{value}");
+        assert!(!body.contains("data-ringed"), "{value}");
+        assert!(!body.contains("Mostrando a"), "{value}");
+        assert!(
+            !body.contains("Zoe") && !body.contains("Inactiva"),
+            "{value}"
+        );
+    }
 }

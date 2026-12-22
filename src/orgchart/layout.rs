@@ -51,8 +51,11 @@ pub struct Placed {
     pub other_area: bool,
     /// Whether its reports are drawn below it.
     pub open: bool,
-    /// Whether its counter expands and collapses it (it has reports and is
-    /// not a context card).
+    /// The reports its counter counts: every active one, or under a filter
+    /// the ones the filter shows.
+    pub reports: u32,
+    /// Whether its counter expands and collapses it (it counts reports and
+    /// is not a context card).
     pub toggles: bool,
 }
 
@@ -96,6 +99,7 @@ impl Layout {
 /// What one subtree needs while it is measured.
 struct Measured<'a> {
     node: &'a OrgNode,
+    reports: u32,
     width: f64,
     other_area: bool,
     open: bool,
@@ -116,8 +120,17 @@ fn measure<'a>(node: &'a OrgNode, open: &HashSet<Uuid>, filter: Option<Uuid>) ->
         Vec::new()
     };
     let width = row_width(&kids).max(CARD_W);
+    let reports = match filter {
+        None => node.reports,
+        Some(_) => node
+            .children
+            .iter()
+            .filter(|child| node_visible(child, filter))
+            .count() as u32,
+    };
     Measured {
         node,
+        reports,
         width,
         other_area,
         open: is_open,
@@ -143,7 +156,8 @@ fn place(m: &Measured<'_>, left: f64, depth: usize, out: &mut Layout) -> f64 {
         depth,
         other_area: m.other_area,
         open: m.open,
-        toggles: m.node.reports > 0 && !m.other_area,
+        reports: m.reports,
+        toggles: m.reports > 0 && !m.other_area,
     });
     let x = if m.kids.is_empty() {
         left + (m.width - CARD_W) / 2.0
@@ -219,9 +233,17 @@ pub fn layout(forest: &[OrgNode], open: &HashSet<Uuid>, filter: Option<Uuid>) ->
 }
 
 /// The branches open when the page is drawn: without a filter, the top of
-/// the company and the chain of managers down to `me`, so one's own card
-/// shows; with one, every branch that leads to the área.
-pub fn initial_open(forest: &[OrgNode], me: Option<Uuid>, filter: Option<Uuid>) -> HashSet<Uuid> {
+/// the company, the chain of managers down to `me` and `me`'s own branch,
+/// one level (S9: «Cada persona se ve a sí misma, con su jefe arriba y su
+/// equipo abajo»), and the chain down to `focus` (the person the URL asks
+/// for); with one, every branch that leads to the área. Anybody not in the
+/// chart (or not shown by the filter) opens nothing.
+pub fn initial_open(
+    forest: &[OrgNode],
+    me: Option<Uuid>,
+    filter: Option<Uuid>,
+    focus: Option<Uuid>,
+) -> HashSet<Uuid> {
     let mut open = HashSet::new();
     if filter.is_some() {
         fn all(node: &OrgNode, filter: Option<Uuid>, open: &mut HashSet<Uuid>) {
@@ -246,26 +268,28 @@ pub fn initial_open(forest: &[OrgNode], me: Option<Uuid>, filter: Option<Uuid>) 
     }
     open.extend(forest.iter().map(|root| root.id));
     if let Some(me) = me {
-        fn chain(node: &OrgNode, me: Uuid, path: &mut Vec<Uuid>) -> bool {
-            if node.id == me {
-                return true;
-            }
-            path.push(node.id);
-            if node.children.iter().any(|child| chain(child, me, path)) {
-                return true;
-            }
-            path.pop();
-            false
-        }
-        for root in forest {
-            let mut path = Vec::new();
-            if chain(root, me, &mut path) {
-                open.extend(path);
-                break;
+        if let Some(chain) = super::view::chain_to(forest, me, None) {
+            open.extend(chain);
+            if find(forest, me).is_some_and(|node| !node.children.is_empty()) {
+                open.insert(me);
             }
         }
     }
+    if let Some(focus) = focus {
+        open.extend(super::view::chain_to(forest, focus, None).unwrap_or_default());
+    }
     open
+}
+
+/// The node of `id` in `forest`.
+pub fn find(forest: &[OrgNode], id: Uuid) -> Option<&OrgNode> {
+    forest.iter().find_map(|node| {
+        if node.id == id {
+            Some(node)
+        } else {
+            find(&node.children, id)
+        }
+    })
 }
 
 /// The branches the reader opened or closed, for one filter: changing the
@@ -285,6 +309,23 @@ impl Flips {
         }
         if !self.ids.remove(&id) {
             self.ids.insert(id);
+        }
+    }
+
+    /// Opens every one of `ids` that is closed under `filter` (the chains
+    /// "Ir a mí", the search and a person asked for open), from `initial`:
+    /// the same changes a press of each counter would make.
+    pub fn open(
+        &mut self,
+        filter: Option<Uuid>,
+        initial: &HashSet<Uuid>,
+        ids: impl IntoIterator<Item = Uuid>,
+    ) {
+        let current = self.apply(filter, initial.clone());
+        for id in ids {
+            if !current.contains(&id) {
+                self.toggle(filter, id);
+            }
         }
     }
 

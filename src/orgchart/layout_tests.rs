@@ -30,7 +30,7 @@ fn node(n: u128, a: u128, children: Vec<OrgNode>) -> OrgNode {
         position: "Puesto".into(),
         department: Some(format!("Área {a}")),
         department_id: Some(area(a)),
-        email: format!("p{n}@nexo.test"),
+        email: Some(format!("p{n}@nexo.test")),
         hire_date: NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
         reports: children.len() as u32,
         children,
@@ -202,7 +202,7 @@ fn the_filter_keeps_the_area_and_its_managers_as_dashed_context() {
     assert_eq!(drawn, [id(1), id(2)]);
     let one = l.card(id(1)).unwrap();
     assert!(one.other_area && !one.toggles && one.open);
-    let l = layout(&forest, &initial_open(&forest, None, only), only);
+    let l = layout(&forest, &initial_open(&forest, None, only, None), only);
     let drawn: Vec<Uuid> = l.cards.iter().map(|card| card.id).collect();
     assert_eq!(drawn, [id(1), id(2), id(3)], "4 is of another área");
     assert!(!l.card(id(2)).unwrap().other_area);
@@ -233,17 +233,17 @@ fn the_page_opens_the_top_and_the_chain_down_to_the_reader() {
         ),
         node(7, 1, vec![leaf(8)]),
     ];
-    let open = initial_open(&forest, Some(id(4)), None);
+    let open = initial_open(&forest, Some(id(4)), None, None);
     let expected: HashSet<Uuid> = [1, 2, 3, 7].map(id).into_iter().collect();
     assert_eq!(open, expected);
     let l = layout(&forest, &open, None);
     assert!(l.card(id(4)).is_some(), "one's own card shows");
     assert!(l.card(id(6)).is_none());
     // Nobody to look for: the top only.
-    let open = initial_open(&forest, None, None);
+    let open = initial_open(&forest, None, None, None);
     assert_eq!(open, [1, 7].map(id).into_iter().collect());
     // Somebody who is not in the chart (no legajo, or outside it).
-    assert_eq!(initial_open(&forest, Some(id(99)), None), open);
+    assert_eq!(initial_open(&forest, Some(id(99)), None, None), open);
     // With a filter: every branch toward the área.
     let mixed = vec![node(
         1,
@@ -253,7 +253,7 @@ fn the_page_opens_the_top_and_the_chain_down_to_the_reader() {
             node(5, 1, vec![leaf(6)]),
         ],
     )];
-    let open = initial_open(&mixed, Some(id(6)), Some(area(2)));
+    let open = initial_open(&mixed, Some(id(6)), Some(area(2)), None);
     assert_eq!(open, [1, 2].map(id).into_iter().collect());
 }
 
@@ -322,4 +322,29 @@ fn the_seniority_chip_counts_whole_years_or_months() {
         seniority_chip(day("2024-02-29"), day("2025-03-01")),
         "1 año"
     );
+}
+
+/// Under a filter the counter counts and opens only the reports the filter
+/// shows; a manager of the área whose reports are all of other áreas has
+/// no counter.
+#[test]
+fn under_a_filter_the_counter_counts_the_reports_shown() {
+    // 1 (área 2) leads 2 (área 2), 3 (área 1) and 4 (área 1); 5 (área 2)
+    // leads only 6 (área 1).
+    let forest = vec![
+        node(1, 2, vec![node(2, 2, vec![]), leaf(3), leaf(4)]),
+        node(5, 2, vec![leaf(6)]),
+    ];
+    let only = Some(area(2));
+    let l = layout(&forest, &initial_open(&forest, None, only, None), only);
+    let one = l.card(id(1)).unwrap();
+    assert_eq!(one.reports, 1);
+    assert!(one.toggles);
+    let five = l.card(id(5)).unwrap();
+    assert_eq!(five.reports, 0);
+    assert!(!five.toggles, "nobody of the área reports to them");
+    // Without a filter, every active report.
+    let l = layout(&forest, &all_open(&forest), None);
+    assert_eq!(l.card(id(1)).unwrap().reports, 3);
+    assert_eq!(l.card(id(5)).unwrap().reports, 1);
 }

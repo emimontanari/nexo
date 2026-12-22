@@ -39,6 +39,9 @@ pub use profile_page::PersonProfilePage;
 pub const PAGE_HREF: &str = crate::shell::nav::DIRECTORY_ROUTE;
 /// Rows per page ("Cargar más" asks for the next ones).
 pub const PAGE_SIZE: i64 = 10;
+/// What a person without a position shows, wherever a position goes (the
+/// directory, the public profile, the organigrama).
+pub const NO_POSITION: &str = "Sin puesto";
 /// A sort that is not one of [`Sort::ALL`].
 pub const UNKNOWN_SORT: &str = "El orden elegido no existe.";
 

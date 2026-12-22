@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 pub mod canvas;
 pub mod layout;
+pub mod view;
 
 pub use canvas::OrgChartPage;
 
@@ -33,7 +34,10 @@ pub struct OrgNode {
     pub position: String,
     pub department: Option<String>,
     pub department_id: Option<Uuid>,
-    pub email: String,
+    /// Directory data (R1-001 of the T4 review): only for a reader who
+    /// holds `usuarios.ver_directorio`; otherwise not in the answer at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
     /// For the seniority chip ([`layout::seniority_chip`]).
     pub hire_date: NaiveDate,
     /// How many active people report to them directly (oneself never).
@@ -69,13 +73,13 @@ pub async fn org_chart() -> Result<ChartData, ServerFnError> {
     use crate::auth::ssr::pool;
     use crate::permissions::{ssr::require, Permission};
 
-    let (user, _) = require(Permission::OrgChart).await?;
+    let (user, grants) = require(Permission::OrgChart).await?;
     let pool = pool().await?;
     let now = request_instant().await;
     crate::leaves::failures::masked(
         "org_chart",
         user.tenant_id,
-        crate::orgchart::ssr::org_chart_at(&pool, &user, now).await,
+        crate::orgchart::ssr::org_chart_at(&pool, &user, &grants, now).await,
     )
 }
 
@@ -110,6 +114,8 @@ pub mod ssr {
     use super::{ChartData, OrgNode};
     use crate::auth::AuthUser;
     use crate::employees::Employee;
+    use crate::permissions::ssr::Grants;
+    use crate::permissions::Permission;
     use chrono::{DateTime, Utc};
     use leptos::prelude::*;
     use sqlx::PgPool;
@@ -134,11 +140,14 @@ pub mod ssr {
     pub async fn org_chart_at(
         pool: &PgPool,
         user: &AuthUser,
+        grants: &Grants,
         now: DateTime<Utc>,
     ) -> Result<ChartData, ServerFnError> {
         let rows = fetch_employees(pool, user.tenant_id).await?;
         let all: Vec<&Employee> = rows.iter().collect();
-        let tree = build_forest(&all);
+        // A colleague's e-mail is directory data.
+        let emails = grants.holds(Permission::Directory);
+        let tree = build_forest(&all, emails);
         let departments =
             crate::employees::ssr::list_departments_in_tenant(pool, user.tenant_id).await?;
         let today = crate::leaves::clock::today_at(pool, user.tenant_id, now).await?;
@@ -180,7 +189,7 @@ pub mod ssr {
     /// emitted again — the build always terminates and a cycle member
     /// appears exactly once, at its first position. Rows no root reaches
     /// (a pure cycle has no root) become extra roots in fetch order.
-    fn build_forest(rows: &[&Employee]) -> Vec<OrgNode> {
+    fn build_forest(rows: &[&Employee], emails: bool) -> Vec<OrgNode> {
         let ids: HashSet<Uuid> = rows.iter().map(|employee| employee.id).collect();
         let mut children_of: HashMap<Uuid, Vec<&Employee>> = HashMap::new();
         let mut roots: Vec<&Employee> = Vec::new();
@@ -199,13 +208,13 @@ pub mod ssr {
         let mut forest: Vec<OrgNode> = Vec::new();
         for employee in roots {
             if visited.insert(employee.id) {
-                forest.push(build_node(employee, &children_of, &mut visited));
+                forest.push(build_node(employee, &children_of, &mut visited, emails));
             }
         }
 
         for employee in rows.iter().copied() {
             if visited.insert(employee.id) {
-                forest.push(build_node(employee, &children_of, &mut visited));
+                forest.push(build_node(employee, &children_of, &mut visited, emails));
             }
         }
         forest
@@ -216,6 +225,7 @@ pub mod ssr {
         employee: &Employee,
         children_of: &HashMap<Uuid, Vec<&Employee>>,
         visited: &mut HashSet<Uuid>,
+        emails: bool,
     ) -> OrgNode {
         let mut children = Vec::new();
         let mut reports = 0;
@@ -226,7 +236,7 @@ pub mod ssr {
                 }
                 // Skip a report already emitted elsewhere (cycle guard).
                 if visited.insert(report.id) {
-                    children.push(build_node(report, children_of, visited));
+                    children.push(build_node(report, children_of, visited, emails));
                 }
             }
         }
@@ -237,7 +247,7 @@ pub mod ssr {
             position: employee.position.clone(),
             department: employee.department.clone(),
             department_id: employee.department_id,
-            email: employee.email.clone(),
+            email: emails.then(|| employee.email.clone()),
             hire_date: employee.hire_date,
             reports,
             children,
@@ -247,6 +257,8 @@ pub mod ssr {
 
 #[cfg(test)]
 mod layout_tests;
+#[cfg(test)]
+mod view_tests;
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
@@ -392,7 +404,7 @@ mod tests {
             position: "Puesto".into(),
             department: department_id.map(|_| "Área".into()),
             department_id,
-            email: "nombre@nexo.dev".into(),
+            email: Some("nombre@nexo.dev".into()),
             hire_date: chrono::NaiveDate::from_ymd_opt(2024, 3, 1).unwrap(),
             reports: children.len() as u32,
             children,
@@ -406,7 +418,17 @@ mod tests {
 
     /// The forest `user` reads.
     async fn tree_of(pool: &sqlx::PgPool, user: &AuthUser) -> Vec<OrgNode> {
-        ssr::org_chart_at(pool, user, now()).await.unwrap().tree
+        chart_at(pool, user, now()).await.tree
+    }
+
+    /// The chart `user` reads at `at`, with their grants.
+    async fn chart_at(
+        pool: &sqlx::PgPool,
+        user: &AuthUser,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> super::ChartData {
+        let grants = crate::permissions::ssr::resolve(pool, user).await.unwrap();
+        ssr::org_chart_at(pool, user, &grants, at).await.unwrap()
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -570,7 +592,7 @@ mod tests {
         // leader, an admin and an account without a legajo (S18); children
         // in fetch order (Puente < Vera; Rios < Soto).
         for viewer in [user.clone(), leader, admin(), no_legajo] {
-            let chart = ssr::org_chart_at(&pool, &viewer, now()).await.unwrap();
+            let chart = chart_at(&pool, &viewer, now()).await;
             let mut ids = Vec::new();
             collect_ids(&chart.tree, &mut ids);
             assert_eq!(ids, vec![ceo, dev, head, rios, soto], "{}", viewer.email);
@@ -608,7 +630,7 @@ mod tests {
         .unwrap();
 
         // Admin of A: the whole of A, nothing of B (nodes or departments).
-        let chart = ssr::org_chart_at(&pool, &admin(), now()).await.unwrap();
+        let chart = chart_at(&pool, &admin(), now()).await;
         let (tree, departments) = (chart.tree, chart.departments);
         let mut ids = Vec::new();
         collect_ids(&tree, &mut ids);
@@ -619,7 +641,7 @@ mod tests {
 
         // A collaborator of A (the whole of A since T4): still no B nodes.
         let user = linked_user(&pool, "vendedor@nexo.dev", seller, Role::Employee).await;
-        let chart = ssr::org_chart_at(&pool, &user, now()).await.unwrap();
+        let chart = chart_at(&pool, &user, now()).await;
         let (tree, departments) = (chart.tree, chart.departments);
         let mut ids = Vec::new();
         collect_ids(&tree, &mut ids);
@@ -700,7 +722,7 @@ mod tests {
         let node = &tree[0];
         assert_eq!(node.reports, 2, "only the active reports");
         assert_eq!(node.children.len(), 2);
-        assert_eq!(node.email, "ceo@nexo.dev");
+        assert_eq!(node.email.as_deref(), Some("ceo@nexo.dev"));
         assert_eq!(
             node.hire_date,
             chrono::NaiveDate::from_ymd_opt(2024, 3, 1).unwrap()
@@ -746,11 +768,48 @@ mod tests {
         }
     }
 
+    /// A colleague's e-mail is directory data (R1-001 of the T4 review):
+    /// the node carries it only for a holder of `usuarios.ver_directorio`;
+    /// otherwise the field is not in the answer at all.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_email_travels_only_with_the_directory(pool: sqlx::PgPool) {
+        let ceo = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &input("María", "Fuentes", "ceo@nexo.dev", None, None),
+        )
+        .await
+        .unwrap();
+        let viewer = linked_user(&pool, "ceo-cuenta@nexo.dev", ceo, Role::Employee).await;
+        let tree = tree_of(&pool, &viewer).await;
+        assert_eq!(tree[0].email.as_deref(), Some("ceo@nexo.dev"));
+        sqlx::query(
+            "DELETE FROM role_permissions WHERE tenant_id = $1 \
+             AND role = 'collaborator' AND permission = 'usuarios.ver_directorio'",
+        )
+        .bind(DEMO_ORG_ID)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let tree = tree_of(&pool, &viewer).await;
+        assert_eq!(tree[0].email, None);
+        let text = leptos::serde_json::to_string(&tree).unwrap();
+        assert!(
+            !text.contains("email") && !text.contains("ceo@nexo.dev"),
+            "{text}"
+        );
+        assert!(text.contains("hire_date"), "the seniority stays: {text}");
+        // Administrador holds every permission.
+        let tree = tree_of(&pool, &admin()).await;
+        assert_eq!(tree[0].email.as_deref(), Some("ceo@nexo.dev"));
+    }
+
     /// The day the seniority chips count to is the company's.
     #[sqlx::test(migrations = "./migrations")]
     async fn the_chart_brings_the_companys_day(pool: sqlx::PgPool) {
         let late: chrono::DateTime<chrono::Utc> = "2026-12-23T02:00:00Z".parse().unwrap();
-        let chart = ssr::org_chart_at(&pool, &admin(), late).await.unwrap();
+        let chart = chart_at(&pool, &admin(), late).await;
         assert_eq!(
             chart.today,
             chrono::NaiveDate::from_ymd_opt(2026, 12, 22).unwrap()

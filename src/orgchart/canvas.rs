@@ -1,18 +1,21 @@
-//! `/panel/organigrama`: the canvas (T4 of `odd/tasks/personas.md`), after
-//! `design/personas/03-organigrama.html` and built with [`crate::ui`]: the
-//! tabs of Personas, the área filter with "Quitar filtro", and the cards
-//! with their connectors on a surface that pans by scrolling, by dragging
-//! with the mouse and with the arrow keys once focused.
+//! `/panel/organigrama`: the canvas (T4 and T5 of `odd/tasks/personas.md`),
+//! after `design/personas/03-organigrama.html` and built with [`crate::ui`]:
+//! the tabs of Personas, the search, the área filter with "Quitar filtro",
+//! and the cards with their connectors on a surface that pans by
+//! scrolling, by dragging with the mouse and with the arrow keys once
+//! focused, with floating controls to zoom, see everything and go to
+//! oneself.
 //!
 //! The server draws the whole canvas ([`super::layout::layout`]) with the
-//! branches [`super::layout::initial_open`] opens; the browser keeps it and
-//! only redraws it when a counter opens or closes a branch, or the filter
-//! of the URL changes (`?area=<id>`, which a reload or a shared link
-//! keeps). Collapsed branches are not drawn at all.
-//!
-//! What T5 adds (zoom, "ir a mí", search, centring on a person) acts on the
-//! surface's scroll and on [`stage_style`], the one place the stage is
-//! sized.
+//! branches [`super::layout::initial_open`] opens: the top, the chain down
+//! to the reader and their own branch (S9), and the chain down to the
+//! person the URL asks for (`?persona=<id>`). The browser keeps it, centres
+//! the reader (or that person, with the focus), and redraws it when a
+//! branch opens or closes (a counter, "Ir a mí", the search), the zoom
+//! changes or the URL does (`?area=<id>`, `?persona=<id>`). Collapsed
+//! branches are not drawn at all. The zoom scales the stage
+//! ([`super::view::stage_style`]) and keeps the centre of the viewport in
+//! place.
 
 use std::collections::HashMap;
 
@@ -21,17 +24,26 @@ use leptos::prelude::*;
 use leptos_router::hooks::{use_navigate, use_query_map};
 use uuid::Uuid;
 
-use super::layout::{initial_open, layout, seniority_chip, Flips, Layout, CARD_H, CARD_W};
+use super::layout::{find, initial_open, layout, seniority_chip, Flips, Layout, CARD_H, CARD_W};
+use super::view::{
+    can_zoom_in, can_zoom_out, centre_on, chain_to, chains, clamp_zoom, fit_zoom, hits_text,
+    keep_centre, search, stage_style, step_match, wheel_zoom, zoom_in, zoom_label, zoom_out,
+};
 use super::{org_chart, parse_filter, ChartData, OrgNode};
 use crate::attendance::clock::refusal_text;
+use crate::people::page::highlight;
 use crate::people::profile::profile_href;
-use crate::people::{PeopleTab, PeopleTabs};
+use crate::people::{PeopleTab, PeopleTabs, NO_POSITION};
 use crate::permissions::{held, Permission};
-use crate::shell::nav::ORG_CHART_ROUTE;
+use crate::shell::nav::{DIRECTORY_ROUTE, ORG_CHART_ROUTE};
 use crate::ui::{Avatar, AvatarSize, Icon, IconName, PageHeader};
 
 /// The área filter's parameter of the URL.
 pub const AREA_PARAM: &str = "area";
+
+/// The parameter of the person to show (the links of the directory and of
+/// the public profile, S4).
+pub const PERSON_PARAM: &str = "persona";
 
 /// The page with área `filter` (none: everybody).
 pub fn chart_href(filter: Option<Uuid>) -> String {
@@ -39,12 +51,6 @@ pub fn chart_href(filter: Option<Uuid>) -> String {
         Some(area) => format!("{ORG_CHART_ROUTE}?{AREA_PARAM}={area}"),
         None => ORG_CHART_ROUTE.to_owned(),
     }
-}
-
-/// The size of the stage the cards are placed on: the one place a zoom
-/// (T5) would scale it.
-pub fn stage_style(layout: &Layout) -> String {
-    format!("width:{}px;height:{}px", layout.width, layout.height)
 }
 
 /// Organigrama: the tabs, the filter and the canvas of the reader's
@@ -75,9 +81,9 @@ pub fn OrgChartPage() -> impl IntoView {
 struct CardData {
     name: String,
     position: String,
-    email: String,
+    /// Only for a reader who holds the directory.
+    email: Option<String>,
     chip: String,
-    reports: u32,
     manager: Option<String>,
 }
 
@@ -99,7 +105,6 @@ fn cards_of(forest: &[OrgNode], today: chrono::NaiveDate) -> HashMap<Uuid, CardD
                 position: node.position.trim().to_owned(),
                 email: node.email.clone(),
                 chip: seniority_chip(node.hire_date, today),
-                reports: node.reports,
                 manager: manager.map(str::to_owned),
                 name,
             },
@@ -120,15 +125,17 @@ fn people_in(forest: &[OrgNode], area: Uuid) -> usize {
         .sum()
 }
 
-/// "Área Operaciones: 8 personas. Las tarjetas punteadas son jefes de otra
-/// área." (or that nobody belongs to it).
+/// What follows "Área Operaciones: " for `count` people of the área (one
+/// or more): "8 personas. Las tarjetas punteadas son jefes de otra área.".
 fn filter_text(count: usize) -> String {
     match count {
-        0 => "Nadie pertenece al área seleccionada.".to_owned(),
         1 => "1 persona. Las tarjetas punteadas son jefes de otra área.".to_owned(),
         n => format!("{n} personas. Las tarjetas punteadas son jefes de otra área."),
     }
 }
+
+/// The banner of an área nobody belongs to.
+const NOBODY_IN_AREA: &str = "Nadie pertenece al área seleccionada.";
 
 const PILL: &str = "inline-flex items-center rounded-pill bg-neutral-subtle px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap text-neutral-fg";
 const PILL_BRAND: &str = "inline-flex items-center rounded-pill bg-brand-50 px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap text-brand-700";
@@ -144,21 +151,214 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
     } = chart;
     let empty = tree.is_empty();
     let cards = StoredValue::new(cards_of(&tree, today));
+    // The reader, only when the chart holds them (no legajo, or somebody
+    // left out of it, starts at the top and has no "Ir a mí").
+    let me = me.filter(|me| find(&tree, *me).is_some());
     let forest = StoredValue::new(tree);
     let query = use_query_map();
-    let filter =
-        Memo::new(move |_| query.with(|query| query.get_str(AREA_PARAM).and_then(parse_filter)));
+    // Only an área of this company filters: any other value (unparsable,
+    // deleted, another company's) is no filter.
+    let areas = StoredValue::new(
+        departments
+            .iter()
+            .map(|department| department.id)
+            .collect::<std::collections::HashSet<Uuid>>(),
+    );
+    let filter = Memo::new(move |_| {
+        query
+            .with(|query| query.get_str(AREA_PARAM).and_then(parse_filter))
+            .filter(|area| areas.with_value(|areas| areas.contains(area)))
+    });
+    // The person the URL asks for (`?persona=`): only somebody the chart
+    // shows; any other value is no parameter at all.
+    let persona = Memo::new(move |_| {
+        let filter = filter.get();
+        query
+            .with(|query| query.get_str(PERSON_PARAM).and_then(parse_filter))
+            .filter(|id| forest.with_value(|forest| chain_to(forest, *id, filter).is_some()))
+    });
+    // The one source of the open branches: what the page opens at first
+    // and the reader's changes (counters, "Ir a mí", the search).
     let flips = RwSignal::new(Flips::default());
+    let initial = Memo::new(move |_| {
+        let (filter, focus) = (filter.get(), persona.get());
+        forest.with_value(|forest| initial_open(forest, me, filter, focus))
+    });
     let open = Memo::new(move |_| {
         let filter = filter.get();
-        let initial = forest.with_value(|forest| initial_open(forest, me, filter));
-        flips.with(|flips| flips.apply(filter, initial))
+        flips.with(|flips| flips.apply(filter, initial.get()))
     });
     let canvas_layout = Memo::new(move |_| {
         let filter = filter.get();
         open.with(|open| forest.with_value(|forest| layout(forest, open, filter)))
     });
     let directory = held().has(Permission::Directory);
+    let zoom = RwSignal::new(1.0_f64);
+    let search_text = RwSignal::new(String::new());
+    let current = RwSignal::new(0_usize);
+    let matches = Memo::new(move |_| {
+        let filter = filter.get();
+        search_text.with(|text| forest.with_value(|forest| search(forest, text, filter)))
+    });
+    let searching = Memo::new(move |_| search_text.with(|text| !text.trim().is_empty()));
+    // The ringed card: the match shown, or the person the URL asks for.
+    let ringed = Memo::new(move |_| {
+        if searching.get() {
+            matches.with(|found| found.get(current.get()).copied())
+        } else {
+            persona.get()
+        }
+    });
+    let surface = NodeRef::<html::Section>::new();
+
+    // Puts the card of `id` in the centre of the canvas once it is drawn,
+    // and gives it the focus when `focus`.
+    let centre = move |id: Uuid, focus: bool| {
+        request_animation_frame(move || {
+            let Some(surface) = surface.get_untracked() else {
+                return;
+            };
+            let Some(card) = canvas_layout.with_untracked(|l| l.card(id).cloned()) else {
+                return;
+            };
+            if focus {
+                focus_card(id);
+            }
+            let (left, top) = centre_on(
+                card.x,
+                card.y,
+                zoom.get_untracked(),
+                f64::from(surface.client_width()),
+                f64::from(surface.client_height()),
+            );
+            surface.set_scroll_left(left as i32);
+            surface.set_scroll_top(top as i32);
+        });
+    };
+    // Opens the chain down to `id` and centres it.
+    let go_to = move |id: Uuid, focus: bool| {
+        let filter = filter.get_untracked();
+        if let Some(chain) = forest.with_value(|forest| chain_to(forest, id, filter)) {
+            let initial = initial.get_untracked();
+            flips.update(|flips| flips.open(filter, &initial, chain));
+        }
+        centre(id, focus);
+    };
+    // The view the reader arrives at: the person asked for, or oneself
+    // (S9), or the top of the company.
+    let home = move |focus_asked: bool| match (persona.get_untracked(), me) {
+        (Some(id), _) => centre(id, focus_asked),
+        (None, Some(me)) => centre(me, false),
+        (None, None) => {
+            let root = canvas_layout.with_untracked(|l| l.cards.first().map(|card| card.id));
+            if let Some(root) = root {
+                request_animation_frame(move || {
+                    let (Some(surface), Some(card)) = (
+                        surface.get_untracked(),
+                        canvas_layout.with_untracked(|l| l.card(root).cloned()),
+                    ) else {
+                        return;
+                    };
+                    let (left, _) = centre_on(
+                        card.x,
+                        card.y,
+                        zoom.get_untracked(),
+                        f64::from(surface.client_width()),
+                        f64::from(surface.client_height()),
+                    );
+                    surface.set_scroll_left(left as i32);
+                    surface.set_scroll_top(0);
+                });
+            }
+        }
+    };
+    // In the browser, on arrival and whenever the URL asks for another
+    // person: the view of S9, or that person with the focus.
+    Effect::new(move |_| {
+        persona.track();
+        home(true);
+    });
+    // The zoom keeps the point under the centre of the viewport in place.
+    let zoom_to = move |next: f64| {
+        let old = zoom.get_untracked();
+        let next = clamp_zoom(next);
+        if (next - old).abs() < f64::EPSILON {
+            return;
+        }
+        let scroll = surface.get_untracked().map(|surface| {
+            (
+                keep_centre(
+                    f64::from(surface.scroll_left()),
+                    f64::from(surface.client_width()),
+                    old,
+                    next,
+                ),
+                keep_centre(
+                    f64::from(surface.scroll_top()),
+                    f64::from(surface.client_height()),
+                    old,
+                    next,
+                ),
+            )
+        });
+        zoom.set(next);
+        if let Some((left, top)) = scroll {
+            request_animation_frame(move || {
+                if let Some(surface) = surface.get_untracked() {
+                    surface.set_scroll_left(left as i32);
+                    surface.set_scroll_top(top as i32);
+                }
+            });
+        }
+    };
+    let fit = move || {
+        let Some(viewport) = surface.get_untracked() else {
+            return;
+        };
+        let (width, height) = canvas_layout.with_untracked(|l| (l.width, l.height));
+        zoom.set(fit_zoom(
+            width,
+            height,
+            f64::from(viewport.client_width()),
+            f64::from(viewport.client_height()),
+        ));
+        request_animation_frame(move || {
+            if let Some(surface) = surface.get_untracked() {
+                surface.set_scroll_left(0);
+                surface.set_scroll_top(0);
+            }
+        });
+    };
+    // The search: every match's chain opens and the first is centred.
+    let show_match = move |index: usize| {
+        if let Some(id) = matches.with_untracked(|found| found.get(index).copied()) {
+            current.set(index);
+            centre(id, false);
+        }
+    };
+    let on_search = move |text: String| {
+        search_text.set(text);
+        current.set(0);
+        let filter = filter.get_untracked();
+        let found = matches.get_untracked();
+        if found.is_empty() {
+            return;
+        }
+        let chains = forest.with_value(|forest| chains(forest, &found, filter));
+        let initial = initial.get_untracked();
+        flips.update(|flips| flips.open(filter, &initial, chains));
+        show_match(0);
+    };
+    let step = move |forward: bool| {
+        let total = matches.with_untracked(Vec::len);
+        show_match(step_match(current.get_untracked(), total, forward));
+    };
+    let clear = move || {
+        search_text.set(String::new());
+        current.set(0);
+        home(false);
+    };
+
     let navigate = use_navigate();
     let on_area = move |ev: leptos::ev::Event| {
         let filter = parse_filter(&event_target_value(&ev));
@@ -172,23 +372,105 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
             .map(|department| department.name.clone())
             .unwrap_or_default()
     };
-    let banner = move || {
+    let filter_banner = move || {
         filter.get().map(|area| {
             let count = forest.with_value(|forest| people_in(forest, area));
-            let name = area_name(area);
+            let text = if count == 0 {
+                view! { <span>{NOBODY_IN_AREA}</span> }.into_any()
+            } else {
+                view! {
+                    <span>"Área " <b class="font-semibold">{area_name(area)}</b> {format!(": {}", filter_text(count))}</span>
+                }
+                .into_any()
+            };
+            view! { <p role="status" class=BANNER>{text}</p> }
+        })
+    };
+    let person_banner = move || {
+        (!searching.get())
+            .then(|| persona.get())
+            .flatten()
+            .map(|id| {
+                let name = cards.with_value(|cards| cards.get(&id).map(|card| card.name.clone()));
+                view! {
+                    <p role="status" class=BANNER>
+                        <span>"Mostrando a " <b class="font-semibold">{name}</b></span>
+                        <a href=DIRECTORY_ROUTE class=BANNER_ACTION>
+                            <Icon name=IconName::ArrowLeft size=16/>
+                            "Volver al directorio"
+                        </a>
+                    </p>
+                }
+            })
+    };
+    let nobody_banner = move || {
+        (searching.get() && matches.with(Vec::is_empty)).then(|| {
+            let text = search_text.get().trim().to_owned();
             view! {
-                <p
-                    role="status"
-                    class="absolute top-3 left-3 z-10 flex max-w-[calc(100%-1.5rem)] items-center gap-3 rounded-control border border-line bg-surface px-3.5 py-2 text-sm shadow-overlay"
-                >
-                    <span>"Área " <b class="font-semibold">{name}</b> {format!(": {}", filter_text(count))}</span>
+                <p role="status" class=BANNER>
+                    <span>"No hay nadie que coincida con " <b class="font-semibold">{format!("«{text}»")}</b> "."</span>
+                    <button type="button" class=BANNER_ACTION on:click=move |_| clear()>"Limpiar búsqueda"</button>
                 </p>
             }
         })
     };
+    let placeholder = if directory {
+        "Buscar por nombre o email"
+    } else {
+        "Buscar por nombre"
+    };
+    let hits = move || {
+        if searching.get() {
+            hits_text(current.get(), matches.with(Vec::len))
+        } else {
+            String::new()
+        }
+    };
     let tools = (!empty).then(|| {
         view! {
             <div class="flex flex-wrap items-center gap-2 pb-2">
+                <form
+                    role="search"
+                    class="flex h-11 w-full min-w-0 items-center gap-1 rounded-control border border-line-strong bg-surface pr-1 pl-3 focus-within:outline-2 focus-within:outline-brand-600 sm:h-10 sm:w-80"
+                    on:submit=|ev| ev.prevent_default()
+                >
+                    <Icon name=IconName::Search size=18 class="shrink-0 text-ink-muted"/>
+                    <label for="org-buscar" class="sr-only">"Buscar en el organigrama"</label>
+                    <input
+                        id="org-buscar"
+                        type="search"
+                        placeholder=placeholder
+                        autocomplete="off"
+                        class="h-full min-w-0 flex-1 border-0 bg-transparent text-sm text-ink outline-none placeholder:text-ink-subtle"
+                        prop:value=move || search_text.get()
+                        on:input=move |ev| on_search(event_target_value(&ev))
+                        on:keydown=move |ev: leptos::ev::KeyboardEvent| match ev.key().as_str() {
+                            "Enter" => {
+                                ev.prevent_default();
+                                step(!ev.shift_key());
+                            }
+                            "Escape" if searching.get_untracked() => {
+                                ev.prevent_default();
+                                clear();
+                            }
+                            _ => {}
+                        }
+                    />
+                    <span role="status" aria-live="polite" class="px-1 text-xs whitespace-nowrap text-ink-muted tabular-nums">{hits}</span>
+                    {move || (searching.get() && !matches.with(Vec::is_empty)).then(|| view! {
+                        <button type="button" aria-label="Coincidencia anterior" title="Anterior" class=MINI on:click=move |_| step(false)>
+                            <Icon name=IconName::ChevronUp size=16/>
+                        </button>
+                        <button type="button" aria-label="Coincidencia siguiente" title="Siguiente" class=MINI on:click=move |_| step(true)>
+                            <Icon name=IconName::ChevronDown size=16/>
+                        </button>
+                    })}
+                    {move || searching.get().then(|| view! {
+                        <button type="button" aria-label="Limpiar búsqueda" title="Limpiar búsqueda" class=MINI on:click=move |_| clear()>
+                            <Icon name=IconName::X size=16/>
+                        </button>
+                    })}
+                </form>
                 <label for="org-area" class="sr-only">"Filtrar por área"</label>
                 <select
                     id="org-area"
@@ -220,7 +502,6 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
             </div>
         }
     });
-    let surface = NodeRef::<html::Section>::new();
     let drag = StoredValue::new(None::<(i32, i32)>);
     let on_down = move |ev: leptos::ev::PointerEvent| {
         if ev.pointer_type() != "mouse" || ev.button() != 0 {
@@ -242,15 +523,69 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
         drag.set_value(Some((ev.client_x(), ev.client_y())));
     };
     let on_up = move |_: leptos::ev::PointerEvent| drag.set_value(None);
-    // Once in the browser: the top of the company in view, as the
-    // artboard's first state.
-    Effect::new(move |_| {
-        if let Some(surface) = surface.get() {
-            let root = canvas_layout.with_untracked(|l| l.cards.first().map(|card| card.x));
-            if let Some(x) = root {
-                let centre = x + CARD_W / 2.0 - f64::from(surface.client_width()) / 2.0;
-                surface.set_scroll_left(centre.max(0.0) as i32);
+    // Ctrl/⌘ + wheel (and a pinch on a trackpad, which arrives as one)
+    // zooms; the plain wheel scrolls as always.
+    let on_wheel = move |ev: leptos::ev::WheelEvent| {
+        if ev.ctrl_key() || ev.meta_key() {
+            ev.prevent_default();
+            zoom_to(wheel_zoom(zoom.get_untracked(), ev.delta_y()));
+        }
+    };
+    let on_canvas_key = move |ev: leptos::ev::KeyboardEvent| {
+        if !on_surface(&ev) {
+            return;
+        }
+        match ev.key().as_str() {
+            "+" | "=" => {
+                ev.prevent_default();
+                zoom_to(zoom_in(zoom.get_untracked()));
             }
+            "-" => {
+                ev.prevent_default();
+                zoom_to(zoom_out(zoom.get_untracked()));
+            }
+            _ => {}
+        }
+    };
+    let controls = (!empty).then(|| {
+        view! {
+            <div
+                role="group"
+                aria-label="Controles del organigrama"
+                class="absolute right-3 bottom-4 z-10 flex flex-col items-center overflow-hidden rounded-control border border-line bg-surface shadow-overlay sm:top-4 sm:right-4 sm:bottom-auto"
+            >
+                <button
+                    type="button"
+                    aria-label="Acercar"
+                    title="Acercar"
+                    class=CONTROL
+                    disabled=move || !can_zoom_in(zoom.get())
+                    on:click=move |_| zoom_to(zoom_in(zoom.get_untracked()))
+                >
+                    <Icon name=IconName::Plus size=20/>
+                </button>
+                <output aria-label="Nivel de zoom" class="py-0.5 text-xs font-semibold text-ink-muted tabular-nums">
+                    {move || zoom_label(zoom.get())}
+                </output>
+                <button
+                    type="button"
+                    aria-label="Alejar"
+                    title="Alejar"
+                    class=CONTROL
+                    disabled=move || !can_zoom_out(zoom.get())
+                    on:click=move |_| zoom_to(zoom_out(zoom.get_untracked()))
+                >
+                    <Icon name=IconName::Minus size=20/>
+                </button>
+                <button type="button" aria-label="Ver todo el organigrama" title="Ver todo" class=CONTROL on:click=move |_| fit()>
+                    <Icon name=IconName::Scan size=20/>
+                </button>
+                {me.map(|me| view! {
+                    <button type="button" aria-label="Ir a mí" title="Ir a mí" class=CONTROL on:click=move |_| go_to(me, true)>
+                        <Icon name=IconName::CircleUser size=20/>
+                    </button>
+                })}
+            </div>
         }
     });
     let body = if empty {
@@ -268,25 +603,26 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
         .into_any()
     } else {
         view! {
-            <div class="relative" style=move || canvas_layout.with(stage_style)>
-                <svg
-                    aria-hidden="true"
-                    class="pointer-events-none absolute top-0 left-0 overflow-visible"
-                    width=move || canvas_layout.with(|l| l.width)
-                    height=move || canvas_layout.with(|l| l.height)
-                >
-                    <path d=move || canvas_layout.with(|l| l.path(false)) fill="none" class="stroke-neutral" stroke-width="1.5"/>
-                    <path d=move || canvas_layout.with(|l| l.path(true)) fill="none" class="stroke-neutral" stroke-width="1.5" stroke-dasharray="4 4"/>
-                </svg>
-                <For
-                    each=move || canvas_layout.with(|l| l.cards.iter().map(|card| card.id).collect::<Vec<_>>())
-                    key=|id| *id
-                    children=move |id| view! {
-                        <Card id cards canvas_layout open flips filter me=me == Some(id) directory/>
-                    }
-                />
+            <div class="relative" style=move || canvas_layout.with(|l| stage_style(l, zoom.get()).0)>
+                <div class="absolute top-0 left-0" style=move || canvas_layout.with(|l| stage_style(l, zoom.get()).1)>
+                    <svg
+                        aria-hidden="true"
+                        class="pointer-events-none absolute top-0 left-0 overflow-visible"
+                        width=move || canvas_layout.with(|l| l.width)
+                        height=move || canvas_layout.with(|l| l.height)
+                    >
+                        <path d=move || canvas_layout.with(|l| l.path(false)) fill="none" class="stroke-neutral" stroke-width="1.5"/>
+                        <path d=move || canvas_layout.with(|l| l.path(true)) fill="none" class="stroke-neutral" stroke-width="1.5" stroke-dasharray="4 4"/>
+                    </svg>
+                    <For
+                        each=move || canvas_layout.with(|l| l.cards.iter().map(|card| card.id).collect::<Vec<_>>())
+                        key=|id| *id
+                        children=move |id| view! {
+                            <Card id cards canvas_layout open flips filter ringed search_text me=me == Some(id) directory/>
+                        }
+                    />
+                </div>
             </div>
-            {banner}
         }
         .into_any()
     };
@@ -295,20 +631,57 @@ fn OrgChartView(chart: ChartData) -> impl IntoView {
             <PeopleTabs active=PeopleTab::OrgChart/>
             {tools}
         </div>
-        <section
-            node_ref=surface
-            tabindex="0"
-            aria-label="Organigrama de la empresa. Arrastrá o usá las flechas para moverte."
-            data-organigrama="lienzo"
-            class="org-dots relative mt-3 h-[calc(100vh-19rem)] min-h-[26rem] cursor-grab overflow-auto rounded-card border border-line bg-canvas focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-600 active:cursor-grabbing sm:mt-4 sm:h-[calc(100vh-15rem)]"
-            on:pointerdown=on_down
-            on:pointermove=on_move
-            on:pointerup=on_up
-            on:pointerleave=on_up
-        >
-            {body}
-        </section>
+        <div class="relative mt-3 sm:mt-4">
+            <section
+                node_ref=surface
+                tabindex="0"
+                aria-label="Organigrama de la empresa. Arrastrá o usá las flechas para moverte; + y − acercan y alejan."
+                data-organigrama="lienzo"
+                class="org-dots relative h-[calc(100vh-19rem)] min-h-[26rem] cursor-grab overflow-auto rounded-card border border-line bg-canvas focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-600 active:cursor-grabbing sm:h-[calc(100vh-15rem)]"
+                on:pointerdown=on_down
+                on:pointermove=on_move
+                on:pointerup=on_up
+                on:pointerleave=on_up
+                on:wheel=on_wheel
+                on:keydown=on_canvas_key
+            >
+                {body}
+            </section>
+            <div class="pointer-events-none absolute top-3 left-3 z-10 flex max-w-[calc(100%-5.5rem)] flex-col items-start gap-2">
+                {person_banner}
+                {nobody_banner}
+                {filter_banner}
+            </div>
+            {controls}
+        </div>
     }
+}
+
+const BANNER: &str = "pointer-events-auto flex items-center gap-3 rounded-control border border-line bg-surface py-2 pr-2 pl-3.5 text-sm shadow-overlay";
+const BANNER_ACTION: &str = "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-control px-2 text-sm font-semibold text-brand-600 hover:bg-brand-50 focus-visible:outline-2 focus-visible:outline-brand-600";
+const MINI: &str = "inline-flex size-8 shrink-0 items-center justify-center rounded-control text-ink-muted hover:bg-surface-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-brand-600";
+const CONTROL: &str = "inline-flex size-11 items-center justify-center text-ink hover:bg-surface-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-600 disabled:cursor-not-allowed disabled:text-ink-subtle disabled:hover:bg-transparent sm:size-10";
+
+/// The id of the card of `id` (what "Ir a mí" and `?persona=` focus).
+fn card_id(id: Uuid) -> String {
+    format!("org-card-{id}")
+}
+
+/// Gives the card of `id` the focus.
+fn focus_card(id: Uuid) {
+    use leptos::wasm_bindgen::JsCast;
+    if let Some(card) = document()
+        .get_element_by_id(&card_id(id))
+        .and_then(|element| element.dyn_into::<leptos::web_sys::HtmlElement>().ok())
+    {
+        let _ = card.focus();
+    }
+}
+
+/// Whether a key went down on the canvas itself (not on a card's link or
+/// button, nor in a field).
+fn on_surface(ev: &leptos::ev::KeyboardEvent) -> bool {
+    ev.target() == ev.current_target()
 }
 
 /// Whether the pointer went down on a link or a button (they keep their
@@ -330,6 +703,10 @@ fn Card(
     open: Memo<std::collections::HashSet<Uuid>>,
     flips: RwSignal<Flips>,
     filter: Memo<Option<Uuid>>,
+    /// The card the search or the URL points at.
+    ringed: Memo<Option<Uuid>>,
+    /// The search, marked in the name and the e-mail.
+    search_text: RwSignal<String>,
     me: bool,
     directory: bool,
 ) -> impl IntoView {
@@ -361,16 +738,20 @@ fn Card(
         } else {
             "border border-line-strong px-4 pt-[30px] pb-3"
         });
+        if ringed.get() == Some(id) {
+            class.push_str(" ring-[3px] ring-warning-fg ring-offset-[3px] ring-offset-surface");
+        }
         class
     };
     let heading = format!("org-n-{id}");
     let labelled_by = heading.clone();
     let name = data.name.clone();
-    let reports = data.reports;
+    let reports = Memo::new(move |_| placed().map_or(0, |card| card.reports));
     let toggle_label = {
         let name = name.clone();
         move || {
             let verb = if expanded() { "Ocultar" } else { "Mostrar" };
+            let reports = reports.get();
             if reports == 1 {
                 format!("{verb} el reporte directo de {name}")
             } else {
@@ -391,12 +772,20 @@ fn Card(
         }
     });
     let position = if data.position.is_empty() {
-        "Sin puesto".to_owned()
+        NO_POSITION.to_owned()
     } else {
         data.position.clone()
     };
     view! {
-        <article class=class style=style aria-labelledby=labelled_by data-card=id.to_string()>
+        <article
+            id=card_id(id)
+            tabindex="-1"
+            class=class
+            style=style
+            aria-labelledby=labelled_by
+            data-card=id.to_string()
+            data-ringed=move || (ringed.get() == Some(id)).then_some("")
+        >
             <Avatar
                 name=data.name.clone()
                 size=AvatarSize::Lg
@@ -405,12 +794,22 @@ fn Card(
             />
             <div class="flex min-w-0 items-center gap-1">
                 <h3 id=heading class="min-w-0 flex-1 truncate text-[0.9375rem] leading-[1.375rem] font-bold text-ink" title=data.name.clone()>
-                    {data.name.clone()}
+                    {
+                        let name = data.name.clone();
+                        move || search_text.with(|text| highlight(&name, text))
+                    }
                 </h3>
                 {go}
             </div>
             <p class="truncate text-[0.8125rem] leading-5 text-ink-muted">{position}</p>
-            <p class="truncate text-[0.8125rem] leading-5 text-ink-muted" title=data.email.clone()>{data.email.clone()}</p>
+            {data.email.clone().map(|email| {
+                let title = email.clone();
+                view! {
+                    <p class="truncate text-[0.8125rem] leading-5 text-ink-muted" title=title>
+                        {move || search_text.with(|text| highlight(&email, text))}
+                    </p>
+                }
+            })}
             {data.manager.clone().map(|manager| view! { <span class="sr-only">{format!("Reporta a {manager}.")}</span> })}
             <div class="mt-auto flex items-center gap-1.5">
                 <span class=PILL title="Antigüedad">{data.chip.clone()}</span>
@@ -432,7 +831,7 @@ fn Card(
                             }
                         >
                             <Icon name=IconName::Users size=14/>
-                            <span class="tabular-nums">{reports}</span>
+                            <span class="tabular-nums">{move || reports.get()}</span>
                             {move || {
                                 let turn = if expanded() { "rotate-180 text-ink-muted" } else { "text-ink-muted" };
                                 view! { <Icon name=IconName::ChevronDown size=14 class=turn/> }

@@ -12,7 +12,7 @@ use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
 
 use super::profile::{person_profile, profile_href, PublicProfile};
-use super::PAGE_HREF;
+use super::{NO_POSITION, PAGE_HREF};
 use crate::attendance::clock::refusal_text;
 use crate::permissions::roles::DENIED;
 use crate::permissions::{held, Permission};
@@ -22,7 +22,6 @@ use crate::ui::{
     SkeletonKind,
 };
 
-const NO_POSITION: &str = "Sin puesto";
 const NO_AREA: &str = "Sin área";
 
 const ALERT: &str = "mt-4 rounded-control bg-danger-subtle px-4 py-3 text-sm text-danger-fg";
