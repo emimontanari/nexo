@@ -45,9 +45,10 @@ fn description(kind: SheetKind) -> &'static str {
              anteriores, de 0 a 365. Reemplaza el saldo inicial que tenga cargado."
         }
         SheetKind::Absences => {
-            "Una fila por ausencia: correo, tipo (nombre o código), desde, hasta y un \
-             comentario opcional. Quedan aprobadas a tu nombre y no se avisa a nadie. Los \
-             tipos por horas no se cargan por planilla."
+            "Una fila por ausencia: correo, tipo (nombre o código), desde, hasta, horas \
+             (solo en los tipos por horas: un número entero de 1 a 999) y un comentario \
+             opcional. Quedan aprobadas a tu nombre y no se avisa a nadie. La bolsa de horas \
+             descuenta esas horas de la bolsa de la persona: tienen que alcanzarle."
         }
     }
 }

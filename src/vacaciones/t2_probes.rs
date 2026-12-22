@@ -863,7 +863,7 @@ async fn t2_admin_fns(pool: sqlx::PgPool) {
         let pool = pool.clone();
         async move {
             let rows: Vec<(String, String, String, Uuid, Uuid)> = sqlx::query_as(
-                "SELECT field, old_value, new_value, changed_by, tenant_id FROM leave_policy_changes ORDER BY changed_at, seq",
+                "SELECT field, old_value, new_value, changed_by, tenant_id FROM leave_policy_changes ORDER BY seq",
             ).fetch_all(&pool).await.unwrap();
             rows
         }
@@ -1134,7 +1134,10 @@ async fn t2_migration_at_0016_then_0017(pool: sqlx::PgPool) {
             .unwrap();
     eprintln!("applied after: {applied:?}");
     assert!(applied.contains(&17));
-    let dep_after: String = sqlx::query_scalar("SELECT md5(string_agg((to_jsonb(t) - 'max_absent')::text, ',' ORDER BY id)) FROM departments t").fetch_one(&pool).await.unwrap();
+    // 0041 (S5 of `usuarios-roles-ajustes`) runs in the full run too: it
+    // adds the área's `description`, empty for every existing área (checked
+    // below), so that column is left out.
+    let dep_after: String = sqlx::query_scalar("SELECT md5(string_agg((to_jsonb(t) - 'max_absent' - 'description')::text, ',' ORDER BY id)) FROM departments t").fetch_one(&pool).await.unwrap();
     // 0017 only adds the cap: every other column of every área is kept.
     assert_eq!(dep_after, dep_before, "departments without max_absent");
     let nulls: i64 =
@@ -1143,6 +1146,12 @@ async fn t2_migration_at_0016_then_0017(pool: sqlx::PgPool) {
             .await
             .unwrap();
     assert_eq!(nulls, 0);
+    let described: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM departments WHERE description IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(described, 0, "0041 leaves every área without description");
     eprintln!("departments fingerprint without max_absent: {dep_after}");
     constraints(&pool).await;
 }

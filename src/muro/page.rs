@@ -12,6 +12,7 @@ use super::data::{audience_reach, muro_viewer};
 use super::feed::{Feed, FeedUi};
 use crate::comms::{community_departments, news_feed, wall_feed, PostView};
 use crate::culture::upcoming_celebrations;
+use crate::permissions::Permission;
 use crate::ui::{Icon, IconName, Skeleton, SkeletonKind};
 
 /// The Muro (`/panel` and `/panel/muro`): a 600 px main column (banner of
@@ -25,14 +26,59 @@ pub fn MuroPage() -> impl IntoView {
     // The composer's audience ("" = toda la comunidad); drives the reach.
     let audience = RwSignal::new(String::new());
 
+    // Each part for who holds its permission (what the shell brought): the
+    // pinned news `comunicacion.ver_noticias`, the composer
+    // `comunicacion.publicar`, the celebrations
+    // `reconocimientos.ver_celebraciones`. The feed answers for itself
+    // (`comunicacion.ver_muro`): without it, the page says why.
+    let held = crate::permissions::held();
+    let reads_news = held.has(Permission::NewsView);
+    let posts = held.has(Permission::WallPost);
+    let celebrates = held.has(Permission::Celebrations);
+
+    // Every resource is created unconditionally (hooks never sit behind a
+    // conditional); what the user does not hold is not asked or rendered.
     let viewer = Resource::new(|| (), |_| muro_viewer());
-    let departments = Resource::new(|| (), |_| community_departments());
-    let news = Resource::new(|| (), |_| news_feed());
-    let celebrations = Resource::new(|| (), |_| upcoming_celebrations());
+    let departments = Resource::new(
+        || (),
+        move |_| async move {
+            if posts {
+                community_departments().await.map(Some)
+            } else {
+                Ok(None)
+            }
+        },
+    );
+    let news = Resource::new(
+        || (),
+        move |_| async move {
+            if reads_news {
+                news_feed().await.map(Some)
+            } else {
+                Ok(None)
+            }
+        },
+    );
+    let celebrations = Resource::new(
+        || (),
+        move |_| async move {
+            if celebrates {
+                upcoming_celebrations().await.map(Some)
+            } else {
+                Ok(None)
+            }
+        },
+    );
     let feed = Resource::new(move || refresh.get(), |_| wall_feed());
     let reach = Resource::new(
         move || audience.get(),
-        |department| audience_reach((!department.is_empty()).then_some(department)),
+        move |department| async move {
+            if posts {
+                audience_reach((!department.is_empty()).then_some(department)).await
+            } else {
+                Ok(0)
+            }
+        },
     );
 
     // Open comment lists, expanded bodies and "Ver todas" survive the
@@ -45,29 +91,34 @@ pub fn MuroPage() -> impl IntoView {
             class="flex flex-col items-center gap-6 pt-6 pb-10 xl:flex-row xl:items-start xl:justify-center"
         >
             <div data-muro="main" class="flex w-full min-w-0 max-w-150 flex-col xl:w-150">
-                <Suspense fallback=|| ()>
-                    {move || Suspend::new(async move {
-                        match news.await {
-                            Ok(posts) => view! { <NoticeBanner posts/> }.into_any(),
-                            // The banner is a shortcut: Noticias shows the error.
-                            Err(_) => ().into_any(),
-                        }
-                    })}
-                </Suspense>
+                {reads_news.then(|| view! {
+                    <Suspense fallback=|| ()>
+                        {move || Suspend::new(async move {
+                            match news.await {
+                                Ok(Some(posts)) => view! { <NoticeBanner posts/> }.into_any(),
+                                // The banner is a shortcut: Noticias shows the error.
+                                _ => ().into_any(),
+                            }
+                        })}
+                    </Suspense>
+                })}
                 <div class="flex items-center justify-between">
                     <h1 class="text-[2rem] leading-[2.6rem] font-semibold text-ink">"Muro"</h1>
                 </div>
-                <Suspense fallback=|| view! { <Skeleton kind=SkeletonKind::Card class="mt-6"/> }>
-                    {move || Suspend::new(async move {
-                        match (viewer.await, departments.await) {
-                            (Ok(viewer), Ok(departments)) => view! {
-                                <Composer viewer departments audience reach refresh/>
+                {posts.then(|| view! {
+                    <Suspense fallback=|| view! { <Skeleton kind=SkeletonKind::Card class="mt-6"/> }>
+                        {move || Suspend::new(async move {
+                            match (viewer.await, departments.await) {
+                                (Ok(viewer), Ok(Some(departments))) => view! {
+                                    <Composer viewer departments audience reach refresh/>
+                                }
+                                .into_any(),
+                                (Err(err), _) | (_, Err(err)) => load_error(err).into_any(),
+                                _ => ().into_any(),
                             }
-                            .into_any(),
-                            (Err(err), _) | (_, Err(err)) => load_error(err).into_any(),
-                        }
-                    })}
-                </Suspense>
+                        })}
+                    </Suspense>
+                })}
                 <Transition fallback=|| view! { <Skeleton class="mt-4"/> }>
                     {move || Suspend::new(async move {
                         match feed.await {
@@ -85,17 +136,25 @@ pub fn MuroPage() -> impl IntoView {
             >
                 <Suspense fallback=|| view! { <Skeleton kind=SkeletonKind::Card/> }>
                     {move || Suspend::new(async move {
-                        match (viewer.await, celebrations.await) {
-                            (Ok(viewer), Ok(celebrations)) => view! {
+                        let viewer = match viewer.await {
+                            Ok(viewer) => viewer,
+                            Err(err) => return load_error(err).into_any(),
+                        };
+                        let celebrations = match celebrations.await {
+                            Ok(Some(celebrations)) => Some(celebrations),
+                            Ok(None) => None,
+                            Err(err) => return load_error(err).into_any(),
+                        };
+                        view! {
+                            {celebrations.map(|celebrations| view! {
                                 <CelebrationsCard
                                     celebrations
                                     today_label=viewer.today_label.clone()
                                 />
-                                <QuickAccessCard role=viewer.role/>
-                            }
-                            .into_any(),
-                            (Err(err), _) | (_, Err(err)) => load_error(err).into_any(),
+                            })}
+                            <QuickAccessCard role=viewer.role/>
                         }
+                        .into_any()
                     })}
                 </Suspense>
             </div>

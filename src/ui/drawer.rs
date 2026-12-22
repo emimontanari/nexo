@@ -55,13 +55,16 @@ pub enum DrawerSide {
     Right,
     /// Navigation drawer: left edge, sidebar width (`max-w-sidebar`).
     Left,
+    /// A picker with two columns (the permissions of a role): right edge,
+    /// up to 1024 px (`max-w-5xl`).
+    Wide,
 }
 
 impl DrawerSide {
     /// Alignment of the panel in the overlay (Tailwind scans these literals).
     const fn justify(self) -> &'static str {
         match self {
-            DrawerSide::Right => "justify-end",
+            DrawerSide::Right | DrawerSide::Wide => "justify-end",
             DrawerSide::Left => "justify-start",
         }
     }
@@ -71,13 +74,14 @@ impl DrawerSide {
         match self {
             DrawerSide::Right => "max-w-drawer",
             DrawerSide::Left => "max-w-sidebar",
+            DrawerSide::Wide => "max-w-5xl",
         }
     }
 
     /// Rounded inner corners once the panel no longer fills the screen.
     const fn corners(self) -> &'static str {
         match self {
-            DrawerSide::Right => "sm:rounded-l-card",
+            DrawerSide::Right | DrawerSide::Wide => "sm:rounded-l-card",
             DrawerSide::Left => "sm:rounded-r-card",
         }
     }
@@ -307,8 +311,8 @@ fn outside_key(key: &str, open: bool, inside: bool) -> Option<OutsideKey> {
     }
 }
 
-/// Keeps Tab and Shift+Tab inside `panel`.
-fn trap_tab(panel: &web_sys::Element, ev: &web_sys::KeyboardEvent) {
+/// Keeps Tab and Shift+Tab inside `panel` (also [`super::dialog`]'s).
+pub(super) fn trap_tab(panel: &web_sys::Element, ev: &web_sys::KeyboardEvent) {
     let Some(first) = panel.query_selector(FOCUSABLE).ok().flatten() else {
         ev.prevent_default();
         return;
@@ -359,7 +363,7 @@ fn focus(element: &web_sys::Element) {
 /// never in reactive storage: a `StoredValue::new_local` made here during
 /// the server render is a `SendWrapper` that panics when its owner is
 /// cleaned up on another tokio worker, truncating the streamed page.
-fn manage_focus_and_scroll(open: Signal<bool>, panel: NodeRef<html::Div>) {
+pub(super) fn manage_focus_and_scroll(open: Signal<bool>, panel: NodeRef<html::Div>) {
     let locked = Arc::new(AtomicBool::new(false));
     Effect::new({
         let locked = Arc::clone(&locked);
@@ -401,7 +405,11 @@ fn manage_focus_and_scroll(open: Signal<bool>, panel: NodeRef<html::Div>) {
 /// closes on Escape and brings the focus back in on Tab. Registered from an
 /// effect, so it only exists in the browser (nothing is created during the
 /// server render), and removed with the drawer.
-fn keys_from_outside(open: Signal<bool>, panel: NodeRef<html::Div>, on_close: Callback<()>) {
+pub(super) fn keys_from_outside(
+    open: Signal<bool>,
+    panel: NodeRef<html::Div>,
+    on_close: Callback<()>,
+) {
     Effect::new(move |_| {
         let listener = window_event_listener(leptos::ev::keydown, move |ev| {
             let Some(panel) = panel.get_untracked() else {
@@ -426,12 +434,20 @@ fn keys_from_outside(open: Signal<bool>, panel: NodeRef<html::Div>, on_close: Ca
 }
 
 fn focus_initial(panel: &web_sys::Element) {
-    let in_body = panel
-        .query_selector("[data-drawer-body]")
-        .ok()
-        .flatten()
-        .and_then(|body| body.query_selector(FOCUSABLE).ok().flatten());
-    if let Some(target) = in_body.or_else(|| panel.query_selector(FOCUSABLE).ok().flatten()) {
+    // The element the panel marks (a dialog's safe answer), else the first
+    // control of the body, else the first one at all.
+    let marked = panel.query_selector("[data-autofocus]").ok().flatten();
+    let in_body = || {
+        panel
+            .query_selector("[data-drawer-body]")
+            .ok()
+            .flatten()
+            .and_then(|body| body.query_selector(FOCUSABLE).ok().flatten())
+    };
+    if let Some(target) = marked
+        .or_else(in_body)
+        .or_else(|| panel.query_selector(FOCUSABLE).ok().flatten())
+    {
         focus(&target);
     }
 }
@@ -732,5 +748,27 @@ mod tests {
         assert_eq!(tab_wrap(true, true, false, true), None);
         assert_eq!(tab_wrap(false, false, false, false), Some(Wrap::First));
         assert_eq!(tab_wrap(true, false, false, false), Some(Wrap::Last));
+    }
+
+    #[test]
+    fn a_wide_drawer_is_a_right_panel_up_to_1024_px() {
+        let html = render(|| {
+            view! {
+                <Drawer open=true on_close=|()| {} title="Permisos sobre el equipo" side=DrawerSide::Wide>
+                    "cuerpo"
+                </Drawer>
+            }
+        });
+        let dialog = tags_with(&html, r#"role="dialog""#)[0];
+        assert_has_classes(
+            attr(dialog, "class").unwrap(),
+            "max-w-5xl sm:rounded-l-card",
+        );
+        assert!(!attr(dialog, "class").unwrap().contains("max-w-drawer"));
+        let root = tags_with(&html, "<div")[0];
+        assert_has_classes(
+            attr(root, "class").unwrap(),
+            "fixed inset-0 z-50 flex justify-end",
+        );
     }
 }

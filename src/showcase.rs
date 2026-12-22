@@ -6,7 +6,7 @@
 //!   navigation: it is reached by URL.
 //! - Admin only, enforced on the server like the Legajos page: the page
 //!   renders through [`components_access`], a server function guarded by
-//!   `require_any_role(&[Role::Admin])`. A leader or employee gets the same
+//!   `consola.ingresar` (only Administrador holds it). A leader or employee gets the same
 //!   notice Legajos shows ("No tenés permisos para esta acción.") and none
 //!   of the catalog is rendered.
 //! - Static demo data only: no other server calls.
@@ -32,14 +32,13 @@ use crate::ui::{
     Toggle,
 };
 
-/// Admin-only gate of the component page: `Ok` for an admin, the role
-/// guard's error otherwise (same guard and message as Legajos).
+/// Admin-only gate of the component page (`consola.ingresar`): `Ok` for
+/// an admin, the guard's refusal otherwise (same message as Legajos).
 #[server]
 pub async fn components_access() -> Result<(), ServerFnError> {
-    use crate::auth::ssr::require_any_role;
-    use crate::auth::Role;
+    use crate::permissions::{ssr::require, Permission};
 
-    require_any_role(&[Role::Admin]).await.map(|_| ())
+    require(Permission::Console).await.map(|_| ())
 }
 
 /// `/panel/componentes`: the catalog for admins, the Legajos-style denied
