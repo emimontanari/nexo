@@ -48,10 +48,12 @@ pub struct PostView {
 /// everything).
 #[server]
 pub async fn wall_feed() -> Result<Vec<PostView>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::comms::ssr as db;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check(Permission::WallView)?;
     let pool = pool().await?;
     db::feed_for(&pool, &user, "post").await
 }
@@ -60,10 +62,12 @@ pub async fn wall_feed() -> Result<Vec<PostView>, ServerFnError> {
 /// authenticated user.
 #[server]
 pub async fn news_feed() -> Result<Vec<PostView>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::comms::ssr as db;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check(Permission::NewsView)?;
     let pool = pool().await?;
     db::feed_for(&pool, &user, "news").await
 }
@@ -71,10 +75,12 @@ pub async fn news_feed() -> Result<Vec<PostView>, ServerFnError> {
 /// Departments for the composers' audience `<select>`.
 #[server]
 pub async fn community_departments() -> Result<Vec<Department>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::comms::ssr as db;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::WallPost)?;
     let pool = pool().await?;
     db::audience_departments(&pool, &user).await
 }
@@ -90,14 +96,19 @@ pub async fn create_post(
     department_id: Option<String>,
     pinned: Option<String>,
 ) -> Result<Uuid, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::comms::ssr as db;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
     let pool = pool().await?;
-    // The composers post the literal kind; anything else never lands.
+    // The composers post the literal kind; anything else never lands. A
+    // news item is checked where it is written (Administrador only).
     let kind = match kind.trim() {
-        "post" => "post",
+        "post" => {
+            grants.check_own(Permission::WallPost)?;
+            "post"
+        }
         "news" => "news",
         _ => return Err(ServerFnError::new("Tipo de publicación inválido.")),
     };
@@ -119,10 +130,12 @@ pub async fn create_post(
 /// absent, delete when present (one reaction per employee per post).
 #[server]
 pub async fn toggle_reaction(post_id: String) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::comms::ssr as db;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::WallReact)?;
     let pool = pool().await?;
     let Some(post_id) = Uuid::parse_str(post_id.trim()).ok() else {
         return Err(ServerFnError::new("Id inválido."));
@@ -134,10 +147,12 @@ pub async fn toggle_reaction(post_id: String) -> Result<(), ServerFnError> {
 /// legajo; the body follows the module-wide non-empty rule.
 #[server]
 pub async fn add_comment(post_id: String, body: String) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::comms::ssr as db;
+    use crate::permissions::{ssr::signed_in, Permission};
 
-    let user = require_user().await?;
+    let (user, grants) = signed_in().await?;
+    grants.check_own(Permission::WallReact)?;
     let pool = pool().await?;
     let Some(post_id) = Uuid::parse_str(post_id.trim()).ok() else {
         return Err(ServerFnError::new("Id inválido."));
@@ -156,7 +171,9 @@ const FIELD_CLASS: &str =
 #[cfg(feature = "ssr")]
 pub mod ssr {
     use super::{CommentView, PostView};
-    use crate::auth::{AuthUser, Role};
+    use crate::auth::AuthUser;
+    use crate::permissions::ssr::{over_company, AdminOnly};
+    use crate::permissions::Permission;
     use leptos::prelude::*;
     use sqlx::{PgConnection, PgExecutor, PgPool};
     use std::collections::BTreeMap;
@@ -213,7 +230,13 @@ pub mod ssr {
 
         // Admins see every post of the kind in their tenant; everyone else
         // sees the community plus their own department.
-        let visibility_sql = if user.role == Role::Admin {
+        let permission = if kind == "news" {
+            Permission::NewsView
+        } else {
+            Permission::WallView
+        };
+        let whole_company = over_company(user, permission);
+        let visibility_sql = if whole_company {
             ""
         } else {
             " AND (p.department_id IS NULL OR p.department_id = $4)"
@@ -227,7 +250,7 @@ pub mod ssr {
             .bind(kind)
             .bind(user.employee_id)
             .bind(user.tenant_id);
-        if user.role != Role::Admin {
+        if !whole_company {
             query = query.bind(my_department);
         }
         let mut posts = query.fetch_all(pool).await?;
@@ -332,8 +355,8 @@ pub mod ssr {
             return Err(ServerFnError::new("Tipo de publicación inválido."));
         }
         // The institutional channel is admin-only.
-        if kind == "news" && actor.role != Role::Admin {
-            return Err(ServerFnError::new("No tenés permisos para esta acción."));
+        if kind == "news" {
+            const { AdminOnly::new(Permission::NewsPublish) }.check(actor)?;
         }
         let author_id = active_employee_id(&mut *conn, actor).await?;
         let body = validated_body(
@@ -487,7 +510,7 @@ pub mod ssr {
         )
         .bind(post_id)
         .bind(actor.tenant_id)
-        .bind(actor.role == Role::Admin)
+        .bind(over_company(actor, Permission::WallReact))
         .bind(my_department)
         .fetch_one(pool)
         .await?;
@@ -529,12 +552,13 @@ pub fn NoticiasPage() -> impl IntoView {
     // A resource, not a bare server-fn future: the server streams its value
     // with the HTML, so the client hydrates the same content it received:
     // `(is_admin, departments, feed)`.
+    // The composer exists only for who publishes news
+    // (`comunicacion.publicar_noticias`, as the shell brought it).
+    let publishes = crate::permissions::held().has(crate::permissions::Permission::NewsPublish);
     let data = Resource::new(
         move || refresh.get(),
-        |_| async move {
-            // The composer exists only for admins.
-            let me = crate::auth::current_user().await.ok().flatten();
-            let is_admin = me.is_some_and(|user| user.role == crate::auth::Role::Admin);
+        move |_| async move {
+            let is_admin = publishes;
             let departments = if is_admin {
                 community_departments().await.ok().unwrap_or_default()
             } else {
@@ -699,6 +723,9 @@ fn PostFeed(posts: Vec<PostView>, refresh: RwSignal<i64>, news: bool) -> impl In
 /// toggle, and expandable comments with their own form.
 #[component]
 fn PostCard(post: PostView, refresh: RwSignal<i64>, news: bool) -> impl IntoView {
+    // Reacting and commenting, for who holds
+    // `comunicacion.reaccionar_y_comentar` (what the shell brought).
+    let reacts = crate::permissions::held().has(crate::permissions::Permission::WallReact);
     // Reaction toggle: one form per card, posting the post id.
     let react_action = ServerAction::<ToggleReaction>::new();
     let react_value = react_action.value();
@@ -769,12 +796,22 @@ fn PostCard(post: PostView, refresh: RwSignal<i64>, news: bool) -> impl IntoView
             })}
             <p class="mt-2 text-sm text-slate-700 whitespace-pre-line">{post.body.clone()}</p>
             <div class="mt-3 flex items-center gap-3">
-                <ActionForm action=react_action>
-                    <input type="hidden" name="post_id" value=react_id/>
-                    <button type="submit" class=reaction_class>
-                        "❤️ " {post.reaction_count}
-                    </button>
-                </ActionForm>
+                {if reacts {
+                    view! {
+                        <ActionForm action=react_action>
+                            <input type="hidden" name="post_id" value=react_id/>
+                            <button type="submit" class=reaction_class>
+                                "❤️ " {post.reaction_count}
+                            </button>
+                        </ActionForm>
+                    }
+                    .into_any()
+                } else {
+                    view! {
+                        <span class="text-sm text-slate-600">"❤️ " {post.reaction_count}</span>
+                    }
+                    .into_any()
+                }}
             </div>
             <details class="mt-2">
                 <summary class="text-sm text-slate-500 cursor-pointer select-none">
@@ -793,6 +830,7 @@ fn PostCard(post: PostView, refresh: RwSignal<i64>, news: bool) -> impl IntoView
                         </div>
                     }).collect_view()}
                 </div>
+                {reacts.then(|| view! {
                 <div class="mt-2">
                     <ActionForm action=comment_action>
                         <div class="flex flex-wrap items-center gap-2">
@@ -812,6 +850,7 @@ fn PostCard(post: PostView, refresh: RwSignal<i64>, news: bool) -> impl IntoView
                         </div>
                     </ActionForm>
                 </div>
+                })}
                 {move || match comment_value.get() {
                     Some(Err(ref err)) => view! {
                         <p class="mt-1 text-sm text-red-600">{err.to_string()}</p>

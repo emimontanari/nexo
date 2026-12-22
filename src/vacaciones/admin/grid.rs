@@ -3,7 +3,9 @@
 //! first, inside the card. Each card also turns its type on or off for
 //! people ("Activa", S5 and S8 of `odd/tasks/licencias-referencia.md`)
 //! and moves it up or down, saved at once; "Mis saldos" reuses those
-//! controls in its "Tipos de solicitudes" panel.
+//! controls in its "Tipos de solicitudes" panel. The hours-bank type
+//! says it has no effect while the company's bank is off (S9), here and
+//! in that panel.
 
 use leptos::prelude::*;
 use uuid::Uuid;
@@ -80,6 +82,34 @@ pub fn on_menu(state: CatalogState, kind: &AdminLeaveType, key: &str) {
         }
         _ => state.act(action, kind.id),
     }
+}
+
+/// Where the company's hours bank is turned on.
+const POLICIES_HREF: &str = "/admin/vacaciones?tab=politicas";
+
+/// "Sin efecto" next to the name of a type that has none (S9: the hours
+/// bank while it is off in Políticas).
+pub(crate) fn no_effect_pill(kind: &AdminLeaveType) -> Option<impl IntoView + use<>> {
+    kind.no_effect
+        .then(|| view! { <StatusPill tone=StatusTone::Warning>"Sin efecto"</StatusPill> })
+}
+
+/// Why it has none, with a link to where the bank is turned on.
+pub(crate) fn no_effect_note(kind: &AdminLeaveType) -> Option<impl IntoView + use<>> {
+    kind.no_effect.then(|| {
+        view! {
+            <p data-tipos="bolsa-apagada" class="text-sm text-ink-muted">
+                "La bolsa de horas está apagada en "
+                <a
+                    href=POLICIES_HREF
+                    class="font-medium text-brand-700 underline-offset-2 hover:underline \
+                        focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
+                >
+                    "Políticas"
+                </a>
+            </p>
+        }
+    })
 }
 
 /// Focuses the button `id` if it is there and enabled.
@@ -281,6 +311,7 @@ fn TypeCard(
     let chosen = kind.clone();
     let on_select = move |key: String| on_menu(state, &chosen, &key);
     let rule = balance_rule(&kind);
+    let (idle_pill, idle_note) = (no_effect_pill(&kind), no_effect_note(&kind));
     let tone = if kind.archived {
         "bg-surface-muted opacity-70"
     } else {
@@ -321,7 +352,9 @@ fn TypeCard(
                 <h3 class="text-base font-semibold text-ink">{kind.name.clone()}</h3>
                 {kind.archived.then(|| view! { <StatusPill tone=StatusTone::Neutral>"Archivado"</StatusPill> })}
                 {(!kind.visible).then(|| view! { <StatusPill tone=StatusTone::Neutral>"Desactivada"</StatusPill> })}
+                {idle_pill}
             </div>
+            {idle_note}
             {details}
             {controls}
         </li>

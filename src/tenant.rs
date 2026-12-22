@@ -53,6 +53,28 @@ mod tests {
         "redemptions",
     ];
 
+    /// Every data table created after 0010, which therefore holds no
+    /// legacy row.
+    const LATER_DATA_TABLES: [&str; 10] = [
+        "shift_patterns",
+        "shift_pattern_days",
+        // 0036: the schedule of a person (manual entries and pattern
+        // assignments), one row per rule.
+        "shift_entry_rules",
+        "shift_pattern_assignments",
+        // 0037: the record of the corrections of punches by authority.
+        "attendance_corrections",
+        // 0038: the corrections a person asks for, and their changes.
+        "attendance_requests",
+        "attendance_request_changes",
+        // 0042: each company's grants of its editable roles, and the
+        // record of their changes.
+        "role_permissions",
+        "role_changes",
+        // 0044: the links to choose a password (invitation, reset).
+        "access_links",
+    ];
+
     /// Rows written the pre-0010 way (no tenant_id), one or more per data
     /// table, using the catalogs migrations 0005/0006/0009 seed.
     const LEGACY_ROWS: &str = "
@@ -107,8 +129,8 @@ mod tests {
 
     /// Asserts the schema contract on every data table: `tenant_id` exists,
     /// is NOT NULL and references `organizations`.
-    async fn assert_tenant_columns(pool: &sqlx::PgPool) {
-        for table in DATA_TABLES {
+    async fn assert_tenant_columns(pool: &sqlx::PgPool, tables: &[&str]) {
+        for table in tables {
             let nullable: Option<String> = sqlx::query_scalar(
                 "SELECT is_nullable FROM information_schema.columns \
                  WHERE table_schema = 'public' AND table_name = $1 \
@@ -176,7 +198,7 @@ mod tests {
                 .expect("the organizations table must exist");
         assert_eq!(slug.as_deref(), Some("nexo-demo"), "the demo org exists");
 
-        assert_tenant_columns(&pool).await;
+        assert_tenant_columns(&pool, &DATA_TABLES).await;
 
         // Every pre-existing row now belongs to the demo organization.
         for table in DATA_TABLES {
@@ -214,19 +236,37 @@ mod tests {
         // unknown (empty) for every row that is no exception (below). 0022
         // adds `rejection_reason` and the annulment trail `annulled_*`,
         // `annulment_reason`, empty for every row (below). 0026 adds `hours`
-        // and 0030 `bank_minutes_consumed`, empty for a days request.
+        // and 0030 `bank_minutes_consumed`, empty for a days request. 0032
+        // adds the mark's `workplace`, unknown (empty) for every legacy mark,
+        // and 0037 its `voided_at`, empty: every legacy mark stays effective.
+        // 0033 adds the template's `color` (defaulted) and `archived_at`
+        // (empty: every seeded template stays active). 0034 adds its
+        // `description` (empty for every row, below) and the table of extra
+        // ranges (empty: every row keeps its one range where it was). 0039
+        // dates the legajo's status (`status_changed_at`) and the account's
+        // first sign-in (`first_sign_in_at`): every other column stays, and
+        // both are backfilled (below). 0041 adds the área's `description`
+        // (empty for every row) and links every legajo to the position of
+        // its text (`position_id`, below); its text stays as it was.
         let fingerprint = |table: &'static str| {
             let pool = pool.clone();
             let row = match table {
                 "leave_types" => "(t.id, t.code, t.name, t.deducts_balance, t.tenant_id)",
-                "employees" => "(to_jsonb(t) - 'opening_leave_days')",
+                "employees" => {
+                    "(to_jsonb(t) - 'opening_leave_days' - 'status_changed_at' - 'position_id')"
+                }
+                "users" => "(to_jsonb(t) - 'first_sign_in_at')",
                 "leave_requests" => {
                     "(to_jsonb(t) - 'cancelled_by' - 'cancelled_at' - 'exception_reason' \
                       - 'exception_by' - 'exception_at' - 'created_by' - 'rejection_reason' \
                       - 'annulled_by' - 'annulled_at' - 'annulment_reason' - 'hours' \
                       - 'bank_minutes_consumed')"
                 }
-                "departments" => "(to_jsonb(t) - 'max_absent')",
+                "departments" => "(to_jsonb(t) - 'max_absent' - 'description')",
+                "attendance_events" => "(to_jsonb(t) - 'workplace' - 'voided_at')",
+                // 0033 adds the template's colour and archive trail, 0034
+                // its description; the seeded rows keep every other column.
+                "shifts" => "(to_jsonb(t) - 'color' - 'archived_at' - 'description')",
                 _ => "t",
             };
             async move {
@@ -287,6 +327,91 @@ mod tests {
             ],
             "0013 gives the seeded types their icon; 0026 adds the reference catalog and archives permiso"
         );
+        let (described, extra_ranges, patterns, pattern_days): (i64, i64, i64, i64) =
+            sqlx::query_as(
+                "SELECT (SELECT COUNT(*) FROM shifts WHERE description <> ''), \
+                        (SELECT COUNT(*) FROM shift_ranges), \
+                        (SELECT COUNT(*) FROM shift_patterns), \
+                        (SELECT COUNT(*) FROM shift_pattern_days)",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            (described, extra_ranges),
+            (0, 0),
+            "0034 makes up no description and moves no range out of its row"
+        );
+        assert_eq!(
+            (patterns, pattern_days),
+            (0, 0),
+            "0035 makes up no shift pattern and no day of one"
+        );
+        let (voided, corrections): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM attendance_events WHERE voided_at IS NOT NULL), \
+                    (SELECT COUNT(*) FROM attendance_corrections)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (voided, corrections),
+            (0, 0),
+            "0037 voids no mark and makes up no correction"
+        );
+        let (requests, requested_changes): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM attendance_requests), \
+                    (SELECT COUNT(*) FROM attendance_request_changes)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (requests, requested_changes),
+            (0, 0),
+            "0038 makes up no request of a correction"
+        );
+        let links: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM access_links")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(links, 0, "0044 makes up no access link");
+        // 0039: nothing recorded a change of status before, so a legajo's
+        // status dates from its creation; every account existing then was
+        // created with its password, so it counts as signed in (since its
+        // oldest session, or its creation: 0011 left no session here).
+        let (undated, unsigned): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM employees \
+                     WHERE status_changed_at IS DISTINCT FROM created_at), \
+                    (SELECT COUNT(*) FROM users \
+                     WHERE first_sign_in_at IS DISTINCT FROM created_at)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (undated, unsigned),
+            (0, 0),
+            "0039 dates every status at its legajo's creation and signs in every account"
+        );
+        // 0041: every legajo with a position points at the one of its
+        // company named as its text (which stays as it was, above); no área
+        // gets a description.
+        let (unlinked, mismatched, described): (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM employees \
+                     WHERE btrim(position) <> '' AND position_id IS NULL), \
+                    (SELECT COUNT(*) FROM employees e JOIN positions p ON p.id = e.position_id \
+                     WHERE p.name <> e.position OR p.tenant_id <> e.tenant_id), \
+                    (SELECT COUNT(*) FROM departments WHERE description IS NOT NULL)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (unlinked, mismatched, described),
+            (0, 0, 0),
+            "0041 links every legajo to its position and describes no área"
+        );
         let (openings, cancellations): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM employees WHERE opening_leave_days <> 0), \
                     (SELECT COUNT(*) FROM leave_requests \
@@ -307,12 +432,191 @@ mod tests {
         );
     }
 
+    #[sqlx::test(migrations = false)]
+    async fn migration_0039_dates_every_status_and_signs_in_every_account(pool: sqlx::PgPool) {
+        let migrator = sqlx::migrate!("./migrations");
+        for migration in migrator.iter().filter(|m| m.version < 39) {
+            sqlx::raw_sql(&migration.sql)
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("migration {} failed: {e}", migration.version));
+        }
+        // A legajo already inactive, an account with two sessions and one
+        // that has none, as they stood before 0039.
+        sqlx::raw_sql(&format!(
+            "INSERT INTO employees (id, tenant_id, first_name, last_name, email, position, \
+                 hire_date, status, created_at) \
+             VALUES ('00000000-0000-0000-0000-0000000000e1', '{DEMO}', 'Ana', 'Ríos', \
+                     'ana@antes.dev', 'Analista', '2024-01-01', 'inactive', \
+                     '2025-03-01T12:00:00Z'); \
+             INSERT INTO users (id, tenant_id, email, password_hash, role, created_at) \
+             VALUES ('00000000-0000-0000-0000-0000000000a1', '{DEMO}', 'con@antes.dev', 'x', \
+                     'admin', '2025-01-01T12:00:00Z'), \
+                    ('00000000-0000-0000-0000-0000000000a2', '{DEMO}', 'sin@antes.dev', 'x', \
+                     'employee', '2025-02-01T12:00:00Z'); \
+             INSERT INTO sessions (token_hash, user_id, created_at, expires_at) \
+             VALUES (decode(repeat('ab', 32), 'hex'), '00000000-0000-0000-0000-0000000000a1', \
+                     '2025-06-02T12:00:00Z', now() + interval '1 day'), \
+                    (decode(repeat('cd', 32), 'hex'), '00000000-0000-0000-0000-0000000000a1', \
+                     '2025-06-01T12:00:00Z', now() + interval '1 day');"
+        ))
+        .execute(&pool)
+        .await
+        .expect("rows before 0039");
+        for migration in migrator.iter().filter(|m| m.version >= 39) {
+            sqlx::raw_sql(&migration.sql)
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("migration {} failed: {e}", migration.version));
+        }
+        let (status, changed): (String, String) = sqlx::query_as(
+            "SELECT status, to_char(status_changed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') \
+             FROM employees",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (status.as_str(), changed.as_str()),
+            ("inactive", "2025-03-01 12:00"),
+            "the status is kept and dated at the legajo's creation"
+        );
+        let signed: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT email, to_char(first_sign_in_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') \
+             FROM users ORDER BY email",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            signed,
+            [
+                (
+                    "con@antes.dev".to_owned(),
+                    Some("2025-06-01 12:00".to_owned())
+                ),
+                (
+                    "sin@antes.dev".to_owned(),
+                    Some("2025-02-01 12:00".to_owned())
+                ),
+            ],
+            "since the oldest session, or since the account was created"
+        );
+        // A legajo written after 0039 is dated when it is created, and an
+        // account starts without a sign-in.
+        let (dated, unsigned): (bool, bool) = sqlx::query_as(
+            "WITH e AS (INSERT INTO employees (tenant_id, first_name, last_name, email, \
+                            position, hire_date) \
+                        VALUES ($1, 'Beto', 'Soto', 'beto@despues.dev', 'Analista', '2026-01-01') \
+                        RETURNING created_at, status_changed_at), \
+                  u AS (INSERT INTO users (tenant_id, email, password_hash, role) \
+                        VALUES ($1, 'nueva@despues.dev', 'x', 'employee') \
+                        RETURNING first_sign_in_at) \
+             SELECT (SELECT created_at = status_changed_at FROM e), \
+                    (SELECT first_sign_in_at IS NULL FROM u)",
+        )
+        .bind(DEMO_ORG_ID)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(dated && unsigned);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn migration_0040_keeps_every_organization_as_it_shows_today(pool: sqlx::PgPool) {
+        let migrator = sqlx::migrate!("./migrations");
+        for migration in migrator.iter().filter(|m| m.version < 40) {
+            sqlx::raw_sql(&migration.sql)
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("migration {} failed: {e}", migration.version));
+        }
+        // A second company, with a zone of its own, as it stood before 0040.
+        sqlx::raw_sql(
+            "INSERT INTO organizations (name, slug, time_zone) \
+             VALUES ('Otra', 'otra', 'America/Santiago')",
+        )
+        .execute(&pool)
+        .await
+        .expect("a company before 0040");
+        let fingerprint = |row: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_as::<_, (i64, Option<String>)>(&format!(
+                    "SELECT COUNT(*), md5(string_agg({row}::text, ',' ORDER BY id)) \
+                     FROM organizations t"
+                ))
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let before = fingerprint("to_jsonb(t)").await;
+        assert_eq!(before.0, 2);
+        for migration in migrator.iter().filter(|m| m.version >= 40) {
+            sqlx::raw_sql(&migration.sql)
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("migration {} failed: {e}", migration.version));
+        }
+        // 0040 adds the support e-mail (empty until an admin saves it), the
+        // language (es-AR, the only one) and the brand colour (empty: the
+        // default blue); every other column stays as it was.
+        assert_eq!(
+            fingerprint("(to_jsonb(t) - 'support_email' - 'locale' - 'brand_color')").await,
+            before
+        );
+        let added: Vec<(Option<String>, String, Option<String>)> = sqlx::query_as(
+            "SELECT support_email, locale, brand_color FROM organizations ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(added, vec![(None, "es-AR".to_owned(), None); 2]);
+        // The stored shape: an e-mail within an address' length, a known
+        // language and an upper-case `#RRGGBB`.
+        let demo = Uuid::parse_str(DEMO).unwrap();
+        for (column, value, accepted) in [
+            ("brand_color", "#0F766E", true),
+            ("brand_color", "#0f766e", false),
+            ("brand_color", "#0F766", false),
+            ("brand_color", "0F766E", false),
+            ("locale", "es-AR", true),
+            ("locale", "en-US", false),
+            ("support_email", "rrhh@nexo.dev", true),
+            ("support_email", "ab", false),
+        ] {
+            let result = sqlx::query(&format!(
+                "UPDATE organizations SET {column} = $2 WHERE id = $1"
+            ))
+            .bind(demo)
+            .bind(value)
+            .execute(&pool)
+            .await;
+            assert_eq!(result.is_ok(), accepted, "{column} = {value}");
+        }
+        let long = format!("{}@nexo.dev", "a".repeat(246));
+        let result = sqlx::query("UPDATE organizations SET support_email = $2 WHERE id = $1")
+            .bind(demo)
+            .bind(&long)
+            .execute(&pool)
+            .await;
+        assert!(result.is_err(), "255 characters");
+    }
+
     #[sqlx::test(migrations = "./migrations")]
     async fn fresh_database_has_demo_org_owning_the_seeded_catalogs(pool: sqlx::PgPool) {
-        assert_tenant_columns(&pool).await;
+        assert_tenant_columns(&pool, &DATA_TABLES).await;
+        assert_tenant_columns(&pool, &LATER_DATA_TABLES).await;
 
         let demo = Uuid::parse_str(DEMO).unwrap();
-        for (table, expected) in [("leave_types", 9), ("shifts", 4), ("company_values", 4)] {
+        // 0042 grants the demo org's editable roles their 29 defaults.
+        for (table, expected) in [
+            ("leave_types", 9),
+            ("shifts", 4),
+            ("company_values", 4),
+            ("role_permissions", 29),
+        ] {
             let in_demo: i64 = sqlx::query_scalar(&format!(
                 "SELECT COUNT(*) FROM {table} WHERE tenant_id = $1"
             ))
