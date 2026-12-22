@@ -1,10 +1,13 @@
 //! RR.HH.'s exception (S9 of `odd/tasks/politicas-empresa.md`, migration
-//! 0019): an admin requesting for someone else ("Solicitar por alguien")
-//! may load a request that a blocking rule or blocked date refuses, with a
-//! reason. The request keeps who, when and why; it still waits for its
-//! approval, which checks the balance as always. Nobody else can: the
-//! person, their leader and the admin on their own legajo are refused as
-//! before, whatever they send.
+//! 0019): whoever holds `vacaciones.cargar_excepcion` over the person
+//! (an admin, anyone of the company; Líder, when the company grants it,
+//! their direct reports: T9 of `odd/tasks/usuarios-roles-ajustes.md`),
+//! requesting for someone else ("Solicitar por alguien"), may load a
+//! request that a blocking rule or blocked date refuses, with a reason.
+//! The request keeps who, when and why; it still waits for its approval,
+//! which checks the balance as always. Nobody else can: the person, a
+//! leader without the permission and anyone on their own legajo are
+//! refused as before, whatever they send.
 
 /// Longest reason, in characters.
 pub const EXCEPTION_REASON_MAX: usize = 300;
@@ -41,18 +44,19 @@ pub struct ExceptionGrant {
     pub reason: String,
 }
 
-/// The grant of a request on behalf of legajo `target` by a caller with
-/// `role` and legajo `caller_legajo` (user `caller`): only an admin, and
-/// only for someone else. `None` for everyone else, so their `reason` is
-/// ignored and the blocking rules refuse them as before.
+/// The grant of a request on behalf of legajo `target` by user `caller`
+/// (legajo `caller_legajo`), who `holds` `vacaciones.cargar_excepcion` over
+/// the person or not: only with it, and only for someone else. `None` for
+/// everyone else, so their `reason` is ignored and the blocking rules
+/// refuse them as before.
 pub fn grant_for(
     caller: uuid::Uuid,
-    role: crate::auth::Role,
+    holds: bool,
     caller_legajo: Option<uuid::Uuid>,
     target: uuid::Uuid,
     reason: Option<String>,
 ) -> Option<ExceptionGrant> {
-    let allowed = role == crate::auth::Role::Admin && caller_legajo != Some(target);
+    let allowed = holds && caller_legajo != Some(target);
     reason
         .filter(|_| allowed)
         .map(|reason| ExceptionGrant { by: caller, reason })

@@ -34,23 +34,23 @@ use crate::turnos::schedule::{
 };
 use crate::turnos::types::{PatternDayInput, PatternInput, RangeInput, ShiftInput};
 
-const PASSWORD: &str = "control-pass-123";
+pub(super) const PASSWORD: &str = "control-pass-123";
 /// The demo company's zone (migration 0015).
-const ZONE: &str = "America/Argentina/Buenos_Aires";
+pub(super) const ZONE: &str = "America/Argentina/Buenos_Aires";
 /// A Wednesday.
-const D: &str = "2026-12-09";
-const NEXT: &str = "2026-12-10";
+pub(super) const D: &str = "2026-12-09";
+pub(super) const NEXT: &str = "2026-12-10";
 
 // ---------------------------------------------------------------------------
 // Fixtures
 // ---------------------------------------------------------------------------
 
-fn date(text: &str) -> NaiveDate {
+pub(super) fn date(text: &str) -> NaiveDate {
     NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
 }
 
 /// A legajo of the demo organization.
-async fn employee(
+pub(super) async fn employee(
     pool: &sqlx::PgPool,
     first: &str,
     manager: Option<Uuid>,
@@ -72,7 +72,7 @@ async fn employee(
 }
 
 /// A user signing in as `role`, with `legajo`.
-async fn user(pool: &sqlx::PgPool, email: &str, role: Role, legajo: Option<Uuid>) {
+pub(super) async fn user(pool: &sqlx::PgPool, email: &str, role: Role, legajo: Option<Uuid>) {
     let hash = crate::auth::ssr::hash_password(PASSWORD).unwrap();
     sqlx::query(
         "INSERT INTO users (tenant_id, email, password_hash, role, employee_id) \
@@ -99,7 +99,7 @@ async fn area(pool: &sqlx::PgPool, name: &str) -> Uuid {
 }
 
 /// The caller as the server fn sees them.
-fn as_user(role: Role, employee_id: Option<Uuid>) -> AuthUser {
+pub(super) fn as_user(role: Role, employee_id: Option<Uuid>) -> AuthUser {
     AuthUser {
         id: Uuid::new_v4(),
         tenant_id: DEMO_ORG_ID,
@@ -110,12 +110,12 @@ fn as_user(role: Role, employee_id: Option<Uuid>) -> AuthUser {
     }
 }
 
-fn admin() -> AuthUser {
+pub(super) fn admin() -> AuthUser {
     as_user(Role::Admin, None)
 }
 
 /// The id of the seeded shift `name`.
-async fn shift_id(pool: &sqlx::PgPool, name: &str) -> Uuid {
+pub(super) async fn shift_id(pool: &sqlx::PgPool, name: &str) -> Uuid {
     sqlx::query_scalar("SELECT id FROM shifts WHERE tenant_id = $1 AND name = $2")
         .bind(DEMO_ORG_ID)
         .bind(name)
@@ -125,7 +125,7 @@ async fn shift_id(pool: &sqlx::PgPool, name: &str) -> Uuid {
 }
 
 /// A shift of the repository with `ranges`.
-async fn new_shift(pool: &sqlx::PgPool, name: &str, ranges: &[(&str, &str)]) -> Uuid {
+pub(super) async fn new_shift(pool: &sqlx::PgPool, name: &str, ranges: &[(&str, &str)]) -> Uuid {
     crate::turnos::server::ssr::create(
         pool,
         DEMO_ORG_ID,
@@ -144,7 +144,13 @@ async fn new_shift(pool: &sqlx::PgPool, name: &str, ranges: &[(&str, &str)]) -> 
 }
 
 /// Assigns `shift` to `people` on `day` (a draft until [`publish`]).
-async fn assign(pool: &sqlx::PgPool, people: &[Uuid], shift: Uuid, day: &str, holidays: bool) {
+pub(super) async fn assign(
+    pool: &sqlx::PgPool,
+    people: &[Uuid],
+    shift: Uuid,
+    day: &str,
+    holidays: bool,
+) {
     schedule::assign_shift(
         pool,
         DEMO_ORG_ID,
@@ -166,14 +172,14 @@ async fn assign(pool: &sqlx::PgPool, people: &[Uuid], shift: Uuid, day: &str, ho
 }
 
 /// Publishes every pending change of the company.
-async fn publish(pool: &sqlx::PgPool) {
+pub(super) async fn publish(pool: &sqlx::PgPool) {
     schedule::publish(pool, DEMO_ORG_ID, View::Admin)
         .await
         .unwrap();
 }
 
 /// A mark at `time` (`HH:MM[:SS]`) of `day` in the company's zone.
-async fn mark(pool: &sqlx::PgPool, employee: Uuid, day: &str, time: &str, kind: &str) {
+pub(super) async fn mark(pool: &sqlx::PgPool, employee: Uuid, day: &str, time: &str, kind: &str) {
     sqlx::query(
         "INSERT INTO attendance_events (tenant_id, employee_id, event_time, kind) \
          VALUES ($1, $2, (($3::date + $4::time)::timestamp AT TIME ZONE $5), $6)",
@@ -190,7 +196,7 @@ async fn mark(pool: &sqlx::PgPool, employee: Uuid, day: &str, time: &str, kind: 
 }
 
 /// The instant of `time` of `day` in the company's zone.
-async fn instant(pool: &sqlx::PgPool, day: &str, time: &str) -> DateTime<Utc> {
+pub(super) async fn instant(pool: &sqlx::PgPool, day: &str, time: &str) -> DateTime<Utc> {
     sqlx::query_scalar("SELECT ($1::date + $2::time)::timestamp AT TIME ZONE $3")
         .bind(date(day))
         .bind(time)
@@ -201,7 +207,7 @@ async fn instant(pool: &sqlx::PgPool, day: &str, time: &str) -> DateTime<Utc> {
 }
 
 /// An approved leave of `employee` on `day`.
-async fn approved_leave(pool: &sqlx::PgPool, employee: Uuid, day: &str) {
+pub(super) async fn approved_leave(pool: &sqlx::PgPool, employee: Uuid, day: &str) {
     let kind: Uuid = sqlx::query_scalar(
         "SELECT id FROM leave_types WHERE tenant_id = $1 AND code = 'vacaciones'",
     )
@@ -224,7 +230,7 @@ async fn approved_leave(pool: &sqlx::PgPool, employee: Uuid, day: &str) {
 }
 
 /// A company holiday on `day`.
-async fn holiday(pool: &sqlx::PgPool, day: &str, name: &str) {
+pub(super) async fn holiday(pool: &sqlx::PgPool, day: &str, name: &str) {
     sqlx::query(
         "INSERT INTO company_holidays (tenant_id, day, name, kind) VALUES ($1, $2, $3, 'holiday')",
     )
@@ -237,7 +243,7 @@ async fn holiday(pool: &sqlx::PgPool, day: &str, name: &str) {
 }
 
 /// The daily view of `day`.
-fn daily(day: &str) -> ControlInput {
+pub(super) fn daily(day: &str) -> ControlInput {
     ControlInput {
         date: day.into(),
         ..ControlInput::default()
@@ -245,7 +251,7 @@ fn daily(day: &str) -> ControlInput {
 }
 
 /// The report of `input` for `user` at `time` of `on`.
-async fn report(
+pub(super) async fn report(
     pool: &sqlx::PgPool,
     user: &AuthUser,
     input: &ControlInput,
@@ -257,7 +263,7 @@ async fn report(
 }
 
 /// The row of `employee`.
-fn row(report: &ControlReport, employee: Uuid) -> &PersonLine {
+pub(super) fn row(report: &ControlReport, employee: Uuid) -> &PersonLine {
     report
         .rows
         .iter()
@@ -266,7 +272,7 @@ fn row(report: &ControlReport, employee: Uuid) -> &PersonLine {
 }
 
 /// The incidents of `employee`'s row.
-fn incidents(report: &ControlReport, employee: Uuid) -> Vec<Incident> {
+pub(super) fn incidents(report: &ControlReport, employee: Uuid) -> Vec<Incident> {
     row(report, employee)
         .incidents
         .iter()
@@ -274,7 +280,7 @@ fn incidents(report: &ControlReport, employee: Uuid) -> Vec<Incident> {
         .collect()
 }
 
-fn names(report: &ControlReport) -> Vec<String> {
+pub(super) fn names(report: &ControlReport) -> Vec<String> {
     report
         .rows
         .iter()
@@ -676,17 +682,17 @@ async fn a_custom_period_is_capped_at_31_days(pool: sqlx::PgPool) {
 // ---------------------------------------------------------------------------
 
 /// A company with two leaders, their teams, and another company.
-struct Company {
-    lead: Uuid,
-    ana: Uuid,
-    beto: Uuid,
-    caro: Uuid,
-    other_lead: Uuid,
-    dani: Uuid,
-    sales: Uuid,
+pub(super) struct Company {
+    pub(super) lead: Uuid,
+    pub(super) ana: Uuid,
+    pub(super) beto: Uuid,
+    pub(super) caro: Uuid,
+    pub(super) other_lead: Uuid,
+    pub(super) dani: Uuid,
+    pub(super) sales: Uuid,
 }
 
-async fn company(pool: &sqlx::PgPool) -> Company {
+pub(super) async fn company(pool: &sqlx::PgPool) -> Company {
     let sales = area(pool, "Ventas").await;
     let stock = area(pool, "Depósito").await;
     let lead = employee(pool, "Lidia", None, None).await;
@@ -790,12 +796,19 @@ async fn rrhh_sees_the_company_a_leader_only_their_reports_a_collaborator_nothin
             == 2
     );
 
-    // A leader without a legajo has no team.
-    let nobody = report(&pool, &as_user(Role::Leader, None), &daily(D), D, "12:00").await;
-    assert!(nobody.rows.is_empty() && nobody.scope.is_empty());
+    // A stored leader without a legajo has nobody reporting to them, so
+    // they are no Líder and are refused ((a) of T9 of
+    // `odd/tasks/usuarios-roles-ajustes.md`).
+    let now = instant(&pool, D, "12:00").await;
+    let nobody = ssr::report_at(&pool, &as_user(Role::Leader, None), &daily(D), now).await;
+    assert_eq!(
+        nobody
+            .map(|_| ())
+            .map_err(|err| crate::attendance::clock::refusal_text(&err)),
+        Err(DENIED.to_owned())
+    );
 
     // A collaborator is refused.
-    let now = instant(&pool, D, "12:00").await;
     let refused =
         ssr::report_at(&pool, &as_user(Role::Employee, Some(c.ana)), &daily(D), now).await;
     assert_eq!(
@@ -810,16 +823,16 @@ async fn rrhh_sees_the_company_a_leader_only_their_reports_a_collaborator_nothin
 // Through HTTP
 // ---------------------------------------------------------------------------
 
-fn app(pool: sqlx::PgPool) -> axum::Router {
+pub(super) fn app(pool: sqlx::PgPool) -> axum::Router {
     crate::router::build_router(pool, get_configuration(None).unwrap().leptos_options)
 }
 
-async fn text(response: axum::http::Response<Body>) -> String {
+pub(super) async fn text(response: axum::http::Response<Body>) -> String {
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
-async fn login(app: &axum::Router, email: &str) -> String {
+pub(super) async fn login(app: &axum::Router, email: &str) -> String {
     let body = format!("email={}&password={PASSWORD}", email.replace('@', "%40"));
     let response = app
         .clone()
@@ -882,6 +895,21 @@ pub(super) async fn page(app: &axum::Router, path: &str, session: &str) -> Strin
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK, "{path}");
     text(response).await
+}
+
+/// Saves Líder's default permissions without `gone`, as RR.HH.
+/// (`admin@control.test`) does in the roles screen.
+pub(super) async fn leader_without(pool: &sqlx::PgPool, gone: &[crate::permissions::Permission]) {
+    use crate::permissions::{Permission, SystemRole};
+
+    let admin = super::correction_tests::signed(pool, "admin@control.test").await;
+    let keys: Vec<String> = Permission::all()
+        .filter(|p| p.default_for(SystemRole::Leader) && !gone.contains(p))
+        .map(|p| p.key().to_owned())
+        .collect();
+    crate::permissions::roles::ssr::save(pool, &admin, SystemRole::Leader, &keys)
+        .await
+        .unwrap();
 }
 
 #[sqlx::test(migrations = "./migrations")]

@@ -9,7 +9,9 @@
 //! - `estados` and `incidencias` (comma-separated values of
 //!   [`Presence::slug`] and [`Incident::slug`]);
 //! - `personas` and `areas` (comma-separated ids);
-//! - `buscar` (the search by name).
+//! - `buscar` (the search by name);
+//! - `persona` (the timesheet's person, [`SHEET_HREF`]: the same period and
+//!   incidents, for one person).
 //!
 //! The period and the collaborator and área filters go to the server
 //! ([`Query::input`]); the states, the incidents and the search narrow the
@@ -20,10 +22,14 @@ use chrono::NaiveDate;
 use leptos_router::params::ParamsMap;
 use uuid::Uuid;
 
-use super::{ControlInput, ControlReport, Incident, Period, PersonLine, Presence};
+use super::timesheet::SheetInput;
+use super::{ControlInput, ControlReport, Incident, Period, PersonLine, Presence, Window};
 
 /// The page.
 pub const PAGE_HREF: &str = "/panel/control-horario";
+/// The timesheet of one person.
+pub const SHEET_HREF: &str = "/panel/control-horario/hoja";
+const PERSON: &str = "persona";
 const PERIOD: &str = "periodo";
 const DATE: &str = "fecha";
 const FROM: &str = "desde";
@@ -47,6 +53,8 @@ pub struct Query {
     pub people: Vec<Uuid>,
     pub areas: Vec<Uuid>,
     pub search: String,
+    /// The timesheet's person: with one, the query is the timesheet's.
+    pub person: Option<Uuid>,
 }
 
 /// The comma-separated values of `key` that `parse` accepts, each once.
@@ -67,7 +75,7 @@ fn list<T: PartialEq>(query: &ParamsMap, key: &str, parse: impl Fn(&str) -> Opti
 
 /// `value` for a URL: letters, digits, `-`, `.`, `_`, `~` and `,` as they
 /// are, every other byte percent-encoded.
-fn encoded(value: &str) -> String {
+pub(super) fn encoded(value: &str) -> String {
     value
         .bytes()
         .map(|byte| match byte {
@@ -97,12 +105,18 @@ impl Query {
             people: list(query, PEOPLE, |raw| Uuid::parse_str(raw.trim()).ok()),
             areas: list(query, AREAS, |raw| Uuid::parse_str(raw.trim()).ok()),
             search: query.get_str(SEARCH).unwrap_or_default().to_owned(),
+            person: query
+                .get_str(PERSON)
+                .and_then(|raw| Uuid::parse_str(raw.trim()).ok()),
         }
     }
 
     /// The parameters of the URL, in a fixed order, the defaults left out.
     pub fn pairs(&self) -> Vec<(&'static str, String)> {
         let mut pairs = Vec::new();
+        if let Some(person) = self.person {
+            pairs.push((PERSON, person.to_string()));
+        }
         if self.period != Period::Daily {
             pairs.push((PERIOD, self.period.slug().to_owned()));
         }
@@ -129,18 +143,49 @@ impl Query {
         pairs
     }
 
-    /// The page with this query: ids, dates and the lists stay readable,
-    /// only the search is percent-encoded.
+    /// The page with this query (the timesheet's with a person): ids,
+    /// dates and the lists stay readable, only the search is
+    /// percent-encoded.
     pub fn href(&self) -> String {
+        let page = if self.person.is_some() {
+            SHEET_HREF
+        } else {
+            PAGE_HREF
+        };
         let query: Vec<String> = self
             .pairs()
             .into_iter()
             .map(|(key, value)| format!("{key}={}", encoded(&value)))
             .collect();
         if query.is_empty() {
-            PAGE_HREF.to_owned()
+            page.to_owned()
         } else {
-            format!("{PAGE_HREF}?{}", query.join("&"))
+            format!("{page}?{}", query.join("&"))
+        }
+    }
+
+    /// What the server is asked for the timesheet; `None` without a person.
+    pub fn sheet_input(&self) -> Option<SheetInput> {
+        self.person.map(|person| SheetInput {
+            employee: person.to_string(),
+            period: self.period.slug().to_owned(),
+            date: self.date.clone(),
+            from: self.from.clone(),
+            to: self.to.clone(),
+        })
+    }
+
+    /// The timesheet of `person` for the period on screen: the month of the
+    /// day for the daily view (the timesheet's own default), the same
+    /// period otherwise.
+    pub fn sheet_of(person: Uuid, window: &Window) -> Self {
+        let query = Self {
+            person: Some(person),
+            ..Self::default()
+        };
+        match window.period {
+            Period::Daily => query.showing(Period::Monthly, window.start, window.start),
+            period => query.showing(period, window.start, window.end),
         }
     }
 
@@ -175,27 +220,37 @@ impl Query {
 
     /// The query of the period before (`forward` false) or after `report`'s.
     pub fn step(&self, report: &ControlReport, forward: bool) -> Self {
-        let (previous, next) = report.neighbours();
+        self.step_in(&report.window(), forward)
+    }
+
+    /// The query of the period before (`forward` false) or after `window`.
+    pub fn step_in(&self, window: &Window, forward: bool) -> Self {
+        let (previous, next) = window.neighbours();
         let start = if forward { next } else { previous };
-        let length = (report.end - report.start).num_days();
+        let length = (window.end - window.start).num_days();
         let end = start
             .checked_add_days(chrono::Days::new(length.max(0) as u64))
             .unwrap_or(start);
-        self.showing(report.period, start, end)
+        self.showing(window.period, start, end)
     }
 
     /// The query of `period`, from `report`'s: the daily view shows today
     /// when the period holds it and its first day otherwise.
     pub fn switched(&self, report: &ControlReport, period: Period) -> Self {
-        let day = if (report.start..=report.end).contains(&report.today) {
-            report.today
+        self.switched_in(&report.window(), period)
+    }
+
+    /// [`Query::switched`] from `window`.
+    pub fn switched_in(&self, window: &Window, period: Period) -> Self {
+        let day = if (window.start..=window.end).contains(&window.today) {
+            window.today
         } else {
-            report.start
+            window.start
         };
         match period {
             Period::Daily => self.showing(period, day, day),
-            Period::Custom => self.showing(period, report.start, report.end),
-            _ => self.showing(period, report.start, report.start),
+            Period::Custom => self.showing(period, window.start, window.end),
+            _ => self.showing(period, window.start, window.start),
         }
     }
 
@@ -238,6 +293,11 @@ pub fn difference(minutes: i64) -> String {
 /// What the date of the period says: "Hoy, 12/12/2026" (or "Ayer", or
 /// "Mañana"), "07/12/2026 al 13/12/2026", "Diciembre 2026".
 pub fn period_label(report: &ControlReport) -> String {
+    window_label(&report.window())
+}
+
+/// [`period_label`] of `window`.
+pub fn window_label(report: &Window) -> String {
     match report.period {
         Period::Daily => {
             let day = report.start.format("%d/%m/%Y").to_string();
@@ -273,9 +333,9 @@ pub fn punches(day: &super::DayLine) -> String {
         .iter()
         .map(|run| {
             let mut times: Vec<String> = run
-                .marks
+                .times
                 .iter()
-                .map(|mark| crate::attendance::format::time(mark.at))
+                .map(|at| crate::attendance::format::time(*at))
                 .collect();
             if run.open {
                 times.push("sin salida".to_owned());
@@ -298,7 +358,6 @@ pub fn incident_text(count: &super::IncidentCount, period: Period) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::attendance::marks::{Mark, MarkKind};
     use crate::control_horario::{DayLine, IncidentCount, RunLine};
     use crate::turnos::schedule::SchedulePerson;
 
@@ -351,6 +410,7 @@ mod tests {
             people: vec![Uuid::new_v4()],
             areas: vec![Uuid::new_v4(), Uuid::new_v4()],
             search: "ana ríos".into(),
+            person: None,
         };
         let href = query.href();
         assert!(
@@ -379,6 +439,53 @@ mod tests {
                 incidents: vec![Incident::Late],
                 ..Query::default()
             }
+        );
+    }
+
+    #[test]
+    fn the_timesheet_keeps_its_person_and_period_in_the_url() {
+        let ana = Uuid::from_u128(1);
+        let daily = report(Period::Daily, "2026-12-09", "2026-12-09", "2026-12-10").window();
+        let sheet = Query::sheet_of(ana, &daily);
+        assert_eq!(
+            sheet.href(),
+            format!("/panel/control-horario/hoja?persona={ana}&periodo=mensual&fecha=2026-12-09")
+        );
+        let weekly = report(Period::Weekly, "2026-12-07", "2026-12-13", "2026-12-10").window();
+        let sheet = Query {
+            incidents: vec![Incident::Late],
+            ..Query::sheet_of(ana, &weekly)
+        };
+        let href = sheet.href();
+        assert_eq!(
+            href,
+            format!(
+                "/panel/control-horario/hoja?persona={ana}&periodo=semanal&fecha=2026-12-07\
+                 &incidencias=tardanza"
+            )
+        );
+        let params = ParamsMap::from_iter(
+            sheet
+                .pairs()
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value)),
+        );
+        assert_eq!(Query::from_params(&params), sheet);
+        let input = sheet.sheet_input().unwrap();
+        assert_eq!(
+            (input.employee, input.period.as_str(), input.date.as_str()),
+            (ana.to_string(), "semanal", "2026-12-07")
+        );
+        // The arrows keep the person.
+        let next = sheet.step_in(&weekly, true);
+        assert_eq!((next.person, next.date.as_str()), (Some(ana), "2026-12-14"));
+        assert_eq!(Query::default().sheet_input(), None);
+        // A custom period keeps its two days.
+        let custom = report(Period::Custom, "2026-12-01", "2026-12-10", "2026-12-10").window();
+        let sheet = Query::sheet_of(ana, &custom);
+        assert_eq!(
+            (sheet.from.as_str(), sheet.to.as_str()),
+            ("2026-12-01", "2026-12-10")
         );
     }
 
@@ -463,14 +570,11 @@ mod tests {
             leave: false,
             runs: vec![
                 RunLine {
-                    marks: vec![
-                        Mark::new(at("08:56"), MarkKind::In),
-                        Mark::new(at("12:00"), MarkKind::Out),
-                    ],
+                    times: vec![at("08:56"), at("12:00")],
                     open: false,
                 },
                 RunLine {
-                    marks: vec![Mark::new(at("15:02"), MarkKind::In)],
+                    times: vec![at("15:02")],
                     open: true,
                 },
             ],

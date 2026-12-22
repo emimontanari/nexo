@@ -5,22 +5,30 @@
 //!
 //! The daily view has a row per person (scheduled, worked with the
 //! difference, punches and incidents) that opens to show the scheduled
-//! shifts of the day; the weekly, monthly and custom views show each
-//! person's totals and the incidents with their number of days. Everything
+//! shifts of the day, with a menu to edit the day ([`super::editor`]) or
+//! see the person's timesheet ([`super::sheet_page`]); the weekly, monthly
+//! and custom views show each person's totals and the incidents with their
+//! number of days, and an arrow to the timesheet of the period. Everything
 //! the page shows comes from [`super::time_control`]; the URL holds the
 //! period, the filters and the search ([`super::filters`]).
 
 use leptos::prelude::*;
 use leptos_router::hooks::{use_navigate, use_query_map};
+use leptos_router::params::ParamsMap;
 use leptos_router::NavigateOptions;
 use uuid::Uuid;
 
-use super::filters::{difference, hours, incident_text, period_label, punches, step_noun, Query};
-use super::{time_control, ControlReport, Incident, Period, PersonLine, Presence};
+use super::approvals::{Section, SectionNav};
+use super::editor::{DayEditorPanel, EditTarget};
+use super::export::{download_drawer_href, reports_href, DownloadDrawer, DOWNLOAD_PARAM};
+use super::filters::{difference, hours, incident_text, punches, step_noun, window_label, Query};
+use super::requests::pending_requests;
+use super::{time_control, ControlReport, DayLine, Incident, Period, PersonLine, Presence, Window};
+use crate::permissions::Permission;
 use crate::ui::{
     Button, ButtonSize, ButtonVariant, DateField, Drawer, DrawerFooter, DrawerSection, Icon,
-    IconButton, IconName, MenuButton, MenuItem, PageHeader, PersonCell, SearchInput, Skeleton,
-    SkeletonKind, StatusPill,
+    IconButton, IconName, KebabMenu, MenuButton, MenuItem, PageActions, PageHeader, PersonCell,
+    SearchInput, Skeleton, SkeletonKind, StatusPill, ToastRegion, Toasts,
 };
 
 /// Title of the page.
@@ -46,6 +54,14 @@ pub struct Ui {
     /// The fields of "Filtrar por", reset from the URL when it opens.
     pub people: RwSignal<Vec<Uuid>>,
     pub areas: RwSignal<Vec<Uuid>>,
+    /// The day the editor has open.
+    pub editing: RwSignal<Option<EditTarget>>,
+    /// Whether the "Descargar reporte" drawer is open.
+    pub download: RwSignal<bool>,
+    /// Bumped after a correction: the data is read again.
+    pub refresh: RwSignal<u64>,
+    /// The page's transient messages.
+    pub toasts: Toasts,
 }
 
 impl Ui {
@@ -56,7 +72,17 @@ impl Ui {
             search: RwSignal::new(search),
             people: RwSignal::new(Vec::new()),
             areas: RwSignal::new(Vec::new()),
+            editing: RwSignal::new(None),
+            download: RwSignal::new(false),
+            refresh: RwSignal::new(0),
+            toasts: Toasts::new(),
         }
+    }
+
+    /// Starts with the download drawer open (the `descargar=1` link).
+    pub fn with_download(mut self, open: bool) -> Self {
+        self.download = RwSignal::new(open);
+        self
     }
 
     /// Opens "Filtrar por" with the filters of `query`.
@@ -89,24 +115,180 @@ pub fn ControlHorarioPage() -> impl IntoView {
     // The server reads the period and the scope filters; the rest narrows
     // what it sent, so it is not part of the key.
     let input = Memo::new(move |_| url.with(Query::input));
-    let data = Resource::new(move || input.get(), time_control);
-    let ui = Ui::new(url.with_untracked(|url| url.search.clone()));
-    // The title stays out of the transition: the page has one <h1>, also
-    // while the stream still carries the fallback.
+    let download_open = query.with_untracked(download_in_url);
+    let ui = Ui::new(url.with_untracked(|url| url.search.clone())).with_download(download_open);
+    follow_url_search(url, ui);
+    follow_url_download(query, ui.download);
+    // A correction reads the table again.
+    let data = Resource::new(
+        move || (input.get(), ui.refresh.get()),
+        |(input, _)| time_control(input),
+    );
+    // What the reader holds here, as their shell brought it: the reports
+    // (`control_horario.exportar`) and the queue of requests
+    // (`control_horario.decidir_correcciones`).
+    let held = crate::permissions::held();
+    let exports = held.has(Permission::TimeControlExport);
+    let decides = held.has(Permission::TimeControlDecide);
+    // The count of the "Aprobaciones" tab: read once, outside the table a
+    // refetch rebuilds, and only by who decides.
+    let pending = Resource::new(
+        || (),
+        move |_| async move {
+            if decides {
+                pending_requests().await
+            } else {
+                Ok(0)
+            }
+        },
+    );
+    let navigate = use_navigate();
+    let close_download = Callback::new(move |_| {
+        ui.download.set(false);
+        let target = url.get_untracked().href();
+        navigate(
+            &target,
+            NavigateOptions {
+                scroll: false,
+                ..Default::default()
+            },
+        );
+    });
+    // The title stays out of the table's transition: the page has one
+    // <h1>, also while the stream still carries the fallback. Its "Generar
+    // reportes" action only appears when the server let the reader in (the
+    // same data, awaited in its own small transition). The editor and the
+    // messages too: a refresh rebuilds the table, not them.
+    let header_data = data;
     view! {
         <div data-control="pagina" class="pb-6">
-            <PageHeader title=TITLE/>
+            <PageHeader title=TITLE>
+                <PageActions slot>
+                    <Transition fallback=|| ().into_view()>
+                        {move || Suspend::new(async move {
+                            match header_data.await {
+                                Ok(_) if exports => view! {
+                                    {move || {
+                                        let href = reports_href(&url.get());
+                                        view! {
+                                            <Button
+                                                variant=ButtonVariant::Outline
+                                                icon=IconName::FileText
+                                                href=href
+                                            >
+                                                "Generar reportes"
+                                            </Button>
+                                        }
+                                    }}
+                                }
+                                .into_any(),
+                                _ => ().into_any(),
+                            }
+                        })}
+                    </Transition>
+                </PageActions>
+            </PageHeader>
             <Transition fallback=|| view! { <Skeleton kind=SkeletonKind::Table rows=6/> }>
                 {move || Suspend::new(async move {
                     match data.await {
-                        Ok(report) => view! { <Board report url ui/> }.into_any(),
+                        Ok(report) => view! {
+                            <Board report url ui pending/>
+                            {exports.then(|| view! {
+                                <DownloadDrawer
+                                    url=url
+                                    open=Signal::derive(move || ui.download.get())
+                                    on_close=close_download
+                                />
+                            })}
+                        }
+                        .into_any(),
                         Err(err) => view! { <Refused url message=crate::attendance::clock::refusal_text(&err)/> }
                             .into_any(),
                     }
                 })}
             </Transition>
+            <DayEditorPanel editing=ui.editing refresh=ui.refresh toasts=ui.toasts/>
+            <ToastRegion toasts=ui.toasts/>
         </div>
     }
+}
+
+/// The text the search input must take from the URL's `wanted` search, or
+/// `None` when it already shows it (`current`). Writing an equal text is
+/// not harmless: it wakes every row that reads the search, also the rows of
+/// a table a refetch is replacing, whose reactive values are already gone.
+pub fn search_to_restore(current: &str, wanted: &str) -> Option<String> {
+    (current != wanted).then(|| wanted.to_owned())
+}
+
+/// The search input follows the URL's search ([`follow_search`]).
+fn follow_url_search(url: Memo<Query>, ui: Ui) {
+    follow_search(move || url.with(|query| query.search.clone()), ui.search);
+}
+
+/// Whether the URL asks for the download drawer (`descargar=1`).
+pub(super) fn download_in_url(query: &ParamsMap) -> bool {
+    query.get_str(DOWNLOAD_PARAM) == Some("1")
+}
+
+/// The download drawer follows the URL's `descargar=1` ([`follow_download`]).
+fn follow_url_download(query: Memo<ParamsMap>, download: RwSignal<bool>) {
+    follow_download(move || query.with(download_in_url), download);
+}
+
+/// The download drawer `download` follows `wanted` when it changes, and on
+/// every Back or Forward: it lives in the page, created once, outside the
+/// table a refetch rebuilds. The router updates the URL in its own popstate
+/// listener, registered before this one.
+pub(super) fn follow_download(
+    wanted: impl Fn() -> bool + Copy + Send + Sync + 'static,
+    download: RwSignal<bool>,
+) {
+    let restore = move |open: bool| {
+        if download.with_untracked(|current| *current != open) {
+            download.set(open);
+        }
+    };
+    let url_open = Memo::new(move |_| wanted());
+    Effect::new(move |_| restore(url_open.get()));
+    Effect::new(move |_| {
+        let listener = window_event_listener(leptos::ev::popstate, move |_| {
+            restore(untrack(wanted));
+        });
+        on_cleanup(move || listener.remove());
+    });
+}
+
+/// Opens the drawer's signal and returns the URL of the listing that
+/// carries `descargar=1`.
+pub(super) fn open_download(download: RwSignal<bool>, query: &Query) -> String {
+    download.set(true);
+    download_drawer_href(query)
+}
+
+/// The search input `search` follows the URL's search (`wanted`) when it
+/// changes, and on every Back or Forward even when it did not: text typed
+/// before the debounce is in no history entry. It lives in the page,
+/// created once: a table built again after a refetch (a new period, a
+/// correction, a decision) never writes on mount. The router updates the
+/// URL in its own popstate listener, registered before this one.
+pub(super) fn follow_search(
+    wanted: impl Fn() -> String + Copy + Send + Sync + 'static,
+    search: RwSignal<String>,
+) {
+    let restore = move |wanted: String| {
+        if let Some(text) = search.with_untracked(|current| search_to_restore(current, &wanted)) {
+            search.set(text);
+        }
+    };
+    let url_search = Memo::new(move |_| wanted());
+    Effect::new(move |_| restore(url_search.get()));
+    Effect::new(move |_| {
+        let listener = window_event_listener(leptos::ev::popstate, move |_| {
+            restore(untrack(wanted));
+        });
+        on_cleanup(move || listener.remove());
+    });
 }
 
 /// The page when the server refused: the message, and the custom range
@@ -135,23 +317,18 @@ fn go(navigate: &impl Fn(&str, NavigateOptions), query: &Query) {
 
 /// The table of one period.
 #[component]
-pub fn Board(report: ControlReport, url: Memo<Query>, ui: Ui) -> impl IntoView {
+pub fn Board(
+    report: ControlReport,
+    url: Memo<Query>,
+    ui: Ui,
+    /// The count of the "Aprobaciones" tab, read by the page.
+    #[prop(optional)]
+    pending: Option<Resource<Result<u32, ServerFnError>>>,
+) -> impl IntoView {
     let period = report.period;
+    let window = report.window();
     let today_view = period == Period::Daily && report.start == report.today;
     let report = StoredValue::new(report);
-    // The input follows the URL's search when it changes, and on every Back
-    // or Forward even when it did not: text typed before the debounce is
-    // in no history entry. The router updates the URL in its own popstate
-    // listener, registered before this one.
-    let url_search = Memo::new(move |_| url.with(|query| query.search.clone()));
-    Effect::new(move |_| ui.search.set(url_search.get()));
-    Effect::new(move |_| {
-        let restore = window_event_listener(leptos::ev::popstate, move |_| {
-            ui.search
-                .set(url.with_untracked(|query| query.search.clone()));
-        });
-        on_cleanup(move || restore.remove());
-    });
     // The rows follow typing immediately; the URL follows after debounce.
     let navigate = use_navigate();
     let on_search = Callback::new(move |text: String| {
@@ -200,23 +377,26 @@ pub fn Board(report: ControlReport, url: Memo<Query>, ui: Ui) -> impl IntoView {
         })
     };
     let table = if period == Period::Daily {
-        view! { <DailyTable shown=Signal::derive(shown) count=Signal::derive(count) empty=Signal::derive(empty) ui/> }
+        view! { <DailyTable shown=Signal::derive(shown) count=Signal::derive(count) empty=Signal::derive(empty) window ui/> }
             .into_any()
     } else {
-        view! { <TotalsTable shown=Signal::derive(shown) count=Signal::derive(count) empty=Signal::derive(empty) period ui/> }
+        view! { <TotalsTable shown=Signal::derive(shown) count=Signal::derive(count) empty=Signal::derive(empty) window ui/> }
             .into_any()
     };
     view! {
         <section data-control="tabla" aria-label="Colaboradores">
-            <nav aria-label="Secciones de control horario" class="flex gap-1 border-b border-line">
-                <a
-                    href=super::filters::PAGE_HREF
-                    aria-current="page"
-                    class="-mb-px inline-flex h-10 items-center rounded-t-control border-b-2 border-brand-600 bg-brand-50 px-2 text-sm font-semibold text-brand-700"
-                >
-                    "Colaboradores"
-                </a>
-            </nav>
+            {match pending {
+                Some(pending) => view! {
+                    <Suspense fallback=|| view! { <SectionNav active=Section::Collaborators/> }>
+                        {move || Suspend::new(async move {
+                            let count = pending.await.ok();
+                            view! { <SectionNav active=Section::Collaborators pending=count/> }
+                        })}
+                    </Suspense>
+                }
+                .into_any(),
+                None => view! { <SectionNav active=Section::Collaborators/> }.into_any(),
+            }}
             <Toolbar report url ui today_view/>
             {(period == Period::Custom).then(|| view! { <CustomRange url/> })}
             <SearchInput
@@ -245,38 +425,9 @@ fn Toolbar(
     /// The daily view of the company's today: the only one with a state.
     today_view: bool,
 ) -> impl IntoView {
-    let period = report.with_value(|report| report.period);
     let navigate = use_navigate();
-    let switch = Callback::new(move |key: String| {
-        let target = Period::parse(&key);
-        if target != period {
-            let query = report.with_value(|report| url.get_untracked().switched(report, target));
-            go(&navigate, &query);
-        }
-    });
-    let periods: Vec<MenuItem> = Period::ALL
-        .into_iter()
-        .map(|period| MenuItem::new(period.slug(), period.label()))
-        .collect();
-    let noun = step_noun(period);
-    let label = report.with_value(period_label);
-    let arrow = move |forward: bool| {
-        let href = report.with_value(|report| url.get().step(report, forward).href());
-        let text = match (forward, period) {
-            (false, Period::Weekly) => format!("{} anterior", "Semana"),
-            (true, Period::Weekly) => format!("{} siguiente", "Semana"),
-            (false, _) => format!("{} anterior", capitalized(noun)),
-            (true, _) => format!("{} siguiente", capitalized(noun)),
-        };
-        view! {
-            <IconButton
-                icon=if forward { IconName::ChevronRight } else { IconName::ChevronLeft }
-                label=text
-                variant=ButtonVariant::Text
-                href=href
-            />
-        }
-    };
+    // The download is `control_horario.exportar`'s.
+    let exports = crate::permissions::held().has(Permission::TimeControlExport);
     let funnel_label = move || match url.with(Query::panel_count) {
         0 => "Filtrar".to_owned(),
         1 => "Filtrar, 1 filtro activo".to_owned(),
@@ -335,29 +486,99 @@ fn Toolbar(
                 }}
             </span>
             <span class="flex-1"></span>
-            <div data-control="periodo" class="contents">
-                <MenuButton
-                    items=periods
-                    on_select=switch
-                    label=format!("Período: {}", period.label())
-                    id="control-periodo"
-                    class=format!("{OUTLINE} min-w-26 justify-between")
-                >
-                    {period.label()}
-                    <Icon name=IconName::ChevronDown size=16/>
-                </MenuButton>
-            </div>
-            <div
-                role="group"
-                aria-label=format!("Cambiar de {noun}")
-                class="flex h-10 items-center gap-2 rounded-control border border-line-strong bg-surface"
+            <PeriodControls window=report.with_value(ControlReport::window) url/>
+            {move || exports.then(|| {
+                let href = download_drawer_href(&url.get());
+                let navigate = navigate.clone();
+                view! {
+                    <IconButton
+                        icon=IconName::Download
+                        label="Descargar reporte"
+                        href=href
+                        on:click=move |ev: leptos::ev::MouseEvent| {
+                            if ev.meta_key()
+                                || ev.ctrl_key()
+                                || ev.shift_key()
+                                || ev.alt_key()
+                                || ev.button() != 0
+                            {
+                                return;
+                            }
+                            ev.prevent_default();
+                            let target = open_download(ui.download, &url.get_untracked());
+                            navigate(
+                                &target,
+                                NavigateOptions {
+                                    scroll: false,
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                    />
+                }
+            })}
+        </div>
+    }
+}
+
+/// The period selector and its arrows, for the table and the timesheet:
+/// both move through the URL of `url`.
+#[component]
+pub(super) fn PeriodControls(window: Window, url: Memo<Query>) -> impl IntoView {
+    let period = window.period;
+    let navigate = use_navigate();
+    let switch = Callback::new(move |key: String| {
+        let target = Period::parse(&key);
+        if target != period {
+            go(&navigate, &url.get_untracked().switched_in(&window, target));
+        }
+    });
+    let periods: Vec<MenuItem> = Period::ALL
+        .into_iter()
+        .map(|period| MenuItem::new(period.slug(), period.label()))
+        .collect();
+    let noun = step_noun(period);
+    let label = window_label(&window);
+    let arrow = move |forward: bool| {
+        let href = url.get().step_in(&window, forward).href();
+        let text = match (forward, period) {
+            (false, Period::Weekly) => format!("{} anterior", "Semana"),
+            (true, Period::Weekly) => format!("{} siguiente", "Semana"),
+            (false, _) => format!("{} anterior", capitalized(noun)),
+            (true, _) => format!("{} siguiente", capitalized(noun)),
+        };
+        view! {
+            <IconButton
+                icon=if forward { IconName::ChevronRight } else { IconName::ChevronLeft }
+                label=text
+                variant=ButtonVariant::Text
+                href=href
+            />
+        }
+    };
+    view! {
+        <div data-control="periodo" class="contents">
+            <MenuButton
+                items=periods
+                on_select=switch
+                label=format!("Período: {}", period.label())
+                id="control-periodo"
+                class=format!("{OUTLINE} min-w-26 justify-between")
             >
-                {move || arrow(false)}
-                <span data-control="rango" aria-live="polite" class="text-base tabular-nums text-ink">
-                    {label}
-                </span>
-                {move || arrow(true)}
-            </div>
+                {period.label()}
+                <Icon name=IconName::ChevronDown size=16/>
+            </MenuButton>
+        </div>
+        <div
+            role="group"
+            aria-label=format!("Cambiar de {noun}")
+            class="flex h-10 items-center gap-2 rounded-control border border-line-strong bg-surface"
+        >
+            {move || arrow(false)}
+            <span data-control="rango" aria-live="polite" class="text-base tabular-nums text-ink">
+                {label.clone()}
+            </span>
+            {move || arrow(true)}
         </div>
     }
 }
@@ -374,7 +595,7 @@ fn capitalized(text: &str) -> String {
 /// A button that opens a list of checkboxes with "Limpiar" and "Aplicar"
 /// (Estados, Incidencias): what is chosen reaches the URL with "Aplicar".
 #[component]
-fn Checklist(
+pub(super) fn Checklist(
     popup: Popup,
     title: &'static str,
     id: &'static str,
@@ -481,7 +702,7 @@ fn Checklist(
 /// A floating panel under its trigger (the wrapper is its anchor): a
 /// press outside or Escape closes it. `place` is its side and width.
 #[component]
-fn Floating(
+pub(super) fn Floating(
     open: Signal<bool>,
     ui: Ui,
     label: &'static str,
@@ -605,9 +826,13 @@ fn pills(line: &PersonLine, period: Period) -> impl IntoView {
 
 /// "06h 04m (+0h 04m)".
 fn worked(line: &PersonLine) -> impl IntoView {
-    let diff = line.difference();
+    worked_view(line.worked_minutes, line.difference())
+}
+
+/// `worked` minutes, with the difference `diff` when there is one.
+pub(super) fn worked_view(worked: i64, diff: i64) -> impl IntoView {
     view! {
-        <span class="tabular-nums whitespace-nowrap">{hours(line.worked_minutes)}</span>
+        <span class="tabular-nums whitespace-nowrap">{hours(worked)}</span>
         {(diff != 0).then(|| view! {
             <span class=format!(
                 "ml-1 text-xs font-semibold {}",
@@ -634,9 +859,13 @@ fn chip(text: String) -> AnyView {
 
 /// What the "Programado" cell of a day says.
 fn scheduled_cell(line: &PersonLine) -> AnyView {
-    let Some(day) = &line.day else {
-        return view! { <span class="tabular-nums">{hours(line.scheduled_minutes)}</span> }
-            .into_any();
+    scheduled_view(line.day.as_ref(), line.scheduled_minutes)
+}
+
+/// The "Programado" cell of `day` (the period's total without one).
+pub(super) fn scheduled_view(day: Option<&DayLine>, minutes: i64) -> AnyView {
+    let Some(day) = day else {
+        return view! { <span class="tabular-nums">{hours(minutes)}</span> }.into_any();
     };
     if day.leave {
         chip("Permiso aprobado".to_owned())
@@ -645,7 +874,7 @@ fn scheduled_cell(line: &PersonLine) -> AnyView {
     } else if day.shifts.is_empty() && day.rest {
         view! { <span class="text-sm">"Día de descanso"</span> }.into_any()
     } else {
-        view! { <span class="tabular-nums">{hours(line.scheduled_minutes)}</span> }.into_any()
+        view! { <span class="tabular-nums">{hours(minutes)}</span> }.into_any()
     }
 }
 
@@ -655,19 +884,20 @@ fn DailyTable(
     shown: Signal<Vec<PersonLine>>,
     count: Signal<String>,
     empty: Signal<String>,
+    window: Window,
     ui: Ui,
 ) -> impl IntoView {
     let rows = move || {
         let lines = shown.get();
         if lines.is_empty() {
             return view! {
-                <tr><td colspan="6" class="px-6 py-8 text-center text-sm text-ink-muted">{empty.get()}</td></tr>
+                <tr><td colspan="7" class="px-6 py-8 text-center text-sm text-ink-muted">{empty.get()}</td></tr>
             }
             .into_any();
         }
         lines
             .into_iter()
-            .map(|line| view! { <DayRow line ui/> })
+            .map(|line| view! { <DayRow line window ui/> })
             .collect_view()
             .into_any()
     };
@@ -681,6 +911,7 @@ fn DailyTable(
                     <col class="w-50"/>
                     <col class="w-46"/>
                     <col/>
+                    <col class="w-14"/>
                 </colgroup>
                 <thead>
                     <tr>
@@ -690,6 +921,7 @@ fn DailyTable(
                         <th scope="col" class=TH>"Trabajado"</th>
                         <th scope="col" class=TH>"Marcajes"</th>
                         <th scope="col" class=TH><IncidentsHeader ui/></th>
+                        <th scope="col" class=format!("{TH} w-14 px-2")><span class="sr-only">"Acciones"</span></th>
                     </tr>
                 </thead>
                 <tbody>{rows}</tbody>
@@ -700,8 +932,22 @@ fn DailyTable(
 
 /// One person of the daily table, and its open part.
 #[component]
-fn DayRow(line: PersonLine, ui: Ui) -> impl IntoView {
+fn DayRow(line: PersonLine, window: Window, ui: Ui) -> impl IntoView {
+    // Editing the day is `control_horario.corregir`'s.
+    let corrects = crate::permissions::held().has(Permission::TimeControlCorrect);
     let id = line.person.id;
+    let navigate = use_navigate();
+    let act = Callback::new(move |key: String| match key.as_str() {
+        "editar" => ui.editing.set(Some(EditTarget {
+            employee: id,
+            date: window.start,
+        })),
+        "hoja" => navigate(
+            &Query::sheet_of(id, &window).href(),
+            NavigateOptions::default(),
+        ),
+        _ => {}
+    });
     let detail_id = format!("control-detalle-{id}");
     let open = Signal::derive(move || ui.expanded.with(|open| open.contains(&id)));
     let name = line.person.name.clone();
@@ -737,6 +983,15 @@ fn DayRow(line: PersonLine, ui: Ui) -> impl IntoView {
                 <span data-control="marcajes" class="text-sm whitespace-nowrap tabular-nums text-ink-muted">{marks}</span>
             </td>
             <td class=TD>{pills(&line, Period::Daily)}</td>
+            <td class=format!("{TD} px-2 text-center")>
+                <KebabMenu
+                    items=row_actions(corrects)
+                    on_select=act
+                    label=format!("Acciones de {name}")
+                    size=ButtonSize::Sm
+                    id=format!("control-acciones-{id}")
+                />
+            </td>
         </tr>
         {detail}
     }
@@ -793,6 +1048,7 @@ fn DayDetail(line: PersonLine, id: String) -> impl IntoView {
             </td>
             <td class="border-t border-line"></td>
             <td class="border-t border-line"></td>
+            <td class="border-t border-line"></td>
         </tr>
     }
 }
@@ -803,26 +1059,37 @@ fn TotalsTable(
     shown: Signal<Vec<PersonLine>>,
     count: Signal<String>,
     empty: Signal<String>,
-    period: Period,
+    window: Window,
     ui: Ui,
 ) -> impl IntoView {
+    let period = window.period;
     let rows = move || {
         let lines = shown.get();
         if lines.is_empty() {
             return view! {
-                <tr><td colspan="4" class="px-6 py-8 text-center text-sm text-ink-muted">{empty.get()}</td></tr>
+                <tr><td colspan="5" class="px-6 py-8 text-center text-sm text-ink-muted">{empty.get()}</td></tr>
             }
             .into_any();
         }
         lines
             .into_iter()
             .map(|line| {
+                let sheet = Query::sheet_of(line.person.id, &window).href();
                 view! {
                     <tr data-control="fila" data-persona=line.person.id.to_string() class="bg-surface hover:bg-canvas">
                         <td class=TD><PersonCell name=line.person.name.clone()/></td>
                         <td class=format!("{TD} tabular-nums")>{hours(line.scheduled_minutes)}</td>
                         <td class=TD>{worked(&line)}</td>
                         <td class=TD>{pills(&line, period)}</td>
+                        <td class=format!("{TD} px-2 text-center")>
+                            <IconButton
+                                icon=IconName::ChevronRight
+                                label=format!("Ver la hoja de marcaje de {}", line.person.name)
+                                variant=ButtonVariant::Text
+                                size=ButtonSize::Sm
+                                href=sheet
+                            />
+                        </td>
                     </tr>
                 }
             })
@@ -837,6 +1104,7 @@ fn TotalsTable(
                     <col class="w-56"/>
                     <col class="w-56"/>
                     <col/>
+                    <col class="w-14"/>
                 </colgroup>
                 <thead>
                     <tr>
@@ -844,6 +1112,7 @@ fn TotalsTable(
                         <th scope="col" class=TH>"Programado"</th>
                         <th scope="col" class=TH>"Trabajado"</th>
                         <th scope="col" class=TH><IncidentsHeader ui/></th>
+                        <th scope="col" class=format!("{TH} w-14 px-2")><span class="sr-only">"Ver hoja de marcaje"</span></th>
                     </tr>
                 </thead>
                 <tbody>{rows}</tbody>
@@ -979,4 +1248,13 @@ fn FilterPanel(report: StoredValue<ControlReport>, url: Memo<Query>, ui: Ui) -> 
             </DrawerFooter>
         </Drawer>
     }
+}
+
+/// The actions of a row of the daily table: edit the day (for who
+/// `corrects`), see the person's timesheet.
+pub fn row_actions(corrects: bool) -> Vec<MenuItem> {
+    let edit = corrects.then(|| MenuItem::new("editar", "Editar").with_icon(IconName::Pencil));
+    edit.into_iter()
+        .chain([MenuItem::new("hoja", "Ver hoja de marcaje").with_icon(IconName::List)])
+        .collect()
 }
