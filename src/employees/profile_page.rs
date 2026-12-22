@@ -221,6 +221,10 @@ pub fn reports_warning(reports: u64) -> Option<String> {
     }
 }
 
+/// The line of deactivating an administrator: the role goes with it (S21).
+pub const ADMIN_ROLE_GOES: &str = "Tiene el rol de Administrador: al desactivar su usuario se le \
+     quita, y si lo reactivás hay que volver a dárselo.";
+
 /// What the Administrador card offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdminSwitch {
@@ -905,11 +909,11 @@ impl Default for AdminFlow {
     }
 }
 
-/// "¿Desactivar a …?": what it means, the team left without a manager and
-/// the leave it cancels (as the list says it), through the existing
-/// deactivation.
+/// "¿Desactivar a …?": what it means, the team left without a manager, the
+/// Administrador role it takes ([`ADMIN_ROLE_GOES`]) and the leave it
+/// cancels (as the list says it), through the existing deactivation.
 #[component]
-pub fn DeactivateDialog(
+pub(super) fn DeactivateDialog(
     profile: UserProfile,
     flow: DeactivateFlow,
     access: AccessUi,
@@ -940,6 +944,7 @@ pub fn DeactivateDialog(
         });
     };
     let warning = reports_warning(profile.reports);
+    let admin = profile.roles.contains(&SystemRole::Admin);
     let detail = move || {
         leave.with(|leave| match leave {
             Some(Ok(future)) => Some(confirmation_text(future)),
@@ -964,6 +969,12 @@ pub fn DeactivateDialog(
                 <p class="mt-3 flex items-start gap-2 rounded-control bg-warning-subtle px-3 py-2 text-sm text-warning-fg">
                     <Icon name=IconName::CircleAlert size=16 class="mt-0.5 shrink-0"/>
                     <span>{text}</span>
+                </p>
+            })}
+            {admin.then(|| view! {
+                <p class="mt-3 flex items-start gap-2 rounded-control bg-warning-subtle px-3 py-2 text-sm text-warning-fg">
+                    <Icon name=IconName::CircleAlert size=16 class="mt-0.5 shrink-0"/>
+                    <span>{ADMIN_ROLE_GOES}</span>
                 </p>
             })}
             <p class="mt-3 text-sm">{move || detail().unwrap_or_else(|| "Revisando sus solicitudes de licencia…".to_owned())}</p>

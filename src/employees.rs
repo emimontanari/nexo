@@ -797,7 +797,10 @@ pub mod ssr {
     /// A change dates itself (`status_changed_at`, migration 0039); writing
     /// the status it already has keeps the date. Scoped to `tenant_id`:
     /// another tenant's id matches no row and is rejected exactly like a
-    /// nonexistent one.
+    /// nonexistent one. Tests only: it bypasses every rule of [`deactivate`]
+    /// (lock, refusals, sessions, links, the Administrador role), which the
+    /// app's only way to deactivate a legajo is.
+    #[cfg(test)]
     pub async fn set_status(
         pool: &PgPool,
         tenant_id: Uuid,
@@ -918,8 +921,12 @@ pub mod ssr {
     /// ([`crate::leaves::offboarding::cancel_future_requests`], S6 of
     /// `odd/tasks/vacaciones-periodo-lct.md`) and deletes the sessions of
     /// the accounts linked to it (S11 of `odd/tasks/vacaciones-cierre.md`)
-    /// and their access links ([`crate::auth::access`]);
-    /// deactivating an inactive legajo again changes nothing. Returns how many were cancelled.
+    /// and their access links ([`crate::auth::access`]), and takes the
+    /// Administrador role from those accounts through the roles screen's
+    /// own removal ([`crate::permissions::roles::ssr::take_admin`], S21 of
+    /// `odd/tasks/usuarios-roles-ajustes.md`; reactivating does not give
+    /// it back); deactivating an inactive legajo again changes nothing.
+    /// Returns how many were cancelled.
     /// Another tenant's id is rejected like a nonexistent one. Refused,
     /// writing nothing, when [`refusal`] says so.
     pub async fn deactivate(
@@ -964,6 +971,20 @@ pub mod ssr {
             &mut tx, tenant_id, id, actor.id, today,
         )
         .await?;
+        // S21: a deactivated person holds no Administrador role. [`refusal`]
+        // already kept an administrator able to sign in outside this legajo,
+        // so the removal's own last-administrator rule never refuses here.
+        let admins: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM users \
+             WHERE tenant_id = $1 AND employee_id = $2 AND role = 'admin' ORDER BY id",
+        )
+        .bind(tenant_id)
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+        for user in admins {
+            crate::permissions::roles::ssr::take_admin(&mut tx, actor, user).await?;
+        }
         // S11 of `odd/tasks/vacaciones-cierre.md`: the person loses access.
         // The session lookup already refuses an inactive legajo; deleting
         // the sessions of the accounts linked to it is defence in depth.

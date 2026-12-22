@@ -18,6 +18,11 @@
 //!   ([`crate::employees::ssr::lock_deactivations`]), which keeps the same
 //!   invariant, so two admins removing each other, or one deactivating the
 //!   other while being removed, never leave the company without one.
+//! - A deactivated person is no administrator (S21): deactivating a
+//!   legajo takes the role from its accounts through the same removal
+//!   ([`ssr::take_admin`], recorded as the deactivating admin's change),
+//!   reactivating gives nothing back, and a deactivated person is never
+//!   made one ([`INACTIVE_PERSON`]).
 //! - Removing the role leaves the account as `'leader'` when the person
 //!   has an active direct report, `'employee'` otherwise, so the guards
 //!   that still read `users.role` (until T9) keep treating them as before.
@@ -47,6 +52,11 @@ pub const OWN_ADMIN: &str = "No podés quitarte tu propio rol de Administrador."
 pub const LAST_ADMIN: &str = "Tiene que quedar al menos un administrador que pueda ingresar.";
 /// A user who is not one of the company's.
 pub const USER_NOT_FOUND: &str = "El usuario no existe.";
+/// Making Administrador someone whose legajo is deactivated (S21 of
+/// `odd/tasks/usuarios-roles-ajustes.md`: a deactivated person holds no
+/// Administrador role).
+pub const INACTIVE_PERSON: &str =
+    "La persona está desactivada: reactivala antes de darle el rol de Administrador.";
 
 /// The refusal of a permission `role` may not hold.
 pub fn not_holdable(role: SystemRole, permission: Permission) -> String {
@@ -675,7 +685,9 @@ pub mod ssr {
     }
 
     /// Makes `user` of `actor`'s company an administrator; one already is
-    /// changes nothing.
+    /// changes nothing. Refused when `user`'s legajo is deactivated
+    /// ([`INACTIVE_PERSON`]): under the lock deactivating takes, so a
+    /// person never ends deactivated and administrator (S21).
     pub async fn add_admin(
         pool: &PgPool,
         actor: &AuthUser,
@@ -686,6 +698,18 @@ pub mod ssr {
         lock_admins(&mut tx, actor).await?;
         if stored_role(&mut tx, actor.tenant_id, user).await? == Role::Admin.as_str() {
             return Ok(());
+        }
+        let signs_in: bool = sqlx::query_scalar(&format!(
+            "SELECT {LEGAJO_ALLOWS_SIGN_IN} FROM users u \
+             LEFT JOIN employees e ON e.id = u.employee_id AND e.tenant_id = u.tenant_id \
+             WHERE u.id = $1 AND u.tenant_id = $2"
+        ))
+        .bind(user)
+        .bind(actor.tenant_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !signs_in {
+            return Err(ServerFnError::new(INACTIVE_PERSON));
         }
         sqlx::query("UPDATE users SET role = 'admin' WHERE id = $1 AND tenant_id = $2")
             .bind(user)
@@ -712,7 +736,24 @@ pub mod ssr {
         }
         let mut tx = pool.begin().await?;
         lock_admins(&mut tx, actor).await?;
-        if stored_role(&mut tx, actor.tenant_id, user).await? != Role::Admin.as_str() {
+        take_admin(&mut tx, actor, user).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Takes the Administrador role from `user` of `actor`'s company inside
+    /// the caller's transaction, which already holds the company's lock
+    /// ([`crate::employees::ssr::lock_deactivations`]): never when no other
+    /// administrator able to sign in would remain ([`LAST_ADMIN`]), and
+    /// recorded as `actor`'s change. Someone who is not an administrator
+    /// changes nothing. [`remove_admin`] and deactivating a legajo (S21)
+    /// both take the role through here.
+    pub(crate) async fn take_admin(
+        tx: &mut PgConnection,
+        actor: &AuthUser,
+        user: Uuid,
+    ) -> Result<(), ServerFnError> {
+        if stored_role(&mut *tx, actor.tenant_id, user).await? != Role::Admin.as_str() {
             return Ok(());
         }
         let (another, leads): (bool, bool) = sqlx::query_as(&format!(
@@ -740,8 +781,6 @@ pub mod ssr {
             .bind(actor.tenant_id)
             .execute(&mut *tx)
             .await?;
-        record_member(&mut tx, actor, "remove", user).await?;
-        tx.commit().await?;
-        Ok(())
+        record_member(tx, actor, "remove", user).await
     }
 }
