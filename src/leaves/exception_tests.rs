@@ -7,7 +7,6 @@ use super::exception::{
     exception_reason, grant_for, ExceptionGrant, EXCEPTION_DENIED, EXCEPTION_REASON_TOO_LONG,
     NO_EXCEPTION_REASON,
 };
-use crate::auth::Role;
 
 #[test]
 fn the_reason_is_trimmed_required_and_at_most_300_characters() {
@@ -24,7 +23,7 @@ fn the_reason_is_trimmed_required_and_at_most_300_characters() {
 }
 
 #[test]
-fn only_an_admin_for_someone_else_gets_a_grant() {
+fn only_who_holds_it_for_someone_else_gets_a_grant() {
     let (user, legajo, target) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let reason = || Some("Viaje".to_owned());
     let granted = Some(ExceptionGrant {
@@ -32,27 +31,16 @@ fn only_an_admin_for_someone_else_gets_a_grant() {
         reason: "Viaje".into(),
     });
     assert_eq!(
-        grant_for(user, Role::Admin, Some(legajo), target, reason()),
+        grant_for(user, true, Some(legajo), target, reason()),
         granted
     );
-    // An admin account without a legajo (RR.HH.) is someone else too.
-    assert_eq!(
-        grant_for(user, Role::Admin, None, target, reason()),
-        granted
-    );
-    // Never on their own legajo, never a leader or a collaborator, never
+    // An account without a legajo (RR.HH.) is someone else too.
+    assert_eq!(grant_for(user, true, None, target, reason()), granted);
+    // Never on their own legajo, never without the permission, never
     // without a reason.
-    assert_eq!(
-        grant_for(user, Role::Admin, Some(target), target, reason()),
-        None
-    );
-    for role in [Role::Leader, Role::Employee] {
-        assert_eq!(grant_for(user, role, Some(legajo), target, reason()), None);
-    }
-    assert_eq!(
-        grant_for(user, Role::Admin, Some(legajo), target, None),
-        None
-    );
+    assert_eq!(grant_for(user, true, Some(target), target, reason()), None);
+    assert_eq!(grant_for(user, false, Some(legajo), target, reason()), None);
+    assert_eq!(grant_for(user, true, Some(legajo), target, None), None);
 }
 
 /// Rita (a legajo) and Ada (an admin account) of the demo company, with
@@ -102,7 +90,7 @@ fn tuesday() -> chrono::NaiveDate {
 fn rrhh(grant: &ExceptionGrant) -> super::ssr::Author {
     super::ssr::Author::OnBehalf {
         user: grant.by,
-        role: Role::Admin,
+        past: true,
     }
 }
 

@@ -13,15 +13,17 @@
 
 use leptos::prelude::*;
 
-/// Annuls the approved request `id` with `reason`, for an admin of the
-/// tenant or the Leader who manages its person ([`ssr::annul`]).
+/// Annuls the approved request `id` with `reason`, for whoever holds
+/// `vacaciones.anular` (an admin of the tenant, a leader) and decides it
+/// ([`ssr::annul`]). Being named approver (S19 of
+/// `odd/tasks/usuarios-roles-ajustes.md`) decides; it does not annul.
 #[server]
 pub async fn annul_leave(id: String, reason: Option<String>) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
     use crate::leaves::failures::logged;
+    use crate::permissions::{ssr::require, Permission};
 
-    let user = require_any_role(&[Role::Leader]).await?;
+    let (user, _) = require(Permission::LeaveAnnul).await?;
     let result = async {
         let pool = pool().await?;
         ssr::annul(&pool, &user, &id, reason.as_deref()).await

@@ -1,0 +1,28 @@
+{
+  "title": "Asistencia — Mi jornada",
+  "brief": "Tres direcciones de diseño para la página de asistencia del colaborador: reloj en vivo desde la hora del servidor, pausas, resumen del día e historial por día con selector de mes.",
+  "feature": "odd/tasks/asistencia.md",
+  "artboards": [
+    {
+      "file": "01-tablero-vivo.html",
+      "title": "Reloj — como la referencia",
+      "tradeoff": "Rehace la estructura de la referencia con la identidad de Nexo: el reloj en una tarjeta de ancho completo con un solo botón que lleva el estado, el historial en una tarjeta única con una fila por día y los marcajes al expandir, los avisos flotantes y el chip en vivo en la barra superior. Es la pantalla más parecida a lo que el equipo ya conoce, pero la pausa queda como estado secundario al final de la página y el turno, las pausas y la diferencia contra el turno no se ven sin abrir el día.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "02-linea-de-jornada.html",
+      "title": "Línea de jornada",
+      "tradeoff": "El día se dibuja como línea de horas con el reloj acoplado a la derecha y el historial como lista vertical con una mini barra por día: la secuencia de la jornada se entiende sin abrir nada, pero se pierde la comparación columna a columna entre días.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "03-agenda-compacta.html",
+      "title": "Agenda compacta",
+      "tradeoff": "Dos columnas densas, con el fichaje compacto y la pausa a mano junto a la semana de turnos, y el historial con turno y marcajes en columnas: entra más información sin abrir filas, pero el contador pierde protagonismo y la tabla necesita todo el ancho para sus diez columnas.",
+      "width": 1440,
+      "height": 900
+    }
+  ]
+}

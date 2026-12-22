@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "chosen": "03-menus-de-celda.html",
+  "handoffs": {
+    "03-menus-de-celda.html": {
+      "status": "implemented",
+      "queued": false,
+      "sentAt": "2026-12-11T14:19:30.751Z",
+      "startedAt": "2026-12-11T14:19:33.147Z",
+      "implementedAt": "2026-12-12T13:44:39.539Z",
+      "feature": "odd/tasks/asistencia.md",
+      "note": "Menú de celda, panel de celda vacía, menú + y más acciones funcionando. Sin selección de celdas sueltas ni atajos de teclado.",
+      "previewUrl": "http://localhost:3050/panel/turnos"
+    }
+  }
+}

@@ -1,0 +1,656 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Asistencia — Agenda compacta (Nexo)</title>
+<style>
+/* Tokens de Nexo (design/system.md, style/tailwind.css). Solo se usan los valores permitidos. */
+:root{
+  --font-sans:"Inter",ui-sans-serif,system-ui,sans-serif;
+  --canvas:oklch(98.4% 0.003 247.858);
+  --surface:#fff;
+  --surface-muted:oklch(96.8% 0.007 247.896);
+  --line:oklch(92.9% 0.013 255.508);
+  --line-strong:oklch(86.9% 0.022 252.894);
+  --ink:oklch(20.8% 0.042 265.755);
+  --ink-muted:oklch(44.6% 0.043 257.281);
+  --ink-subtle:oklch(70.4% 0.04 256.788);
+  --brand-50:oklch(97% 0.014 254.604);
+  --brand-100:oklch(93.2% 0.032 255.585);
+  --brand-600:oklch(54.6% 0.245 262.881);
+  --brand-700:oklch(48.8% 0.243 264.376);
+  --on-brand:#fff;
+  --success:oklch(59.6% 0.145 163.225);
+  --success-subtle:oklch(97.9% 0.021 166.113);
+  --success-fg:oklch(50.8% 0.118 165.612);
+  --warning:oklch(66.6% 0.179 58.318);
+  --warning-subtle:oklch(98.7% 0.022 95.277);
+  --warning-fg:oklch(55.5% 0.163 48.998);
+  --danger:oklch(57.7% 0.245 27.325);
+  --danger-subtle:oklch(97.1% 0.013 17.38);
+  --danger-fg:oklch(50.5% 0.213 27.518);
+  --info:oklch(58.8% 0.158 241.966);
+  --info-subtle:oklch(97.7% 0.013 236.62);
+  --info-fg:oklch(50% 0.134 242.749);
+  --neutral:oklch(55.4% 0.046 257.417);
+  --neutral-subtle:oklch(96.8% 0.007 247.896);
+  --neutral-fg:oklch(44.6% 0.043 257.281);
+  --done:oklch(60% 0.118 184.704);
+  --done-subtle:oklch(98.4% 0.014 180.72);
+  --done-fg:oklch(51.1% 0.096 186.391);
+  --radius-card:1rem;
+  --radius-control:.5rem;
+  --radius-pill:9999px;
+  --shadow-card:0 1px 2px 0 rgb(15 23 42 / .04);
+  --shadow-overlay:0 12px 32px -4px rgb(15 23 42 / .16),0 2px 6px -2px rgb(15 23 42 / .08);
+  --topbar:4.5rem;
+  --sidebar:17.5rem;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font-family:var(--font-sans);font-size:1rem;line-height:1.5;color:var(--ink);background:var(--canvas);-webkit-font-smoothing:antialiased;min-height:100vh;display:flex;flex-direction:column}
+h1,h2,h3,p,dl,dd{margin:0}
+ul,ol{list-style:none;margin:0;padding:0}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+.i{width:1.25rem;height:1.25rem;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.i-16{width:1rem;height:1rem}
+.sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.sprite{position:absolute;width:0;height:0;overflow:hidden}
+:focus-visible{outline:2px solid var(--brand-600);outline-offset:2px}
+@media (prefers-reduced-motion:no-preference){
+  .tr{transition:background-color .15s ease,color .15s ease,border-color .15s ease}
+}
+
+/* ---------- Barra superior: 72 px ---------- */
+.topbar{position:sticky;top:0;z-index:30;height:var(--topbar);display:flex;align-items:center;gap:.625rem;padding:0 1rem;background:var(--surface);border-bottom:1px solid var(--line);flex:none}
+.icon-btn{width:2.5rem;height:2.5rem;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-control);color:var(--ink)}
+.icon-btn:hover{background:var(--surface-muted)}
+.brand{display:flex;align-items:center;gap:.75rem;min-width:0}
+.brand-mark{width:2.25rem;height:2.25rem;border-radius:var(--radius-control);background:var(--brand-600);color:var(--on-brand);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:1.125rem}
+.brand-name{font-size:1.125rem;line-height:1.75rem;font-weight:600;white-space:nowrap}
+.top-right{margin-left:auto;display:flex;align-items:center;gap:.5rem}
+.vdiv{width:1px;height:2.5rem;background:var(--line);margin:0 .5rem}
+.bell{position:relative}
+.bell .count{position:absolute;top:.125rem;right:.125rem;min-width:1.125rem;height:1.125rem;padding:0 .3125rem;border-radius:var(--radius-pill);background:var(--danger);color:#fff;font-weight:600;font-size:.75rem;line-height:1.125rem;text-align:center;box-shadow:0 0 0 2px var(--surface)}
+.user-btn{display:flex;align-items:center;gap:.625rem;height:2.75rem;padding:0 .5rem;border-radius:var(--radius-control);text-align:left}
+.user-btn:hover{background:var(--surface-muted)}
+.avatar{display:inline-flex;align-items:center;justify-content:center;flex:none;border-radius:var(--radius-pill);background:var(--brand-100);color:var(--brand-700);font-weight:600;width:2rem;height:2rem;font-size:.75rem;line-height:1}
+.user-txt{display:flex;flex-direction:column;line-height:1.1}
+.user-txt b{font-size:.875rem;font-weight:600}
+.user-txt small{font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+.user-btn .i{color:var(--ink-muted)}
+
+/* ---------- Shell ---------- */
+.shell{display:flex;align-items:flex-start;flex:1}
+.sidebar{position:sticky;top:var(--topbar);width:var(--sidebar);flex:none;height:calc(100vh - var(--topbar));overflow-y:auto;background:var(--surface);border-right:1px solid var(--line);padding:.75rem 1rem 1.5rem}
+.group+.group{margin-top:1rem}
+.group-toggle{width:100%;height:2rem;display:flex;align-items:center;justify-content:space-between;padding:0 .625rem;border-radius:var(--radius-control);font-weight:600;font-size:.75rem;line-height:1rem;letter-spacing:.025em;text-transform:uppercase;color:var(--ink-muted)}
+.group-toggle:hover{color:var(--ink)}
+.group-toggle .chev{transform:rotate(180deg)}
+.group-toggle[aria-expanded=false] .chev{transform:rotate(0deg)}
+.nav-list{display:flex;flex-direction:column;gap:.8125rem;margin-top:.25rem}
+.nav-item{height:3rem;display:flex;align-items:center;gap:.5rem;padding:0 .5rem;border-radius:var(--radius-card);font-weight:600;font-size:1rem;line-height:1.5rem;color:var(--ink-muted)}
+.nav-item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nav-item:hover{background:var(--surface-muted);color:var(--ink)}
+.nav-item[aria-current=page]{background:var(--brand-50);color:var(--ink)}
+.nav-item[aria-current=page] .i{color:var(--brand-600)}
+
+/* ---------- Contenido ---------- */
+.main{flex:1;min-width:0;padding:1.5rem 1.5rem 3rem}
+.page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+.page-head h1{font-size:1.875rem;line-height:2.25rem;font-weight:700}
+.page-sub{font-size:1rem;line-height:1.5rem;color:var(--ink-muted);margin-top:.25rem}
+.page-actions{display:flex;align-items:center;gap:.75rem}
+
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:.5rem;white-space:nowrap;border-radius:var(--radius-control);font-weight:600;font-size:.875rem;line-height:1.25rem;border:1px solid transparent;cursor:pointer}
+.btn-sm{height:2rem;padding:0 .75rem}
+.btn-md{height:2.5rem;padding:0 1rem}
+.btn-primary{background:var(--brand-600);color:var(--on-brand)}
+.btn-primary:hover{background:var(--brand-700)}
+.btn-outline{background:var(--surface);border-color:var(--brand-600);color:var(--brand-600)}
+.btn-outline:hover{background:var(--brand-50)}
+.btn-text{color:var(--brand-600)}
+.btn-text:hover{background:var(--brand-50)}
+.btn:disabled,.btn[aria-disabled=true]{background:var(--surface-muted);color:var(--ink-subtle);border-color:transparent;cursor:not-allowed}
+.btn-block{width:100%}
+.btn-icon{width:2rem;height:2rem;padding:0;flex:none}
+
+.pill{display:inline-flex;align-items:center;gap:.375rem;padding:.125rem .625rem;border-radius:var(--radius-pill);font-size:.75rem;line-height:1rem;font-weight:600;white-space:nowrap}
+.pill .i{width:.875rem;height:.875rem}
+.dot{width:.5rem;height:.5rem;border-radius:var(--radius-pill);background:currentColor;flex:none}
+.tone-success{background:var(--success-subtle);color:var(--success-fg)}
+.tone-warning{background:var(--warning-subtle);color:var(--warning-fg)}
+.tone-danger{background:var(--danger-subtle);color:var(--danger-fg)}
+.tone-info{background:var(--info-subtle);color:var(--info-fg)}
+.tone-neutral{background:var(--neutral-subtle);color:var(--neutral-fg)}
+.tone-done{background:var(--done-subtle);color:var(--done-fg)}
+.tone-brand{background:var(--brand-100);color:var(--brand-700)}
+
+.card{border-radius:var(--radius-card);border:1px solid var(--line);background:var(--surface);box-shadow:var(--shadow-card);padding:1.25rem}
+.card-title{font-size:1rem;line-height:1.5rem;font-weight:600}
+.card-sub{margin-top:.125rem;font-size:.875rem;line-height:1.25rem;color:var(--ink-muted)}
+
+/* ---------- Fila 1: fichaje compacto + semana ---------- */
+.top-grid{display:grid;grid-template-columns:22rem minmax(0,1fr);gap:1rem;margin-top:1.5rem;align-items:stretch}
+.right-col{display:flex;flex-direction:column;gap:1rem;min-width:0}
+.punch{display:flex;flex-direction:column}
+.punch-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem}
+.punch-shift{display:flex;align-items:center;gap:.5rem;margin-top:.25rem;font-size:.875rem;line-height:1.25rem;font-weight:500;color:var(--ink-muted)}
+.punch-counter{margin-top:.5rem;font-size:2.625rem;line-height:3rem;font-weight:700;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.punch-cap{font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+.today-marks{display:flex;flex-direction:column;gap:.375rem;margin-top:.75rem}
+.today-marks li{display:flex;align-items:center;gap:.5rem;font-size:.875rem;line-height:1.25rem;color:var(--ink-muted)}
+.today-marks .i{color:var(--ink-muted)}
+.today-marks b{margin-left:auto;color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+.controls{margin-top:1rem;display:flex;flex-direction:column;gap:.375rem}
+.ctrl-label{font-size:.75rem;line-height:1rem;font-weight:600;letter-spacing:.02em;text-transform:uppercase;color:var(--ink-muted)}
+.ctrl-label+.btn{margin-bottom:.25rem}
+.ctrl-note{margin-top:.375rem;font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+.ctrl-note b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+.mini-stats{display:grid;grid-template-columns:1fr 1fr;gap:.5rem 1rem;margin-top:1rem;padding-top:1rem;border-top:1px solid var(--line)}
+.mini-stats dt{font-size:.75rem;line-height:1rem;color:var(--ink-muted);font-weight:500}
+.mini-stats dd{margin-top:.0625rem;font-size:1rem;line-height:1.5rem;font-weight:700;font-variant-numeric:tabular-nums}
+.punch-foot{margin-top:auto;padding-top:1rem;font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+.ok{color:var(--success-fg)}
+.warn{color:var(--warning-fg)}
+
+.week{display:flex;flex-direction:column}
+.week-head{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+.week-legend{display:inline-flex;align-items:center;gap:.375rem;font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+.sw{width:.875rem;height:.5rem;border-radius:2px;background:var(--brand-600);flex:none}
+.week-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:.5rem;margin-top:1rem}
+.wk{display:flex;flex-direction:column;gap:.25rem;padding:.5rem;border-radius:var(--radius-control);border:1px solid var(--line);background:var(--surface)}
+.wk-top{display:flex;align-items:center;justify-content:space-between;gap:.25rem;min-height:1rem}
+.wk-dow{font-size:.75rem;line-height:1rem;font-weight:600;color:var(--ink-muted);text-transform:uppercase;letter-spacing:.02em}
+.wk-flag{font-size:.75rem;line-height:1rem;font-weight:600;color:var(--brand-700)}
+.wk-num{font-size:1.125rem;line-height:1.5rem;font-weight:700;font-variant-numeric:tabular-nums}
+.wk-shift{font-size:.75rem;line-height:1rem;color:var(--ink-muted);font-variant-numeric:tabular-nums}
+.wk.today{background:var(--brand-50);border-color:var(--brand-600)}
+.wk.off{background:var(--surface-muted)}
+.wk.off .wk-num{color:var(--ink-muted)}
+.week-foot{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-top:auto;padding-top:1rem;font-size:.875rem;line-height:1.25rem;color:var(--ink-muted)}
+.week-foot b{color:var(--ink);font-weight:600}
+
+/* ---------- Estados del reloj: franja compacta ---------- */
+.sec-head{display:flex;align-items:baseline;justify-content:space-between;gap:1rem;margin-top:1.5rem;flex-wrap:wrap}
+.sec-title{font-size:1rem;line-height:1.5rem;font-weight:600}
+.sec-sub{font-size:.875rem;line-height:1.25rem;color:var(--ink-muted)}
+.states-head{display:flex;align-items:baseline;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin:0 0 .75rem}
+.states{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem}
+.st{display:flex;flex-direction:column;border-radius:var(--radius-card);border:1px solid var(--line);background:var(--surface);box-shadow:var(--shadow-card);padding:1rem 1.25rem}
+.st-top{display:flex;align-items:center;justify-content:space-between;gap:.5rem;min-height:1.5rem}
+.st-name{font-size:.875rem;line-height:1.25rem;font-weight:600}
+.st-counter{margin-top:.25rem;font-size:1.25rem;line-height:1.75rem;font-weight:700;font-variant-numeric:tabular-nums}
+.st-cap{font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+.st-meta{margin-top:.25rem;font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+.st-actions{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:auto;padding-top:.75rem}
+
+/* ---------- Historial denso con marcajes en línea ---------- */
+.history{margin-top:1.5rem}
+.month-nav{display:flex;align-items:center;gap:.25rem;border:1px solid var(--line);border-radius:var(--radius-control);background:var(--surface);padding:.125rem}
+.month-btn{width:2rem;height:2rem;display:inline-flex;align-items:center;justify-content:center;border-radius:calc(var(--radius-control) - 2px);color:var(--ink-muted)}
+.month-btn:hover:not(:disabled){background:var(--surface-muted);color:var(--ink)}
+.month-btn:disabled{color:var(--ink-subtle);cursor:not-allowed}
+.month-label{min-width:9rem;text-align:center;font-size:.875rem;line-height:1.25rem;font-weight:600}
+.tbl-wrap{margin-top:.75rem;overflow-x:auto;border-radius:var(--radius-card);border:1px solid var(--line);background:var(--surface);box-shadow:var(--shadow-card)}
+table{width:100%;min-width:67rem;border-collapse:collapse}
+thead th{height:48px;padding:0 12px;background:var(--surface-muted);color:var(--ink-muted);font-size:1rem;line-height:1.5rem;font-weight:600;text-align:left;white-space:nowrap}
+tbody td{height:48px;padding:0 12px;border-top:1px solid var(--line);font-size:1rem;line-height:1.5rem;vertical-align:middle;white-space:nowrap}
+tbody tr:hover{background:var(--canvas)}
+tbody tr.today{background:var(--brand-50)}
+tbody tr.today:hover{background:var(--brand-50)}
+td.mk{font-size:.875rem;font-weight:500;font-variant-numeric:tabular-nums}
+td.num{font-variant-numeric:tabular-nums}
+.c-day{width:11rem}
+.c-turno{width:6.5rem}
+.c-mk{width:5.25rem}
+.c-mk-wide{width:6rem}
+.c-num{width:6.25rem}
+.c-dif{width:4.25rem}
+.c-st{width:11rem}
+td.turno{font-size:.875rem;color:var(--ink-muted);font-variant-numeric:tabular-nums}
+.date-cell{display:flex;align-items:center;gap:.75rem}
+.date-chip{width:2rem;height:2rem;flex:none;display:grid;place-items:center;border-radius:var(--radius-control);border:1px solid var(--line);background:var(--surface-muted);font-weight:600;font-variant-numeric:tabular-nums;font-size:.875rem}
+.date-chip.today{background:var(--brand-600);border-color:var(--brand-600);color:var(--on-brand)}
+.date-name{font-weight:500}
+.mk-miss{display:inline-flex;align-items:center;padding:.0625rem .375rem;border-radius:var(--radius-pill);border:1px dashed var(--warning);background:var(--warning-subtle);color:var(--warning-fg);font-size:.75rem;line-height:1rem;font-weight:600}
+.mk-none{color:var(--ink-muted)}
+.tbl-foot{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-top:.75rem;font-size:.875rem;line-height:1.25rem;color:var(--ink-muted)}
+.legend{display:flex;flex-wrap:wrap;align-items:center;gap:1rem}
+.legend li{display:flex;align-items:center;gap:.375rem}
+.footnote{margin-top:1.5rem;font-size:.875rem;line-height:1.25rem;color:var(--ink-muted)}
+</style>
+</head>
+<body>
+
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/></symbol>
+  <symbol id="i-house" viewBox="0 0 24 24"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+  <symbol id="i-calendar-clock" viewBox="0 0 24 24"><path d="M16 2v3"/><path d="M17 15.5v1.7l1 .625"/><path d="M21 8.936V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.935"/><path d="M3 9h9.873"/><path d="M8 2v3"/><circle cx="17" cy="17" r="5"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></symbol>
+  <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M6 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L7.5 3.64A1 1 0 0 0 6 4.5z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/></symbol>
+  <symbol id="i-square" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+  <symbol id="i-coffee" viewBox="0 0 24 24"><path d="M17 8h1a3 3 0 0 1 0 6h-1"/><path d="M3 8h14v7a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/><path d="M6 2v2"/><path d="M10 2v2"/><path d="M14 2v2"/></symbol>
+  <symbol id="i-log-in" viewBox="0 0 24 24"><path d="m10 17 5-5-5-5"/><path d="M15 12H3"/><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/></symbol>
+  <symbol id="i-log-out" viewBox="0 0 24 24"><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/></symbol>
+  <symbol id="i-timer" viewBox="0 0 24 24"><path d="M10 2h4"/><path d="M12 14v-4"/><circle cx="12" cy="14" r="8"/></symbol>
+</svg>
+
+<header class="topbar">
+  <button class="icon-btn tr" type="button" aria-label="Contraer el menú lateral" aria-controls="menu-lateral" aria-expanded="true"><svg class="i" aria-hidden="true"><use href="#i-menu"/></svg></button>
+  <a class="brand" href="#" aria-label="Nexo, ir al inicio">
+    <span class="brand-mark" aria-hidden="true">N</span>
+    <span class="brand-name" aria-hidden="true">Nexo</span>
+  </a>
+  <div class="top-right">
+    <button class="btn btn-outline btn-md tr" type="button" title="Fichaje rápido: terminar la jornada desde cualquier pantalla"><svg class="i i-16" aria-hidden="true"><use href="#i-square"/></svg>Terminar jornada</button>
+    <button class="icon-btn bell tr" type="button" aria-label="Notificaciones, 3 sin leer" title="Notificaciones"><svg class="i" aria-hidden="true"><use href="#i-bell"/></svg><span class="count" aria-hidden="true">3</span></button>
+    <span class="vdiv" aria-hidden="true"></span>
+    <button class="user-btn tr" type="button" aria-label="Menú de Ana Ríos, Operaciones" aria-haspopup="menu" aria-expanded="false">
+      <span class="avatar" aria-hidden="true">AR</span>
+      <span class="user-txt" aria-hidden="true"><b>Ana Ríos</b><small>Operaciones</small></span>
+      <svg class="i i-16" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+    </button>
+  </div>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" id="menu-lateral">
+    <nav aria-label="Navegación principal">
+      <div class="group">
+        <button class="group-toggle" type="button" id="g-com" aria-expanded="true" aria-controls="g-com-lista">Comunicación<svg class="i i-16 tr chev" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+        <ul class="nav-list" id="g-com-lista" aria-labelledby="g-com">
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-house"/></svg><span>Muro</span></a></li>
+        </ul>
+      </div>
+      <div class="group">
+        <button class="group-toggle" type="button" id="g-tra" aria-expanded="true" aria-controls="g-tra-lista">Mi trabajo<svg class="i i-16 tr chev" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+        <ul class="nav-list" id="g-tra-lista" aria-labelledby="g-tra">
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-calendar"/></svg><span>Vacaciones</span></a></li>
+          <li><a class="nav-item tr" href="#" aria-current="page"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg><span>Asistencia</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-calendar-clock"/></svg><span>Turnos</span></a></li>
+        </ul>
+      </div>
+      <div class="group">
+        <button class="group-toggle" type="button" id="g-org" aria-expanded="true" aria-controls="g-org-lista">Organización<svg class="i i-16 tr chev" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+        <ul class="nav-list" id="g-org-lista" aria-labelledby="g-org">
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-users"/></svg><span>Personas</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i" aria-hidden="true"><use href="#i-heart"/></svg><span>Cultura</span></a></li>
+        </ul>
+      </div>
+    </nav>
+  </aside>
+
+  <main class="main" id="contenido">
+    <div class="page-head">
+      <div>
+        <h1>Asistencia</h1>
+        <p class="page-sub">Miércoles 10 de diciembre</p>
+      </div>
+      <div class="page-actions">
+        <a class="btn btn-outline btn-md tr" href="#historial">Ver historial del mes</a>
+      </div>
+    </div>
+
+    <div class="top-grid">
+      <!-- S1 + S3: fichaje compacto, con la pausa a mano. -->
+      <section class="card punch" aria-labelledby="t-punch">
+        <div class="punch-head">
+          <h2 class="card-title" id="t-punch">Mi jornada</h2>
+          <span class="pill tone-success"><span class="dot" aria-hidden="true"></span>Trabajando</span>
+        </div>
+        <p class="punch-shift"><svg class="i i-16" aria-hidden="true"><use href="#i-calendar-clock"/></svg>Turno Mañana · 09:00 a 18:00</p>
+        <p class="punch-counter"><time id="reloj" role="timer" aria-live="off" datetime="PT5H12M47S" data-inicio="1765364580000" data-servidor="1765383347000">05:12:47</time></p>
+        <p class="punch-cap">Tiempo desde la entrada · se actualiza cada segundo</p>
+        <ul class="today-marks" aria-label="Marcajes de hoy">
+          <li><svg class="i i-16" aria-hidden="true"><use href="#i-log-in"/></svg>Entrada <b>08:03</b></li>
+          <li><svg class="i i-16" aria-hidden="true"><use href="#i-coffee"/></svg>Pausa <b>12:00</b></li>
+          <li><svg class="i i-16" aria-hidden="true"><use href="#i-play"/></svg>Regreso <b>12:45</b></li>
+          <li><svg class="i i-16" aria-hidden="true"><use href="#i-log-out"/></svg>Salida <b>pendiente</b></li>
+        </ul>
+
+        <div class="controls">
+          <p class="ctrl-label" id="lbl-estado">Estado de la jornada</p>
+          <button class="btn btn-primary btn-md btn-block tr" type="button" aria-describedby="lbl-estado"><svg class="i i-16" aria-hidden="true"><use href="#i-square"/></svg>Terminar jornada</button>
+          <p class="ctrl-label" id="lbl-pausa">Pausa</p>
+          <button class="btn btn-outline btn-md btn-block tr" type="button" aria-describedby="lbl-pausa"><svg class="i i-16" aria-hidden="true"><use href="#i-pause"/></svg>Pausar</button>
+          <p class="ctrl-note">Pausas acumuladas hoy: <b>00:45:12</b></p>
+        </div>
+
+        <dl class="mini-stats">
+          <div><dt>Trabajado</dt><dd>04:27:35</dd></div>
+          <div><dt>Pausas</dt><dd>00:45:12</dd></div>
+          <div><dt>Programado</dt><dd>09:00:00</dd></div>
+          <div><dt>Diferencia</dt><dd class="ok">+0:12</dd></div>
+        </dl>
+        <p class="punch-foot">Un solo botón cambia el estado; la pausa se descuenta del total del día.</p>
+      </section>
+
+      <div class="right-col">
+      <!-- Turnos asignados de la semana, solo lectura. -->
+      <section class="card week" aria-labelledby="t-semana">
+        <div class="week-head">
+          <div>
+            <h2 class="card-title" id="t-semana">Turnos asignados</h2>
+            <p class="card-sub">Semana del 8 al 14 de diciembre</p>
+          </div>
+          <span class="week-legend"><span class="sw" aria-hidden="true"></span>Turno Mañana · 09:00 a 18:00</span>
+        </div>
+        <ol class="week-grid" aria-label="Turnos de la semana del 8 al 14 de diciembre">
+          <li class="wk">
+            <span class="wk-top"><span class="wk-dow">Lun</span></span>
+            <span class="wk-num">8</span>
+            <span class="wk-shift">Feriado</span>
+          </li>
+          <li class="wk">
+            <span class="wk-top"><span class="wk-dow">Mar</span></span>
+            <span class="wk-num">9</span>
+            <span class="wk-shift">09:00–18:00</span>
+          </li>
+          <li class="wk today" aria-current="date">
+            <span class="wk-top"><span class="wk-dow">Mié</span><span class="wk-flag">Hoy</span></span>
+            <span class="wk-num">10</span>
+            <span class="wk-shift">09:00–18:00</span>
+          </li>
+          <li class="wk">
+            <span class="wk-top"><span class="wk-dow">Jue</span></span>
+            <span class="wk-num">11</span>
+            <span class="wk-shift">09:00–18:00</span>
+          </li>
+          <li class="wk">
+            <span class="wk-top"><span class="wk-dow">Vie</span></span>
+            <span class="wk-num">12</span>
+            <span class="wk-shift">09:00–18:00</span>
+          </li>
+          <li class="wk off">
+            <span class="wk-top"><span class="wk-dow">Sáb</span></span>
+            <span class="wk-num">13</span>
+            <span class="wk-shift">Franco</span>
+          </li>
+          <li class="wk off">
+            <span class="wk-top"><span class="wk-dow">Dom</span></span>
+            <span class="wk-num">14</span>
+            <span class="wk-shift">Franco</span>
+          </li>
+        </ol>
+        <div class="week-foot">
+          <span><b>36 h</b> programadas en <b>4 turnos</b></span>
+          <span>Hoy: <b>09:00 a 18:00</b></span>
+        </div>
+      </section>
+
+    <!-- Los cuatro estados, en versión compacta. -->
+    <section aria-labelledby="t-estados">
+      <div class="states-head">
+        <div>
+          <h2 class="sec-title" id="t-estados">Estados del reloj</h2>
+          <p class="sec-sub">Sin iniciar, trabajando, en pausa y jornada terminada.</p>
+        </div>
+      </div>
+      <div class="states">
+        <div class="st">
+          <div class="st-top"><h3 class="st-name">Sin iniciar</h3><span class="pill tone-neutral">Sin entrada</span></div>
+          <p class="st-counter">00:00:00</p>
+          <p class="st-cap">Turno Mañana · 09:00 a 18:00</p>
+          <p class="st-meta">Sin entrada registrada.</p>
+          <div class="st-actions">
+            <button class="btn btn-primary btn-sm tr" type="button"><svg class="i i-16" aria-hidden="true"><use href="#i-play"/></svg>Iniciar jornada</button>
+            <button class="btn btn-outline btn-icon tr" type="button" aria-label="Pausar" title="Pausar" disabled><svg class="i i-16" aria-hidden="true"><use href="#i-pause"/></svg></button>
+          </div>
+        </div>
+        <div class="st">
+          <div class="st-top"><h3 class="st-name">Trabajando</h3><span class="pill tone-success"><span class="dot" aria-hidden="true"></span>Activa</span></div>
+          <p class="st-counter">05:12:47</p>
+          <p class="st-cap">Tiempo desde la entrada</p>
+          <p class="st-meta">Entrada 08:03 · Pausas 00:45:12.</p>
+          <div class="st-actions">
+            <button class="btn btn-primary btn-sm tr" type="button"><svg class="i i-16" aria-hidden="true"><use href="#i-square"/></svg>Terminar jornada</button>
+            <button class="btn btn-outline btn-icon tr" type="button" aria-label="Pausar" title="Pausar"><svg class="i i-16" aria-hidden="true"><use href="#i-pause"/></svg></button>
+          </div>
+        </div>
+        <div class="st">
+          <div class="st-top"><h3 class="st-name">En pausa</h3><span class="pill tone-warning"><svg class="i" aria-hidden="true"><use href="#i-coffee"/></svg>Pausada</span></div>
+          <p class="st-counter">05:17:59</p>
+          <p class="st-cap">En pausa desde 13:16</p>
+          <p class="st-meta">Pausas 00:50:11.</p>
+          <div class="st-actions">
+            <button class="btn btn-primary btn-sm tr" type="button"><svg class="i i-16" aria-hidden="true"><use href="#i-square"/></svg>Terminar jornada</button>
+            <button class="btn btn-outline btn-icon tr" type="button" aria-label="Reanudar" title="Reanudar"><svg class="i i-16" aria-hidden="true"><use href="#i-play"/></svg></button>
+          </div>
+        </div>
+        <div class="st">
+          <div class="st-top"><h3 class="st-name">Jornada terminada</h3><span class="pill tone-done"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Completada</span></div>
+          <p class="st-counter">09:10:00</p>
+          <p class="st-cap">Total trabajado</p>
+          <p class="st-meta">Entrada 08:03 · Salida 17:58.</p>
+          <div class="st-actions">
+            <button class="btn btn-primary btn-sm tr" type="button" disabled><svg class="i i-16" aria-hidden="true"><use href="#i-play"/></svg>Iniciar jornada</button>
+            <button class="btn btn-outline btn-icon tr" type="button" aria-label="Pausar" title="Pausar" disabled><svg class="i i-16" aria-hidden="true"><use href="#i-pause"/></svg></button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+      </div>
+    </div>
+
+    <!-- S2: historial denso, con los marcajes en columnas. -->
+    <section class="history" id="historial" aria-labelledby="t-historial">
+      <div class="sec-head">
+        <div>
+          <h2 class="sec-title" id="t-historial">Mi historial</h2>
+          <p class="sec-sub">10 días de diciembre de 2025, con los marcajes en línea</p>
+        </div>
+        <div class="month-nav" role="group" aria-label="Cambiar de mes">
+          <button class="month-btn tr" type="button" aria-label="Mes anterior: noviembre de 2025"><svg class="i i-16" aria-hidden="true"><use href="#i-chevron-left"/></svg></button>
+          <span class="month-label" aria-live="polite">Diciembre 2025</span>
+          <button class="month-btn tr" type="button" aria-label="Mes siguiente: enero de 2026" disabled title="Todavía no hay meses futuros"><svg class="i i-16" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+        </div>
+      </div>
+
+      <div class="tbl-wrap">
+        <table>
+          <caption class="sr">Días de diciembre de 2025 con turno, marcajes en línea, total trabajado, pausas, diferencia y estado.</caption>
+          <thead>
+            <tr>
+              <th scope="col" class="c-day">Día</th>
+              <th scope="col" class="c-turno">Turno</th>
+              <th scope="col" class="c-mk">Entrada</th>
+              <th scope="col" class="c-mk">Pausa</th>
+              <th scope="col" class="c-mk">Regreso</th>
+              <th scope="col" class="c-mk c-mk-wide">Salida</th>
+              <th scope="col" class="c-num">Trabajado</th>
+              <th scope="col" class="c-num">Pausas</th>
+              <th scope="col" class="c-dif">Dif.</th>
+              <th scope="col" class="c-st">Estado</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><div class="date-cell"><span class="date-chip" aria-hidden="true">1</span><span class="date-name">Lun 1</span></div></td>
+              <td class="turno">09:00 a 18:00</td>
+              <td class="mk">08:02</td>
+              <td class="mk">12:00</td>
+              <td class="mk">12:45</td>
+              <td class="mk">17:58</td>
+              <td class="num">09:11:00</td>
+              <td class="num">00:45</td>
+              <td class="num ok">+0:11</td>
+              <td><span class="pill tone-done"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Completa</span></td>
+            </tr>
+            <tr>
+              <td><div class="date-cell"><span class="date-chip" aria-hidden="true">2</span><span class="date-name">Mar 2</span></div></td>
+              <td class="turno">09:00 a 18:00</td>
+              <td class="mk">08:00</td>
+              <td class="mk">12:10</td>
+              <td class="mk">13:10</td>
+              <td class="mk">17:41</td>
+              <td class="num">08:41:00</td>
+              <td class="num">01:00</td>
+              <td class="num warn">-0:19</td>
+              <td><span class="pill tone-warning"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg>Con diferencia</span></td>
+            </tr>
+            <tr>
+              <td><div class="date-cell"><span class="date-chip" aria-hidden="true">3</span><span class="date-name">Mié 3</span></div></td>
+              <td class="turno">09:00 a 18:00</td>
+              <td class="mk">08:01</td>
+              <td class="mk">12:00</td>
+              <td class="mk">12:45</td>
+              <td class="mk">18:07</td>
+              <td class="num">09:21:00</td>
+              <td class="num">00:45</td>
+              <td class="num ok">+0:21</td>
+              <td><span class="pill tone-done"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Completa</span></td>
+            </tr>
+            <tr>
+              <td><div class="date-cell"><span class="date-chip" aria-hidden="true">4</span><span class="date-name">Jue 4</span></div></td>
+              <td class="turno">09:00 a 18:00</td>
+              <td class="mk">08:04</td>
+              <td class="mk">12:00</td>
+              <td class="mk">12:45</td>
+              <td class="mk"><span class="mk-miss">sin marcar</span></td>
+              <td class="num">—</td>
+              <td class="num">00:45</td>
+              <td class="num">—</td>
+              <td><span class="pill tone-danger"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg>Marcaje faltante</span></td>
+            </tr>
+            <tr>
+              <td><div class="date-cell"><span class="date-chip" aria-hidden="true">5</span><span class="date-name">Vie 5</span></div></td>
+              <td class="turno">09:00 a 18:00</td>
+              <td class="mk">08:03</td>
+              <td class="mk">12:00</td>
+              <td class="mk">12:45</td>
+              <td class="mk">17:58</td>
+              <td class="num">09:10:00</td>
+              <td class="num">00:45</td>
+              <td class="num ok">+0:10</td>
+              <td><span class="pill tone-done"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Completa</span></td>
+            </tr>
+            <tr>
+              <td><div class="date-cell"><span class="date-chip" aria-hidden="true">6</span><span class="date-name">Sáb 6</span></div></td>
+              <td class="turno">Sin turno</td>
+              <td class="mk mk-none">—</td>
+              <td class="mk mk-none">—</td>
+              <td class="mk mk-none">—</td>
+              <td class="mk mk-none">—</td>
+              <td class="num">—</td>
+              <td class="num">—</td>
+              <td class="num">—</td>
+              <td><span class="pill tone-neutral">Franco</span></td>
+            </tr>
+            <tr>
+              <td><div class="date-cell"><span class="date-chip" aria-hidden="true">7</span><span class="date-name">Dom 7</span></div></td>
+              <td class="turno">Sin turno</td>
+              <td class="mk mk-none">—</td>
+              <td class="mk mk-none">—</td>
+              <td class="mk mk-none">—</td>
+              <td class="mk mk-none">—</td>
+              <td class="num">—</td>
+              <td class="num">—</td>
+              <td class="num">—</td>
+              <td><span class="pill tone-neutral">Franco</span></td>
+            </tr>
+            <tr>
+              <td><div class="date-cell"><span class="date-chip" aria-hidden="true">8</span><span class="date-name">Lun 8</span></div></td>
+              <td class="turno">Sin turno</td>
+              <td class="mk mk-none">—</td>
+              <td class="mk mk-none">—</td>
+              <td class="mk mk-none">—</td>
+              <td class="mk mk-none">—</td>
+              <td class="num">—</td>
+              <td class="num">—</td>
+              <td class="num">—</td>
+              <td><span class="pill tone-info"><svg class="i" aria-hidden="true"><use href="#i-info"/></svg>Feriado</span></td>
+            </tr>
+            <tr>
+              <td><div class="date-cell"><span class="date-chip" aria-hidden="true">9</span><span class="date-name">Mar 9</span></div></td>
+              <td class="turno">09:00 a 18:00</td>
+              <td class="mk">08:02</td>
+              <td class="mk">12:00</td>
+              <td class="mk">12:45</td>
+              <td class="mk">18:00</td>
+              <td class="num">09:13:00</td>
+              <td class="num">00:45</td>
+              <td class="num ok">+0:13</td>
+              <td><span class="pill tone-done"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Completa</span></td>
+            </tr>
+            <tr class="today">
+              <td><div class="date-cell"><span class="date-chip today" aria-hidden="true">10</span><span class="date-name">Mié 10 <span class="pill tone-brand">Hoy</span></span></div></td>
+              <td class="turno">09:00 a 18:00</td>
+              <td class="mk">08:03</td>
+              <td class="mk">12:00</td>
+              <td class="mk">12:45</td>
+              <td class="mk"><span class="mk-miss">pendiente</span></td>
+              <td class="num">04:27:35</td>
+              <td class="num">00:45</td>
+              <td class="num ok">+0:12</td>
+              <td><span class="pill tone-success"><span class="dot" aria-hidden="true"></span>En curso</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="tbl-foot">
+        <ul class="legend" aria-label="Referencias de estado">
+          <li><span class="pill tone-done">Completa</span> jornada cerrada</li>
+          <li><span class="pill tone-warning">Con diferencia</span> fuera del turno</li>
+          <li><span class="pill tone-danger">Marcaje faltante</span> falta una marca</li>
+          <li><span class="pill tone-neutral">Franco</span> sin turno</li>
+          <li><span class="pill tone-info">Feriado</span> feriado nacional</li>
+        </ul>
+        <span>7 días con turno · 1 feriado · 2 francos</span>
+      </div>
+      <p class="footnote">Los marcajes se muestran completos en la tabla, sin abrir el día. Los totales se calculan con la zona horaria de la empresa (GMT-3) y la diferencia compara lo trabajado con lo programado hasta esta hora.</p>
+    </section>
+  </main>
+</div>
+
+<script>
+(function(){
+  'use strict';
+
+  // Grupos del menú lateral.
+  document.querySelectorAll('.group-toggle').forEach(function(b){
+    b.addEventListener('click',function(){
+      var abierto=b.getAttribute('aria-expanded')==='true';
+      b.setAttribute('aria-expanded',String(!abierto));
+      var lista=document.getElementById(b.getAttribute('aria-controls'));
+      if(lista) lista.hidden=abierto;
+    });
+  });
+
+  // S1: el contador corre desde el instante de inicio que entrega el servidor.
+  var reloj=document.getElementById('reloj');
+  if(reloj){
+    var inicio=Number(reloj.dataset.inicio);
+    var servidor=Number(reloj.dataset.servidor);
+    var t0=performance.now();
+    var dos=function(n){return (n<10?'0':'')+n;};
+    var pintar=function(){
+      var transcurrido=Math.max(0,Math.floor((servidor+(performance.now()-t0)-inicio)/1000));
+      var h=Math.floor(transcurrido/3600);
+      var m=Math.floor((transcurrido%3600)/60);
+      var s=transcurrido%60;
+      reloj.textContent=dos(h)+':'+dos(m)+':'+dos(s);
+      reloj.setAttribute('datetime','PT'+h+'H'+m+'M'+s+'S');
+    };
+    pintar();
+    setInterval(pintar,1000);
+  }
+})();
+</script>
+</body>
+</html>
