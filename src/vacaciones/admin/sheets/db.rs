@@ -19,7 +19,8 @@ use super::types::{
     rows_text, ImportedRow, SheetImport, SheetKind, SheetReport, IMPORTS_MAX,
     NOTHING_IMPORTED_ERRORS, NOTHING_VALID,
 };
-use crate::auth::{AuthUser, Role};
+use crate::auth::AuthUser;
+use crate::permissions::{ssr::AdminOnly, Permission};
 
 pub const DENIED: &str = "No tenés permisos para esta acción.";
 pub const EMAIL_REQUIRED: &str = "Falta el correo.";
@@ -153,14 +154,15 @@ fn change_text(
 }
 
 /// The latest [`IMPORTS_MAX`] imports of `user`'s company, newest first,
-/// with each written row. Admins only.
+/// with each written row. Admins only. "Newest" is the order they were
+/// recorded in (`seq`, an identity given at the insert), never their
+/// instant: `imported_at` is the start of the writing transaction, which
+/// a clock that steps back can stamp earlier than the import before.
 pub async fn recent_imports(
     pool: &PgPool,
     user: &AuthUser,
 ) -> Result<Vec<SheetImport>, ServerFnError> {
-    if user.role != Role::Admin {
-        return Err(ServerFnError::new(DENIED));
-    }
+    const { AdminOnly::new(Permission::LeaveImport) }.check(user)?;
     let tenant_id = user.tenant_id;
     let mut conn = pool.acquire().await?;
     let zone = crate::leaves::clock::time_zone_in(&mut conn, tenant_id).await?;
@@ -172,7 +174,7 @@ pub async fn recent_imports(
          JOIN users u ON u.id = i.imported_by AND u.tenant_id = i.tenant_id \
          LEFT JOIN employees e ON e.id = u.employee_id AND e.tenant_id = i.tenant_id \
          WHERE i.tenant_id = $1 \
-         ORDER BY i.imported_at DESC, i.seq DESC \
+         ORDER BY i.seq DESC \
          LIMIT $3",
     )
     .bind(tenant_id)
@@ -298,9 +300,7 @@ pub async fn run(
     content: &str,
     mode: Mode,
 ) -> Result<SheetReport, ServerFnError> {
-    if user.role != Role::Admin {
-        return Err(ServerFnError::new(DENIED));
-    }
+    const { AdminOnly::new(Permission::LeaveImport) }.check(user)?;
     let records = parse(content).map_err(ServerFnError::new)?;
     let (header, rows) = records
         .split_first()

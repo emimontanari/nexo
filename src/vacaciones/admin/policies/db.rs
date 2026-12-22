@@ -70,7 +70,9 @@ pub async fn zone_allowed(conn: &mut PgConnection, zone: &str) -> Result<bool, S
 }
 
 /// The latest changes of `tenant_id`, newest first, with who made them
-/// (their name, else their e-mail) and when, in `zone`.
+/// (their name, else their e-mail) and when, in `zone`. "Newest" is the
+/// order they were recorded in (`seq`), not `changed_at`: the clock can
+/// step back between two writes and stamp the later one earlier.
 async fn history(
     conn: &mut PgConnection,
     tenant_id: Uuid,
@@ -85,7 +87,7 @@ async fn history(
          LEFT JOIN users u ON u.id = c.changed_by AND u.tenant_id = c.tenant_id \
          LEFT JOIN employees e ON e.id = u.employee_id AND e.tenant_id = c.tenant_id \
          WHERE c.tenant_id = $1 \
-         ORDER BY c.changed_at DESC, c.seq DESC \
+         ORDER BY c.seq DESC \
          LIMIT $3",
     )
     .bind(tenant_id)

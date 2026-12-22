@@ -1,19 +1,21 @@
 //! Admin console (F0-24, issue #41; admin.md §Shell, README §2.8 and §3.3):
 //! the `/admin/*` area, for the admin role only.
 //!
-//! - Access is decided on the server by [`check_admin_access`], which reuses
-//!   the role guard of every admin-only server function
-//!   (`require_any_role(&[Role::Admin])`): signed out → `/acceso`; a leader
-//!   or employee gets the same notice the Legajos page shows them ("No tenés
-//!   permisos para esta acción.") inside the collaborator shell, never the
-//!   admin chrome; an admin gets the console shell
-//!   ([`crate::layout::AdminShell`]).
+//! - Access is decided on the server by [`check_admin_access`], which asks
+//!   the resolver for `consola.ingresar` (only Administrador holds it):
+//!   signed out → `/acceso`; a leader or employee gets the same notice the
+//!   Legajos page shows them ("No tenés permisos para esta acción.") inside
+//!   the collaborator shell, never the admin chrome; an admin gets the
+//!   console shell ([`crate::layout::AdminShell`]).
 //! - The pages keep their own server-side guards (Usuarios is the Legajos
 //!   page, whose server functions are admin-only).
 //! - [`AdminHomePage`] is the console landing: one card per section of
 //!   [`ADMIN_NAV`].
 
-use super::nav::{ADMIN_LEAVE_ROUTE, ADMIN_NAV, ADMIN_SHIFTS_ROUTE, ADMIN_USERS_ROUTE};
+use super::nav::{
+    ADMIN_LEAVE_ROUTE, ADMIN_NAV, ADMIN_ROLES_ROUTE, ADMIN_SETTINGS_ROUTE, ADMIN_SHIFTS_ROUTE,
+    ADMIN_USERS_ROUTE,
+};
 use crate::auth::AuthUser;
 use crate::ui::{HubCard, PageHeader};
 use leptos::prelude::*;
@@ -31,24 +33,39 @@ pub enum AdminAccess {
     Admin(AuthUser),
 }
 
-/// Decides, on the server, whether the session may use the admin console:
-/// the same `require_any_role(&[Role::Admin])` guard the admin-only server
-/// functions use.
+/// Decides, on the server, whether the session may use the admin console
+/// (`consola.ingresar`, [`ssr::access`]).
 #[server]
 pub async fn check_admin_access() -> Result<AdminAccess, ServerFnError> {
-    use crate::auth::ssr::{current_user_from_session, require_any_role};
-    use crate::auth::Role;
+    ssr::access().await.map(|(access, _)| access)
+}
 
-    let Some(user) = current_user_from_session().await? else {
-        return Ok(AdminAccess::SignedOut);
-    };
-    Ok(match require_any_role(&[Role::Admin]).await {
-        Ok(admin) => AdminAccess::Admin(admin),
-        Err(denied) => AdminAccess::Denied {
-            user,
-            notice: denied.to_string(),
-        },
-    })
+#[cfg(feature = "ssr")]
+pub(crate) mod ssr {
+    use super::AdminAccess;
+    use crate::permissions::{Held, Permission};
+    use leptos::prelude::ServerFnError;
+
+    /// The console gate's verdict for the session, from its grants
+    /// (`consola.ingresar`), and what the session holds (nothing when
+    /// signed out).
+    pub async fn access() -> Result<(AdminAccess, Held), ServerFnError> {
+        use crate::auth::ssr::current_user_from_session;
+        use crate::permissions::ssr::grants;
+
+        let Some(user) = current_user_from_session().await? else {
+            return Ok((AdminAccess::SignedOut, Held::default()));
+        };
+        let grants = grants(&user).await?;
+        let access = match grants.check(Permission::Console) {
+            Ok(()) => AdminAccess::Admin(user),
+            Err(denied) => AdminAccess::Denied {
+                user,
+                notice: denied.to_string(),
+            },
+        };
+        Ok((access, grants.held()))
+    }
 }
 
 /// The notice an admin-only page shows a leader or an employee (same markup
@@ -69,9 +86,13 @@ pub fn AdminDenied(
 fn section_description(route: &str) -> &'static str {
     match route {
         ADMIN_USERS_ROUTE => "Legajos del personal: altas, ediciones y desactivaciones.",
+        ADMIN_ROLES_ROUTE => "Qué puede hacer cada rol y quiénes son administradores.",
         ADMIN_LEAVE_ROUTE => "Tipos de licencia: cuáles se piden, su ícono y si descuentan saldo.",
         ADMIN_SHIFTS_ROUTE => {
             "Repositorio de turnos: cada turno con su color, horarios y descripción."
+        }
+        ADMIN_SETTINGS_ROUTE => {
+            "Datos de la organización: nombre, email de soporte, zona horaria y color."
         }
         _ => "",
     }

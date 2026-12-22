@@ -72,11 +72,10 @@ pub struct DuplicateInput {
 /// Pastes the copied day onto `targets`. Returns how many days changed.
 #[server]
 pub async fn paste_schedule(input: PasteInput) -> Result<i64, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::Permission;
 
-    let user = require_any_role(&[Role::Leader]).await?;
-    let view = crate::turnos::assignment::ssr::View::of(&user);
+    let (user, view) = crate::turnos::assignment::ssr::writer(Permission::ScheduleAssign).await?;
     let result = async {
         let pool = pool().await?;
         ssr::paste(&pool, user.tenant_id, view, &input).await
@@ -88,11 +87,10 @@ pub async fn paste_schedule(input: PasteInput) -> Result<i64, ServerFnError> {
 /// any.
 #[server]
 pub async fn preview_duplicate(input: DuplicateInput) -> Result<i64, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::Permission;
 
-    let user = require_any_role(&[Role::Leader]).await?;
-    let view = crate::turnos::assignment::ssr::View::of(&user);
+    let (user, view) = crate::turnos::assignment::ssr::writer(Permission::ScheduleAssign).await?;
     let result = async {
         let pool = pool().await?;
         ssr::duplicate(&pool, user.tenant_id, view, &input, false).await
@@ -104,11 +102,10 @@ pub async fn preview_duplicate(input: DuplicateInput) -> Result<i64, ServerFnErr
 /// changed.
 #[server]
 pub async fn duplicate_schedule(input: DuplicateInput) -> Result<i64, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::Permission;
 
-    let user = require_any_role(&[Role::Leader]).await?;
-    let view = crate::turnos::assignment::ssr::View::of(&user);
+    let (user, view) = crate::turnos::assignment::ssr::writer(Permission::ScheduleAssign).await?;
     let result = async {
         let pool = pool().await?;
         ssr::duplicate(&pool, user.tenant_id, view, &input, true).await

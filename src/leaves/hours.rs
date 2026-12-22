@@ -162,14 +162,12 @@ pub mod ssr {
         hours_text, normalize_reason, parse_extra_minutes, CompanyHoursMovement, HoursBank,
         HoursMovement, BANK_OFF, MOVEMENTS_MAX, NO_HOURS, PERSON_UNKNOWN,
     };
-    use crate::auth::{AuthUser, Role};
+    use crate::auth::AuthUser;
+    use crate::permissions::{ssr::AdminOnly, Permission};
     use chrono::NaiveDate;
     use leptos::prelude::*;
     use sqlx::{PgConnection, PgPool};
     use uuid::Uuid;
-
-    /// The permission error of a caller without authority.
-    const DENIED: &str = "No tenés permisos para esta acción.";
 
     /// Whether the company activated the hours bank; off without a row.
     pub async fn enabled(conn: &mut PgConnection, tenant_id: Uuid) -> Result<bool, ServerFnError> {
@@ -400,9 +398,7 @@ pub mod ssr {
         hours_raw: &str,
         reason_raw: &str,
     ) -> Result<(), ServerFnError> {
-        if user.role != Role::Admin {
-            return Err(ServerFnError::new(DENIED));
-        }
+        const { AdminOnly::new(Permission::HoursBank) }.check(user)?;
         let employee_id =
             Uuid::parse_str(employee_raw.trim()).map_err(|_| ServerFnError::new(PERSON_UNKNOWN))?;
         let minutes = parse_extra_minutes(hours_raw).map_err(ServerFnError::new)?;
@@ -449,9 +445,7 @@ pub mod ssr {
         user: &AuthUser,
         enabled_wanted: bool,
     ) -> Result<(), ServerFnError> {
-        if user.role != Role::Admin {
-            return Err(ServerFnError::new(DENIED));
-        }
+        const { AdminOnly::new(Permission::HoursBank) }.check(user)?;
         let mut tx = pool.begin().await?;
         crate::leaves::policy_store::lock_policy(&mut tx, user.tenant_id).await?;
         let old = enabled(&mut tx, user.tenant_id).await?;

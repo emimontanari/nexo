@@ -5,10 +5,12 @@
 //!
 //! 1. the rule for that person ([`ssr::resolve`], `leave_approver_rules`);
 //! 2. the rule for their área (their department);
-//! 3. their direct manager (the Leader account of `employees.manager_id`,
-//!    exactly the rule before this feature: an Employee listed as someone's
-//!    manager decides nothing, and a manager who is an admin decides as
-//!    one, so a person led by an admin falls to step 4);
+//! 3. their direct leader: the account of `employees.manager_id` when that
+//!    person is Líder (an active direct report of their own, T9 of
+//!    `odd/tasks/usuarios-roles-ajustes.md`, whatever role is stored) and
+//!    the company's Líder holds `vacaciones.decidir`; a manager who is an
+//!    admin decides as one, so a person led by an admin falls to step 4
+//!    (the parent's default of T9, as before);
 //! 4. the company's admins.
 //!
 //! A substitute (`leave_approver_substitutes`) replaces the approver while
@@ -23,6 +25,14 @@
 //! [`ssr::decides`] is the only authority rule: `can_decide`,
 //! `decide_with`, `can_annul`, `annul`, the detail, the team list and the
 //! decider notifications all ask this module.
+//!
+//! Being named by a rule (steps 1 and 2) or as a substitute is RR.HH.'s
+//! own grant (S19 of `odd/tasks/usuarios-roles-ajustes.md`, «Estar nombrado
+//! alcanza para aprobar»): it decides the requests it names, whether or not
+//! the person is Líder, and nothing else
+//! ([`crate::permissions::ssr::Grants::named_approver`]). Step 3 is Líder's
+//! `vacaciones.decidir`: revoking it from Líder sends the requests a leader
+//! decided to the next step, and leaves every nomination as it was.
 
 use chrono::NaiveDate;
 
@@ -39,6 +49,7 @@ pub const HR_LABEL: &str = crate::vacaciones::detail::HR;
 pub mod ssr {
     use super::{substitute_note, HR_LABEL};
     use crate::auth::{AuthUser, Role};
+    use crate::permissions::{Permission, SystemRole};
     use chrono::NaiveDate;
     use leptos::prelude::*;
     use sqlx::PgConnection;
@@ -117,8 +128,8 @@ pub mod ssr {
     }
 
     /// The chain of `employees` of `tenant`, every step at once: the rules
-    /// for them and for their áreas, the Leader accounts of their manager
-    /// and the company's admins. A candidate whose legajo is inactive is
+    /// for them and for their áreas, their direct leader (Líder, while Líder
+    /// holds `vacaciones.decidir`) and the company's admins. A candidate whose legajo is inactive is
     /// not read at all, so a rule that points at one falls through.
     async fn chain(
         conn: &mut PgConnection,
@@ -144,8 +155,14 @@ pub mod ssr {
                    JOIN employees m ON m.id = e.manager_id AND m.tenant_id = e.tenant_id \
                     AND m.status = 'active' \
                    JOIN users u ON u.employee_id = m.id AND u.tenant_id = m.tenant_id \
-                    AND u.role = 'leader' \
+                    AND u.role <> 'admin' \
                   WHERE e.tenant_id = $1 AND e.id = ANY($2) \
+                    AND EXISTS (SELECT 1 FROM employees r \
+                                WHERE r.tenant_id = m.tenant_id AND r.manager_id = m.id \
+                                  AND r.id <> m.id AND r.status = 'active') \
+                    AND EXISTS (SELECT 1 FROM role_permissions g \
+                                WHERE g.tenant_id = $1 AND g.role = $3 \
+                                  AND g.permission = $4) \
                  UNION ALL \
                  SELECT e.id, 4, u.id \
                    FROM employees e \
@@ -162,6 +179,8 @@ pub mod ssr {
         )
         .bind(tenant)
         .bind(employees)
+        .bind(SystemRole::Leader.key())
+        .bind(Permission::LeaveDecide.key())
         .fetch_all(conn)
         .await?;
         Ok(rows.into_iter().filter(|row| row.usable).collect())

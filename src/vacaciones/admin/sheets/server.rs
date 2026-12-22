@@ -11,10 +11,10 @@ use super::types::{SheetImport, SheetKind, SheetReport};
 /// What a sheet would do, writing nothing.
 #[server(input = Json)]
 pub async fn preview_sheet(kind: SheetKind, content: String) -> Result<SheetReport, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::LeaveImport).await?;
     let result = async {
         let pool = pool().await?;
         super::db::run(&pool, &admin, kind, &content, super::db::Mode::Preview).await
@@ -29,10 +29,10 @@ pub async fn import_sheet(
     content: String,
     valid_only: bool,
 ) -> Result<SheetReport, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::LeaveImport).await?;
     let result = async {
         let pool = pool().await?;
         let mode = super::db::Mode::Import { valid_only };
@@ -44,10 +44,10 @@ pub async fn import_sheet(
 /// "Últimas importaciones": the latest confirmed sheets of the company.
 #[server]
 pub async fn sheet_imports() -> Result<Vec<SheetImport>, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::LeaveImport).await?;
     let result = async {
         let pool = pool().await?;
         super::db::recent_imports(&pool, &admin).await

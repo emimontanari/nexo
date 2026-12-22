@@ -20,6 +20,8 @@ pub mod leaves;
 pub mod muro;
 pub mod notifications;
 pub mod orgchart;
+pub mod permissions;
+pub mod settings;
 pub mod shell;
 pub mod showcase;
 pub mod tenant;
