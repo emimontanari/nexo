@@ -9,9 +9,11 @@
 //! quién es la solicitud?", limited to the people the viewer manages; the
 //! type list shows that person's balances, the texts speak of them and it
 //! sends through [`CreateLeaveRequestFor`]. The request starts pending
-//! and is decided like any other. An admin requesting for someone else
-//! may load a blocked request as RR.HH.'s exception, with a reason
-//! ([`super::exception_view`]; S9 of `odd/tasks/politicas-empresa.md`).
+//! and is decided like any other. Who holds `vacaciones.cargar_excepcion`
+//! (an admin; a leader, when the company grants it), requesting for
+//! someone else, may load a blocked request as RR.HH.'s exception, with a
+//! reason ([`super::exception_view`]; S9 of
+//! `odd/tasks/politicas-empresa.md`).
 
 use leptos::prelude::*;
 
@@ -196,12 +198,10 @@ pub(super) fn RequestDrawer(
     let (current, period_end) = (data.period, data.period_end);
     let rules = StoredValue::new(data.warning_rules);
     let behalf = team.is_some();
-    // S9: whether the viewer is an admin, and their own legajo.
-    let (admin, own_legajo) = team.as_ref().map_or((false, None), |team| {
-        (
-            team.viewer_is_admin,
-            team.viewer_legajo.map(|id| id.to_string()),
-        )
+    // S9: whether the viewer may load RR.HH.'s exception
+    // (`vacaciones.cargar_excepcion`), and their own legajo.
+    let (excepts, own_legajo) = team.as_ref().map_or((false, None), |team| {
+        (team.may_except, team.viewer_legajo.map(|id| id.to_string()))
     });
     // Kept by the page when it provides one, so a refresh never disposes it.
     let cache = use_context::<PeriodBalances>().unwrap_or_else(PeriodBalances::new);
@@ -363,10 +363,11 @@ pub(super) fn RequestDrawer(
     let blocked = move || {
         rules.with_value(|r| found.with(|all| all.iter().any(|w| w.blocks(&r.advice.blocking))))
     };
-    // S9: an admin requesting for someone else may load a blocked request
-    // as an exception, with its reason (the server decides anyway).
+    // S9: who holds the exception, requesting for someone else, may load a
+    // blocked request as an exception, with its reason (the server decides
+    // anyway).
     let offered = Memo::new(move |_| {
-        admin && blocked() && own_legajo.as_deref() != Some(form.person.get().as_str())
+        excepts && blocked() && own_legajo.as_deref() != Some(form.person.get().as_str())
     });
     form.exception.follow(offered);
     // S4 of `licencias-referencia`: beyond a cap at "Impide pedir" the
@@ -1077,7 +1078,7 @@ mod tests {
                 today: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
                 blocked: Vec::new(),
             },
-            viewer_is_admin: false,
+            may_except: false,
             viewer_legajo: None,
         }
     }

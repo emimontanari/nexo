@@ -907,7 +907,7 @@ fn switching_tabs_or_roles_keeps_the_unsaved_permissions() {
         assert!(!other.dirty());
         other.toggle(
             Permission::all()
-                .find(|p| p.default_for(SystemRole::Collaborator))
+                .find(|p| p.default_for(SystemRole::Collaborator) && p.info().locked.is_none())
                 .unwrap(),
         );
         other.apply();
@@ -991,7 +991,7 @@ fn closing_the_editor_with_unsaved_changes_asks_first() {
         let collaborator = Draft::new(&defaults(SystemRole::Collaborator), Some(51), pending);
         collaborator.toggle(
             Permission::all()
-                .find(|p| p.default_for(SystemRole::Collaborator))
+                .find(|p| p.default_for(SystemRole::Collaborator) && p.info().locked.is_none())
                 .unwrap(),
         );
         collaborator.apply();
@@ -1144,4 +1144,37 @@ fn a_failed_overview_only_drops_the_count() {
     assert!(html.contains("Seleccioná los permisos"), "{html}");
     assert!(html.contains("Cambios sin guardar."), "{html}");
     assert!(!html.contains("afectan"), "{html}");
+}
+
+// ---------------------------------------------------------------------------
+// The permission Colaborador always holds (T9)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_legajo_of_colaborador_stays_chosen() {
+    use super::editor::locked;
+
+    assert!(locked(SystemRole::Collaborator, Permission::OwnProfile));
+    assert!(!locked(SystemRole::Collaborator, Permission::WallView));
+    assert!(!locked(SystemRole::Leader, Permission::LeaveTeam));
+    Owner::new().with(|| {
+        let draft = Draft::new(
+            &defaults(SystemRole::Collaborator),
+            Some(51),
+            Pending::default(),
+        );
+        // Neither its own check nor "Seleccionar todo" takes it out.
+        draft.toggle(Permission::OwnProfile);
+        draft.toggle_module(Module::Usuarios);
+        draft.apply();
+        assert!(!draft.dirty());
+        assert!(draft
+            .chosen
+            .get_untracked()
+            .contains(&Permission::OwnProfile));
+        // Another one of the same role still goes.
+        draft.toggle(Permission::WallView);
+        draft.apply();
+        assert_eq!(draft.removed(), [Permission::WallView]);
+    });
 }

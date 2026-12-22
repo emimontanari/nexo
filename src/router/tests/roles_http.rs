@@ -12,7 +12,7 @@ use crate::permissions::roles::{
     AddAdministrator, AdminCandidates, RemoveAdministrator, RoleMembers, RolePeople,
     RolePermissions, RolesOverview, SaveRolePermissions, ADMIN_FIXED, OWN_ADMIN, USER_NOT_FOUND,
 };
-use crate::permissions::{Permission, SystemRole, ENFORCED};
+use crate::permissions::{Permission, SystemRole};
 
 /// POSTs a roles server function as the page does (JSON).
 async fn call(
@@ -178,7 +178,11 @@ async fn each_state_shows_what_its_artboard_shows(pool: sqlx::PgPool) {
     assert!(body.contains("Agregar administrador"), "{body}");
     assert!(body.contains(NOT_YOURSELF), "{body}");
     let body = page("/admin/roles?editar=lider&tab=permisos").await;
-    assert_eq!(body.contains(NOT_ENFORCED), !ENFORCED, "{body}");
+    assert_eq!(
+        body.contains(NOT_ENFORCED),
+        !SystemRole::Leader.applied(),
+        "{body}"
+    );
     for text in ["Específicos", "Reportes directos", "Guardar cambios"] {
         assert!(body.contains(text), "{text}: {body}");
     }
@@ -188,6 +192,20 @@ async fn each_state_shows_what_its_artboard_shows(pool: sqlx::PgPool) {
     assert!(body.contains(">Asistencia: Turnos</h3>"), "{body}");
     let body = page("/admin/roles?editar=colaborador&tab=permisos").await;
     assert!(body.contains("Generales"), "{body}");
+    // Its legajo is always on: checked, disabled, with why.
+    let body = page("/admin/roles?editar=colaborador&tab=permisos&elegir=usuarios").await;
+    assert!(
+        body.contains(crate::permissions::catalogue::LEGAJO_FLOOR),
+        "{body}"
+    );
+    assert!(body.contains(r#"data-roles="fijo""#), "{body}");
+    let body = page("/admin/roles?editar=colaborador&tab=permisos").await;
+    // The notice only where a permission of the role is not applied yet.
+    assert_eq!(
+        body.contains(NOT_ENFORCED),
+        !SystemRole::Collaborator.applied(),
+        "{body}"
+    );
     // Administrador's permissions: all of them, nothing to save.
     let body = page("/admin/roles?editar=administrador&tab=permisos").await;
     assert!(
@@ -404,4 +422,265 @@ async fn administrators_are_added_and_removed_but_never_oneself(pool: sqlx::PgPo
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
     assert_eq!(stored_role(&pool, "nueva@nexo.test").await, "employee");
+}
+
+// --- S21: a deactivated person is not an administrator (T11) ------------
+
+/// The refusal of deactivating one's own legajo (unchanged by T11).
+const OWN_LEGAJO: &str =
+    "No podés desactivar tu propio legajo. Pedile a otra persona de Recursos Humanos que lo haga.";
+/// The refusal of deactivating the last administrator able to sign in
+/// (unchanged by T11).
+const LAST_ADMIN_LEGAJO: &str =
+    "No se puede desactivar: es la única cuenta de administración activa de la empresa.";
+
+/// Every recorded change of who is an administrator of the demo company,
+/// in the order it was recorded (`seq`, never the clock): who, what, whom.
+async fn admin_changes(pool: &sqlx::PgPool) -> Vec<(Uuid, String, Uuid)> {
+    sqlx::query_as(
+        "SELECT changed_by, action, member_id FROM role_changes \
+         WHERE tenant_id = $1 AND role = 'admin' ORDER BY seq",
+    )
+    .bind(DEMO_ORG_ID)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// The status of legajo `id`.
+async fn legajo_status(pool: &sqlx::PgPool, id: Uuid) -> String {
+    sqlx::query_scalar("SELECT status FROM employees WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// POSTs the legajo server function `path` (deactivate, reactivate, load
+/// the profile) for legajo `id` as the screens do (a form).
+async fn about_legajo(
+    app: axum::Router,
+    path: &str,
+    id: Uuid,
+    session: &str,
+) -> (StatusCode, String) {
+    let body = form_body(&[("id", id.to_string().as_str())]);
+    let response = form_post(app, path, &body, Some(session)).await;
+    let status = response.status();
+    (status, body_text(response).await)
+}
+
+/// Each signed-in admin as the server functions receive them.
+fn acting(id: Uuid, email: &str, employee_id: Option<Uuid>) -> crate::auth::AuthUser {
+    crate::auth::AuthUser {
+        id,
+        tenant_id: DEMO_ORG_ID,
+        email: email.into(),
+        role: crate::auth::Role::Admin,
+        employee_id,
+        employee_full_name: None,
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn deactivating_an_administrator_takes_the_role_for_good(pool: sqlx::PgPool) {
+    use crate::employees::profile::{LoadProfile, UserProfile};
+    use crate::employees::{DeactivateEmployee, ReactivateEmployee};
+    seed_user(&pool, "admin@nexo.test", "admin").await;
+    let lead = seed_linked_user(&pool, DEMO_ORG_ID, "lider@nexo.test", "employee").await;
+    let report = seed_linked_user(&pool, DEMO_ORG_ID, "reporte@nexo.test", "employee").await;
+    sqlx::query("UPDATE employees SET manager_id = $1 WHERE id = $2")
+        .bind(lead)
+        .bind(report)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = test_router(pool.clone());
+    let session = login(app.clone(), "admin@nexo.test").await;
+    let rrhh = user_id(&pool, "admin@nexo.test").await;
+    let lider = user_id(&pool, "lider@nexo.test").await;
+    let make = format!(r#"{{"user":"{lider}"}}"#);
+    let (status, text) = call(app.clone(), AddAdministrator::PATH, &make, Some(&session)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(stored_role(&pool, "lider@nexo.test").await, "admin");
+
+    // Deactivated: the role goes in the same step, recorded with who
+    // deactivated (a direct report: the stored value is the legacy
+    // 'leader', as removing it from the roles screen leaves it).
+    let (status, text) = about_legajo(app.clone(), DeactivateEmployee::PATH, lead, &session).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(legajo_status(&pool, lead).await, "inactive");
+    assert_eq!(stored_role(&pool, "lider@nexo.test").await, "leader");
+    let recorded = vec![
+        (rrhh, "add".to_owned(), lider),
+        (rrhh, "remove".to_owned(), lider),
+    ];
+    assert_eq!(admin_changes(&pool).await, recorded);
+    let (_, text) = call(
+        app.clone(),
+        RolePeople::PATH,
+        r#"{"role":"Admin"}"#,
+        Some(&session),
+    )
+    .await;
+    assert!(text.contains(r#""total":1"#), "{text}");
+    assert!(!text.contains("lider@nexo.test"), "{text}");
+
+    // Reactivated: nothing comes back. Colaborador and, with an active
+    // direct report, Líder; never Administrador.
+    let (status, text) = about_legajo(app.clone(), ReactivateEmployee::PATH, lead, &session).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(legajo_status(&pool, lead).await, "active");
+    assert_eq!(stored_role(&pool, "lider@nexo.test").await, "leader");
+    assert_eq!(admin_changes(&pool).await, recorded);
+    let (status, text) = about_legajo(app.clone(), LoadProfile::PATH, lead, &session).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let profile: UserProfile = leptos::serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        profile.roles,
+        vec![SystemRole::Leader, SystemRole::Collaborator]
+    );
+    // Signed in again, the console refuses the person.
+    let theirs = login(app.clone(), "lider@nexo.test").await;
+    let (status, text) = call(app.clone(), RoleMembers::PATH, "{}", Some(&theirs)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert!(text.contains(DENIED), "{text}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_refused_deactivation_keeps_the_role_and_records_nothing(pool: sqlx::PgPool) {
+    use crate::employees::DeactivateEmployee;
+    let a = seed_linked_user(&pool, DEMO_ORG_ID, "a@nexo.test", "admin").await;
+    let b = seed_linked_user(&pool, DEMO_ORG_ID, "b@nexo.test", "admin").await;
+    let app = test_router(pool.clone());
+    let session = login(app.clone(), "a@nexo.test").await;
+    let (a_id, b_id) = (
+        user_id(&pool, "a@nexo.test").await,
+        user_id(&pool, "b@nexo.test").await,
+    );
+
+    // One's own legajo: refused as before, nothing written.
+    let before = written(&pool, DEMO_ORG_ID).await;
+    let (status, text) = about_legajo(app.clone(), DeactivateEmployee::PATH, a, &session).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert!(text.contains(OWN_LEGAJO), "{text}");
+    assert_eq!(legajo_status(&pool, a).await, "active");
+    assert_eq!(stored_role(&pool, "a@nexo.test").await, "admin");
+    assert_eq!(written(&pool, DEMO_ORG_ID).await, before);
+
+    // A deactivates B: B's role goes with it.
+    let (status, text) = about_legajo(app.clone(), DeactivateEmployee::PATH, b, &session).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(stored_role(&pool, "b@nexo.test").await, "employee");
+    assert_eq!(
+        admin_changes(&pool).await,
+        vec![(a_id, "remove".to_owned(), b_id)]
+    );
+
+    // B, acting with the user loaded before, cannot deactivate A, the last
+    // administrator able to sign in: refused as before, nothing written.
+    let before = written(&pool, DEMO_ORG_ID).await;
+    let stale = acting(b_id, "b@nexo.test", Some(b));
+    let today = NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
+    let refused = crate::employees::ssr::deactivate(&pool, &stale, a, today)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains(LAST_ADMIN_LEGAJO), "{refused}");
+    assert_eq!(legajo_status(&pool, a).await, "active");
+    assert_eq!(stored_role(&pool, "a@nexo.test").await, "admin");
+    assert_eq!(written(&pool, DEMO_ORG_ID).await, before);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_deactivated_person_is_not_made_administrator(pool: sqlx::PgPool) {
+    use crate::employees::ReactivateEmployee;
+    use crate::permissions::roles::INACTIVE_PERSON;
+    seed_user(&pool, "admin@nexo.test", "admin").await;
+    let baja = seed_linked_user(&pool, DEMO_ORG_ID, "baja@nexo.test", "employee").await;
+    set_legajo_status(&pool, baja, "inactive").await;
+    let app = test_router(pool.clone());
+    let session = login(app.clone(), "admin@nexo.test").await;
+    let make = format!(r#"{{"user":"{}"}}"#, user_id(&pool, "baja@nexo.test").await);
+
+    let before = written(&pool, DEMO_ORG_ID).await;
+    let (status, text) = call(app.clone(), AddAdministrator::PATH, &make, Some(&session)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert!(text.contains(INACTIVE_PERSON), "{text}");
+    assert_eq!(stored_role(&pool, "baja@nexo.test").await, "employee");
+    assert_eq!(written(&pool, DEMO_ORG_ID).await, before);
+
+    // Reactivated, the same call makes the person administrator.
+    let (status, text) = about_legajo(app.clone(), ReactivateEmployee::PATH, baja, &session).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let (status, text) = call(app.clone(), AddAdministrator::PATH, &make, Some(&session)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(stored_role(&pool, "baja@nexo.test").await, "admin");
+}
+
+/// Deactivating a person and making them administrator at the same time,
+/// in both orders (two connections behind the company's lock, L20): the
+/// person never ends deactivated and administrator.
+#[sqlx::test(migrations = "./migrations")]
+async fn deactivating_and_making_administrator_never_leave_both(pool: sqlx::PgPool) {
+    use super::access_http::{hold_lock, lock_waiters};
+    use crate::permissions::roles::INACTIVE_PERSON;
+    seed_user(&pool, "admin@nexo.test", "admin").await;
+    let ana = seed_linked_user(&pool, DEMO_ORG_ID, "ana@nexo.test", "employee").await;
+    let bea = seed_linked_user(&pool, DEMO_ORG_ID, "bea@nexo.test", "employee").await;
+    let rrhh = user_id(&pool, "admin@nexo.test").await;
+    let actor = acting(rrhh, "admin@nexo.test", None);
+    let today = NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
+    let deactivate = |id: Uuid| {
+        let (pool, actor) = (pool.clone(), actor.clone());
+        tokio::spawn(
+            async move { crate::employees::ssr::deactivate(&pool, &actor, id, today).await },
+        )
+    };
+    let make_admin = |user: Uuid| {
+        let (pool, actor) = (pool.clone(), actor.clone());
+        tokio::spawn(
+            async move { crate::permissions::roles::ssr::add_admin(&pool, &actor, user).await },
+        )
+    };
+
+    // The deactivation first: the addition, behind it, finds the person
+    // deactivated and writes nothing.
+    let ana_user = user_id(&pool, "ana@nexo.test").await;
+    let held = hold_lock(&pool).await;
+    let deactivation = deactivate(ana);
+    assert!(lock_waiters(&pool, 1).await, "the deactivation waits");
+    let addition = make_admin(ana_user);
+    assert!(lock_waiters(&pool, 2).await, "the addition waits behind it");
+    held.rollback().await.unwrap();
+    deactivation.await.unwrap().unwrap();
+    let refused = addition.await.unwrap().unwrap_err().to_string();
+    assert!(refused.contains(INACTIVE_PERSON), "{refused}");
+    assert_eq!(legajo_status(&pool, ana).await, "inactive");
+    assert_eq!(stored_role(&pool, "ana@nexo.test").await, "employee");
+    assert_eq!(admin_changes(&pool).await, Vec::new());
+
+    // The addition first: the deactivation, behind it, takes the role
+    // back, recorded after the addition.
+    let bea_user = user_id(&pool, "bea@nexo.test").await;
+    let held = hold_lock(&pool).await;
+    let addition = make_admin(bea_user);
+    assert!(lock_waiters(&pool, 1).await, "the addition waits");
+    let deactivation = deactivate(bea);
+    assert!(
+        lock_waiters(&pool, 2).await,
+        "the deactivation waits behind it"
+    );
+    held.rollback().await.unwrap();
+    addition.await.unwrap().unwrap();
+    deactivation.await.unwrap().unwrap();
+    assert_eq!(legajo_status(&pool, bea).await, "inactive");
+    assert_eq!(stored_role(&pool, "bea@nexo.test").await, "employee");
+    assert_eq!(
+        admin_changes(&pool).await,
+        vec![
+            (rrhh, "add".to_owned(), bea_user),
+            (rrhh, "remove".to_owned(), bea_user),
+        ]
+    );
 }

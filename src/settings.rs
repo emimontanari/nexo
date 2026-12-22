@@ -227,10 +227,10 @@ pub fn is_rule(message: &str) -> bool {
 /// (RR.HH. only).
 #[server]
 pub async fn load_settings() -> Result<SettingsView, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::SettingsGeneral).await?;
     let pool = pool().await?;
     crate::leaves::failures::masked(
         "load_settings",
@@ -243,10 +243,10 @@ pub async fn load_settings() -> Result<SettingsView, ServerFnError> {
 /// what is stored now.
 #[server(input = Json)]
 pub async fn save_settings(input: SettingsInput) -> Result<OrgSettings, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
 
-    let admin = require_any_role(&[Role::Admin]).await?;
+    let (admin, _) = require(Permission::SettingsGeneral).await?;
     let pool = pool().await?;
     crate::leaves::failures::masked(
         "save_settings",
@@ -262,16 +262,13 @@ pub mod ssr {
     use uuid::Uuid;
 
     use super::*;
-    use crate::auth::{AuthUser, Role};
+    use crate::auth::AuthUser;
+    use crate::permissions::{ssr::AdminOnly, Permission};
     use crate::vacaciones::admin::policies::db::ZONE_PATTERN;
 
-    /// RR.HH. only.
-    fn allowed(actor: &AuthUser) -> Result<(), ServerFnError> {
-        if actor.role == Role::Admin {
-            Ok(())
-        } else {
-            Err(ServerFnError::new(DENIED))
-        }
+    /// RR.HH. only: `permission`, which only Administrador holds.
+    fn allowed(actor: &AuthUser, permission: AdminOnly) -> Result<(), ServerFnError> {
+        permission.check(actor)
     }
 
     /// The stored settings of `tenant_id`; the zone through the clock's
@@ -300,7 +297,7 @@ pub mod ssr {
     /// The page for `actor`: its company's settings and the zones it can
     /// choose (the vacation policies' list: its own first).
     pub async fn load(pool: &PgPool, actor: &AuthUser) -> Result<SettingsView, ServerFnError> {
-        allowed(actor)?;
+        allowed(actor, const { AdminOnly::new(Permission::SettingsGeneral) })?;
         let settings = settings(pool, actor.tenant_id).await?;
         let mut zones: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT name FROM pg_timezone_names WHERE name ~ $1 ORDER BY name",
@@ -322,7 +319,7 @@ pub mod ssr {
         actor: &AuthUser,
         input: &SettingsInput,
     ) -> Result<OrgSettings, ServerFnError> {
-        allowed(actor)?;
+        allowed(actor, const { AdminOnly::new(Permission::SettingsGeneral) })?;
         let checked = check(input).map_err(ServerFnError::new)?;
         let mut tx = pool.begin().await?;
         crate::vacaciones::admin::policies::save::save_zone_in(&mut tx, actor, &input.time_zone)

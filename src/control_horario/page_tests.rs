@@ -279,6 +279,10 @@ fn render(report: ControlReport, path: &str, expanded: Vec<Uuid>, popup: Option<
     let path = path.to_owned();
     Owner::new().with(move || {
         provide_context(RequestUrl::new(&path));
+        // RR.HH.'s screens: every permission, as the shell brings it.
+        provide_context(crate::permissions::Held::of(
+            crate::permissions::Permission::all(),
+        ));
         view! {
             <Router>
                 <Harness report expanded popup/>
@@ -411,13 +415,23 @@ fn the_url_search_is_written_only_when_it_differs() {
 
 #[test]
 fn a_row_offers_editing_its_day_and_its_timesheet() {
-    let items = super::page::row_actions();
-    assert_eq!(
-        items
+    let keys = |corrects: bool| {
+        super::page::row_actions(corrects)
             .iter()
-            .map(|item| (item.key.as_str(), item.label.as_str()))
-            .collect::<Vec<_>>(),
-        [("editar", "Editar"), ("hoja", "Ver hoja de marcaje")]
+            .map(|item| (item.key.clone(), item.label.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        keys(true),
+        [
+            ("editar".to_owned(), "Editar".to_owned()),
+            ("hoja".to_owned(), "Ver hoja de marcaje".to_owned())
+        ]
+    );
+    // Without `control_horario.corregir` the day is not edited from here.
+    assert_eq!(
+        keys(false),
+        [("hoja".to_owned(), "Ver hoja de marcaje".to_owned())]
     );
 }
 

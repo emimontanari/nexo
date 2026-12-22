@@ -15,8 +15,8 @@
 //!   the picker (`&elegir=<módulo>`), with the unsaved changes and the bar
 //!   to discard or save them; Líder's group of people is shown, fixed to
 //!   direct reports (S14). Administrador's are all of them, read-only.
-//!   While the guards do not read the model yet ([`super::ENFORCED`]) the
-//!   tab says so.
+//!   While a permission the role may hold is not applied yet (its guards
+//!   do not read the model, [`super::Info::applied`]) the tab says so.
 //!
 //! The editor owns what a refetch must not rebuild (the tab's answers, the
 //! messages, the search and the dialogs); the drafts are built from each
@@ -46,7 +46,6 @@ use super::roles::{
     add_administrator, admin_candidates, remove_administrator, role_people, role_permissions,
     roles_overview, save_role_permissions, PeopleWithRole, Person, RoleGrants, RoleSummary,
 };
-use super::ENFORCED;
 use crate::attendance::clock::refusal_text;
 use crate::ui::drawer::DrawerSide;
 use crate::ui::{
@@ -79,8 +78,8 @@ pub fn editor_tabs() -> Vec<Tab> {
     ]
 }
 
-/// The notice of the Permisos tab, unless the guards already decide with
-/// the model.
+/// The notice of the Permisos tab, unless every permission of the role is
+/// applied ([`SystemRole::applied`]).
 pub fn enforcement_notice(enforced: bool) -> Option<AnyView> {
     (!enforced).then(|| {
         view! {
@@ -853,8 +852,12 @@ impl Draft {
         self.picking.set(Some(set));
     }
 
-    /// Checks or unchecks `permission` in the picker.
+    /// Checks or unchecks `permission` in the picker; a locked one
+    /// ([`super::Info::locked`]) stays as it is.
     pub fn toggle(self, permission: Permission) {
+        if locked(self.role, permission) {
+            return;
+        }
         self.pick(|set| {
             if !set.remove(&permission) {
                 set.insert(permission);
@@ -863,12 +866,13 @@ impl Draft {
     }
 
     /// "Seleccionar todo" of `module` in the picker: all of it, or none
-    /// when all of it was chosen.
+    /// (but the locked ones) when all of it was chosen.
     pub fn toggle_module(self, module: Module) {
         let all = module_permissions(self.role, module);
+        let role = self.role;
         self.pick(|set| {
             if all.iter().all(|p| set.contains(p)) {
-                for permission in &all {
+                for permission in all.iter().filter(|p| !locked(role, **p)) {
                     set.remove(permission);
                 }
             } else {
@@ -904,6 +908,12 @@ impl Draft {
                 .collect()
         })
     }
+}
+
+/// Whether `role` always holds `permission`: Colaborador's locked ones
+/// ([`super::Info::locked`]), shown checked and disabled.
+pub fn locked(role: SystemRole, permission: Permission) -> bool {
+    role == SystemRole::Collaborator && permission.info().locked.is_some()
 }
 
 /// The permissions of `module` that `role` may hold, in catalogue order.
@@ -990,7 +1000,7 @@ fn PermissionsPanel(
             Ok::<_, ServerFnError>((grants, members))
         },
     );
-    let notice = role.editable().then(|| enforcement_notice(ENFORCED));
+    let notice = role.editable().then(|| enforcement_notice(role.applied()));
     view! {
         {notice}
         <h2 class=TITLE>"Permisos"</h2>
@@ -1325,6 +1335,8 @@ pub fn PermissionPicker(draft: Draft) -> impl IntoView {
                         view! { <span class="ml-2"><StatusPill tone=StatusTone::Warning>"Sin aplicar"</StatusPill></span> }
                     })
                 };
+                // Always held: checked, disabled, with why (the floor).
+                let fixed = locked(role, permission).then_some(info.locked).flatten();
                 view! {
                     <label class="flex cursor-pointer items-start gap-3 rounded-card border border-line bg-surface p-4 has-[:checked]:border-brand-600">
                         <input
@@ -1332,12 +1344,19 @@ pub fn PermissionPicker(draft: Draft) -> impl IntoView {
                             class="mt-0.5 size-4.5 shrink-0 accent-brand-600"
                             checked=checked
                             prop:checked=checked
+                            disabled=fixed.is_some()
                             on:change=move |_| draft.toggle(permission)
                         />
                         <span class="min-w-0 flex-1 text-ink">
                             {info.label}
                             {pending}
                             <small class="block text-sm text-ink-muted">{info.description}</small>
+                            {fixed.map(|reason| view! {
+                                <small data-roles="fijo" class="mt-1 flex items-center gap-1.5 text-sm text-ink-muted">
+                                    <Icon name=IconName::Lock size=14 class="shrink-0"/>
+                                    {reason}
+                                </small>
+                            })}
                         </span>
                         <span class="shrink-0 pt-1 text-xs text-ink-muted">{info.surface.label()}</span>
                     </label>

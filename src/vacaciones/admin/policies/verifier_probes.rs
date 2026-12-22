@@ -92,7 +92,7 @@ async fn rows(pool: &sqlx::PgPool, tenant: Uuid) -> Vec<String> {
 async fn log(pool: &sqlx::PgPool, tenant: Uuid) -> Vec<String> {
     sqlx::query_scalar(
         "SELECT concat_ws('|', changed_by, field, coalesce(effective_from_period::text, '-'), old_value, new_value) \
-         FROM leave_policy_changes WHERE tenant_id = $1 ORDER BY changed_at, field, seq",
+         FROM leave_policy_changes WHERE tenant_id = $1 ORDER BY seq",
     )
     .bind(tenant)
     .fetch_all(pool)
@@ -1426,8 +1426,15 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 // `usuarios-roles-ajustes`) too: each company's grants of
                 // the editable roles and the record of their changes; its
                 // keys, CHECKs, functions and trigger add no other column.
+                // 0043 (the order of two audit records) too: the `seq` of
+                // `role_changes` and of `attendance_corrections`, under
+                // their prefixes; its unique indexes add no other column.
                 || x.starts_with("role_permissions|")
-                || x.starts_with("role_changes|")),
+                || x.starts_with("role_changes|")
+                // 0044 (access links, T10a of `usuarios-roles-ajustes`)
+                // too: the links to choose a password; its keys and CHECKs
+                // add no other column.
+                || x.starts_with("access_links|")),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

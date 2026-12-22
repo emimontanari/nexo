@@ -419,7 +419,11 @@ async fn the_latest_manual_decision_of_a_date_wins_over_an_earlier_one(pool: sql
     let dani = employee(&pool, "dani@nexo.test", "Dani", None).await;
     let week = |day: &'static str| {
         let (pool, admin) = (pool.clone(), admin.clone());
-        async move { ssr::week(&pool, &admin, Some(date(day))).await.unwrap() }
+        async move {
+            ssr::week(&pool, admin.tenant_id, View::Admin, Some(date(day)))
+                .await
+                .unwrap()
+        }
     };
 
     // Ana: a rest over a one-off shift, and an empty day over another one.
@@ -1284,19 +1288,18 @@ async fn rrhh_and_the_leader_of_the_person_assign_and_everyone_else_is_refused(p
     }
     assert_eq!(stored(&pool).await, (2, 0), "only the two drafts exist");
 
-    // A leader reads their own team, drafts included, and nobody else.
+    // A leader reads their own team, drafts included, and their own
+    // published row (S17), nobody else.
     let leader = as_user(Role::Leader, manager);
     let range = ssr::range(&pool, &leader, date("2026-12-09"), date("2026-12-09"))
         .await
         .unwrap();
-    assert_eq!(
-        range
-            .people
-            .iter()
-            .map(|person| person.id)
-            .collect::<Vec<_>>(),
-        vec![report]
-    );
+    let mut people: Vec<Uuid> = range.people.iter().map(|person| person.id).collect();
+    people.sort();
+    let mut expected = vec![report, manager];
+    expected.sort();
+    assert_eq!(people, expected);
+    assert_eq!(range.own, Some(manager));
     assert_eq!(range.drafts, 2, "a leader sees the drafts of their team");
     assert_eq!(
         range.day(report, date("2026-12-09")).unwrap().shifts.len(),
@@ -1414,7 +1417,6 @@ async fn another_company_rows_are_never_read_nor_written(pool: sqlx::PgPool) {
 async fn the_week_runs_monday_to_sunday_and_the_month_covers_its_days(pool: sqlx::PgPool) {
     let ana = employee(&pool, "ana@nexo.test", "Ana", None).await;
     let manana = shift_id(&pool, "Mañana").await;
-    let admin = as_user(Role::Admin, Uuid::new_v4());
     ssr::assign_shift(
         &pool,
         DEMO_ORG_ID,
@@ -1425,7 +1427,7 @@ async fn the_week_runs_monday_to_sunday_and_the_month_covers_its_days(pool: sqlx
     .unwrap();
 
     // 2026-12-09 is a Wednesday: the week is the 7th to the 13th.
-    let range = ssr::week(&pool, &admin, Some(date("2026-12-09")))
+    let range = ssr::week(&pool, DEMO_ORG_ID, View::Admin, Some(date("2026-12-09")))
         .await
         .unwrap();
     assert_eq!(range.start, date("2026-12-07"));
@@ -1435,7 +1437,8 @@ async fn the_week_runs_monday_to_sunday_and_the_month_covers_its_days(pool: sqlx
 
     let range = ssr::month(
         &pool,
-        &admin,
+        DEMO_ORG_ID,
+        View::Admin,
         Some(super::schedule::parse_month("2026-12").unwrap()),
     )
     .await
@@ -1449,9 +1452,13 @@ async fn the_week_runs_monday_to_sunday_and_the_month_covers_its_days(pool: sqlx
     let today = crate::leaves::clock::today(&pool, DEMO_ORG_ID)
         .await
         .unwrap();
-    let range = ssr::week(&pool, &admin, None).await.unwrap();
+    let range = ssr::week(&pool, DEMO_ORG_ID, View::Admin, None)
+        .await
+        .unwrap();
     assert_eq!((range.start, range.end), super::schedule::week_of(today));
-    let range = ssr::month(&pool, &admin, None).await.unwrap();
+    let range = ssr::month(&pool, DEMO_ORG_ID, View::Admin, None)
+        .await
+        .unwrap();
     assert_eq!(
         (range.start, range.end),
         super::schedule::month_bounds(today.year(), today.month()).unwrap()

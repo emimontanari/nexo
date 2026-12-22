@@ -13,7 +13,8 @@ use leptos_router::hooks::use_query_map;
 use leptos_router::location::RequestUrl;
 use uuid::Uuid;
 
-use super::users::{Facet, FilterOptions, UserRow, UserState, UsersPage, UsersQuery};
+use super::access_page::AccessUi;
+use super::users::{Facet, FilterOptions, Invitation, UserRow, UserState, UsersPage, UsersQuery};
 use super::users_page::{
     download_message, row_actions, Confirmation, Listing, Pending, Popup, Toolbar, Ui,
 };
@@ -39,6 +40,8 @@ fn row(n: u128, first: &str, state: UserState, created: &str, since: &str) -> Us
         created_on: day(created),
         state,
         state_since: day(since),
+        has_account: state != UserState::Active,
+        invitation: None,
     }
 }
 
@@ -94,7 +97,7 @@ fn Harness(setup: Setup) -> impl IntoView {
     let ui = Ui::new(
         input,
         url.with_untracked(|url| url.search.clone()),
-        RwSignal::new(None),
+        AccessUi::new(),
     );
     ui.popup.set(setup.popup);
     ui.pending.set(setup.pending);
@@ -359,37 +362,88 @@ fn the_state_help_explains_the_three_states() {
 }
 
 #[test]
-fn each_row_offers_the_change_its_state_allows() {
-    let rows = page(3).rows;
-    let menu = |row: &UserRow| {
-        row_actions(row)
+fn each_row_offers_what_the_server_accepts_for_its_state() {
+    let menu = |row: &UserRow, editor: bool| {
+        row_actions(row, editor)
             .into_iter()
-            .map(|item| (item.key, item.label, item.danger))
+            .map(|item| (item.key, item.label, item.detail, item.danger))
             .collect::<Vec<_>>()
     };
-    let expected_active = vec![
-        ("perfil".to_owned(), "Ver perfil".to_owned(), false),
+    let item = |key: &str, label: &str, detail: Option<&str>, danger: bool| {
         (
-            "desactivar".to_owned(),
-            "Desactivar usuario".to_owned(),
-            true,
-        ),
-    ];
-    // #menu-fila: an active person and one without a sign-in.
-    assert_eq!(menu(&rows[0]), expected_active);
-    assert_eq!(menu(&rows[1]), expected_active);
-    // #menu-reactivar: a deactivated one.
+            key.to_owned(),
+            label.to_owned(),
+            detail.map(str::to_owned),
+            danger,
+        )
+    };
+    let profile = item("perfil", "Ver perfil", None, false);
+    let deactivate = item("desactivar", "Desactivar usuario", None, true);
+    let mut pending = row(
+        1,
+        "Alba",
+        UserState::NotSignedIn,
+        "2026-12-12",
+        "2026-12-12",
+    );
+    let mut active = row(2, "Bruno", UserState::Active, "2026-12-10", "2026-12-11");
+    let inactive = row(3, "Elena", UserState::Inactive, "2026-09-02", "2026-11-30");
+
+    // #menu-fila: someone who signed in gets a password-reset link.
+    active.has_account = true;
     assert_eq!(
-        menu(&rows[2]),
+        menu(&active, true),
         vec![
-            ("perfil".to_owned(), "Ver perfil".to_owned(), false),
-            (
-                "reactivar".to_owned(),
-                "Reactivar usuario".to_owned(),
-                false
-            ),
+            profile.clone(),
+            item("restablecer", "Restablecer contraseña", None, false),
+            deactivate.clone(),
         ]
     );
+    // A legajo without an account has nothing to reset.
+    active.has_account = false;
+    assert_eq!(
+        menu(&active, true),
+        vec![profile.clone(), deactivate.clone()]
+    );
+    // 03 #sin-ingresar: someone who never signed in gets the invitation
+    // link again, with when it expires or expired.
+    pending.invitation = Some(Invitation {
+        expires_on: day("2026-12-10"),
+        expired: true,
+    });
+    let again = |detail: Option<&str>| item("enlace", "Copiar enlace de nuevo", detail, false);
+    assert_eq!(
+        menu(&pending, true),
+        vec![
+            profile.clone(),
+            again(Some("Su invitación venció el 10/12/2026.")),
+            deactivate.clone(),
+        ]
+    );
+    pending.invitation = Some(Invitation {
+        expires_on: day("2026-12-19"),
+        expired: false,
+    });
+    assert_eq!(
+        menu(&pending, true)[1],
+        again(Some("Su invitación vence el 19/12/2026."))
+    );
+    pending.invitation = None;
+    assert_eq!(menu(&pending, true)[1], again(None));
+    // #menu-reactivar: a deactivated person gets no link.
+    let reactivate = vec![
+        profile.clone(),
+        item("reactivar", "Reactivar usuario", None, false),
+    ];
+    assert_eq!(menu(&inactive, true), reactivate);
+    // Without `usuarios.editar`, no link of any kind.
+    active.has_account = true;
+    assert_eq!(
+        menu(&active, false),
+        vec![profile.clone(), deactivate.clone()]
+    );
+    assert_eq!(menu(&pending, false), vec![profile.clone(), deactivate]);
+    assert_eq!(menu(&inactive, false), reactivate);
 }
 
 #[test]

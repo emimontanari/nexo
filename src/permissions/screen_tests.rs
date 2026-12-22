@@ -288,7 +288,80 @@ async fn the_overview_counts_members_and_shows_the_last_change(pool: sqlx::PgPoo
     assert_eq!(theirs[0].members, 1);
 }
 
-/// The day `tenant`'s last change of `role` was stored on, in the
+/// The last change of a role is the last one recorded, whatever its
+/// instant says. `changed_at` is the database's `now()`, the start of the
+/// writing transaction, and a clock can step back between two writes (the
+/// test VM's goes back ~0.2 s about every 10 s). Here every change is
+/// stamped a day before the one recorded before it: the list still shows
+/// the second administrator's save as Líder's last change, on its day.
+#[sqlx::test]
+async fn a_clock_that_steps_back_does_not_change_the_last_change(pool: sqlx::PgPool) {
+    sqlx::raw_sql(
+        "CREATE FUNCTION step_back() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN \
+             NEW.changed_at := now() - make_interval(days => \
+                 (SELECT count(*) FROM role_changes)::int); \
+             RETURN NEW; \
+         END $$; \
+         CREATE TRIGGER step_back BEFORE INSERT ON role_changes \
+             FOR EACH ROW EXECUTE FUNCTION step_back();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let w = World::build(&pool).await;
+    let paula = w.get(Situation::Admin).clone();
+    let (zeta, zeta_token) = account(&pool, w.a, "zeta@a.dev", "admin", None).await;
+    let defaults: Vec<String> = Permission::all()
+        .filter(|p| p.default_for(SystemRole::Leader))
+        .map(|p| p.key().to_owned())
+        .collect();
+    let without_publish: Vec<String> = defaults
+        .iter()
+        .filter(|key| key.as_str() != Permission::SchedulePublish.key())
+        .cloned()
+        .collect();
+    in_session(&pool, &paula.token, || {
+        roles::save_role_permissions(SystemRole::Leader, without_publish)
+    })
+    .await
+    .unwrap();
+    in_session(&pool, &zeta_token, || {
+        roles::save_role_permissions(SystemRole::Leader, defaults)
+    })
+    .await
+    .unwrap();
+
+    // The clock went back: zeta's change is stamped a day before Paula's.
+    let stamps: Vec<(uuid::Uuid, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT changed_by, changed_at FROM role_changes WHERE tenant_id = $1 \
+         ORDER BY changed_at DESC",
+    )
+    .bind(w.a)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stamps.iter().map(|(by, _)| *by).collect::<Vec<_>>(),
+        [paula.user.id, zeta.id],
+        "{stamps:?}"
+    );
+    let zeta_day = crate::leaves::clock::today_at(&pool, w.a, stamps[1].1)
+        .await
+        .unwrap();
+
+    let overview = screen::overview(&pool, &paula.user).await.unwrap();
+    let leader = overview
+        .iter()
+        .find(|row| row.role == SystemRole::Leader)
+        .unwrap();
+    assert_eq!(
+        leader.last.as_ref().map(|last| (last.on, last.by.clone())),
+        Some((zeta_day, "zeta@a.dev".to_owned()))
+    );
+}
+
+/// The day `tenant`'s last recorded change of `role` was stored on, in the
 /// company's zone (read through [`crate::leaves::clock::today_at`], never
 /// the machine's clock or a fixed offset).
 async fn stored_day(
@@ -297,7 +370,8 @@ async fn stored_day(
     role: SystemRole,
 ) -> chrono::NaiveDate {
     let at: DateTime<Utc> = sqlx::query_scalar(
-        "SELECT max(changed_at) FROM role_changes WHERE tenant_id = $1 AND role = $2",
+        "SELECT changed_at FROM role_changes WHERE tenant_id = $1 AND role = $2 \
+         ORDER BY seq DESC LIMIT 1",
     )
     .bind(tenant)
     .bind(role.key())

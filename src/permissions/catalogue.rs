@@ -18,6 +18,8 @@
 //! direct reports, Colaborador over their own legajo (and, for the reads
 //! that are the company's, the company).
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 /// The three system roles.
@@ -78,6 +80,14 @@ impl SystemRole {
     /// Whether its permissions can be edited (Administrador's cannot).
     pub const fn editable(self) -> bool {
         !matches!(self, SystemRole::Admin)
+    }
+
+    /// Whether every permission it may hold is applied ([`Info::applied`]):
+    /// what the roles screen saves for it already decides in the app.
+    pub fn applied(self) -> bool {
+        Permission::all()
+            .filter(|permission| permission.may_be_held_by(self))
+            .all(|permission| permission.info().applied)
     }
 }
 
@@ -223,6 +233,41 @@ pub struct Info {
     /// The editable roles that hold it by default: exactly who may do it
     /// in Nexo before this model (the default grants of migration 0042).
     pub defaults: &'static [SystemRole],
+    /// Whether every guard of it decides with this model (T9 migrates them
+    /// module by module): what the roles screen saves for it applies.
+    pub applied: bool,
+    /// A read every signed-in account keeps, with or without a legajo,
+    /// while Colaborador holds it (S18: 'Que sigan viendo lo general, como
+    /// hoy'): Colaborador's grant of it applies to an account without a
+    /// legajo too. Exactly what `require_user` let such an account see
+    /// before: the Muro, Noticias, the values and recognitions, the
+    /// celebrations, the organigrama and the page of one's legajo (which
+    /// explains there is none).
+    pub general: bool,
+    /// Why Colaborador always holds it: it may not be revoked, so a person
+    /// always reaches a page of their own (the floor of the product). The
+    /// roles screen shows it locked with this reason.
+    pub locked: Option<&'static str>,
+}
+
+impl Info {
+    /// Its guards decide with this model.
+    const fn applied(mut self) -> Self {
+        self.applied = true;
+        self
+    }
+
+    /// A read of every signed-in account (S18).
+    const fn general(mut self) -> Self {
+        self.general = true;
+        self
+    }
+
+    /// Colaborador always holds it, for `reason`.
+    const fn locked(mut self, reason: &'static str) -> Self {
+        self.locked = Some(reason);
+        self
+    }
 }
 
 const ADMIN: &[SystemRole] = &[SystemRole::Admin];
@@ -255,6 +300,9 @@ const fn info(
         reach,
         holders,
         defaults,
+        applied: false,
+        general: false,
+        locked: None,
     }
 }
 
@@ -263,6 +311,12 @@ use Permission as P;
 use Reach as R;
 use Surface as S;
 
+/// Why Colaborador always sees their legajo (the floor: after signing in,
+/// there is always a page of one's own, which also says when there is no
+/// legajo yet).
+pub const LEGAJO_FLOOR: &str =
+    "Cada persona siempre puede ver su legajo: es lo mínimo que la app le muestra.";
+
 /// The catalogue, in [`Permission`] order (a table: one entry per line
 /// group, kept as written).
 #[rustfmt::skip]
@@ -270,152 +324,182 @@ pub const CATALOGUE: &[Info] = &[
     // Usuarios
     info(P::UsersView, "usuarios.ver", M::Usuarios, S::Consola, R::Company, ADMIN, NONE,
         "Ver usuarios y legajos",
-        "La lista de personas de la empresa, con sus filtros y sus datos de trabajo."),
+        "La lista de personas de la empresa, con sus filtros y sus datos de trabajo.").applied(),
     info(P::UsersExport, "usuarios.exportar", M::Usuarios, S::Consola, R::Company, ADMIN, NONE,
         "Descargar el padrón",
-        "Baja un CSV de las personas con los filtros aplicados."),
+        "Baja un CSV de las personas con los filtros aplicados.").applied(),
     info(P::UsersEdit, "usuarios.editar", M::Usuarios, S::Consola, R::Company, ADMIN, NONE,
         "Crear y editar legajos",
-        "Da de alta personas y cambia sus datos, su jefe, su área y su puesto."),
+        "Da de alta personas y cambia sus datos, su jefe, su área y su puesto.").applied(),
     info(P::UsersDeactivate, "usuarios.desactivar", M::Usuarios, S::Consola, R::Company, ADMIN, NONE,
         "Desactivar y reactivar personas",
-        "Les quita o les devuelve el acceso; al desactivar se cancelan sus solicitudes futuras."),
+        "Les quita o les devuelve el acceso; al desactivar se cancelan sus solicitudes futuras.").applied(),
     info(P::OwnProfile, "usuarios.ver_mi_legajo", M::Usuarios, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Ver su legajo",
-        "Sus propios datos personales y de trabajo."),
+        "Sus propios datos personales y de trabajo.").applied().general().locked(LEGAJO_FLOOR),
     // Ajustes
     info(P::SettingsGeneral, "ajustes.generales", M::Ajustes, S::Consola, R::Company, ADMIN, NONE,
         "Editar los ajustes de la empresa",
-        "Nombre, email de soporte, idioma, zona horaria y color de marca."),
+        "Nombre, email de soporte, idioma, zona horaria y color de marca.").applied(),
     info(P::SettingsCatalog, "ajustes.areas_y_puestos", M::Ajustes, S::Consola, R::Company, ADMIN, NONE,
         "Administrar áreas y puestos",
-        "Alta, cambios y baja de las áreas y del catálogo de puestos."),
+        "Alta, cambios y baja de las áreas y del catálogo de puestos.").applied(),
     // Vacaciones y licencias
     info(P::LeaveRequestOwn, "vacaciones.solicitar", M::Vacaciones, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Pedir vacaciones y licencias",
-        "Sus propias solicitudes, sus saldos y la cancelación de lo que todavía está pendiente."),
+        "Sus propias solicitudes, sus saldos y la cancelación de lo que todavía está pendiente.").applied(),
     info(P::LeaveArea, "vacaciones.ver_area", M::Vacaciones, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Ver las ausencias de su área",
-        "El calendario y las superposiciones de su área, sin el detalle de los demás."),
+        "El calendario y las superposiciones de su área, sin el detalle de los demás.").applied(),
     info(P::LeaveTeam, "vacaciones.ver_equipo", M::Vacaciones, S::App, R::Team, LEADER, BY_LEADER,
         "Ver solicitudes y saldos del equipo",
-        "Las solicitudes, los saldos y el calendario de las personas a cargo."),
+        "Las solicitudes, los saldos y el calendario de las personas a cargo.").applied(),
     info(P::LeaveTeamExport, "vacaciones.exportar_equipo", M::Vacaciones, S::App, R::Team, LEADER, BY_LEADER,
         "Descargar las solicitudes del equipo",
-        "Baja un CSV con las solicitudes del equipo que muestra la lista."),
+        "Baja un CSV con las solicitudes del equipo que muestra la lista.").applied(),
     info(P::LeaveDecide, "vacaciones.decidir", M::Vacaciones, S::App, R::Team, LEADER, BY_LEADER,
         "Aprobar y rechazar solicitudes",
-        "Decide las solicitudes del equipo; las reglas de aprobadores y los reemplazos siguen mandando."),
+        "Decide las solicitudes del equipo; las reglas de aprobadores y los reemplazos siguen mandando.").applied(),
     info(P::LeaveAnnul, "vacaciones.anular", M::Vacaciones, S::App, R::Team, LEADER, BY_LEADER,
         "Anular solicitudes aprobadas",
-        "Deja sin efecto una solicitud ya aprobada, con motivo, y devuelve los días."),
+        "Deja sin efecto una solicitud ya aprobada, con motivo, y devuelve los días.").applied(),
     info(P::LeaveOnBehalf, "vacaciones.solicitar_por_otro", M::Vacaciones, S::App, R::Team, LEADER, BY_LEADER,
         "Pedir por otra persona",
-        "Carga una solicitud a nombre de alguien del equipo, con sus saldos y su cupo."),
+        "Carga una solicitud a nombre de alguien del equipo, con sus saldos y su cupo.").applied(),
     info(P::LeaveException, "vacaciones.cargar_excepcion", M::Vacaciones, S::App, R::Team, LEADER, NONE,
         "Cargar una excepción a las reglas",
-        "Al pedir por otra persona, pasa por encima de lo que bloquean las reglas, con motivo."),
+        "Al pedir por otra persona, pasa por encima de lo que bloquean las reglas, con motivo.").applied(),
     info(P::LeavePastDates, "vacaciones.cargar_fechas_pasadas", M::Vacaciones, S::App, R::Team, LEADER, NONE,
         "Cargar solicitudes con fecha pasada",
-        "Al pedir por otra persona, la solicitud puede empezar antes de hoy."),
+        "Al pedir por otra persona, la solicitud puede empezar antes de hoy.").applied(),
     info(P::LeaveTypes, "vacaciones.tipos", M::Vacaciones, S::Consola, R::Company, ADMIN, NONE,
         "Administrar tipos de licencia",
-        "Crea, edita, ordena, oculta, archiva y borra los tipos."),
+        "Crea, edita, ordena, oculta, archiva y borra los tipos.").applied(),
     info(P::LeavePolicies, "vacaciones.politicas", M::Vacaciones, S::Consola, R::Company, ADMIN, NONE,
         "Configurar las políticas",
-        "Saldos, reglas de las solicitudes, cupos por área, fechas bloqueadas y feriados."),
+        "Saldos, reglas de las solicitudes, cupos por área, fechas bloqueadas y feriados.").applied(),
     info(P::LeaveApprovers, "vacaciones.aprobadores", M::Vacaciones, S::Consola, R::Company, ADMIN, NONE,
         "Configurar aprobadores y reemplazos",
-        "Quién aprueba a cada persona o área y quién lo reemplaza por un tiempo."),
+        "Quién aprueba a cada persona o área y quién lo reemplaza por un tiempo.").applied(),
     info(P::HoursBank, "vacaciones.banco_de_horas", M::Vacaciones, S::Consola, R::Company, ADMIN, NONE,
         "Administrar el banco de horas",
-        "Lo prende o lo apaga y carga horas extra a una persona, con motivo."),
+        "Lo prende o lo apaga y carga horas extra a una persona, con motivo.").applied(),
     info(P::LeaveImport, "vacaciones.importar", M::Vacaciones, S::Consola, R::Company, ADMIN, NONE,
         "Importar planillas",
-        "Carga saldos y ausencias desde una planilla, con vista previa."),
+        "Carga saldos y ausencias desde una planilla, con vista previa.").applied(),
     // Asistencia: Reloj
     info(P::Clock, "reloj.fichar", M::Reloj, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Fichar",
-        "Marca la entrada, las pausas y la salida de su jornada."),
+        "Marca la entrada, las pausas y la salida de su jornada.").applied(),
     info(P::ClockHistory, "reloj.ver_mis_fichadas", M::Reloj, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Ver sus fichadas",
-        "El mes de sus propias marcas."),
+        "El mes de sus propias marcas.").applied(),
     // Asistencia: Turnos
     info(P::ScheduleOwn, "turnos.ver_propios", M::Turnos, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Ver sus turnos",
-        "Su propio cronograma, lo publicado."),
+        "Su propio cronograma, lo publicado.").applied(),
     info(P::ScheduleTeam, "turnos.ver_equipo", M::Turnos, S::App, R::Team, LEADER, BY_LEADER,
         "Ver los turnos del equipo",
-        "El cronograma del equipo, con los cambios sin publicar."),
+        "El cronograma del equipo, con los cambios sin publicar.").applied(),
     info(P::ScheduleAssign, "turnos.asignar", M::Turnos, S::App, R::Team, LEADER, BY_LEADER,
         "Asignar y editar turnos",
-        "Turnos, francos, patrones, copias y duplicados para el equipo."),
+        "Turnos, francos, patrones, copias y duplicados para el equipo.").applied(),
     info(P::SchedulePublish, "turnos.publicar", M::Turnos, S::App, R::Team, LEADER, BY_LEADER,
         "Publicar o descartar cambios",
-        "Hace visibles para el equipo los cambios del cronograma, o los descarta."),
+        "Hace visibles para el equipo los cambios del cronograma, o los descarta.").applied(),
     info(P::ShiftCatalogView, "turnos.ver_catalogo", M::Turnos, S::App, R::Company, LEADER, BY_LEADER,
         "Ver los turnos y patrones de la empresa",
-        "El repertorio para elegir al asignar."),
+        "El repertorio para elegir al asignar.").applied(),
     info(P::ShiftCatalogEdit, "turnos.administrar_catalogo", M::Turnos, S::Consola, R::Company, ADMIN, NONE,
         "Administrar turnos y patrones",
-        "Crea, edita, archiva y restaura; arma un turno nuevo desde el cronograma."),
+        "Crea, edita, archiva y restaura; arma un turno nuevo desde el cronograma.").applied(),
     // Asistencia: Control horario
     info(P::TimeControlTeam, "control_horario.ver_equipo", M::ControlHorario, S::App, R::Team, LEADER, BY_LEADER,
         "Ver el control horario del equipo",
-        "La tabla del equipo y la hoja de marcaje de cada persona."),
+        "La tabla del equipo y la hoja de marcaje de cada persona.").applied(),
     info(P::TimeControlExport, "control_horario.exportar", M::ControlHorario, S::App, R::Team, LEADER, BY_LEADER,
         "Descargar reportes de asistencia",
-        "Baja los reportes CSV del equipo con los filtros aplicados."),
+        "Baja los reportes CSV del equipo con los filtros aplicados. Solo se aplica junto con «Ver el control horario del equipo».").applied(),
     info(P::TimeControlCorrect, "control_horario.corregir", M::ControlHorario, S::App, R::Team, LEADER, BY_LEADER,
         "Corregir fichadas",
-        "Edita las marcas de un día del equipo, con motivo."),
+        "Edita las marcas de un día del equipo, con motivo.").applied(),
     info(P::TimeControlDecide, "control_horario.decidir_correcciones", M::ControlHorario, S::App, R::Team, LEADER, BY_LEADER,
         "Decidir pedidos de corrección",
-        "Aprueba o rechaza lo que pide el equipo sobre sus propias marcas."),
+        "Aprueba o rechaza lo que pide el equipo sobre sus propias marcas.").applied(),
     info(P::TimeControlAsk, "control_horario.pedir_correccion", M::ControlHorario, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Pedir una corrección propia",
-        "Pide cambios en sus propias marcas y sigue sus pedidos."),
+        "Pide cambios en sus propias marcas y sigue sus pedidos.").applied(),
     // Comunicación
     info(P::WallView, "comunicacion.ver_muro", M::Comunicacion, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Ver el muro",
-        "Lo publicado para toda la empresa y para su área."),
+        "Lo publicado para toda la empresa y para su área.").applied().general(),
     info(P::NewsView, "comunicacion.ver_noticias", M::Comunicacion, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Ver las noticias",
-        "Las noticias para toda la empresa y para su área."),
+        "Las noticias para toda la empresa y para su área.").applied().general(),
     info(P::WallPost, "comunicacion.publicar", M::Comunicacion, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Publicar en el muro",
-        "Escribe en el muro, para toda la empresa o para un área."),
+        "Escribe en el muro, para toda la empresa o para un área.").applied(),
     info(P::WallReact, "comunicacion.reaccionar_y_comentar", M::Comunicacion, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Reaccionar y comentar",
-        "Reacciona y comenta lo que puede ver."),
+        "Reacciona y comenta lo que puede ver.").applied(),
     info(P::NewsPublish, "comunicacion.publicar_noticias", M::Comunicacion, S::App, R::Company, ADMIN, NONE,
         "Publicar noticias",
-        "Noticias institucionales, fijadas o no."),
+        "Noticias institucionales, fijadas o no.").applied(),
     // Reconocimientos y celebraciones
     info(P::RecognitionsView, "reconocimientos.ver", M::Reconocimientos, S::App, R::Company, COLLABORATOR, BY_COLLABORATOR,
         "Ver reconocimientos y valores",
-        "Los valores de la empresa y los reconocimientos de todos."),
+        "Los valores de la empresa y los reconocimientos de todos.").applied().general(),
     info(P::Recognize, "reconocimientos.reconocer", M::Reconocimientos, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Reconocer a alguien",
-        "Da un reconocimiento con un valor, un mensaje y puntos."),
+        "Da un reconocimiento con un valor, un mensaje y puntos.").applied(),
     info(P::Redeem, "reconocimientos.canjear", M::Reconocimientos, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Canjear puntos",
-        "Sus puntos, sus pedidos de canje y su estado."),
+        "Sus puntos, sus pedidos de canje y su estado.").applied(),
     info(P::RedemptionsDecide, "reconocimientos.decidir_canjes", M::Reconocimientos, S::App, R::Company, ADMIN, NONE,
         "Decidir canjes",
-        "Aprueba o rechaza los pedidos de canje de la empresa."),
+        "Aprueba o rechaza los pedidos de canje de la empresa.").applied(),
     info(P::Celebrations, "reconocimientos.ver_celebraciones", M::Reconocimientos, S::App, R::Company, COLLABORATOR, BY_COLLABORATOR,
         "Ver celebraciones",
-        "Los cumpleaños y aniversarios que se vienen."),
+        "Los cumpleaños y aniversarios que se vienen.").applied().general(),
     // Organigrama
     info(P::OrgChart, "organigrama.ver", M::Organigrama, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Ver el organigrama",
-        "La estructura de su área y la lista de áreas."),
+        "La estructura de su área y la lista de áreas.").applied().general(),
     // Consola
     info(P::Console, "consola.ingresar", M::Consola, S::Consola, R::Company, ADMIN, NONE,
         "Entrar a la consola",
-        "La consola de administración y sus páginas internas."),
+        "La consola de administración y sus páginas internas.").applied(),
 ];
+
+/// Whether every permission's guards decide with this model.
+pub const fn all_applied() -> bool {
+    let mut i = 0;
+    while i < CATALOGUE.len() {
+        if !CATALOGUE[i].applied {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The permissions one signed-in user holds, as the shells bring them
+/// (the resolver's answer for each): the screens offer only what the
+/// server allows.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held(BTreeSet<Permission>);
+
+impl Held {
+    /// The set of `permissions`.
+    pub fn of(permissions: impl IntoIterator<Item = Permission>) -> Self {
+        Self(permissions.into_iter().collect())
+    }
+
+    /// Whether `permission` is held.
+    pub fn has(&self, permission: Permission) -> bool {
+        self.0.contains(&permission)
+    }
+}
 
 impl Permission {
     /// Every permission, in catalogue order.

@@ -24,6 +24,7 @@ use super::export::{download_drawer_href, reports_href, DownloadDrawer, DOWNLOAD
 use super::filters::{difference, hours, incident_text, punches, step_noun, window_label, Query};
 use super::requests::pending_requests;
 use super::{time_control, ControlReport, DayLine, Incident, Period, PersonLine, Presence, Window};
+use crate::permissions::Permission;
 use crate::ui::{
     Button, ButtonSize, ButtonVariant, DateField, Drawer, DrawerFooter, DrawerSection, Icon,
     IconButton, IconName, KebabMenu, MenuButton, MenuItem, PageActions, PageHeader, PersonCell,
@@ -123,9 +124,24 @@ pub fn ControlHorarioPage() -> impl IntoView {
         move || (input.get(), ui.refresh.get()),
         |(input, _)| time_control(input),
     );
+    // What the reader holds here, as their shell brought it: the reports
+    // (`control_horario.exportar`) and the queue of requests
+    // (`control_horario.decidir_correcciones`).
+    let held = crate::permissions::held();
+    let exports = held.has(Permission::TimeControlExport);
+    let decides = held.has(Permission::TimeControlDecide);
     // The count of the "Aprobaciones" tab: read once, outside the table a
-    // refetch rebuilds.
-    let pending = Resource::new(|| (), |_| pending_requests());
+    // refetch rebuilds, and only by who decides.
+    let pending = Resource::new(
+        || (),
+        move |_| async move {
+            if decides {
+                pending_requests().await
+            } else {
+                Ok(0)
+            }
+        },
+    );
     let navigate = use_navigate();
     let close_download = Callback::new(move |_| {
         ui.download.set(false);
@@ -151,7 +167,7 @@ pub fn ControlHorarioPage() -> impl IntoView {
                     <Transition fallback=|| ().into_view()>
                         {move || Suspend::new(async move {
                             match header_data.await {
-                                Ok(_) => view! {
+                                Ok(_) if exports => view! {
                                     {move || {
                                         let href = reports_href(&url.get());
                                         view! {
@@ -166,7 +182,7 @@ pub fn ControlHorarioPage() -> impl IntoView {
                                     }}
                                 }
                                 .into_any(),
-                                Err(_) => ().into_any(),
+                                _ => ().into_any(),
                             }
                         })}
                     </Transition>
@@ -177,11 +193,13 @@ pub fn ControlHorarioPage() -> impl IntoView {
                     match data.await {
                         Ok(report) => view! {
                             <Board report url ui pending/>
-                            <DownloadDrawer
-                                url=url
-                                open=Signal::derive(move || ui.download.get())
-                                on_close=close_download
-                            />
+                            {exports.then(|| view! {
+                                <DownloadDrawer
+                                    url=url
+                                    open=Signal::derive(move || ui.download.get())
+                                    on_close=close_download
+                                />
+                            })}
                         }
                         .into_any(),
                         Err(err) => view! { <Refused url message=crate::attendance::clock::refusal_text(&err)/> }
@@ -408,6 +426,8 @@ fn Toolbar(
     today_view: bool,
 ) -> impl IntoView {
     let navigate = use_navigate();
+    // The download is `control_horario.exportar`'s.
+    let exports = crate::permissions::held().has(Permission::TimeControlExport);
     let funnel_label = move || match url.with(Query::panel_count) {
         0 => "Filtrar".to_owned(),
         1 => "Filtrar, 1 filtro activo".to_owned(),
@@ -467,7 +487,7 @@ fn Toolbar(
             </span>
             <span class="flex-1"></span>
             <PeriodControls window=report.with_value(ControlReport::window) url/>
-            {move || {
+            {move || exports.then(|| {
                 let href = download_drawer_href(&url.get());
                 let navigate = navigate.clone();
                 view! {
@@ -496,7 +516,7 @@ fn Toolbar(
                         }
                     />
                 }
-            }}
+            })}
         </div>
     }
 }
@@ -913,6 +933,8 @@ fn DailyTable(
 /// One person of the daily table, and its open part.
 #[component]
 fn DayRow(line: PersonLine, window: Window, ui: Ui) -> impl IntoView {
+    // Editing the day is `control_horario.corregir`'s.
+    let corrects = crate::permissions::held().has(Permission::TimeControlCorrect);
     let id = line.person.id;
     let navigate = use_navigate();
     let act = Callback::new(move |key: String| match key.as_str() {
@@ -963,7 +985,7 @@ fn DayRow(line: PersonLine, window: Window, ui: Ui) -> impl IntoView {
             <td class=TD>{pills(&line, Period::Daily)}</td>
             <td class=format!("{TD} px-2 text-center")>
                 <KebabMenu
-                    items=row_actions()
+                    items=row_actions(corrects)
                     on_select=act
                     label=format!("Acciones de {name}")
                     size=ButtonSize::Sm
@@ -1228,11 +1250,11 @@ fn FilterPanel(report: StoredValue<ControlReport>, url: Memo<Query>, ui: Ui) -> 
     }
 }
 
-/// The actions of a row of the daily table: edit the day, see the
-/// person's timesheet.
-pub fn row_actions() -> Vec<MenuItem> {
-    vec![
-        MenuItem::new("editar", "Editar").with_icon(IconName::Pencil),
-        MenuItem::new("hoja", "Ver hoja de marcaje").with_icon(IconName::List),
-    ]
+/// The actions of a row of the daily table: edit the day (for who
+/// `corrects`), see the person's timesheet.
+pub fn row_actions(corrects: bool) -> Vec<MenuItem> {
+    let edit = corrects.then(|| MenuItem::new("editar", "Editar").with_icon(IconName::Pencil));
+    edit.into_iter()
+        .chain([MenuItem::new("hoja", "Ver hoja de marcaje").with_icon(IconName::List)])
+        .collect()
 }

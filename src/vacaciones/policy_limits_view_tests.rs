@@ -118,7 +118,7 @@ fn drawer(
                     balances,
                 }],
                 warning_rules: warning_rules.clone(),
-                viewer_is_admin: false,
+                may_except: false,
                 viewer_legajo: None,
             };
             let data = data(Vec::new());
