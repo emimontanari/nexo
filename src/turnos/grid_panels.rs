@@ -687,7 +687,7 @@ pub fn DetailPanel(
         };
         let ids = pending();
         let busy = Signal::derive(move || state.busy.get());
-        let pending_change = (viewer.writes() && !ids.is_empty()).then(|| {
+        let pending_change = (viewer.publishes() && !ids.is_empty()).then(|| {
             let publish = ids.clone();
             view! {
                 <div class="flex gap-4">
@@ -1409,26 +1409,31 @@ fn ShiftBody(
             </button>
             <hr class="border-line"/>
         });
+        let list = viewer.catalog().then(|| {
+            view! {
+                <div>
+                    <h3 class="text-base font-semibold text-ink">"Repositorio de turnos"</h3>
+                    <p class="text-sm text-ink-muted">
+                        "Elegí un turno guardado; después podés ajustar lo que haga falta."
+                    </p>
+                </div>
+                <SearchInput
+                    value=form.query
+                    label="Buscar en el repositorio"
+                    placeholder="Buscar"
+                />
+                <div
+                    data-turnos="repositorio-turnos"
+                    role="list"
+                    class="flex max-h-80 flex-col gap-2 overflow-y-auto"
+                >
+                    {rows}
+                </div>
+            }
+        });
         view! {
             {scratch}
-            <div>
-                <h3 class="text-base font-semibold text-ink">"Repositorio de turnos"</h3>
-                <p class="text-sm text-ink-muted">
-                    "Elegí un turno guardado; después podés ajustar lo que haga falta."
-                </p>
-            </div>
-            <SearchInput
-                value=form.query
-                label="Buscar en el repositorio"
-                placeholder="Buscar"
-            />
-            <div
-                data-turnos="repositorio-turnos"
-                role="list"
-                class="flex max-h-80 flex-col gap-2 overflow-y-auto"
-            >
-                {rows}
-            </div>
+            {list}
         }
     };
     let chosen = move || {
@@ -1769,15 +1774,17 @@ fn PatternBody(viewer: Viewer, form: PatternForm, catalog: Catalog) -> impl Into
     };
     view! {
         <DrawerSection title="Plantilla" id="turnos-plantilla-lista">
-            <SearchInput value=form.query label="Buscar plantilla" placeholder="Buscar"/>
-            <div
-                data-turnos="repositorio-plantillas"
-                role="listbox"
-                aria-label="Plantillas de turnos"
-                class="flex max-h-80 flex-col gap-2 overflow-y-auto"
-            >
-                {list}
-            </div>
+            {viewer.catalog().then(|| view! {
+                <SearchInput value=form.query label="Buscar plantilla" placeholder="Buscar"/>
+                <div
+                    data-turnos="repositorio-plantillas"
+                    role="listbox"
+                    aria-label="Plantillas de turnos"
+                    class="flex max-h-80 flex-col gap-2 overflow-y-auto"
+                >
+                    {list}
+                </div>
+            })}
             {viewer.repository().then(|| view! {
                 <Button variant=ButtonVariant::Outline size=ButtonSize::Sm icon=IconName::Plus href=NEW_HREF>
                     "Crear plantilla"
@@ -2571,6 +2578,7 @@ mod tests {
             ],
             drafts: 0,
             conflicts: 0,
+            own: None,
         };
         let key = CellKey {
             employee: ana,
@@ -2590,7 +2598,7 @@ mod tests {
             let state = GridState::new();
             state.open(Panel::Assign(key));
             let range = StoredValue::new(range);
-            view! { <AssignPanel viewer=Viewer::Admin range state/> }
+            view! { <AssignPanel viewer=Viewer::ADMIN range state/> }
         });
         let order = [
             ">Asignar<",
@@ -2625,11 +2633,11 @@ mod tests {
             })
         };
         // RR.HH. and the person's leader (S15) edit it.
-        for viewer in [Viewer::Admin, Viewer::Leader] {
+        for viewer in [Viewer::ADMIN, Viewer::LEADER] {
             let html = detail(viewer);
             assert!(html.contains(">Editar turno<"), "{viewer:?}: {html}");
         }
-        let html = detail(Viewer::Person);
+        let html = detail(Viewer::PERSON);
         assert!(html.contains(">Detalle del turno<"), "{html}");
         assert!(!html.contains("Editar turno"), "{html}");
     }
@@ -2647,7 +2655,7 @@ mod tests {
                 let state = GridState::new();
                 state.open(Panel::Assign(empty));
                 let range = StoredValue::new(range);
-                view! { <AssignPanel viewer=Viewer::Leader range state/> }
+                view! { <AssignPanel viewer=Viewer::LEADER range state/> }
             }
         });
         assert!(assign.contains(">Asignar un turno<"), "{assign}");
@@ -2667,7 +2675,7 @@ mod tests {
                 let state = GridState::new();
                 state.open_shift(vec![key.employee], key.date);
                 let range = StoredValue::new(range);
-                view! { <ShiftBody viewer=Viewer::Leader range form=state.shift catalog/> }
+                view! { <ShiftBody viewer=Viewer::LEADER range form=state.shift catalog/> }
             }
         });
         assert!(shift_body.contains(">Atención mañana<"), "{shift_body}");
@@ -2678,7 +2686,7 @@ mod tests {
         let pattern_body = render(move || {
             let state = GridState::new();
             state.open_pattern(Vec::new(), date("2026-12-07"));
-            view! { <PatternBody viewer=Viewer::Leader form=state.pattern catalog/> }
+            view! { <PatternBody viewer=Viewer::LEADER form=state.pattern catalog/> }
         });
         assert!(pattern_body.contains(">Plantilla</h3>"), "{pattern_body}");
         assert!(!pattern_body.contains("Crear plantilla"), "{pattern_body}");
@@ -2695,7 +2703,7 @@ mod tests {
         let html = render(move || {
             let state = GridState::new();
             state.open_edit(&day);
-            view! { <EditBody viewer=Viewer::Leader form=state.edit name="Ana Prueba".to_owned() day/> }
+            view! { <EditBody viewer=Viewer::LEADER form=state.edit name="Ana Prueba".to_owned() day/> }
         });
         // The shift's own fields are shown, not offered.
         assert!(html.contains(LEADER_EDIT), "{html}");
@@ -2736,7 +2744,7 @@ mod tests {
             let state = GridState::new();
             state.open_shift(vec![key.employee], key.date);
             let range = StoredValue::new(range);
-            view! { <ShiftBody viewer=Viewer::Admin range form=state.shift catalog/> }
+            view! { <ShiftBody viewer=Viewer::ADMIN range form=state.shift catalog/> }
         });
         let order = [
             "Armar un turno desde cero",
@@ -2773,7 +2781,7 @@ mod tests {
             state.open_shift(vec![key.employee], key.date);
             state.shift.scratch();
             let range = StoredValue::new(range);
-            view! { <ShiftBody viewer=Viewer::Admin range form=state.shift catalog=Catalog::default()/> }
+            view! { <ShiftBody viewer=Viewer::ADMIN range form=state.shift catalog=Catalog::default()/> }
         });
         // The fields of a shift, with the pieces of the repository's editor.
         assert!(html.contains("Nombre del turno"), "{html}");
@@ -2813,7 +2821,7 @@ mod tests {
             let chosen = catalog.shifts[0].clone();
             state.shift.choose(chosen);
             let range = StoredValue::new(range);
-            view! { <ShiftBody viewer=Viewer::Admin range form=state.shift catalog/> }
+            view! { <ShiftBody viewer=Viewer::ADMIN range form=state.shift catalog/> }
         });
         assert_eq!(
             crate::test_support::open_tags(&html, r#"data-turnos="turno-elegido""#).len(),
@@ -2848,7 +2856,7 @@ mod tests {
         let html = render(move || {
             let state = GridState::new();
             state.open_pattern(Vec::new(), date("2026-12-07"));
-            view! { <PatternBody viewer=Viewer::Admin form=state.pattern catalog/> }
+            view! { <PatternBody viewer=Viewer::ADMIN form=state.pattern catalog/> }
         });
         let order = [
             ">Plantilla</h3>",
@@ -2905,7 +2913,7 @@ mod tests {
             let state = GridState::new();
             state.open_edit(&day);
             let day = day.clone();
-            view! { <EditBody viewer=Viewer::Admin form=state.edit name="Ana Prueba".to_owned() day/> }
+            view! { <EditBody viewer=Viewer::ADMIN form=state.edit name="Ana Prueba".to_owned() day/> }
         });
         assert_truthful_warning(&html);
         assert!(html.contains(">Datos de la plantilla</h3>"), "{html}");
@@ -2931,7 +2939,7 @@ mod tests {
         let html = render(move || {
             let state = GridState::new();
             state.open_edit(&day);
-            view! { <EditBody viewer=Viewer::Admin form=state.edit name="Ana Prueba".to_owned() day/> }
+            view! { <EditBody viewer=Viewer::ADMIN form=state.edit name="Ana Prueba".to_owned() day/> }
         });
         assert_truthful_warning(&html);
         assert!(html.contains(r#"type="date""#), "{html}");

@@ -14,8 +14,9 @@
 //!
 //! The artboard's selection checkboxes, filter button and sortable header
 //! are not here: no bulk action, no second type of request and no other
-//! order exist yet, so they would do nothing. "Generar reportes" is the
-//! next unit's.
+//! order exist yet, so they would do nothing. There is no report action on
+//! this tab either: reports use the period and filters of Control horario,
+//! and this tab carries neither.
 //!
 //! The URL holds the list and the search ([`ApprovalQuery`]), so a reload
 //! shows the same one.
@@ -207,10 +208,14 @@ pub fn SectionNav(
             </a>
         }
     };
+    // Each tab for who holds its section's permission.
+    let held = crate::permissions::held();
+    let team = held.has(crate::permissions::Permission::TimeControlTeam);
+    let decides = held.has(crate::permissions::Permission::TimeControlDecide);
     view! {
         <nav aria-label="Secciones de control horario" class="flex gap-1 border-b border-line">
-            {tab(Section::Collaborators, PAGE_HREF, "Colaboradores", None)}
-            {tab(Section::Approvals, APPROVALS_HREF, "Aprobaciones", pending)}
+            {team.then(|| tab(Section::Collaborators, PAGE_HREF, "Colaboradores", None))}
+            {decides.then(|| tab(Section::Approvals, APPROVALS_HREF, "Aprobaciones", pending))}
         </nav>
     }
 }
@@ -772,7 +777,6 @@ fn DecisionBody(deciding: Deciding, ui: ApprovalUi) -> impl IntoView {
                 max_length=REASON_MAX
                 rows=3
                 required=!deciding.approve
-                optional=deciding.approve
                 help=help
                 id="aprobaciones-nota"
             />

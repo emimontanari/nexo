@@ -104,7 +104,7 @@ fn render(viewer: Viewer, (start, end): (&str, &str), checked: bool, reason: &st
         let team = TeamBalances {
             period: 2026,
             period_end: date(2027, 9, 30),
-            viewer_is_admin: !matches!(viewer, Viewer::Leader),
+            may_except: !matches!(viewer, Viewer::Leader),
             viewer_legajo: matches!(viewer, Viewer::AdminForSelf).then_some(member.id),
             members: vec![member],
             warning_rules: warning_rules.clone(),

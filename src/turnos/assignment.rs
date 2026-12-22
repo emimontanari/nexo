@@ -14,14 +14,22 @@
 //! Assigning what the schedule already holds is a no-op, so a double submit
 //! or a retry never stores a second rule.
 //!
-//! RR.HH. ([`crate::auth::Role::Admin`]) writes anybody's schedule; a leader
-//! writes the schedule of their direct reports, never their own (S15, "El
-//! líder también, en su equipo"), and reads that same team, drafts
-//! included; [`ssr::View::confirm_writes`] is the one rule every write asks.
-//! The repository stays RR.HH.'s: a shift armed from scratch or a change of a
-//! shift's own fields is refused to a leader ([`ssr::View::confirm_repository`]).
-//! A legajo sees only themselves and only what is published, so a draft never
-//! reaches the person it is about.
+//! Who does what is the permission model's (T9 of
+//! `odd/tasks/usuarios-roles-ajustes.md`): the grants are resolved once per
+//! request and turned into a [`ssr::View`]. Writing asks `turnos.asignar`
+//! and publishing or discarding `turnos.publicar` ([`ssr::writer`]): RR.HH.
+//! (Administrador) over anybody of the company; a leader — whoever has an
+//! active direct report, whatever role is stored — over their direct
+//! reports only, never their own (S15, "El líder también, en su equipo");
+//! [`ssr::View::confirm_writes`] is the one rule every write asks, and a
+//! list that reaches one person beyond it is refused whole. Reading asks
+//! `turnos.ver_equipo` (the team, drafts included) and `turnos.ver_propios`
+//! (one's own published schedule), and a leader reads both: their team and
+//! their own row (S17, [`ssr::reader`]). The repository stays RR.HH.'s
+//! (`turnos.administrar_catalogo`): a shift armed from scratch or a change
+//! of a shift's own fields is refused to a leader
+//! ([`ssr::View::confirm_repository`]). A legajo sees only what is published
+//! of themselves, so a draft never reaches the person it is about.
 //!
 //! The rules — precedence, repetition, holidays and conflicts — are pure and
 //! live in [`super::schedule`]; this module only loads what they need,
@@ -42,11 +50,10 @@ use super::schedule::{
 /// scratch, repeating it when asked. Returns how many entries were created.
 #[server]
 pub async fn assign_shift_entries(input: ShiftEntryInput) -> Result<i64, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::Permission;
 
-    let user = require_any_role(&[Role::Leader]).await?;
-    let view = ssr::View::of(&user);
+    let (user, view) = ssr::writer(Permission::ScheduleAssign).await?;
     let result = async {
         let pool = pool().await?;
         ssr::assign_shift(&pool, user.tenant_id, view, &input).await
@@ -57,11 +64,10 @@ pub async fn assign_shift_entries(input: ShiftEntryInput) -> Result<i64, ServerF
 /// Assigns a rest day to people on a date, repeating it when asked.
 #[server]
 pub async fn assign_rest_day(input: RestDayInput) -> Result<i64, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::Permission;
 
-    let user = require_any_role(&[Role::Leader]).await?;
-    let view = ssr::View::of(&user);
+    let (user, view) = ssr::writer(Permission::ScheduleAssign).await?;
     let result = async {
         let pool = pool().await?;
         ssr::assign_rest(&pool, user.tenant_id, view, &input).await
@@ -73,11 +79,10 @@ pub async fn assign_rest_day(input: RestDayInput) -> Result<i64, ServerFnError> 
 /// shift pattern would fill.
 #[server]
 pub async fn clear_scheduled_day(input: DayClearInput) -> Result<i64, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::Permission;
 
-    let user = require_any_role(&[Role::Leader]).await?;
-    let view = ssr::View::of(&user);
+    let (user, view) = ssr::writer(Permission::ScheduleAssign).await?;
     let result = async {
         let pool = pool().await?;
         ssr::clear_day(&pool, user.tenant_id, view, &input).await
@@ -89,11 +94,10 @@ pub async fn clear_scheduled_day(input: DayClearInput) -> Result<i64, ServerFnEr
 /// cycle when it repeats.
 #[server]
 pub async fn assign_pattern(input: PatternAssignmentInput) -> Result<i64, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::Permission;
 
-    let user = require_any_role(&[Role::Leader]).await?;
-    let view = ssr::View::of(&user);
+    let (user, view) = ssr::writer(Permission::ScheduleAssign).await?;
     let result = async {
         let pool = pool().await?;
         ssr::assign_pattern(&pool, user.tenant_id, view, &input).await
@@ -105,11 +109,10 @@ pub async fn assign_pattern(input: PatternAssignmentInput) -> Result<i64, Server
 /// person keeps the published version until it is published.
 #[server]
 pub async fn update_shift_entry(id: String, input: ShiftEntryDetails) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::Permission;
 
-    let user = require_any_role(&[Role::Leader]).await?;
-    let view = ssr::View::of(&user);
+    let (user, view) = ssr::writer(Permission::ScheduleAssign).await?;
     let result = async {
         let pool = pool().await?;
         ssr::update_shift_entry(&pool, user.tenant_id, view, &id, &input).await
@@ -124,11 +127,10 @@ pub async fn update_pattern_assignment(
     id: String,
     input: PatternAssignmentDetails,
 ) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::Permission;
 
-    let user = require_any_role(&[Role::Leader]).await?;
-    let view = ssr::View::of(&user);
+    let (user, view) = ssr::writer(Permission::ScheduleAssign).await?;
     let result = async {
         let pool = pool().await?;
         ssr::update_pattern_assignment(&pool, user.tenant_id, view, &id, &input).await
@@ -140,11 +142,10 @@ pub async fn update_pattern_assignment(
 /// together in one transaction or not at all.
 #[server]
 pub async fn save_schedule_edit(input: ScheduleEdit) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::Permission;
 
-    let user = require_any_role(&[Role::Leader]).await?;
-    let view = ssr::View::of(&user);
+    let (user, view) = ssr::writer(Permission::ScheduleAssign).await?;
     let result = async {
         let pool = pool().await?;
         ssr::save_edit(&pool, user.tenant_id, view, &input).await
@@ -157,11 +158,10 @@ pub async fn save_schedule_edit(input: ScheduleEdit) -> Result<(), ServerFnError
 /// until the deletion is published.
 #[server]
 pub async fn delete_shift_entry(id: String) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::Permission;
 
-    let user = require_any_role(&[Role::Leader]).await?;
-    let view = ssr::View::of(&user);
+    let (user, view) = ssr::writer(Permission::ScheduleAssign).await?;
     let result = async {
         let pool = pool().await?;
         ssr::delete_shift_entry(&pool, user.tenant_id, view, &id).await
@@ -175,11 +175,10 @@ pub async fn delete_shift_entry(id: String) -> Result<(), ServerFnError> {
 /// Returns how many changes were published.
 #[server]
 pub async fn publish_schedule() -> Result<i64, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::Permission;
 
-    let user = require_any_role(&[Role::Leader]).await?;
-    let view = ssr::View::of(&user);
+    let (user, view) = ssr::writer(Permission::SchedulePublish).await?;
     let result = async {
         let pool = pool().await?;
         ssr::publish(&pool, user.tenant_id, view).await
@@ -192,11 +191,10 @@ pub async fn publish_schedule() -> Result<i64, ServerFnError> {
 /// changes were published (0 when it had none pending).
 #[server]
 pub async fn publish_schedule_change(id: String) -> Result<i64, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::Permission;
 
-    let user = require_any_role(&[Role::Leader]).await?;
-    let view = ssr::View::of(&user);
+    let (user, view) = ssr::writer(Permission::SchedulePublish).await?;
     let result = async {
         let pool = pool().await?;
         ssr::publish_change(&pool, user.tenant_id, view, &id).await
@@ -210,11 +208,10 @@ pub async fn publish_schedule_change(id: String) -> Result<i64, ServerFnError> {
 /// pending).
 #[server]
 pub async fn discard_schedule_change(id: String) -> Result<i64, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
+    use crate::permissions::Permission;
 
-    let user = require_any_role(&[Role::Leader]).await?;
-    let view = ssr::View::of(&user);
+    let (user, view) = ssr::writer(Permission::SchedulePublish).await?;
     let result = async {
         let pool = pool().await?;
         ssr::discard_change(&pool, user.tenant_id, view, &id).await
@@ -230,17 +227,17 @@ pub async fn discard_schedule_change(id: String) -> Result<i64, ServerFnError> {
 /// the people the caller may see.
 #[server]
 pub async fn schedule_week(start_date: String) -> Result<ScheduleRange, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::turnos::schedule::{parse_date, DATE_INVALID};
 
-    let user = require_user().await?;
+    let (user, view) = ssr::reader().await?;
     let start = match start_date.trim() {
         "" => None,
         raw => Some(parse_date(raw).map_err(|_| ServerFnError::new(DATE_INVALID))?),
     };
     let result = async {
         let pool = pool().await?;
-        ssr::week(&pool, &user, start).await
+        ssr::week(&pool, user.tenant_id, view, start).await
     };
     crate::leaves::failures::masked("schedule_week", user.tenant_id, result.await)
 }
@@ -249,17 +246,17 @@ pub async fn schedule_week(start_date: String) -> Result<ScheduleRange, ServerFn
 /// the people the caller may see.
 #[server]
 pub async fn schedule_month(month: String) -> Result<ScheduleRange, ServerFnError> {
-    use crate::auth::ssr::{pool, require_user};
+    use crate::auth::ssr::pool;
     use crate::turnos::schedule::parse_month;
 
-    let user = require_user().await?;
+    let (user, view) = ssr::reader().await?;
     let bounds = match month.trim() {
         "" => None,
         raw => Some(parse_month(raw).map_err(ServerFnError::new)?),
     };
     let result = async {
         let pool = pool().await?;
-        ssr::month(&pool, &user, bounds).await
+        ssr::month(&pool, user.tenant_id, view, bounds).await
     };
     crate::leaves::failures::masked("schedule_month", user.tenant_id, result.await)
 }
@@ -279,7 +276,9 @@ pub mod ssr {
         create_locked, find, find_pattern, locked, pattern_days, ranges_expr_of_s,
     };
     use super::super::types::{PatternDay, ShiftRanges};
-    use crate::auth::{AuthUser, Role};
+    use crate::auth::AuthUser;
+    use crate::permissions::ssr::{Grants, PeopleScope};
+    use crate::permissions::Permission;
     use crate::turnos::server::ssr::RANGES_OF_S;
     use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
     use leptos::prelude::*;
@@ -290,11 +289,41 @@ pub mod ssr {
     /// The refusal of a write the caller may not make.
     const DENIED: &str = "No tenés permisos para esta acción.";
 
+    /// `turnos.administrar_catalogo` is one only Administrador may hold
+    /// ([`View::confirm_repository`] relies on it): this does not build
+    /// otherwise.
+    const _: crate::permissions::ssr::AdminOnly =
+        crate::permissions::ssr::AdminOnly::new(Permission::ShiftCatalogEdit);
+
     /// The legajos aliased `e` of a leader's team, with the leader's legajo
     /// bound to `$2`: their direct reports, never themselves. The grid reads
     /// it, the writes check it and a leader's publish covers it, so what a
-    /// leader sees, counts and writes is one and the same set.
-    const TEAM: &str = "e.manager_id = $2 AND e.id <> $2";
+    /// leader sees, counts and writes is one and the same set. The
+    /// permission model reuses it ([`crate::permissions::ssr`]): who is a
+    /// leader and who their reports are is this same set.
+    pub(crate) const TEAM: &str = "e.manager_id = $2 AND e.id <> $2";
+
+    /// The guard of the schedule's reads for the signed-in user: the
+    /// team's schedule (`turnos.ver_equipo`) or one's own published one
+    /// (`turnos.ver_propios`; an account without a legajo reads nobody, as
+    /// before), and what the user reads ([`View::reading`]). One resolution
+    /// of the grants for the request.
+    pub async fn reader() -> Result<(AuthUser, View), ServerFnError> {
+        let (user, grants) = crate::permissions::ssr::signed_in().await?;
+        if !grants.holds(Permission::ScheduleTeam) {
+            grants.check_own(Permission::ScheduleOwn)?;
+        }
+        Ok((user, View::reading(&grants)))
+    }
+
+    /// The guard of a write of the schedule protected by `permission`
+    /// (`turnos.asignar` or `turnos.publicar`): the signed-in user when
+    /// they hold it, and over whom they use it ([`View::over`]). One
+    /// resolution of the grants for the request.
+    pub async fn writer(permission: Permission) -> Result<(AuthUser, View), ServerFnError> {
+        let (user, grants) = crate::permissions::ssr::require(permission).await?;
+        Ok((user, View::over(&grants, permission)))
+    }
 
     /// Which people a reader sees, and whether the drafts reach them.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,6 +332,9 @@ pub mod ssr {
         Admin,
         /// A leader's direct reports ([`TEAM`]), drafts included.
         Team(Uuid),
+        /// A leader's direct reports, drafts included, and the leader's
+        /// own published schedule ((c) of `crate::permissions`, S17).
+        Lead(Uuid),
         /// One legajo's own schedule: published entries only.
         Person(Uuid),
         /// A signed-in user without a legajo sees nobody.
@@ -310,19 +342,45 @@ pub mod ssr {
     }
 
     impl View {
-        /// The view of `user`: RR.HH. sees everybody, a leader their reports
-        /// and everybody else only themselves.
-        pub fn of(user: &AuthUser) -> Self {
-            match user.role {
-                Role::Admin => View::Admin,
-                Role::Leader => user.employee_id.map_or(View::Nobody, View::Team),
-                Role::Employee => user.employee_id.map_or(View::Nobody, View::Person),
+        /// Over whom `grants` use `permission`, a permission over people
+        /// (a write of the schedule, the time control's): RR.HH. the
+        /// company, a leader their direct reports ([`Grants::people`]: the
+        /// same [`TEAM`]), anybody else nobody.
+        pub fn over(grants: &Grants, permission: Permission) -> Self {
+            match grants.people(permission) {
+                PeopleScope::Company => View::Admin,
+                PeopleScope::Team(leader) => View::Team(leader),
+                PeopleScope::Own(_) | PeopleScope::Nobody => View::Nobody,
             }
         }
 
-        /// Whether an unpublished change is visible to this reader.
+        /// What `grants` read of the schedule: the team's
+        /// (`turnos.ver_equipo`, drafts included) and one's own published
+        /// schedule (`turnos.ver_propios`), each when held.
+        pub fn reading(grants: &Grants) -> Self {
+            let own = grants.people(Permission::ScheduleOwn);
+            match (grants.people(Permission::ScheduleTeam), own) {
+                (PeopleScope::Company, _) | (_, PeopleScope::Company) => View::Admin,
+                (PeopleScope::Team(leader), PeopleScope::Own(_)) => View::Lead(leader),
+                (PeopleScope::Team(leader), _) => View::Team(leader),
+                (_, PeopleScope::Own(me)) => View::Person(me),
+                _ => View::Nobody,
+            }
+        }
+
+        /// Whether an unpublished change of the team is visible to this
+        /// reader (never one of their own).
         pub fn drafts(&self) -> bool {
-            matches!(self, View::Admin | View::Team(_))
+            matches!(self, View::Admin | View::Team(_) | View::Lead(_))
+        }
+
+        /// The reader's own row, published only and never written by them,
+        /// when the view shows it.
+        pub fn own(&self) -> Option<Uuid> {
+            match self {
+                View::Lead(me) | View::Person(me) => Some(*me),
+                View::Admin | View::Team(_) | View::Nobody => None,
+            }
         }
 
         /// The authority of every write of the schedule (S15): RR.HH.
@@ -338,7 +396,7 @@ pub mod ssr {
         ) -> Result<(), ServerFnError> {
             let leader = match self {
                 View::Admin => return confirm_employees(conn, tenant_id, employees).await,
-                View::Team(leader) => leader,
+                View::Team(leader) | View::Lead(leader) => leader,
                 View::Person(_) | View::Nobody => return Err(ServerFnError::new(DENIED)),
             };
             let wanted: HashSet<Uuid> = employees.iter().copied().collect();
@@ -358,8 +416,12 @@ pub mod ssr {
             Ok(())
         }
 
-        /// Only RR.HH. writes the repository: a shift armed from scratch
-        /// joins it and a shift's own fields reach everybody at once.
+        /// Only who holds `turnos.administrar_catalogo` writes the
+        /// repository: a shift armed from scratch joins it and a shift's own
+        /// fields reach everybody at once. It is Administrador's alone (the
+        /// module checks it when it builds), so it is exactly the company's
+        /// view of a write ([`View::over`] gives [`View::Admin`] to
+        /// Administrador only).
         pub(crate) fn confirm_repository(self) -> Result<(), ServerFnError> {
             if self == View::Admin {
                 Ok(())
@@ -377,7 +439,7 @@ pub mod ssr {
         ) -> Result<Option<Vec<Uuid>>, ServerFnError> {
             match self {
                 View::Admin => Ok(None),
-                View::Team(leader) => {
+                View::Team(leader) | View::Lead(leader) => {
                     let team = sqlx::query_scalar(&format!(
                         "SELECT e.id FROM employees e WHERE e.tenant_id = $1 AND {TEAM}"
                     ))
@@ -396,40 +458,44 @@ pub mod ssr {
     /// when it is `None` (never the server's date).
     pub async fn week(
         pool: &PgPool,
-        user: &AuthUser,
+        tenant_id: Uuid,
+        view: View,
         start: Option<NaiveDate>,
     ) -> Result<ScheduleRange, ServerFnError> {
-        let today = crate::leaves::clock::today(pool, user.tenant_id).await?;
+        let today = crate::leaves::clock::today(pool, tenant_id).await?;
         let (from, to) = super::super::schedule::week_of(start.unwrap_or(today));
-        range(pool, user, from, to).await
+        range_for(pool, tenant_id, view, from, to).await
     }
 
     /// The month `bounds`: its first and last day, from the company's clock
     /// when they are `None`.
     pub async fn month(
         pool: &PgPool,
-        user: &AuthUser,
+        tenant_id: Uuid,
+        view: View,
         bounds: Option<(NaiveDate, NaiveDate)>,
     ) -> Result<ScheduleRange, ServerFnError> {
         let (from, to) = match bounds {
             Some(bounds) => bounds,
             None => {
                 use chrono::Datelike;
-                let today = crate::leaves::clock::today(pool, user.tenant_id).await?;
+                let today = crate::leaves::clock::today(pool, tenant_id).await?;
                 month_bounds(today.year(), today.month()).unwrap_or((today, today))
             }
         };
-        range(pool, user, from, to).await
+        range_for(pool, tenant_id, view, from, to).await
     }
 
-    /// The schedule of `from`..`to` for the people `user` may see.
+    /// The schedule of `from`..`to` for the people `user` may see (their
+    /// grants, resolved here: [`View::reading`]).
     pub async fn range(
         pool: &PgPool,
         user: &AuthUser,
         from: NaiveDate,
         to: NaiveDate,
     ) -> Result<ScheduleRange, ServerFnError> {
-        range_for(pool, user.tenant_id, View::of(user), from, to).await
+        let grants = crate::permissions::ssr::resolve(pool, user).await?;
+        range_for(pool, user.tenant_id, View::reading(&grants), from, to).await
     }
 
     /// The schedule of `from`..`to` for the people `view` reaches.
@@ -442,11 +508,14 @@ pub mod ssr {
     ) -> Result<ScheduleRange, ServerFnError> {
         let people = people(pool, tenant_id, view).await?;
         let ids: Vec<Uuid> = people.iter().map(|person| person.id).collect();
+        // The reader's own row, published only, apart from the rest.
+        let own = view.own().filter(|me| ids.contains(me));
+        let others: Vec<Uuid> = ids.iter().copied().filter(|id| Some(*id) != own).collect();
         // The pending changes of the people the reader sees: the whole
         // company for RR.HH., the team for a leader. A legajo is never told
-        // how many drafts there are.
-        let drafts = if view.drafts() && !ids.is_empty() {
-            draft_count(pool, tenant_id, Some(&ids)).await?
+        // how many drafts there are, not even of their own.
+        let drafts = if view.drafts() && !others.is_empty() {
+            draft_count(pool, tenant_id, Some(&others)).await?
         } else {
             0
         };
@@ -457,12 +526,17 @@ pub mod ssr {
             days: Vec::new(),
             drafts,
             conflicts: 0,
+            own,
         };
         if people.is_empty() {
             return Ok(range);
         }
         let mut conn = pool.acquire().await?;
-        let loaded = load(&mut conn, tenant_id, &ids, from, to, view.drafts()).await?;
+        let mut loaded = load(&mut conn, tenant_id, &others, from, to, view.drafts()).await?;
+        if let Some(me) = own {
+            let mine = load(&mut conn, tenant_id, &[me], from, to, false).await?;
+            loaded.extend(mine);
+        }
         drop(conn);
         range.days = resolve_all(&loaded, &ids, from, to);
         range.conflicts = range.days.iter().filter(|day| day.conflicts()).count() as i64;
@@ -561,6 +635,7 @@ pub mod ssr {
         let (scope, bind): (String, Option<Uuid>) = match view {
             View::Admin => (String::new(), None),
             View::Team(manager) => (format!(" AND {TEAM}"), Some(manager)),
+            View::Lead(manager) => (format!(" AND ({TEAM} OR e.id = $2)"), Some(manager)),
             View::Person(id) => (" AND e.id = $2".to_owned(), Some(id)),
             View::Nobody => return Ok(Vec::new()),
         };
@@ -596,6 +671,16 @@ pub mod ssr {
         patterns: HashMap<Uuid, Vec<PatternAssignment>>,
         holidays: HashMap<NaiveDate, String>,
         leaves: HashSet<(Uuid, NaiveDate)>,
+    }
+
+    impl Loaded {
+        /// Adds what was loaded for other people of the same range.
+        fn extend(&mut self, other: Loaded) {
+            self.entries.extend(other.entries);
+            self.patterns.extend(other.patterns);
+            self.holidays.extend(other.holidays);
+            self.leaves.extend(other.leaves);
+        }
     }
 
     /// A stored manual entry, joined with its shift when it names one.
@@ -743,7 +828,7 @@ pub mod ssr {
         let mut loaded = Loaded::default();
         let ids: Vec<Uuid> = ids.to_vec();
 
-        // The manual entries of the company: the ones of migration 0035…
+        // The manual entries of the company: the ones of migration 0036…
         // (entries written in one transaction, as a paste does, share their
         // `created_at`: the id keeps their order the same on every read)
         let ranges = ranges_expr_of_s();

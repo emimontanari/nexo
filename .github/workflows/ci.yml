@@ -61,6 +61,19 @@ jobs:
       # is only needed by `#[sqlx::test]`, which creates an isolated database
       # per test and applies ./migrations (embedded at compile time).
       DATABASE_URL: postgres://nexo:nexo@localhost:5432/nexo
+      # Twice the runner was shut down (exit 143) while compiling the test
+      # binary, before any test ran; the suspect is the build's memory. No
+      # debug info for the crate in this job (dependencies already have
+      # none, Cargo.toml's `profile.dev.package."*"`): the test profile
+      # inherits from dev, so both are set; panics still name file:line.
+      # Same tests, less to compile and link (measured locally from
+      # scratch: largest process 7.3 -> 4.5 GB, target 11 -> 4.4 GB). Incremental stays off (no reuse on a
+      # fresh runner, only more to write). CARGO_BUILD_JOBS stays at the
+      # default: with dependencies cached, the peak is this crate's own lib
+      # and lib-test units, which two jobs would still build together.
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v5
 

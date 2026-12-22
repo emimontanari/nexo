@@ -15,10 +15,11 @@ use super::approvals::{ApprovalQuery, ApprovalUi, ApprovalsBoard, DecisionPanel,
 use super::correction_tests::{add, people, request, signed};
 use super::corrections::ChangeAction;
 use super::requests::{ssr, ApprovalList, Decision, RequestLine, RequestStatus, RequestedChange};
-use super::tests::{app, instant, login, page, user, D, NEXT};
+use super::tests::{app, instant, leader_without, login, page, user, D, NEXT};
 use super::DENIED;
 use crate::attendance::marks::MarkKind;
 use crate::auth::Role;
+use crate::test_support::{links, sidebar};
 
 fn at(day: &str, time: &str) -> NaiveDateTime {
     NaiveDateTime::parse_from_str(&format!("{day} {time}"), "%Y-%m-%d %H:%M").unwrap()
@@ -98,6 +99,10 @@ fn render(
     let path = path.to_owned();
     Owner::new().with(move || {
         provide_context(RequestUrl::new(&path));
+        // RR.HH.'s screens: every permission, as the shell brings it.
+        provide_context(crate::permissions::Held::of(
+            crate::permissions::Permission::all(),
+        ));
         view! {
             <Router>
                 <Harness list expanded deciding/>
@@ -289,6 +294,13 @@ fn the_decision_panel_shows_the_request_and_asks_a_reason_to_reject() {
             ">Aprobar<",
         ],
     );
+    assert_eq!(
+        panel.matches("(opcional)").count(),
+        1,
+        "the optional marker appears once: {panel}"
+    );
+    assert!(!panel.contains("(opcional)(opcional)"), "{panel}");
+    assert!(panel.contains("Nota (opcional)"), "{panel}");
     let html = render(list(), APPROVALS_HREF, Vec::new(), Some((ana, false)));
     let panel = &html[html.find(r#"role="dialog""#).expect("the panel")..];
     in_order(
@@ -373,6 +385,43 @@ async fn the_approvals_page_shows_each_profile_its_requests(pool: sqlx::PgPool) 
     ] {
         assert!(!body.contains(absent), "{absent}: {body}");
     }
+}
+
+/// A leader who decides the corrections but does not see the team's table
+/// (`control_horario.ver_equipo` revoked for Líder): the navigation entry
+/// takes them to the "Aprobaciones" tab, which lists their requests with
+/// no "Colaboradores" tab and no refusal.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_leader_who_only_decides_lands_on_the_approvals(pool: sqlx::PgPool) {
+    two_requests(&pool).await;
+    leader_without(&pool, &[crate::permissions::Permission::TimeControlTeam]).await;
+    let app = app(pool.clone());
+    let leader = login(&app, "lidia@control.test").await;
+
+    let body = page(&app, APPROVALS_HREF, &leader).await;
+    let entries = links(sidebar(&body));
+    assert!(
+        entries.contains(&(APPROVALS_HREF.to_owned(), true)),
+        "the entry, current: {entries:?}"
+    );
+    assert!(
+        !entries
+            .iter()
+            .any(|(href, _)| href == "/panel/control-horario"),
+        "{entries:?}"
+    );
+    assert!(!body.contains(DENIED), "{body}");
+    let list = &body[body
+        .find(r#"data-control="solicitudes""#)
+        .expect("the list")..];
+    assert!(
+        list.contains("Ana Prueba") && list.contains(", 1 pendiente"),
+        "{list}"
+    );
+    let tabs = &body[body.find("Secciones de control horario").expect("the tabs")..];
+    let tabs = &tabs[..tabs.find("</nav>").expect("the end of the tabs")];
+    assert!(!tabs.contains("Colaboradores"), "{tabs}");
+    assert!(tabs.contains("Aprobaciones"), "{tabs}");
 }
 
 #[sqlx::test(migrations = "./migrations")]
