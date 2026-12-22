@@ -22,6 +22,8 @@ use crate::attendance::format;
 use crate::attendance::marks::ClockPhase;
 use crate::auth::{AuthUser, Logout};
 use crate::notifications::bell::NotificationBell;
+use crate::permissions::{Held, Permission};
+use crate::settings::ShellBrand;
 use crate::ui::{Avatar, AvatarSize, Icon, IconName, ToastRegion, Toasts};
 use leptos::html;
 use leptos::prelude::*;
@@ -79,12 +81,15 @@ fn TopBarAction(
 }
 
 /// The top bar of the `kind` shell for `user`. `org_name` is the
-/// organization shown on the left; [`DEFAULT_ORG_NAME`] when absent or
-/// blank (the session does not carry the organization name yet).
+/// organization shown on the left; when absent, the name of the shell's
+/// brand ([`ShellBrand`], which follows a save of the settings), and
+/// [`DEFAULT_ORG_NAME`] when that is absent or blank too.
 #[component]
 pub fn TopBar(
     /// The signed-in user (name, role, navigation).
     user: AuthUser,
+    /// What the signed-in user holds (navigation, actions).
+    held: Held,
     /// The shell (collaborator app by default).
     #[prop(optional)]
     kind: ShellKind,
@@ -92,15 +97,24 @@ pub fn TopBar(
     #[prop(optional, into)]
     org_name: Option<String>,
 ) -> impl IntoView {
-    let org_name = org_name
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_ORG_NAME.to_string());
-    let org_initial = org_name
-        .chars()
-        .next()
-        .unwrap_or('N')
-        .to_uppercase()
-        .to_string();
+    let shell_name = ShellBrand::current().map(ShellBrand::name);
+    let org_name = Signal::derive(move || {
+        org_name
+            .clone()
+            .or_else(|| shell_name.map(|name| name.get()))
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_ORG_NAME.to_string())
+    });
+    let org_initial = move || {
+        org_name.with(|name| {
+            name.trim()
+                .chars()
+                .next()
+                .unwrap_or('N')
+                .to_uppercase()
+                .to_string()
+        })
+    };
     let display_name = user
         .employee_full_name
         .clone()
@@ -116,13 +130,13 @@ pub fn TopBar(
             </span>
         }
     });
-    let is_admin = user.role == crate::auth::Role::Admin;
+    let console = held.has(Permission::Console);
     let home = match kind {
         ShellKind::Collab => PANEL_HOME,
         ShellKind::Admin => ADMIN_HOME,
     };
-    // Admins only: Usuarios is where people are added.
-    let invite = is_admin.then(|| {
+    // Who enters the console: Usuarios is where people are added.
+    let invite = console.then(|| {
         view! {
             <TopBarAction
                 href=ADMIN_USERS_ROUTE
@@ -131,24 +145,26 @@ pub fn TopBar(
             />
         }
     });
-    let switcher = kind.switcher(user.role).map(|(href, label, icon)| {
+    let switcher = kind.switcher(&held).map(|(href, label, icon)| {
         view! { <TopBarAction href label icon switcher=true/> }
     });
     // The app's bar carries the quick punch of the day: start or end the
     // shift from any screen (S4), with the counter ticking while it runs.
-    // The console keeps its own actions and does not punch.
+    // The console keeps its own actions and does not punch; nor does who
+    // does not hold `reloj.fichar`.
     let pathname = use_location().pathname;
-    let jornada = (kind == ShellKind::Collab).then(|| view! { <ShiftPunch route=pathname/> });
+    let jornada = (kind == ShellKind::Collab && held.has(Permission::Clock))
+        .then(|| view! { <ShiftPunch route=pathname/> });
 
     view! {
         <header class="sticky top-0 z-30 flex h-topbar w-full shrink-0 items-center justify-between gap-4 border-b border-line bg-surface px-4">
             <div class="flex min-w-0 items-center gap-2.5">
-                <MobileNav items=kind.items_for(user.role)/>
+                <MobileNav items=kind.items_for(user.role, &held)/>
                 <RailToggle/>
                 <a
                     href=home
                     data-org-name=""
-                    aria-label=format!("{org_name}, ir al inicio")
+                    aria-label=move || format!("{}, ir al inicio", org_name.get())
                     class="flex min-w-0 items-center gap-3 rounded-control focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
                 >
                     <span
@@ -160,7 +176,7 @@ pub fn TopBar(
                     // Below `sm` only the mark shows (artboard 02); the
                     // link's label still names the organization.
                     <span aria-hidden="true" class="hidden truncate text-lg font-semibold text-ink sm:block">
-                        {org_name.clone()}
+                        {org_name}
                     </span>
                 </a>
                 {badge}

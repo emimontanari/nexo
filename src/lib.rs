@@ -9,6 +9,7 @@ pub mod auth;
 pub mod comms;
 #[cfg(feature = "ssr")]
 pub mod config;
+pub mod control_horario;
 pub mod culture;
 pub mod employees;
 #[cfg(feature = "ssr")]
@@ -19,6 +20,8 @@ pub mod leaves;
 pub mod muro;
 pub mod notifications;
 pub mod orgchart;
+pub mod permissions;
+pub mod settings;
 pub mod shell;
 pub mod showcase;
 pub mod tenant;

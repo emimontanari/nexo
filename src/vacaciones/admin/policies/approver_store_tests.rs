@@ -131,13 +131,14 @@ async fn page(app: &axum::Router, session: &str) -> PolicyPage {
     leptos::serde_json::from_str(&text).unwrap()
 }
 
-/// The stored log rows of the approver fields, by field.
+/// The stored log rows of the approver fields, in the order they were
+/// recorded.
 async fn log(pool: &sqlx::PgPool) -> Vec<(String, String, String)> {
     sqlx::query_as(
         "SELECT field, old_value, new_value FROM leave_policy_changes \
          WHERE tenant_id = $1 AND (field LIKE 'approver_rule:%' \
                                    OR field LIKE 'approver_substitute:%') \
-         ORDER BY changed_at, seq",
+         ORDER BY seq",
     )
     .bind(DEMO_ORG_ID)
     .fetch_all(pool)

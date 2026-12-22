@@ -7,7 +7,7 @@
 //! ([`ssr::history_at`]): none depends on the machine's date or year, and
 //! the wall clock the rules read is always passed in.
 
-use chrono::{Datelike, NaiveDate};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use uuid::Uuid;
 
 use crate::attendance::clock::ssr::Action;
@@ -80,22 +80,6 @@ async fn history_of(pool: &sqlx::PgPool, employee: Uuid, month: &str) -> MonthHi
     ssr::history(pool, DEMO_ORG_ID, employee, month)
         .await
         .unwrap()
-}
-
-/// Writes a mark at `time` of the company's yesterday, as the server would.
-async fn mark_yesterday(pool: &sqlx::PgPool, employee: Uuid, time: &str, kind: &str) {
-    sqlx::query(
-        "INSERT INTO attendance_events (tenant_id, employee_id, event_time, kind) \
-         VALUES ($1, $2, ((now() AT TIME ZONE $3)::date - 1 + $4::time) AT TIME ZONE $3, $5)",
-    )
-    .bind(DEMO_ORG_ID)
-    .bind(employee)
-    .bind(ZONE)
-    .bind(time)
-    .bind(kind)
-    .execute(pool)
-    .await
-    .unwrap();
 }
 
 /// The outcome of an action, as `"ok"` or its message, so a wrong success
@@ -221,6 +205,53 @@ async fn the_actions_follow_the_phase_of_the_clock(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn a_punch_is_never_stamped_before_the_persons_latest_one(pool: sqlx::PgPool) {
+    let ana = employee(&pool, "ana@nexo.dev").await;
+    // The server's clock stepped back after the entry was stamped (the clock
+    // of a VM is set back to its host's every few seconds): the entry is
+    // later than the instant every action that follows reads.
+    sqlx::query(
+        "INSERT INTO attendance_events (tenant_id, employee_id, event_time, kind) \
+         VALUES ($1, $2, now() + interval '1 minute', 'in')",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(ana)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    for action in [Action::Pause, Action::Resume, Action::Stop] {
+        assert_eq!(outcome(&pool, ana, action).await, "ok", "{action:?}");
+    }
+
+    // The punches read in the order they were recorded, and the run is
+    // closed.
+    assert_eq!(clock_of(&pool, ana).await.phase, ClockPhase::Idle);
+    assert_eq!(
+        kinds(&pool, ana).await,
+        vec![
+            "in".to_string(),
+            "pause".to_string(),
+            "resume".to_string(),
+            "out".to_string()
+        ]
+    );
+    let stamps: Vec<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT event_time FROM attendance_events WHERE tenant_id = $1 AND employee_id = $2 \
+         ORDER BY event_time",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(ana)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(
+        stamps.windows(2).all(|pair| pair[0] < pair[1]),
+        "no two punches share an instant: {stamps:?}"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_pause_is_subtracted_from_the_days_total(pool: sqlx::PgPool) {
     let ana = employee(&pool, "ana@nexo.dev").await;
     let day = today(&pool).await;
@@ -292,8 +323,8 @@ async fn the_open_pause_is_reported_and_not_worked(pool: sqlx::PgPool) {
 
     let clock = clock_of(&pool, ana).await;
     assert_eq!(clock.phase, ClockPhase::Paused);
-    // Two hours from the entry, minus the half hour of the pause: today's
-    // part of them, which is less when the run began before midnight.
+    // Two hours from the entry, minus the half hour of the pause: the whole
+    // run's, also when it began before midnight.
     assert!(
         clock.worked_secs <= 5400 + 60,
         "worked up to now, pause excluded: {}",
@@ -307,68 +338,342 @@ async fn the_open_pause_is_reported_and_not_worked(pool: sqlx::PgPool) {
     assert!(clock.paused_since.is_some());
 }
 
-// A day's total is the overlap of the shift with that day (S2/S3).
+// A run belongs, whole, to the day of its entry: the night it crosses and
+// its punches stay on that day's row (T7c, the rule of the time control).
+
+/// The instant of `time` of `day` in the company's zone.
+async fn instant(pool: &sqlx::PgPool, day: NaiveDate, time: &str) -> DateTime<Utc> {
+    sqlx::query_scalar("SELECT ($1::date + $2::time)::timestamp AT TIME ZONE $3")
+        .bind(day)
+        .bind(time)
+        .bind(ZONE)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// A fixed day.
+fn day(year: i32, month: u32, day: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(year, month, day).unwrap()
+}
+
+/// The wall-clock time of `time` on `day`.
+fn wall(day: NaiveDate, time: &str) -> NaiveDateTime {
+    day.and_time(NaiveTime::parse_from_str(time, "%H:%M").unwrap())
+}
+
+/// The month of `employee` (`"YYYY-MM"`) as of `now`.
+async fn month_at(
+    pool: &sqlx::PgPool,
+    employee: Uuid,
+    month: &str,
+    now: DateTime<Utc>,
+) -> MonthHistory {
+    ssr::history_at(pool, DEMO_ORG_ID, employee, month, now)
+        .await
+        .unwrap()
+}
+
+/// The row of `date` in `history`.
+fn row_of(history: &MonthHistory, date: NaiveDate) -> &clock::DayRow {
+    history
+        .days
+        .iter()
+        .find(|row| row.date == date)
+        .unwrap_or_else(|| panic!("no row for {date}"))
+}
+
+/// The wall-clock times of a row's punches, in order.
+fn punches(row: &clock::DayRow) -> Vec<NaiveDateTime> {
+    row.marks.iter().map(|mark| mark.at).collect()
+}
+
+/// Every row's worked time added up.
+fn month_total(history: &MonthHistory) -> i64 {
+    history.days.iter().map(|row| row.worked_secs).sum()
+}
 
 #[sqlx::test(migrations = "./migrations")]
-async fn a_shift_that_crosses_midnight_is_shared_by_both_days(pool: sqlx::PgPool) {
+async fn a_shift_that_crosses_midnight_counts_on_its_entry_day(pool: sqlx::PgPool) {
     let ana = employee(&pool, "ana@nexo.dev").await;
-    let entry_day = NaiveDate::from_ymd_opt(2026, 3, 10).unwrap();
+    let entry_day = day(2026, 3, 10);
     let exit_day = entry_day.succ_opt().unwrap();
     mark_at(&pool, ana, entry_day, "23:30", "in").await;
     mark_at(&pool, ana, exit_day, "06:30", "out").await;
 
     let march = history_of(&pool, ana, "2026-03").await;
-    let entry = march.days.iter().find(|row| row.date == entry_day).unwrap();
-    let exit = march.days.iter().find(|row| row.date == exit_day).unwrap();
-    assert_eq!(entry.worked_secs, 30 * 60, "the half hour before midnight");
-    assert_eq!(entry.total(), "00h 30m");
-    assert_eq!(entry.marks.len(), 1, "the day lists only its own marks");
-    assert_eq!(exit.worked_secs, 6 * 3600 + 30 * 60);
-    assert_eq!(exit.total(), "06h 30m");
-    assert_eq!(exit.marks.len(), 1);
-    // The month holds the whole seven hours.
-    let total: i64 = march.days.iter().map(|row| row.worked_secs).sum();
-    assert_eq!(total, 7 * 3600);
+    let entry = row_of(&march, entry_day);
+    let exit = row_of(&march, exit_day);
+    assert_eq!(entry.worked_secs, 7 * 3600, "the whole night");
+    assert_eq!(entry.total(), "07h 00m");
+    assert_eq!(entry.marks.len(), 2, "the entry day lists the exit too");
+    assert_eq!(exit.worked_secs, 0);
+    assert_eq!(exit.total(), "—");
+    assert!(exit.marks.is_empty());
+    assert_eq!(month_total(&march), 7 * 3600);
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn an_open_shift_started_yesterday_shows_todays_part(pool: sqlx::PgPool) {
+async fn a_night_run_counts_eight_hours_on_its_entry_day_and_none_on_the_next(pool: sqlx::PgPool) {
     let ana = employee(&pool, "ana@nexo.dev").await;
-    mark_yesterday(&pool, ana, "23:30", "in").await;
+    let entry_day = day(2026, 3, 10);
+    let exit_day = day(2026, 3, 11);
+    mark_at(&pool, ana, entry_day, "22:00", "in").await;
+    mark_at(&pool, ana, exit_day, "06:00", "out").await;
 
-    let clock = clock_of(&pool, ana).await;
-    assert_eq!(clock.phase, ClockPhase::Running);
-    let month = clock.today.format("%Y-%m").to_string();
-    let history = history_of(&pool, ana, &month).await;
-    let days = &history.days;
-    let row = days.iter().find(|row| row.date == clock.today).unwrap();
-    // The card and the row show the same number, never the whole night.
-    assert!(
-        (row.worked_secs - clock.worked_secs).abs() <= 60,
-        "card {} and row {}",
-        clock.worked_secs,
-        row.worked_secs
+    // The month reader, the day after.
+    let now = instant(&pool, exit_day, "12:00").await;
+    let march = month_at(&pool, ana, "2026-03", now).await;
+    let entry = row_of(&march, entry_day);
+    assert_eq!(entry.worked_secs, 8 * 3600);
+    assert_eq!(
+        punches(entry),
+        vec![wall(entry_day, "22:00"), wall(exit_day, "06:00")]
     );
-    assert!(row.phase().is_open(), "today's row is en curso");
-    assert!(row.marks.is_empty(), "the entry belongs to yesterday");
-    assert_ne!(row.total(), "—", "today's row shows a total");
+    assert!(!entry.phase().is_open());
+    let exit = row_of(&march, exit_day);
+    assert_eq!(exit.worked_secs, 0);
+    assert!(exit.marks.is_empty());
+    assert!(!exit.phase().is_open());
+    assert_eq!(month_total(&march), 8 * 3600);
+
+    // The day reader of the exit day: the run is the day before's.
+    let clock = ssr::today_clock_at(&pool, DEMO_ORG_ID, ana, now)
+        .await
+        .unwrap();
+    assert_eq!(clock.today, exit_day);
+    assert_eq!(clock.phase, ClockPhase::Idle);
+    assert_eq!(clock.worked_secs, 0);
+    assert_eq!((clock.entry, clock.exit), (None, None));
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn a_stop_after_midnight_keeps_the_exit_days_part(pool: sqlx::PgPool) {
+async fn a_run_that_starts_on_the_last_day_of_a_month_counts_in_that_month(pool: sqlx::PgPool) {
     let ana = employee(&pool, "ana@nexo.dev").await;
-    mark_yesterday(&pool, ana, "23:30", "in").await;
-    mark_at(&pool, ana, today(&pool).await, "06:30", "out").await;
+    let last = day(2026, 3, 31);
+    let first = day(2026, 4, 1);
+    mark_at(&pool, ana, last, "22:00", "in").await;
+    mark_at(&pool, ana, first, "06:00", "out").await;
+    let now = instant(&pool, day(2026, 4, 18), "12:00").await;
 
-    let clock = clock_of(&pool, ana).await;
+    let march = month_at(&pool, ana, "2026-03", now).await;
+    let row = row_of(&march, last);
+    assert_eq!(row.worked_secs, 8 * 3600);
+    assert_eq!(
+        punches(row),
+        vec![wall(last, "22:00"), wall(first, "06:00")]
+    );
+    assert!(!row.phase().is_open(), "closed the next month");
+    assert_eq!(month_total(&march), 8 * 3600);
+
+    let april = month_at(&pool, ana, "2026-04", now).await;
+    let row = row_of(&april, first);
+    assert_eq!(row.worked_secs, 0);
+    assert!(row.marks.is_empty(), "the exit is listed in March");
+    assert_eq!(month_total(&april), 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_night_run_with_a_pause_on_each_side_of_midnight_stays_on_its_entry_day(
+    pool: sqlx::PgPool,
+) {
+    let ana = employee(&pool, "ana@nexo.dev").await;
+    let entry_day = day(2026, 3, 10);
+    let exit_day = day(2026, 3, 11);
+    mark_at(&pool, ana, entry_day, "21:00", "in").await;
+    mark_at(&pool, ana, entry_day, "23:00", "pause").await;
+    mark_at(&pool, ana, entry_day, "23:30", "resume").await;
+    mark_at(&pool, ana, exit_day, "01:00", "pause").await;
+    mark_at(&pool, ana, exit_day, "01:30", "resume").await;
+    mark_at(&pool, ana, exit_day, "05:00", "out").await;
+    let now = instant(&pool, exit_day, "12:00").await;
+
+    // 21:00→23:00, 23:30→01:00 and 01:30→05:00: seven hours, both pauses
+    // excluded.
+    let march = month_at(&pool, ana, "2026-03", now).await;
+    let entry = row_of(&march, entry_day);
+    assert_eq!(entry.worked_secs, 7 * 3600);
+    assert_eq!(entry.marks.len(), 6);
+    let exit = row_of(&march, exit_day);
+    assert_eq!((exit.worked_secs, exit.marks.len()), (0, 0));
+    assert_eq!(month_total(&march), 7 * 3600);
+
+    let clock = ssr::today_clock_at(&pool, DEMO_ORG_ID, ana, now)
+        .await
+        .unwrap();
+    assert_eq!(clock.worked_secs, 0);
+    assert_eq!(
+        clock.paused_secs, 0,
+        "the pause after midnight is the 10th's"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_open_shift_started_yesterday_counts_on_yesterdays_row(pool: sqlx::PgPool) {
+    let ana = employee(&pool, "ana@nexo.dev").await;
+    let yesterday = day(2026, 3, 10);
+    let today = day(2026, 3, 11);
+    mark_at(&pool, ana, yesterday, "22:00", "in").await;
+    let now = instant(&pool, today, "03:00").await;
+
+    // The clock still runs, counting the whole run since its entry.
+    let clock = ssr::today_clock_at(&pool, DEMO_ORG_ID, ana, now)
+        .await
+        .unwrap();
+    assert_eq!(clock.today, today);
+    assert_eq!(clock.phase, ClockPhase::Running);
+    assert_eq!(clock.worked_secs, 5 * 3600);
+    assert_eq!(clock.entry, Some(wall(yesterday, "22:00")));
+
+    // Yesterday's row holds it, en curso; today's has nothing yet.
+    let march = month_at(&pool, ana, "2026-03", now).await;
+    let open = row_of(&march, yesterday);
+    assert_eq!(open.worked_secs, 5 * 3600);
+    assert_eq!(
+        open.worked_secs, clock.worked_secs,
+        "the card and the row agree"
+    );
+    assert!(open.in_course && open.phase().is_open());
+    assert_eq!(punches(open), vec![wall(yesterday, "22:00")]);
+    let current = row_of(&march, today);
+    assert_eq!(current.worked_secs, 0);
+    assert!(current.marks.is_empty());
+    assert!(!current.in_course && !current.phase().is_open());
+    assert_eq!(current.total(), "—");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_stop_after_midnight_leaves_the_run_on_its_entry_day(pool: sqlx::PgPool) {
+    let ana = employee(&pool, "ana@nexo.dev").await;
+    let yesterday = day(2026, 3, 10);
+    let today = day(2026, 3, 11);
+    mark_at(&pool, ana, yesterday, "23:30", "in").await;
+    mark_at(&pool, ana, today, "06:30", "out").await;
+    let now = instant(&pool, today, "07:00").await;
+
+    let clock = ssr::today_clock_at(&pool, DEMO_ORG_ID, ana, now)
+        .await
+        .unwrap();
     assert_eq!(clock.phase, ClockPhase::Idle);
-    assert_eq!(clock.worked_secs, 6 * 3600 + 30 * 60, "never 00h 00m");
-    let month = clock.today.format("%Y-%m").to_string();
-    let history = history_of(&pool, ana, &month).await;
-    let days = &history.days;
-    let row = days.iter().find(|row| row.date == clock.today).unwrap();
-    assert_eq!(row.worked_secs, 6 * 3600 + 30 * 60);
-    assert_eq!(row.total(), "06h 30m");
+    assert_eq!(clock.worked_secs, 0, "the night is yesterday's");
+    let march = month_at(&pool, ana, "2026-03", now).await;
+    assert_eq!(row_of(&march, yesterday).worked_secs, 7 * 3600);
+    assert_eq!(row_of(&march, yesterday).total(), "07h 00m");
+    assert_eq!(row_of(&march, today).worked_secs, 0);
+    assert_eq!(row_of(&march, today).total(), "—");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_split_shift_adds_both_runs_to_the_same_day(pool: sqlx::PgPool) {
+    let ana = employee(&pool, "ana@nexo.dev").await;
+    let date = day(2026, 3, 10);
+    for (time, kind) in [
+        ("09:00", "in"),
+        ("13:00", "out"),
+        ("14:00", "in"),
+        ("18:00", "out"),
+    ] {
+        mark_at(&pool, ana, date, time, kind).await;
+    }
+    let now = instant(&pool, date, "20:00").await;
+
+    let march = month_at(&pool, ana, "2026-03", now).await;
+    let row = row_of(&march, date);
+    assert_eq!(row.worked_secs, 8 * 3600);
+    assert_eq!(row.marks.len(), 4);
+    let clock = ssr::today_clock_at(&pool, DEMO_ORG_ID, ana, now)
+        .await
+        .unwrap();
+    assert_eq!(clock.phase, ClockPhase::Idle);
+    assert_eq!(clock.worked_secs, 8 * 3600);
+    assert_eq!(clock.entry, Some(wall(date, "09:00")));
+    assert_eq!(clock.exit, Some(wall(date, "18:00")));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn every_day_of_the_reloj_equals_the_time_controls(pool: sqlx::PgPool) {
+    use crate::auth::{AuthUser, Role};
+    use crate::control_horario::{ssr as control, ControlInput};
+
+    let ana = employee(&pool, "ana@nexo.dev").await;
+    // A night run (9th → 10th), a split shift on the 10th, a night with a
+    // pause after midnight (12th → 13th) and a run still open since
+    // yesterday (17th, "now" being the 18th at 03:00).
+    let marks = [
+        (day(2026, 3, 9), "22:00", "in"),
+        (day(2026, 3, 10), "06:00", "out"),
+        (day(2026, 3, 10), "09:00", "in"),
+        (day(2026, 3, 10), "13:00", "out"),
+        (day(2026, 3, 10), "14:00", "in"),
+        (day(2026, 3, 10), "18:00", "out"),
+        (day(2026, 3, 12), "21:00", "in"),
+        (day(2026, 3, 13), "01:00", "pause"),
+        (day(2026, 3, 13), "01:45", "resume"),
+        (day(2026, 3, 13), "05:00", "out"),
+        (day(2026, 3, 17), "22:00", "in"),
+    ];
+    for (date, time, kind) in marks {
+        mark_at(&pool, ana, date, time, kind).await;
+    }
+    let now = instant(&pool, day(2026, 3, 18), "03:00").await;
+
+    let reloj = month_at(&pool, ana, "2026-03", now).await;
+    let rrhh = AuthUser {
+        id: Uuid::new_v4(),
+        tenant_id: DEMO_ORG_ID,
+        email: "rrhh@nexo.dev".into(),
+        role: Role::Admin,
+        employee_id: None,
+        employee_full_name: None,
+    };
+    let input = ControlInput {
+        period: "mensual".into(),
+        date: "2026-03-18".into(),
+        people: vec![ana.to_string()],
+        ..ControlInput::default()
+    };
+    let evaluated = control::evaluate_at(
+        &pool,
+        &rrhh,
+        crate::permissions::Permission::TimeControlTeam,
+        &input,
+        now,
+    )
+    .await
+    .unwrap();
+    let control_days = &evaluated.days[&ana];
+    assert_eq!(reloj.days.len(), 18);
+    for row in &reloj.days {
+        let control = control_days
+            .iter()
+            .find(|total| total.day.date == row.date)
+            .unwrap_or_else(|| panic!("no day {} in the time control", row.date));
+        assert_eq!(
+            row.worked_secs / 60,
+            control.worked_minutes,
+            "worked minutes of {}",
+            row.date
+        );
+        let times: Vec<NaiveDateTime> = control
+            .day
+            .runs
+            .iter()
+            .flat_map(|run| run.times.iter().copied())
+            .collect();
+        assert_eq!(punches(row), times, "punches of {}", row.date);
+        let open = control.day.runs.iter().any(|run| run.open);
+        assert_eq!(row.phase().is_open(), open, "open run of {}", row.date);
+    }
+    // The fixture's days, spelled out.
+    assert_eq!(row_of(&reloj, day(2026, 3, 9)).worked_secs, 8 * 3600);
+    assert_eq!(row_of(&reloj, day(2026, 3, 10)).worked_secs, 8 * 3600);
+    assert_eq!(
+        row_of(&reloj, day(2026, 3, 12)).worked_secs,
+        7 * 3600 + 15 * 60
+    );
+    assert_eq!(row_of(&reloj, day(2026, 3, 13)).worked_secs, 0);
+    assert_eq!(row_of(&reloj, day(2026, 3, 17)).worked_secs, 5 * 3600);
+    assert_eq!(row_of(&reloj, day(2026, 3, 18)).worked_secs, 0);
 }
 
 // ---------------------------------------------------------------------------
