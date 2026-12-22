@@ -26,6 +26,8 @@ pub enum AvatarSize {
     Lg,
     /// 64 px.
     Xl,
+    /// 96 px (the header of a public profile).
+    Xxl,
 }
 
 /// Presence shown as a dot in the corner of an [`Avatar`].
@@ -92,6 +94,7 @@ impl AvatarSize {
             AvatarSize::Md => "size-10 text-sm",
             AvatarSize::Lg => "size-12 text-base",
             AvatarSize::Xl => "size-16 text-xl",
+            AvatarSize::Xxl => "size-24 text-[2rem]",
         }
     }
 
@@ -101,6 +104,7 @@ impl AvatarSize {
             AvatarSize::Xs | AvatarSize::Sm => "size-2",
             AvatarSize::Md | AvatarSize::Lg => "size-2.5",
             AvatarSize::Xl => "size-3.5",
+            AvatarSize::Xxl => "size-4",
         }
     }
 
@@ -112,6 +116,7 @@ impl AvatarSize {
             AvatarSize::Md => 20,
             AvatarSize::Lg => 24,
             AvatarSize::Xl => 32,
+            AvatarSize::Xxl => 48,
         }
     }
 }
@@ -434,6 +439,7 @@ mod tests {
             (AvatarSize::Md, "size-10"),
             (AvatarSize::Lg, "size-12"),
             (AvatarSize::Xl, "size-16"),
+            (AvatarSize::Xxl, "size-24"),
         ] {
             let html = render(|| view! { <Avatar name="Ana Pérez" size=size/> });
             assert_has_classes(class_of(&html, ">AP<"), expected);

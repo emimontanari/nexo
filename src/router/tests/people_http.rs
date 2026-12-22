@@ -251,8 +251,16 @@ async fn the_page_renders_every_state_the_server_knows(pool: sqlx::PgPool) {
         body.contains(r#"aria-label="Ver a Camila González en el organigrama""#),
         "{body}"
     );
-    // The name is plain text until the public profile exists (T3).
-    assert!(!body.contains("href=\"/panel/personas/"), "{body}");
+    // The name leads to the public profile (T3).
+    assert!(
+        body.contains(&format!(r#"href="/panel/personas/{colab}""#)),
+        "{body}"
+    );
+    assert_eq!(
+        body.matches(r#"href="/panel/personas/"#).count(),
+        10,
+        "{body}"
+    );
     assert!(body.contains("Ingresó el 17/05/2023"), "{body}");
     assert!(body.contains(">17/05/2023</td>"), "{body}");
     // The navigation: Directorio is the current entry.
