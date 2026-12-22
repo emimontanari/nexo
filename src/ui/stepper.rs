@@ -279,6 +279,93 @@ pub fn keep_shell_inert() {
     });
 }
 
+/// The attribute that marks what a [`FullScreenLayer`] made inert, so it
+/// gives back exactly that.
+const INERT_BEHIND: &str = "data-inert-behind";
+
+/// A full-screen view over the page (`fixed inset-0`, over the shell), as
+/// a modal dialog named by its heading: while it is on screen everything
+/// behind it is `inert` (out of the Tab order and of screen readers): the
+/// shell's top bar and sidebar ([`keep_shell_inert`]) and the page itself
+/// (every element beside the layer and beside each of its ancestors, up to
+/// the shell). They come back when it goes. The inert parts are set from
+/// an effect, so only in the browser.
+#[component]
+pub fn FullScreenLayer(
+    /// Id of the heading that names it.
+    #[prop(into)]
+    labelledby: String,
+    /// Extra classes of the layer (`overflow-y-auto`…).
+    #[prop(optional, into)]
+    class: Option<String>,
+    children: Children,
+) -> impl IntoView {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    keep_shell_inert();
+    let layer = NodeRef::<leptos::html::Section>::new();
+    let inert = Arc::new(AtomicBool::new(false));
+    Effect::new({
+        let inert = Arc::clone(&inert);
+        move |_| {
+            if let Some(layer) = layer.get() {
+                set_inert_behind(&layer.into());
+                inert.store(true, Ordering::Relaxed);
+            }
+        }
+    });
+    on_cleanup(move || {
+        if inert.swap(false, Ordering::Relaxed) {
+            set_inert_behind_off();
+        }
+    });
+    let class = format!(
+        "fixed inset-0 z-50 flex flex-col bg-canvas {}",
+        class.unwrap_or_default()
+    );
+    view! {
+        <section
+            node_ref=layer
+            data-full-screen-layer=""
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby=labelledby
+            class=class
+        >
+            {children()}
+        </section>
+    }
+}
+
+/// Makes inert every element beside `layer` and beside each of its
+/// ancestors up to the shell (or `<body>`), marking those it changed.
+fn set_inert_behind(layer: &leptos::web_sys::Element) {
+    let mut node = layer.clone();
+    while let Some(parent) = node.parent_element() {
+        let mut child = parent.first_element_child();
+        while let Some(sibling) = child {
+            if !sibling.is_same_node(Some(&node)) && !sibling.has_attribute("inert") {
+                let _ = sibling.set_attribute("inert", "");
+                let _ = sibling.set_attribute(INERT_BEHIND, "");
+            }
+            child = sibling.next_element_sibling();
+        }
+        if parent.has_attribute("data-shell") || parent.tag_name().eq_ignore_ascii_case("body") {
+            break;
+        }
+        node = parent;
+    }
+}
+
+/// Gives back what [`set_inert_behind`] made inert.
+fn set_inert_behind_off() {
+    while let Ok(Some(element)) = document().query_selector(&format!("[{INERT_BEHIND}]")) {
+        let _ = element.remove_attribute("inert");
+        let _ = element.remove_attribute(INERT_BEHIND);
+    }
+}
+
 fn set_shell_inert(on: bool) {
     for selector in ["[data-shell] > header", "[data-shell] aside"] {
         let Ok(Some(element)) = document().query_selector(selector) else {
@@ -517,5 +604,25 @@ mod tests {
         assert!(!html.contains("<nav"), "{html}");
         assert!(footer_button(&html, "Crear grupo").is_some(), "{html}");
         assert!(footer_button(&html, "Continuar").is_none(), "{html}");
+    }
+
+    #[test]
+    fn a_full_screen_layer_is_a_modal_dialog_over_the_page() {
+        let html = render(|| {
+            view! {
+                <FullScreenLayer labelledby="perfil-titulo" attr:data-usuarios="perfil">
+                    <h1 id="perfil-titulo">"Lucía Benítez"</h1>
+                </FullScreenLayer>
+            }
+        });
+        let layer = tags_with(&html, "<section");
+        assert_eq!(layer.len(), 1, "{html}");
+        assert_eq!(attr(layer[0], "role"), Some("dialog"));
+        assert_eq!(attr(layer[0], "aria-modal"), Some("true"));
+        assert_eq!(attr(layer[0], "aria-labelledby"), Some("perfil-titulo"));
+        assert_eq!(attr(layer[0], "data-usuarios"), Some("perfil"));
+        assert_has_classes(attr(layer[0], "class").unwrap(), "fixed inset-0 z-50");
+        assert!(has_flag(layer[0], "data-full-screen-layer"), "{html}");
+        assert!(html.contains(">Lucía Benítez</h1>"), "{html}");
     }
 }

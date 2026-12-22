@@ -10,10 +10,10 @@ use leptos::prelude::ServerFnError;
 use uuid::Uuid;
 
 use super::users::{
-    csv, filename, ssr, Facet, FilterOptions, UserRow, UserState, UsersCursor, UsersInput,
-    UsersPage, UsersQuery, CSV_TOO_MANY, DENIED, EXPORT_PATH, NO_AREA, POSITION_TOO_LONG,
-    SEARCH_TOO_LONG, TOO_MANY_AREAS, TOO_MANY_POSITIONS, TOO_MANY_STATES, UNKNOWN_AREA,
-    UNKNOWN_STATE,
+    csv, filename, ssr, Facet, FilterOptions, Invitation, UserRow, UserState, UsersCursor,
+    UsersInput, UsersPage, UsersQuery, CSV_TOO_MANY, DENIED, EXPORT_PATH, NO_AREA,
+    POSITION_TOO_LONG, SEARCH_TOO_LONG, TOO_MANY_AREAS, TOO_MANY_POSITIONS, TOO_MANY_STATES,
+    UNKNOWN_AREA, UNKNOWN_STATE,
 };
 use crate::auth::{AuthUser, Role};
 use crate::tenant::DEMO_ORG_ID;
@@ -1096,4 +1096,74 @@ async fn the_csv_keeps_the_filters_and_every_page(pool: sqlx::PgPool) {
     assert_eq!(all.matches("\r\n").count(), 1 + 14);
     let page = page(&pool, &UsersInput::default(), None).await;
     assert_eq!((page.rows.len(), page.total), (10, 14));
+}
+
+/// Stores a link of `purpose` for account `user`, expiring at `expires`.
+async fn link(pool: &sqlx::PgPool, user: Uuid, purpose: &str, expires: &str) {
+    sqlx::query(
+        "INSERT INTO access_links (user_id, purpose, tenant_id, token_hash, expires_at) \
+         SELECT id, $2, tenant_id, sha256(id::text::bytea || $2::bytea), $3::timestamptz \
+         FROM users WHERE id = $1",
+    )
+    .bind(user)
+    .bind(purpose)
+    .bind(expires)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn each_row_says_whether_it_has_an_account_and_how_its_invitation_stands(pool: sqlx::PgPool) {
+    // NOW is 14/12/2026 12:00 in Buenos Aires (15:00 UTC).
+    let alba = named(&pool, DEMO_ORG_ID, "Alba", "2026-12-01T15:00:00Z").await;
+    let bruno = named(&pool, DEMO_ORG_ID, "Bruno", "2026-12-02T15:00:00Z").await;
+    account(
+        &pool,
+        DEMO_ORG_ID,
+        "bruno@cuenta.test",
+        bruno,
+        Some("2026-12-03T15:00:00Z"),
+    )
+    .await;
+    let cata = named(&pool, DEMO_ORG_ID, "Cata", "2026-12-03T15:00:00Z").await;
+    let user = account(&pool, DEMO_ORG_ID, "cata@cuenta.test", cata, None).await;
+    // Live: it expires on the 19th at 00:30 local (03:30 UTC).
+    link(&pool, user, "invitation", "2026-12-19T03:30:00Z").await;
+    link(&pool, user, "reset", "2026-12-15T15:00:00Z").await;
+    let dora = named(&pool, DEMO_ORG_ID, "Dora", "2026-12-04T15:00:00Z").await;
+    let user = account(&pool, DEMO_ORG_ID, "dora@cuenta.test", dora, None).await;
+    // Exactly NOW: it no longer works.
+    link(&pool, user, "invitation", NOW).await;
+    let eva = named(&pool, DEMO_ORG_ID, "Eva", "2026-12-05T15:00:00Z").await;
+    account(&pool, DEMO_ORG_ID, "eva@cuenta.test", eva, None).await;
+
+    let rows = page(&pool, &UsersInput::default(), None).await.rows;
+    let of = |id: Uuid| {
+        let row = rows.iter().find(|row| row.id == id).unwrap();
+        (row.has_account, row.invitation)
+    };
+    assert_eq!(of(alba), (false, None));
+    assert_eq!(of(bruno), (true, None));
+    assert_eq!(
+        of(cata),
+        (
+            true,
+            Some(Invitation {
+                expires_on: day("2026-12-19"),
+                expired: false
+            })
+        )
+    );
+    assert_eq!(
+        of(dora),
+        (
+            true,
+            Some(Invitation {
+                expires_on: day("2026-12-14"),
+                expired: true
+            })
+        )
+    );
+    assert_eq!(of(eva), (true, None));
 }
