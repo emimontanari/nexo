@@ -24,8 +24,9 @@
 //! Lucide sprite of the approved artboards in `design/turnos/`, and the
 //! timesheet's `scale` and the approvals' `square-pen` from the one of
 //! `design/control-horario/`, and the settings' `palette` and the roles
-//! screen's `shield-check`, `lock` and `user-x`, and the access links'
-//! `link`, `key` and `circle-check`, from the one of
+//! screen's `shield-check`, `lock` and `user-x`, the access links'
+//! `link`, `key` and `circle-check`, and the create-user wizard's
+//! `eye-off`, from the one of
 //! `design/usuarios-roles-ajustes/`, with the same caveat.
 
 use leptos::prelude::*;
@@ -222,6 +223,8 @@ lucide_icons! {
     Link => "link", r#"<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>"#;
     /// "Restablecer contraseña".
     Key => "key", r#"<path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/>"#;
+    /// "Ocultar la contraseña" (the create-user wizard, T10c).
+    EyeOff => "eye-off", r#"<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/>"#;
     /// "Listo: … quedó invitada".
     CircleCheck => "circle-check", r#"<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>"#;
     /// "Quitar" an administrator.
@@ -348,7 +351,7 @@ mod tests {
 
     #[test]
     fn every_icon_renders_non_empty_shapes() {
-        assert_eq!(IconName::ALL.len(), 82);
+        assert_eq!(IconName::ALL.len(), 83);
         assert!(IconName::ALL.contains(&IconName::ArrowRight));
         assert_eq!(IconName::ArrowRight.slug(), "arrow-right");
         let mut slugs = std::collections::HashSet::new();

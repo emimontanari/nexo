@@ -855,7 +855,7 @@ async fn admin_user(pool: &sqlx::PgPool) -> AuthUser {
 
 /// Holds the company's deactivation lock (connection 1) until the
 /// returned transaction ends.
-async fn hold_lock(pool: &sqlx::PgPool) -> sqlx::Transaction<'static, sqlx::Postgres> {
+pub(super) async fn hold_lock(pool: &sqlx::PgPool) -> sqlx::Transaction<'static, sqlx::Postgres> {
     let mut held = pool.begin().await.unwrap();
     crate::employees::ssr::lock_deactivations(&mut held, DEMO_ORG_ID)
         .await
@@ -867,7 +867,7 @@ async fn hold_lock(pool: &sqlx::PgPool) -> sqlx::Transaction<'static, sqlx::Post
 /// operations in flight reached the company's advisory lock; only those
 /// count, not a row lock or any other wait; a use hashes its password
 /// first, slow in a debug build, so this waits up to 30 s).
-async fn lock_waiters(pool: &sqlx::PgPool, n: i64) -> bool {
+pub(super) async fn lock_waiters(pool: &sqlx::PgPool, n: i64) -> bool {
     for _ in 0..1_500 {
         let waiting: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database \
