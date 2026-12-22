@@ -2,10 +2,9 @@
 //! [`COLLAB_NAV`]) and the admin console (`/admin/*`, [`ADMIN_NAV`], F0-24).
 //!
 //! Each entry carries its label, route, Lucide icon, sidebar group and who
-//! sees it: whoever holds its page's permission (the resolver's answer the
-//! shell brought, [`Held`]), or, for the pages that still decide by the
-//! stored role (T9 of `odd/tasks/usuarios-roles-ajustes.md` migrates them),
-//! the roles that see it. The desktop sidebar (see [`super::Sidebar`]) and the
+//! sees it: whoever holds one of its page's permissions (the resolver's
+//! answer the shell brought, [`Held`]; T9 of
+//! `odd/tasks/usuarios-roles-ajustes.md` moved every entry to them). The desktop sidebar (see [`super::Sidebar`]) and the
 //! mobile navigation drawer (see [`super::MobileNav`]) render from
 //! [`ShellKind::items_for`], and the current entry comes from
 //! [`active_route`], so a new module only adds one [`NavItem`] here.
@@ -45,6 +44,12 @@ pub const PANEL_HOME: &str = panel_path!();
 /// Route of the entry the panel home stands for: the Muro, a direct child
 /// of [`PANEL_HOME`] (both come from [`panel_path!`]).
 pub const HOME_ROUTE: &str = panel_path!("muro");
+
+/// Control horario: the team's table (`control_horario.ver_equipo`). Whoever
+/// only decides its corrections (`control_horario.decidir_correcciones`)
+/// reaches the section at its "Aprobaciones" tab instead
+/// ([`NavItem::landing`]).
+pub const TIME_CONTROL_ROUTE: &str = panel_path!("control-horario");
 
 /// URL of the admin console home (a landing with one card per section).
 pub const ADMIN_HOME: &str = admin_path!();
@@ -133,8 +138,9 @@ pub struct NavItem {
     pub icon: IconName,
     /// Sidebar section.
     pub group: NavGroup,
-    /// Stored roles that see the entry whatever they hold (the pages that
-    /// still decide by role).
+    /// Stored roles that see the entry whatever they hold. No entry uses it
+    /// since T9 (every one follows its permissions); it stays because the
+    /// shells' callers pass the stored role along.
     pub roles: &'static [Role],
     /// The permissions of its page: whoever holds any of them sees the
     /// entry (the page offers what each one allows).
@@ -146,9 +152,23 @@ impl NavItem {
     pub fn visible_to(&self, role: Role, held: &Held) -> bool {
         self.roles.contains(&role) || self.permissions.iter().any(|p| held.has(*p))
     }
+
+    /// This entry as a holder of `held` who sees it reaches it: Control
+    /// horario opens its "Aprobaciones" tab for whoever does not see the
+    /// team's table (they only decide the corrections; the table would
+    /// refuse them). Every other entry is unchanged.
+    pub fn landing(self, held: &Held) -> NavItem {
+        if self.route == TIME_CONTROL_ROUTE && !held.has(Permission::TimeControlTeam) {
+            NavItem {
+                route: crate::control_horario::approvals::APPROVALS_HREF,
+                ..self
+            }
+        } else {
+            self
+        }
+    }
 }
 
-const LEADERS: &[Role] = &[Role::Admin, Role::Leader];
 /// An entry only its permission shows.
 const NOBODY: &[Role] = &[];
 
@@ -211,8 +231,8 @@ pub const COLLAB_NAV: &[NavItem] = &[
         route: "/panel/aprobaciones",
         icon: IconName::Check,
         group: NavGroup::MiTrabajo,
-        roles: LEADERS,
-        permissions: &[],
+        roles: NOBODY,
+        permissions: &[Permission::LeaveTeam, Permission::LeaveDecide],
     },
     NavItem {
         label: "Asistencia",
@@ -231,16 +251,16 @@ pub const COLLAB_NAV: &[NavItem] = &[
         route: "/panel/turnos",
         icon: IconName::CalendarClock,
         group: NavGroup::MiTrabajo,
-        roles: LEADERS,
-        permissions: &[Permission::ScheduleOwn],
+        roles: NOBODY,
+        permissions: &[Permission::ScheduleOwn, Permission::ScheduleTeam],
     },
     NavItem {
         label: "Control horario",
-        route: "/panel/control-horario",
+        route: TIME_CONTROL_ROUTE,
         icon: IconName::CalendarCheck,
         group: NavGroup::MiTrabajo,
-        roles: LEADERS,
-        permissions: &[],
+        roles: NOBODY,
+        permissions: &[Permission::TimeControlTeam, Permission::TimeControlDecide],
     },
     NavItem {
         label: "Mi legajo",
@@ -331,12 +351,13 @@ impl ShellKind {
     }
 
     /// The entries of this shell a user stored as `role` who holds `held`
-    /// sees, in display order.
+    /// sees, in display order, each where it takes them
+    /// ([`NavItem::landing`]).
     pub fn items_for(self, role: Role, held: &Held) -> Vec<NavItem> {
         self.nav()
             .iter()
             .filter(|item| item.visible_to(role, held))
-            .copied()
+            .map(|item| item.landing(held))
             .collect()
     }
 
@@ -432,21 +453,21 @@ mod tests {
         let employee = routes(Role::Employee);
         let leader = routes(Role::Leader);
         let admin = routes(Role::Admin);
-        // Aprobaciones and Control horario still follow the stored role (T9
-        // moves them with their modules); every other entry follows its
-        // page's permissions, which a collaborator holds by default. Since
-        // F0-24 the collaborator app has no entry of the console.
-        let by_role: Vec<&NavItem> = COLLAB_NAV
+        // Every entry follows its page's permissions (T9): Aprobaciones and
+        // Control horario Líder's, the rest Colaborador's by default; none
+        // follows the stored role any more. Since F0-24 the collaborator app
+        // has no entry of the console.
+        assert!(COLLAB_NAV
             .iter()
-            .filter(|item| item.permissions.is_empty())
-            .collect();
-        assert!(!by_role.is_empty(), "leader-only entries exist");
-        assert!(by_role.iter().all(|item| item.roles == LEADERS));
+            .all(|item| item.roles.is_empty() && !item.permissions.is_empty()));
         assert!(COLLAB_NAV
             .iter()
             .all(|item| !item.permissions.contains(&Permission::Console)));
-        assert_eq!(employee.len(), COLLAB_NAV.len() - by_role.len());
-        assert!(!employee.contains(&"/panel/aprobaciones"));
+        let leaders_only = ["/panel/aprobaciones", "/panel/control-horario"];
+        assert_eq!(employee.len(), COLLAB_NAV.len() - leaders_only.len());
+        for route in leaders_only {
+            assert!(!employee.contains(&route), "{route}");
+        }
         assert_eq!(leader.len(), COLLAB_NAV.len());
         assert!(leader.contains(&"/panel/aprobaciones"));
         assert_eq!(admin.len(), COLLAB_NAV.len());
@@ -495,8 +516,20 @@ mod tests {
         // One of the page's permissions is enough.
         assert!(without(Role::Employee, &[Permission::LeaveRequestOwn]).contains(&"Vacaciones"));
         assert!(without(Role::Employee, &[Permission::Clock]).contains(&"Asistencia"));
-        // A leader keeps the schedule of the team.
+        // A leader keeps the schedule of the team, and loses the entry
+        // only without both.
         assert!(without(Role::Leader, &[Permission::ScheduleOwn]).contains(&"Turnos"));
+        assert!(without(Role::Leader, &[Permission::ScheduleTeam]).contains(&"Turnos"));
+        assert!(!without(
+            Role::Leader,
+            &[Permission::ScheduleOwn, Permission::ScheduleTeam]
+        )
+        .contains(&"Turnos"));
+        // Control horario: the team's table or the queue of its requests.
+        let both = [Permission::TimeControlTeam, Permission::TimeControlDecide];
+        assert!(without(Role::Leader, &both[..1]).contains(&"Control horario"));
+        assert!(without(Role::Leader, &both[1..]).contains(&"Control horario"));
+        assert!(!without(Role::Leader, &both).contains(&"Control horario"));
         // No legajo: only the general reads (and the page of one's legajo).
         let general = Held::of(Permission::all().filter(|p| {
             p.default_for(crate::permissions::SystemRole::Collaborator) && p.info().general

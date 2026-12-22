@@ -386,60 +386,23 @@ fn the_catalogue_is_one_entry_per_permission_with_consistent_holders() {
     }
 }
 
-/// The permissions whose guards T9 migrated are the applied ones; the
-/// roles screen and `ENFORCED` follow them.
+/// T9 migrated every guard of the inventory: every permission is applied,
+/// so `ENFORCED` holds and every role's screen saves what the app applies
+/// (the notice of a role whose permissions are not applied keeps its own
+/// test in `super::page_tests`).
 #[test]
-fn the_applied_permissions_are_the_migrated_ones() {
-    let applied: BTreeSet<&str> = CATALOGUE
+fn every_permission_is_applied_once_t9_migrated_every_guard() {
+    let pending: Vec<&str> = CATALOGUE
         .iter()
-        .filter(|info| info.applied)
+        .filter(|info| !info.applied)
         .map(|info| info.key)
         .collect();
-    assert_eq!(
-        applied,
-        [
-            "usuarios.ver",
-            "usuarios.exportar",
-            "usuarios.editar",
-            "usuarios.desactivar",
-            "ajustes.generales",
-            "ajustes.areas_y_puestos",
-            "vacaciones.tipos",
-            "vacaciones.politicas",
-            "vacaciones.aprobadores",
-            "vacaciones.banco_de_horas",
-            "vacaciones.importar",
-            "comunicacion.publicar_noticias",
-            "reconocimientos.decidir_canjes",
-            "consola.ingresar",
-            // Step 2: every permission of Colaborador.
-            "usuarios.ver_mi_legajo",
-            "vacaciones.solicitar",
-            "vacaciones.ver_area",
-            "reloj.fichar",
-            "reloj.ver_mis_fichadas",
-            "turnos.ver_propios",
-            "control_horario.pedir_correccion",
-            "comunicacion.ver_muro",
-            "comunicacion.ver_noticias",
-            "comunicacion.publicar",
-            "comunicacion.reaccionar_y_comentar",
-            "reconocimientos.ver",
-            "reconocimientos.reconocer",
-            "reconocimientos.canjear",
-            "reconocimientos.ver_celebraciones",
-            "organigrama.ver",
-        ]
-        .into_iter()
-        .collect::<BTreeSet<_>>()
-    );
-    let enforced = super::ENFORCED;
-    assert_eq!(enforced, CATALOGUE.iter().all(|info| info.applied));
-    assert!(!enforced, "steps 3 to 5 are not migrated");
-    // No Líder permission is migrated yet (steps 3 to 5); all of
-    // Colaborador's are.
-    assert!(!SystemRole::Leader.applied());
-    assert!(SystemRole::Collaborator.applied());
+    assert!(pending.is_empty(), "not applied: {pending:?}");
+    // `ENFORCED` is derived: true exactly when nothing is pending.
+    assert_eq!(super::ENFORCED, pending.is_empty());
+    for role in SystemRole::ALL {
+        assert!(role.applied(), "{role:?}");
+    }
     // The general reads (S18) and the floor.
     let general: BTreeSet<&str> = CATALOGUE
         .iter()
@@ -798,7 +761,9 @@ async fn the_scope_fragment_lists_what_the_schedule_lists(pool: sqlx::PgPool) {
         let user = &w.get(situation).user;
         let grants = resolve(&pool, user).await.unwrap();
         // The schedule's own view of this user, read by its own query.
-        let view = people(&pool, user.tenant_id, View::of(user)).await.unwrap();
+        let view = people(&pool, user.tenant_id, View::reading(&grants))
+            .await
+            .unwrap();
         let view: BTreeSet<Uuid> = view.into_iter().map(|person| person.id).collect();
         let team = listed(
             &pool,
@@ -818,22 +783,23 @@ async fn the_scope_fragment_lists_what_the_schedule_lists(pool: sqlx::PgPool) {
                 assert_eq!(team, view, "{situation:?}");
                 assert_eq!(own, view, "{situation:?}");
             }
-            // A leader's team: the same set; their own row is (c).
+            // A leader's team and, (c), their own row.
             Situation::Leader | Situation::OtherLeader => {
-                assert_eq!(team, view, "{situation:?}");
-                assert_eq!(own, BTreeSet::from([user.employee_id.unwrap()]));
+                let me = user.employee_id.unwrap();
+                assert_eq!(own, BTreeSet::from([me]));
+                assert_eq!(team.union(&own).copied().collect::<BTreeSet<_>>(), view);
             }
             // (a): no team any more, their own row instead.
             Situation::StoredLeaderWithoutReports => {
-                assert_eq!(view, BTreeSet::new());
+                assert_eq!(view, BTreeSet::from([w.lone]));
                 assert_eq!(team, BTreeSet::new());
-                assert_eq!(own, BTreeSet::from([w.lone]));
-            }
-            // (b): their team, newly.
-            Situation::EmployeeWithReports => {
-                assert_eq!(view, BTreeSet::from([w.boss]));
-                assert_eq!(team, BTreeSet::from([w.r3]));
                 assert_eq!(own, view);
+            }
+            // (b): their team, newly, beside their own row.
+            Situation::EmployeeWithReports => {
+                assert_eq!(view, BTreeSet::from([w.boss, w.r3]));
+                assert_eq!(team, BTreeSet::from([w.r3]));
+                assert_eq!(own, BTreeSet::from([w.boss]));
             }
             Situation::Plain => {
                 assert_eq!(team, BTreeSet::new());
@@ -884,7 +850,13 @@ async fn revoking_a_default_flips_exactly_that_permission(pool: sqlx::PgPool) {
                 .filter(|(was, is)| was != is)
                 .map(|(was, _)| was.0)
                 .collect();
-            assert_eq!(flipped, BTreeSet::from([*revoked]), "{}", revoked.key());
+            // Exporting requires seeing: `control_horario.exportar` goes
+            // with `control_horario.ver_equipo`.
+            let mut expected = BTreeSet::from([*revoked]);
+            if *revoked == Permission::TimeControlTeam {
+                expected.insert(Permission::TimeControlExport);
+            }
+            assert_eq!(flipped, expected, "{}", revoked.key());
             assert!(!after.holds(*revoked));
             // Granting it back restores everything.
             let all: Vec<String> = defaults.iter().map(|p| p.key().to_owned()).collect();
@@ -1391,4 +1363,24 @@ async fn a_deactivation_waits_for_a_removal_in_progress(pool: sqlx::PgPool) {
         .await
         .unwrap();
     assert_eq!(status, "active");
+}
+
+/// Líder needs the legajo the account signs in with: an account resolved
+/// without one (no legajo, or one the session lookup does not give it) is
+/// never Líder, even when its stored legajo leads; with it, it is.
+#[sqlx::test]
+async fn the_resolver_never_makes_a_leader_without_a_legajo(pool: sqlx::PgPool) {
+    let w = World::build(&pool).await;
+    let leader = w.get(Situation::Leader).user.clone();
+    assert_eq!(leader.employee_id, Some(w.lead));
+    let with = resolve(&pool, &leader).await.unwrap();
+    assert!(with.has_role(SystemRole::Leader));
+    assert!(with.roles().contains(&SystemRole::Leader));
+    let without = AuthUser {
+        employee_id: None,
+        ..leader
+    };
+    let without = resolve(&pool, &without).await.unwrap();
+    assert!(!without.has_role(SystemRole::Leader));
+    assert_eq!(without.roles(), Vec::<SystemRole>::new());
 }

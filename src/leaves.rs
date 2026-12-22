@@ -227,22 +227,24 @@ pub async fn create_leave_request(input: LeaveRequestInput) -> Result<Uuid, Serv
     logged("create_leave_request", user.tenant_id, result.await)
 }
 
-/// Approves or rejects a request. Only an admin or the Leader who manages
-/// the requester may decide, and never the requester themselves. A
-/// rejection needs its `reason` (S4 of `odd/tasks/vacaciones-cierre.md`);
-/// an approval takes none (a reason sent with it is ignored).
+/// Approves or rejects a request. Whoever holds `vacaciones.decidir` (an
+/// admin, a leader, a named approver: S19 of
+/// `odd/tasks/usuarios-roles-ajustes.md`) decides the requests the
+/// approver chain assigns them, and never their own. A rejection needs its
+/// `reason` (S4 of `odd/tasks/vacaciones-cierre.md`); an approval takes
+/// none (a reason sent with it is ignored).
 #[server]
 pub async fn decide_leave(
     id: String,
     approve: String,
     reason: Option<String>,
 ) -> Result<(), ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::pool;
     use crate::leaves::failures::logged;
     use crate::leaves::ssr as db;
+    use crate::permissions::{ssr::require, Permission};
 
-    let user = require_any_role(&[Role::Leader]).await?;
+    let (user, _) = require(Permission::LeaveDecide).await?;
     let result = async {
         let pool = pool().await?;
         let Some(id) = Uuid::parse_str(id.trim()).ok() else {
@@ -306,7 +308,7 @@ pub(crate) fn month_last_day(first: NaiveDate) -> Option<NaiveDate> {
 #[cfg(feature = "ssr")]
 pub mod ssr {
     use super::{LeaveRequestView, LeaveSummary};
-    use crate::auth::{AuthUser, Role};
+    use crate::auth::AuthUser;
     use chrono::NaiveDate;
     use leptos::prelude::*;
     use sqlx::{PgConnection, PgPool};
@@ -739,15 +741,21 @@ pub mod ssr {
         Ok(rows)
     }
 
-    /// Every request (any status) the caller manages, newest first, within
-    /// the caller's tenant: the whole tenant for admins, the caller's direct
-    /// reports for anyone else (nothing for an unlinked caller).
+    /// Every request (any status) of the team of `grants`, newest first,
+    /// within the caller's tenant: the whole tenant for admins, the
+    /// caller's direct reports while they hold `vacaciones.ver_equipo`, and
+    /// the requests the approver chain names them for (whoever decides one
+    /// has to reach it, S19).
     pub async fn team_requests(
         pool: &PgPool,
         user: &AuthUser,
+        grants: &crate::permissions::ssr::Grants,
     ) -> Result<Vec<LeaveRequestView>, ServerFnError> {
+        use crate::permissions::{ssr::PeopleScope, Permission};
+
         let zone = super::clock::time_zone(pool, user.tenant_id).await?;
-        if user.role == Role::Admin {
+        let team = grants.people(Permission::LeaveTeam);
+        if team == PeopleScope::Company {
             let rows = sqlx::query_as::<_, LeaveRequestView>(&format!(
                 "{} WHERE lr.tenant_id = $1 ORDER BY lr.created_at DESC",
                 request_select("$2")
@@ -764,7 +772,7 @@ pub mod ssr {
         // substitute in force): whoever may decide one has to reach it.
         // Unlinked callers with no one to decide see nothing.
         let decided = super::approver::ssr::decided_by(pool, user.tenant_id, user.id).await?;
-        let Some(manager_id) = user.employee_id else {
+        let PeopleScope::Team(manager_id) = team else {
             return Ok(sqlx::query_as::<_, LeaveRequestView>(&format!(
                 "{} WHERE lr.tenant_id = $1 AND e.id = ANY($2) \
                  ORDER BY lr.created_at DESC",
@@ -777,9 +785,10 @@ pub mod ssr {
             .await?);
         };
         let rows = sqlx::query_as::<_, LeaveRequestView>(&format!(
-            "{} WHERE lr.tenant_id = $1 AND (e.manager_id = $2 OR e.id = ANY($4)) \
+            "{} WHERE lr.tenant_id = $1 AND (({}) OR e.id = ANY($4)) \
              ORDER BY lr.created_at DESC",
-            request_select("$3")
+            request_select("$3"),
+            team.condition()
         ))
         .bind(user.tenant_id)
         .bind(manager_id)
@@ -1385,7 +1394,8 @@ pub(crate) mod tests {
         // Approval queue (the Gestión list's pending rows): admin and
         // leader (reports).
         for user in [&admin, &leader] {
-            let rows = ssr::team_requests(&pool, user).await.unwrap();
+            let grants = crate::permissions::ssr::resolve(&pool, user).await.unwrap();
+            let rows = ssr::team_requests(&pool, user, &grants).await.unwrap();
             let queue: Vec<Uuid> = rows
                 .iter()
                 .filter(|r| r.status == "pending")
@@ -2008,12 +2018,6 @@ pub(crate) mod tests {
                 "colaborador sin legajo",
             ),
             (
-                plain_boss_user.clone(),
-                plain_req,
-                &no_permission,
-                "colaborador que es jefe",
-            ),
-            (
                 other_leader.clone(),
                 led_req,
                 &no_permission,
@@ -2044,11 +2048,13 @@ pub(crate) mod tests {
         let offers = |caller: AuthUser, id: Uuid| {
             let pool = pool.clone();
             async move {
+                // Refused (no team to read, nothing to decide) offers nothing.
                 let listed = crate::vacaciones::team::ssr::requests(&pool, &caller)
                     .await
-                    .unwrap()
-                    .iter()
-                    .any(|row| row.request.id == id && row.can_decide);
+                    .is_ok_and(|rows| {
+                        rows.iter()
+                            .any(|row| row.request.id == id && row.can_decide)
+                    });
                 let detail =
                     crate::vacaciones::detail::ssr::detail(&pool, &caller, &id.to_string())
                         .await
@@ -2061,6 +2067,17 @@ pub(crate) mod tests {
         }
         assert_eq!(offers(leader.clone(), led_req).await, (true, true));
         assert_eq!(offers(admin.clone(), orphan_req).await, (true, true));
+        // (b) of T9 of `odd/tasks/usuarios-roles-ajustes.md`: a manager
+        // stored as a collaborator, with an active report, is Líder and
+        // decides that report's request (step 3 of the chain).
+        assert_eq!(
+            offers(plain_boss_user.clone(), plain_req).await,
+            (true, true)
+        );
+        assert_eq!(
+            outcome(ssr::decide(&pool, &plain_boss_user, plain_req, true).await),
+            "ok"
+        );
 
         // The Leader who manages the person, and an admin of the tenant.
         assert_eq!(
@@ -2090,7 +2107,7 @@ pub(crate) mod tests {
         assert_eq!(status(led_req).await, "approved");
         assert_eq!(status(led_req_for_admin).await, "rejected");
         assert_eq!(status(orphan_req).await, "approved");
-        assert_eq!(status(plain_req).await, "pending");
+        assert_eq!(status(plain_req).await, "approved");
     }
 
     /// The permission error `decide` returns to a caller without authority.

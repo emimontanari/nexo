@@ -218,11 +218,10 @@ pub fn short_code(name: &str) -> String {
 /// may see it, its type.
 #[server]
 pub async fn area_absences(month: String) -> Result<AbsenceCalendar, ServerFnError> {
-    use crate::auth::ssr::pool;
-    use crate::permissions::{ssr::signed_in, Permission};
+    use crate::auth::ssr::{pool, require_user};
 
-    let (user, grants) = signed_in().await?;
-    grants.check_own(Permission::LeaveArea)?;
+    // `vacaciones.ver_area`, checked by the calendar with the grants.
+    let user = require_user().await?;
     let result = async {
         let pool = pool().await?;
         // Today in the company's zone (S2 of `odd/tasks/zona-horaria-empresa.md`).
@@ -242,11 +241,11 @@ pub async fn area_overlaps(
     end: String,
     employee_id: String,
 ) -> Result<OverlapSummary, ServerFnError> {
-    use crate::auth::ssr::pool;
-    use crate::permissions::{ssr::signed_in, Permission};
+    use crate::auth::ssr::{pool, require_user};
 
-    let (user, grants) = signed_in().await?;
-    grants.check_own(Permission::LeaveArea)?;
+    // `vacaciones.ver_area` for one's own, `vacaciones.solicitar_por_otro`
+    // for someone else: checked by [`ssr::overlaps`] with the grants.
+    let user = require_user().await?;
     let result = async {
         let pool = pool().await?;
         ssr::overlaps(&pool, &user, &employee_id, &start, &end).await
@@ -254,19 +253,18 @@ pub async fn area_overlaps(
     crate::leaves::failures::logged("area_overlaps", user.tenant_id, result.await)
 }
 
-/// The team calendar of `month`: the people the viewer manages (admins:
-/// the tenant, or the department `area` when they pick one; leaders: their
-/// reports, whatever `area` says), with full detail. Employees get the
-/// role guard's error.
+/// The team calendar of `month`: the team of the viewer
+/// (`vacaciones.ver_equipo`; admins: the tenant, or the department `area`
+/// when they pick one; leaders: their reports, whatever `area` says), with
+/// full detail. Anyone else gets the permission error.
 #[server]
 pub async fn team_absence_calendar(
     month: String,
     #[server(default)] area: String,
 ) -> Result<AbsenceCalendar, ServerFnError> {
-    use crate::auth::ssr::{pool, require_any_role};
-    use crate::auth::Role;
+    use crate::auth::ssr::{pool, require_user};
 
-    let user = require_any_role(&[Role::Leader]).await?;
+    let user = require_user().await?;
     let result = async {
         let pool = pool().await?;
         // Today in the company's zone (S2 of `odd/tasks/zona-horaria-empresa.md`).
@@ -282,7 +280,9 @@ pub mod ssr {
         month_last, Absence, AbsenceCalendar, AbsentPerson, AreaChoice, AwaySummary, DailyQuota,
         LeaveKind, OverlapSummary, TypeVisibility,
     };
-    use crate::auth::{AuthUser, Role};
+    use crate::auth::AuthUser;
+    use crate::permissions::ssr::{resolve, Grants, Target};
+    use crate::permissions::Permission;
     use chrono::{Datelike, NaiveDate};
     use leptos::prelude::*;
     use sqlx::PgPool;
@@ -366,9 +366,12 @@ pub mod ssr {
             .collect()
     }
 
-    /// The calendar of `month` for `user` in `scope`. `area` (a department
-    /// id) only counts for an admin in the team scope; a malformed or
-    /// unknown one is refused, and anyone else's is ignored.
+    /// The calendar of `month` for `user` in `scope`: the área's asks
+    /// `vacaciones.ver_area` (an account without a legajo sees nobody, as
+    /// before), the team's `vacaciones.ver_equipo` (the grants are resolved
+    /// here, once). `area` (a department id) only counts for an admin in
+    /// the team scope; a malformed or unknown one is refused, and anyone
+    /// else's is ignored.
     pub async fn calendar_in(
         pool: &PgPool,
         user: &AuthUser,
@@ -377,10 +380,15 @@ pub mod ssr {
         today: NaiveDate,
         area: &str,
     ) -> Result<AbsenceCalendar, ServerFnError> {
+        let grants = resolve(pool, user).await?;
+        match scope {
+            Scope::Area => grants.check_own(Permission::LeaveArea)?,
+            Scope::Team => grants.check(Permission::LeaveTeam)?,
+        }
         let first = crate::leaves::month_first_day(month)
             .unwrap_or_else(|| today.with_day(1).unwrap_or(today));
         let last = month_last(first);
-        let admin_team = scope == Scope::Team && user.role == Role::Admin;
+        let admin_team = scope == Scope::Team && grants.can(Permission::LeaveTeam, Target::Company);
         let area = match (scope, user.employee_id) {
             (Scope::Area, Some(me)) => area_of(pool, user.tenant_id, me).await?,
             (Scope::Team, _) if admin_team && !area.trim().is_empty() => {
@@ -388,7 +396,7 @@ pub mod ssr {
             }
             _ => None,
         };
-        let people = people(pool, user, scope, area.as_ref().map(|a| a.0)).await?;
+        let people = people(pool, user, &grants, scope, area.as_ref().map(|a| a.0)).await?;
         let ids: Vec<Uuid> = people.iter().map(|p| p.0).collect();
         let rows = requests(pool, user.tenant_id, &ids, first, last).await?;
         // The área's cap counts the listed people (the área itself).
@@ -407,18 +415,23 @@ pub mod ssr {
         // listed people one leads.
         let leads = people
             .iter()
-            .any(|p| p.3.is_some() && p.3 == user.employee_id);
-        let visibility = match (scope, user.role) {
-            (Scope::Team, _) | (_, Role::Admin) => TypeVisibility::Everyone,
+            .any(|p| sees_detail(user, &grants, scope, p.0) && user.employee_id != Some(p.0));
+        let admin = grants.can(Permission::LeaveTeam, Target::Company);
+        let visibility = match scope {
+            Scope::Team => TypeVisibility::Everyone,
+            _ if admin => TypeVisibility::Everyone,
             _ if leads => TypeVisibility::OwnAndReports,
             _ => TypeVisibility::Own,
         };
         let people = people
             .into_iter()
-            .map(|(id, name, area, manager)| {
-                let full = sees_detail(user, scope, id, manager);
-                // Who may open the detail ([`super::super::detail`]).
-                let opens = full && (user.role != Role::Employee || user.employee_id == Some(id));
+            .map(|(id, name, area, _manager)| {
+                let full = sees_detail(user, &grants, scope, id);
+                // Who may open the detail ([`super::super::detail`]): one's
+                // own, and the team's (`vacaciones.ver_equipo`).
+                let opens = full
+                    && (user.employee_id == Some(id)
+                        || grants.can(Permission::LeaveTeam, Target::People(&[id])));
                 let absences = rows
                     .iter()
                     .filter(|row| row.1 == id)
@@ -532,7 +545,16 @@ pub mod ssr {
         start: &str,
         end: &str,
     ) -> Result<OverlapSummary, ServerFnError> {
-        let target = target(pool, user, person).await?;
+        let grants = resolve(pool, user).await?;
+        // One's own (no one named, or one's own id): `vacaciones.ver_area`.
+        let own = person.trim().is_empty()
+            || Uuid::parse_str(person.trim()).is_ok_and(|id| Some(id) == user.employee_id);
+        let target = if own {
+            grants.check_own(Permission::LeaveArea)?;
+            user.employee_id
+        } else {
+            target(pool, user, &grants, person).await?
+        };
         let (from, to) = range(start, end)?;
         let mut summary = OverlapSummary {
             start: from,
@@ -581,18 +603,19 @@ pub mod ssr {
     }
 
     /// The legajo a drawer question is about: `user`'s own for an empty
-    /// `person` (`None` without one), otherwise someone `user` manages
-    /// ([`managed`]). Shared by the overlaps and the área quota (S6 of
-    /// `odd/tasks/politicas-empresa.md`).
+    /// `person` (`None` without one), otherwise someone `user` requests for
+    /// with `grants` ([`managed`]). Shared by the overlaps and the área
+    /// quota (S6 of `odd/tasks/politicas-empresa.md`).
     pub async fn target(
         pool: &PgPool,
         user: &AuthUser,
+        grants: &Grants,
         person: &str,
     ) -> Result<Option<Uuid>, ServerFnError> {
         if person.trim().is_empty() {
             Ok(user.employee_id)
         } else {
-            Ok(Some(managed(pool, user, person).await?))
+            Ok(Some(managed(pool, user.tenant_id, grants, person).await?))
         }
     }
 
@@ -605,17 +628,23 @@ pub mod ssr {
         }
     }
 
-    /// The legajo `person` when `user` manages it (leaders: their reports;
-    /// admins: the tenant), the scope of "Solicitar por alguien"
-    /// ([`super::super::team::ssr::create_for`]); anyone else, an employee
-    /// asking or a malformed id gets the permission error.
-    async fn managed(pool: &PgPool, user: &AuthUser, person: &str) -> Result<Uuid, ServerFnError> {
+    /// The legajo `person` when `grants` request on their behalf
+    /// (`vacaciones.solicitar_por_otro`: a leader's active reports, the
+    /// tenant's active people for an admin), the scope of "Solicitar por
+    /// alguien" ([`super::super::team::ssr::create_for`]); anyone else,
+    /// someone without the permission or a malformed id gets the permission
+    /// error.
+    async fn managed(
+        pool: &PgPool,
+        tenant: Uuid,
+        grants: &Grants,
+        person: &str,
+    ) -> Result<Uuid, ServerFnError> {
         let denied = || ServerFnError::new("No tenés permisos para esta acción.");
-        if !matches!(user.role, Role::Admin | Role::Leader) {
-            return Err(denied());
-        }
+        grants.check(Permission::LeaveOnBehalf)?;
         let id = Uuid::parse_str(person.trim()).map_err(|_| denied())?;
-        let people = super::super::team::ssr::managed_people(pool, user).await?;
+        let scope = grants.people(Permission::LeaveOnBehalf);
+        let people = super::super::team::ssr::people_in(pool, tenant, scope).await?;
         people
             .iter()
             .any(|p| p.0 == id)
@@ -642,30 +671,31 @@ pub mod ssr {
     }
 
     /// S6: the leave type of `person`'s absences is for admins, the person
-    /// themselves and their manager. The team scope only lists people the
-    /// viewer manages.
-    fn sees_detail(user: &AuthUser, scope: Scope, person: Uuid, manager: Option<Uuid>) -> bool {
+    /// themselves and their leader (`vacaciones.ver_equipo` over them). The
+    /// team scope only lists the viewer's team.
+    fn sees_detail(user: &AuthUser, grants: &Grants, scope: Scope, person: Uuid) -> bool {
         scope == Scope::Team
-            || user.role == Role::Admin
-            || user
-                .employee_id
-                .is_some_and(|me| me == person || Some(me) == manager)
+            || user.employee_id == Some(person)
+            || grants.can(Permission::LeaveTeam, Target::People(&[person]))
     }
 
     /// The people `scope` lists for `user`: the active people of `area` in
     /// the tenant, or only `user` without an área (área scope), or those
-    /// `user` manages (team, the scope of the rest of Gestión:
-    /// [`super::super::team::ssr::managed_people`]), or the active people
+    /// `user` reads (team, `vacaciones.ver_equipo`, the scope of the rest of
+    /// Gestión: [`super::super::team::ssr::people_in`]), or the active people
     /// of the área an admin picked (team with `area`, checked by the caller).
     async fn people(
         pool: &PgPool,
         user: &AuthUser,
+        grants: &Grants,
         scope: Scope,
         area: Option<Uuid>,
     ) -> Result<Vec<Person>, ServerFnError> {
         let me = match (scope, area) {
             (Scope::Team, None) => {
-                let managed = super::super::team::ssr::managed_people(pool, user).await?;
+                let team = grants.people(Permission::LeaveTeam);
+                let managed =
+                    super::super::team::ssr::people_in(pool, user.tenant_id, team).await?;
                 return Ok(managed
                     .into_iter()
                     .map(|(id, name, _email, area)| (id, name, area, None))

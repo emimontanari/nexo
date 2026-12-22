@@ -163,13 +163,18 @@ async fn a_request_goes_to_the_leader_or_else_to_the_admins(pool: sqlx::PgPool) 
         admins("Raúl Prueba pidió un permiso")
     );
 
-    // A manager who is a plain employee decides nothing: the admins.
+    // A manager stored as a plain employee, with an active report, is
+    // Líder ((b) of T9 of `odd/tasks/usuarios-roles-ajustes.md`): step 3
+    // names them, so they are told.
     set_manager(&pool, t.olga, Some(t.raul)).await;
     let olga = login(&app, "olga@nexo.test").await;
     own(&app, &olga, &input("enfermedad", fday(30), fday(30))).await;
     assert_eq!(
         owned(taken(&pool).await),
-        admins("Olga Prueba pidió un permiso")
+        [(
+            "raul@nexo.test".to_owned(),
+            "Olga Prueba pidió un permiso".to_owned()
+        )]
     );
 
     // A leader whose legajo is inactive: the admins.

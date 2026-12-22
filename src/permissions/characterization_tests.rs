@@ -13,8 +13,16 @@
 //! form). Calls that would write pass made-up ids or empty forms, so the
 //! world stays as built.
 //!
-//! Every row of the inventory is either compared there or characterized
-//! here ([`every_inventory_row_is_compared_or_characterized`]).
+//! The Líder rows (steps 3 to 5) act over people: their verdict is the one
+//! over the caller's direct report ([`Targets::report`]; who has none gets
+//! somebody else's report), and the same call must refuse what lies
+//! beyond the caller's scope — somebody of the company who is not their
+//! report, a set mixing both, another company's legajo and, where the site
+//! says so, oneself ([`over_team`]); reaching any of those is
+//! [`Verdict::Beyond`], which no row expects.
+//!
+//! Every row of the inventory is characterized here, or explicitly
+//! excluded as no permission's ([`every_inventory_row_is_characterized_or_excluded`]).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -39,6 +47,8 @@ pub(super) enum Verdict {
     Denied,
     /// Refused because the account has no legajo.
     NoLegajo,
+    /// Reached somebody beyond the caller's scope ([`over_team`]).
+    Beyond,
 }
 
 /// The legajo refusal of the features of one's own.
@@ -53,6 +63,17 @@ pub(super) fn verdict<T>(result: Result<T, ServerFnError>) -> Verdict {
             NO_LEGAJO => Verdict::NoLegajo,
             _ => Verdict::Passed,
         },
+    }
+}
+
+/// The verdict of a call over people as an authority check: let through,
+/// or refused for any reason (another company's legajo is refused as not
+/// found, which is a refusal too).
+pub(super) fn strict<T>(result: Result<T, ServerFnError>) -> Verdict {
+    if result.is_ok() {
+        Verdict::Passed
+    } else {
+        Verdict::Denied
     }
 }
 
@@ -73,6 +94,19 @@ pub(super) enum Who {
     NoLegajo,
 }
 
+/// The legajos a call over people is tried on, for one caller.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Targets {
+    /// The caller's active direct report; for who has none, somebody
+    /// else's report (never the caller).
+    pub report: Uuid,
+    /// Somebody of the caller's company who is neither their report nor
+    /// themselves.
+    pub stranger: Uuid,
+    /// A legajo of the other company.
+    pub foreign: Uuid,
+}
+
 /// What a call gets to work with.
 #[derive(Clone)]
 pub(super) struct Ctx {
@@ -80,6 +114,7 @@ pub(super) struct Ctx {
     pub user: AuthUser,
     /// What the shell brings for the user (`panel_session`).
     pub held: Held,
+    pub targets: Targets,
 }
 
 pub(super) type Call = Box<dyn Fn(Ctx) -> Pin<Box<dyn Future<Output = Verdict>>>>;
@@ -106,14 +141,28 @@ pub(super) enum Expect {
     /// Everyone with a legajo (Colaborador); the account without one gets
     /// what it got before (S18): the verdict given.
     Collaborator(Verdict),
+    /// Administrador, and whoever has an active direct report (Líder),
+    /// over that report: (a) the stored leader without reports is refused,
+    /// (b) the stored employee with one passes.
+    Leader,
 }
 
 impl Expect {
-    fn of(self, who: Who) -> Verdict {
+    pub(super) fn of(self, who: Who) -> Verdict {
         match self {
             Expect::AdminOnly => offered(matches!(
                 who,
                 Who::In(Situation::Admin) | Who::In(Situation::OtherAdmin)
+            )),
+            Expect::Leader => offered(matches!(
+                who,
+                Who::In(
+                    Situation::Admin
+                        | Situation::OtherAdmin
+                        | Situation::Leader
+                        | Situation::EmployeeWithReports
+                        | Situation::OtherLeader
+                )
             )),
             Expect::Collaborator(no_legajo) => match who {
                 Who::In(_) => Verdict::Passed,
@@ -143,6 +192,80 @@ fn row(site: &'static str, permission: P, expect: Expect, call: Call) -> Row {
 /// A made-up id: nothing of any company.
 fn nobody() -> String {
     Uuid::new_v4().to_string()
+}
+
+/// Whether a call over people may name oneself.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Oneself {
+    /// Never, not even Administrador (one's own request).
+    Never,
+    /// Only Administrador, who reaches the whole company.
+    AdminOnly,
+    /// Anyone who reaches the rest (one's own row of a list).
+    Anyone,
+}
+
+/// A call over the legajos it is given.
+pub(super) type Over = Box<dyn Fn(Vec<Uuid>) -> Pin<Box<dyn Future<Output = Verdict>>>>;
+
+/// The verdict of `reached` over the caller's report, once the same call
+/// refused what lies beyond the caller's scope: another company's legajo,
+/// and for anyone but Administrador somebody who is not their report and
+/// (when `sets`) a set mixing both; oneself as `oneself` says. Reaching any
+/// of those is [`Verdict::Beyond`].
+pub(super) async fn over_team(c: &Ctx, oneself: Oneself, sets: bool, reached: Over) -> Verdict {
+    let t = c.targets;
+    let admin = c.user.role == crate::auth::Role::Admin;
+    let main = reached(vec![t.report]).await;
+    let mut beyond = Vec::new();
+    if reached(vec![t.foreign]).await == Verdict::Passed {
+        beyond.push("another company");
+    }
+    if !admin {
+        if reached(vec![t.stranger]).await == Verdict::Passed {
+            beyond.push("not their report");
+        }
+        if sets && reached(vec![t.report, t.stranger]).await == Verdict::Passed {
+            beyond.push("a mixed set");
+        }
+    }
+    if let Some(me) = c.user.employee_id {
+        let allowed = match oneself {
+            Oneself::Never => false,
+            Oneself::AdminOnly => admin,
+            Oneself::Anyone => true,
+        };
+        if !allowed && reached(vec![me]).await == Verdict::Passed {
+            beyond.push("oneself");
+        }
+    }
+    if beyond.is_empty() {
+        main
+    } else {
+        eprintln!("{:?} reached {beyond:?}", c.user.email);
+        Verdict::Beyond
+    }
+}
+
+/// [`over_team`] of a call: `over!(c, oneself, sets, |c, ids| body)`.
+macro_rules! over {
+    ($c:ident, $oneself:expr, $sets:expr, |$c2:ident, $ids:ident| $body:expr) => {{
+        let c2 = $c.clone();
+        over_team(
+            &$c,
+            $oneself,
+            $sets,
+            Box::new(move |$ids: Vec<Uuid>| {
+                let $c2 = c2.clone();
+                Box::pin(async move {
+                    #[allow(unused_variables)]
+                    let $c2 = $c2;
+                    $body
+                }) as Pin<Box<dyn Future<Output = Verdict>>>
+            }),
+        )
+        .await
+    }};
 }
 
 /// Step 1 of the plan (L22): the console's guards, Administrador only.
@@ -524,6 +647,406 @@ pub(super) fn collaborator_rows(posts: &Posts) -> Vec<Row> {
     rows
 }
 
+/// The published schedule rule of `legajo` (a rest day), created the
+/// first time it is asked for: what the schedule's per-rule calls name.
+/// Publishing or discarding a rule without a pending change changes
+/// nothing, so every caller finds the world as built.
+async fn published_rule(pool: &sqlx::PgPool, legajo: Uuid) -> Uuid {
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM shift_entry_rules WHERE employee_id = $1 AND published_at IS NOT NULL",
+    )
+    .bind(legajo)
+    .fetch_optional(pool)
+    .await
+    .unwrap();
+    if let Some(id) = existing {
+        return id;
+    }
+    sqlx::query_scalar(
+        "INSERT INTO shift_entry_rules \
+             (tenant_id, employee_id, start_date, kind, frequency, published_at) \
+         SELECT tenant_id, id, '2026-03-02', 'rest', 'once', now() FROM employees \
+         WHERE id = $1 RETURNING id",
+    )
+    .bind(legajo)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Step 3 of the plan (L22): the schedule's Líder guards (and what was
+/// left of the repository's). With the default grants they answer
+/// Administrador and whoever has an active direct report, over that
+/// report: (a) and (b) of `super` are the rows' verdicts for the stored
+/// leader without reports and the stored employee with one.
+#[rustfmt::skip]
+pub(super) fn turnos_rows() -> Vec<Row> {
+    use crate::permissions::ssr::{reaches, resolve};
+    use crate::turnos::assignment::{self as schedule, ssr::View};
+    use crate::turnos::copy::{self, DuplicateInput};
+    use crate::turnos::grid::Viewer;
+    use crate::turnos::schedule::ScheduleEdit;
+    use crate::turnos::server as shifts;
+    use Expect::{AdminOnly as A, Leader as L};
+
+    let strings = |ids: &[Uuid]| ids.iter().map(Uuid::to_string).collect::<Vec<_>>();
+    let duplicate = move |ids: &[Uuid]| DuplicateInput {
+        employee_ids: strings(ids),
+        period: copy::WEEK.into(),
+        from: "2026-03-02".into(),
+        to: "2026-03-09".into(),
+    };
+    let mut rows = vec![
+        row("turnos/assignment.rs:48 assign_shift_entries", P::ScheduleAssign, L, call!(|c| verdict(
+            schedule::assign_shift_entries(Default::default()).await))),
+        // The rule every write asks, over the ids a client sends: the
+        // schedule's own check answers what `reaches` answers.
+        row("turnos/assignment.rs:335 confirm_writes", P::ScheduleAssign, L, call!(|c| over!(c, Oneself::AdminOnly, true, |c, ids| {
+            let grants = resolve(&c.pool, &c.user).await.unwrap();
+            let mut conn = c.pool.acquire().await.unwrap();
+            let confirmed = strict(View::over(&grants, P::ScheduleAssign)
+                .confirm_writes(&mut conn, c.user.tenant_id, &ids)
+                .await);
+            let reached = reaches(&mut conn, &grants, P::ScheduleAssign, &ids).await.unwrap();
+            if offered(reached) == confirmed { confirmed } else { Verdict::Beyond }
+        }))),
+        row("turnos/copy.rs:78 paste_schedule", P::ScheduleAssign, L, call!(|c| verdict(
+            copy::paste_schedule(Default::default()).await))),
+        row("turnos/copy.rs:94 preview_duplicate", P::ScheduleAssign, L, call!(|c| verdict(
+            copy::preview_duplicate(Default::default()).await))),
+        row("turnos/copy.rs:110 duplicate_schedule", P::ScheduleAssign, L, call!(|c| verdict(
+            copy::duplicate_schedule(Default::default()).await))),
+        // The preview writes nothing: it rolls its transaction back.
+        row("turnos/copy.rs:246 confirm_writes of a copy", P::ScheduleAssign, L, call!(|c| over!(c, Oneself::AdminOnly, true, |c, ids| {
+            strict(copy::preview_duplicate(duplicate(&ids)).await)
+        }))),
+        // Nothing is pending in the world: publishing publishes nothing.
+        row("turnos/assignment.rs:181 publish_schedule", P::SchedulePublish, L, call!(|c| verdict(
+            schedule::publish_schedule().await))),
+        row("turnos/assignment.rs:198 publish_schedule_change", P::SchedulePublish, L, call!(|c| over!(c, Oneself::AdminOnly, false, |c, ids| {
+            let rule = published_rule(&c.pool, ids[0]).await;
+            strict(schedule::publish_schedule_change(rule.to_string()).await)
+        }))),
+        row("turnos/assignment.rs:216 discard_schedule_change", P::SchedulePublish, L, call!(|c| over!(c, Oneself::AdminOnly, false, |c, ids| {
+            let rule = published_rule(&c.pool, ids[0]).await;
+            strict(schedule::discard_schedule_change(rule.to_string()).await)
+        }))),
+        // A shift's own fields are the repository's.
+        row("turnos/assignment.rs:365 confirm_repository", P::ShiftCatalogEdit, A, call!(|c| verdict(
+            schedule::save_schedule_edit(ScheduleEdit { shift: Some(Default::default()), ..Default::default() }).await))),
+        row("turnos/server.rs:28 admin_shift_templates", P::ShiftCatalogView, L, call!(|c| verdict(
+            shifts::admin_shift_templates().await))),
+        row("turnos/server.rs:101 admin_shift_patterns", P::ShiftCatalogView, L, call!(|c| verdict(
+            shifts::admin_shift_patterns().await))),
+        row("turnos/grid.rs:107 Viewer::writes", P::ScheduleAssign, L, call!(|c| offered(Viewer::of(&c.held).writes()))),
+        row("turnos/grid.rs:107 Viewer::repository", P::ShiftCatalogEdit, A, call!(|c| offered(Viewer::of(&c.held).repository()))),
+        // The week's people: the team (drafts included) beside one's own
+        // published row, which anyone with a legajo sees ((c) of `super`).
+        row("turnos/assignment.rs:236+319 schedule_week's people (View::of)", P::ScheduleTeam, L, call!(|c| over!(c, Oneself::Anyone, true, |c, ids| {
+            match schedule::schedule_week("2026-03-02".into()).await {
+                Ok(range) => offered(ids.iter().all(|id| range.people.iter().any(|p| p.id == *id))),
+                Err(_) => Verdict::Denied,
+            }
+        }))),
+    ];
+    // The schedule's writes behind the guard, one row each (empty forms).
+    let writes: Vec<(&'static str, P, Call)> = vec![
+        ("turnos/assignment.rs:63 assign_rest_day", P::ScheduleAssign, call!(|c| verdict(
+            schedule::assign_rest_day(Default::default()).await))),
+        ("turnos/assignment.rs:79 clear_scheduled_day", P::ScheduleAssign, call!(|c| verdict(
+            schedule::clear_scheduled_day(Default::default()).await))),
+        ("turnos/assignment.rs:95 assign_pattern", P::ScheduleAssign, call!(|c| verdict(
+            schedule::assign_pattern(Default::default()).await))),
+        ("turnos/assignment.rs:111 update_shift_entry", P::ScheduleAssign, call!(|c| verdict(
+            schedule::update_shift_entry(nobody(), Default::default()).await))),
+        ("turnos/assignment.rs:130 update_pattern_assignment", P::ScheduleAssign, call!(|c| verdict(
+            schedule::update_pattern_assignment(nobody(), Default::default()).await))),
+        ("turnos/assignment.rs:146 save_schedule_edit", P::ScheduleAssign, call!(|c| verdict(
+            schedule::save_schedule_edit(Default::default()).await))),
+        ("turnos/assignment.rs:163 delete_shift_entry", P::ScheduleAssign, call!(|c| verdict(
+            schedule::delete_shift_entry(nobody()).await))),
+        ("turnos/assignment.rs:198 publish_schedule_change (gate)", P::SchedulePublish, call!(|c| verdict(
+            schedule::publish_schedule_change(nobody()).await))),
+        ("turnos/assignment.rs:216 discard_schedule_change (gate)", P::SchedulePublish, call!(|c| verdict(
+            schedule::discard_schedule_change(nobody()).await))),
+    ];
+    for (site, permission, call) in writes {
+        rows.push(row(site, permission, L, call));
+    }
+    rows
+}
+
+/// A pending request of correction of `legajo` (asked by an account of
+/// its company), created the first time it is asked for: what deciding
+/// names. It asks for no change, so approving it applies nothing and it
+/// stays pending ("ya no se puede aplicar"): every caller finds it as
+/// built.
+async fn pending_correction(pool: &sqlx::PgPool, legajo: Uuid) -> Uuid {
+    let existing: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM attendance_requests WHERE employee_id = $1")
+            .bind(legajo)
+            .fetch_optional(pool)
+            .await
+            .unwrap();
+    if let Some(id) = existing {
+        return id;
+    }
+    sqlx::query_scalar(
+        "INSERT INTO attendance_requests \
+             (tenant_id, employee_id, day, reason, requested_by, created_at) \
+         SELECT e.tenant_id, e.id, '2026-03-02', 'Motivo', \
+                (SELECT u.id FROM users u WHERE u.tenant_id = e.tenant_id ORDER BY u.id LIMIT 1), \
+                '2026-03-03T12:00:00Z' \
+         FROM employees e WHERE e.id = $1 RETURNING id",
+    )
+    .bind(legajo)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Step 4 of the plan (L22): the time control's Líder guards. With the
+/// default grants they answer Administrador and whoever has an active
+/// direct report, over that report ((a) and (b) of `super`).
+#[rustfmt::skip]
+pub(super) fn control_rows() -> Vec<Row> {
+    use crate::control_horario::corrections::{correct_day, open_day, CorrectionInput, DayRef};
+    use crate::control_horario::export::{ssr::export_at, ReportKind};
+    use crate::control_horario::requests::{approvals, decide_request, pending_requests, Decision};
+    use crate::control_horario::timesheet::{person_timesheet, SheetInput};
+    use crate::control_horario::{ssr::evaluate_at, time_control, ControlInput};
+    use Expect::Leader as L;
+
+    let now = Utc.with_ymd_and_hms(2026, 3, 4, 15, 0, 0).unwrap();
+    let day = |ids: &[Uuid]| ControlInput {
+        date: "2026-03-02".into(),
+        people: ids.iter().map(Uuid::to_string).collect(),
+        ..Default::default()
+    };
+    let shows = |report: &crate::control_horario::ControlReport, ids: &[Uuid]| {
+        offered(ids.iter().all(|id| report.rows.iter().any(|row| row.person.id == *id)))
+    };
+    vec![
+        row("control_horario.rs:404+482 time_control", P::TimeControlTeam, L, call!(|c| verdict(
+            time_control(day(&[])).await))),
+        row("control_horario.rs:482 time_control's people", P::TimeControlTeam, L, call!(|c| over!(c, Oneself::AdminOnly, true, |c, ids| {
+            match time_control(day(&ids)).await {
+                Ok(report) => shows(&report, &ids),
+                Err(_) => Verdict::Denied,
+            }
+        }))),
+        row("control_horario/timesheet.rs:66 person_timesheet", P::TimeControlTeam, L, call!(|c| over!(c, Oneself::AdminOnly, false, |c, ids| {
+            strict(person_timesheet(SheetInput {
+                employee: ids[0].to_string(),
+                date: "2026-03-02".into(),
+                ..Default::default()
+            }).await)
+        }))),
+        row("control_horario/export.rs:647 attendance CSV", P::TimeControlExport, L, call!(|c| verdict(
+            export_at(&c.pool, &c.user, &Default::default(), ReportKind::Consolidated, now).await))),
+        // The CSV is the page's own computation over the export's scope.
+        row("control_horario/export.rs:647 attendance CSV's people", P::TimeControlExport, L, call!(|c| over!(c, Oneself::AdminOnly, true, |c, ids| {
+            match evaluate_at(&c.pool, &c.user, P::TimeControlExport, &day(&ids), now).await {
+                Ok(evaluated) => shows(&evaluated.report, &ids),
+                Err(_) => Verdict::Denied,
+            }
+        }))),
+        row("control_horario/corrections.rs:292 open_day", P::TimeControlCorrect, L, call!(|c| over!(c, Oneself::AdminOnly, false, |c, ids| {
+            strict(open_day(DayRef { employee: ids[0].to_string(), date: "2026-03-02".into() }).await)
+        }))),
+        // Without a reason: refused for that, past the guard.
+        row("control_horario/corrections.rs:305+585 correct_day", P::TimeControlCorrect, L, call!(|c| verdict(
+            correct_day(CorrectionInput {
+                day: DayRef { employee: c.targets.report.to_string(), date: "2026-03-02".into() },
+                ..Default::default()
+            }).await))),
+        row("control_horario/requests.rs:276+582 approvals", P::TimeControlDecide, L, call!(|c| verdict(approvals().await))),
+        row("control_horario/requests.rs:289+582 pending_requests", P::TimeControlDecide, L, call!(|c| verdict(
+            pending_requests().await))),
+        // Past the guard a request without changes stays pending.
+        row("control_horario/requests.rs:302+847 decide_request", P::TimeControlDecide, L, call!(|c| over!(c, Oneself::Never, false, |c, ids| {
+            let request = pending_correction(&c.pool, ids[0]).await;
+            verdict(decide_request(Decision { request: request.to_string(), approve: true, note: String::new() }).await)
+        }))),
+        row("shell/nav.rs Control horario", P::TimeControlTeam, L, call!(|c| nav(&c, "Control horario", P::TimeControlTeam))),
+    ]
+}
+
+/// The pending request of `legajo` (May 2026, the company's vacations),
+/// created the first time it is asked for, in either company (company B
+/// gets the type first): what deciding, annulling and the detail name.
+/// Every call names it without changing it (a rejection without its
+/// reason, an annulment of a request that is not approved).
+pub(super) async fn pending_leave(pool: &sqlx::PgPool, legajo: Uuid) -> Uuid {
+    let existing: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM leave_requests WHERE employee_id = $1")
+            .bind(legajo)
+            .fetch_optional(pool)
+            .await
+            .unwrap();
+    if let Some(id) = existing {
+        return id;
+    }
+    // Company B has no catalogue: it gets a copy of A's vacation type.
+    sqlx::query(
+        "INSERT INTO leave_types \
+         SELECT (jsonb_populate_record(NULL::leave_types, \
+                    to_jsonb(t) || jsonb_build_object('id', gen_random_uuid(), \
+                                                      'tenant_id', e.tenant_id))).* \
+         FROM leave_types t, employees e \
+         WHERE e.id = $1 AND t.tenant_id = $2 AND t.code = 'vacaciones' \
+           AND NOT EXISTS (SELECT 1 FROM leave_types o \
+                           WHERE o.tenant_id = e.tenant_id AND o.code = 'vacaciones')",
+    )
+    .bind(legajo)
+    .bind(crate::tenant::DEMO_ORG_ID)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO leave_requests \
+             (tenant_id, employee_id, leave_type_id, start_date, end_date, status) \
+         SELECT e.tenant_id, e.id, t.id, '2026-05-04', '2026-05-05', 'pending' \
+         FROM employees e JOIN leave_types t ON t.tenant_id = e.tenant_id \
+         WHERE e.id = $1 AND t.code = 'vacaciones' RETURNING id",
+    )
+    .bind(legajo)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// The verdict of a call that, once authorized, fails for one of `past`
+/// (the reason of the call's own made-up input): let through for those or
+/// a success, refused for anything else (the permission error, one's own
+/// request, an unknown request of another company).
+pub(super) fn past_the_guard<T>(result: Result<T, ServerFnError>, past: &[&str]) -> Verdict {
+    match result {
+        Ok(_) => Verdict::Passed,
+        Err(err) => offered(past.contains(&crate::attendance::clock::refusal_text(&err).as_str())),
+    }
+}
+
+/// What `create_leave_request_for` adds over `ids` for the caller: `None`
+/// when they do not request for them at all.
+async fn on_behalf(c: &Ctx, ids: &[Uuid]) -> Option<crate::vacaciones::team::ssr::BehalfExtras> {
+    use crate::permissions::ssr::{reaches, resolve};
+    let grants = resolve(&c.pool, &c.user).await.unwrap();
+    let mut conn = c.pool.acquire().await.unwrap();
+    let reached = grants.holds(P::LeaveOnBehalf)
+        && reaches(&mut conn, &grants, P::LeaveOnBehalf, ids)
+            .await
+            .unwrap();
+    reached.then(|| crate::vacaciones::team::ssr::behalf_extras(&grants, ids[0]))
+}
+
+/// Step 5 of the plan (L22): Vacaciones, the team and its decisions. With
+/// the default grants they answer Administrador and whoever has an active
+/// direct report, over that report ((a) and (b) of `super`; (b) includes
+/// step 3 of the approver chain). The two permissions Líder does not hold
+/// by default answer Administrador only.
+#[rustfmt::skip]
+pub(super) fn vacaciones_rows() -> Vec<Row> {
+    use crate::leaves::annul::{annul_leave, ssr::NOT_APPROVED};
+    use crate::leaves::reasons::REJECTION_REQUIRED;
+    use crate::leaves::{decide_leave, LeaveRequestInput};
+    use crate::vacaciones::absences::team_absence_calendar;
+    use crate::vacaciones::data::leave_balances_in_period;
+    use crate::vacaciones::detail::leave_request_detail;
+    use crate::vacaciones::team::{
+        bulk_decide_leaves, create_leave_request_for, team_leave_balances, team_leave_requests,
+        team_requests_csv,
+    };
+    use Expect::{AdminOnly as A, Leader as L};
+
+    /// What a request on behalf without a type answers past the guard.
+    const NO_TYPE: &str = "Elegí un tipo de permiso.";
+    vec![
+        row("vacaciones/team.rs:266 team_leave_requests", P::LeaveTeam, L, call!(|c| verdict(team_leave_requests().await))),
+        row("vacaciones/team.rs:277 team_requests_csv", P::LeaveTeamExport, L, call!(|c| verdict(
+            team_requests_csv(Default::default()).await))),
+        row("vacaciones/team.rs:319 team_leave_balances", P::LeaveTeam, L, call!(|c| verdict(team_leave_balances().await))),
+        row("vacaciones/team.rs:375 team_leave_balances' people", P::LeaveTeam, L, call!(|c| over!(c, Oneself::AdminOnly, true, |c, ids| {
+            match team_leave_balances().await {
+                Ok(team) => offered(ids.iter().all(|id| team.members.iter().any(|m| m.id == *id))),
+                Err(_) => Verdict::Denied,
+            }
+        }))),
+        row("vacaciones/absences.rs:265 team_absence_calendar", P::LeaveTeam, L, call!(|c| verdict(
+            team_absence_calendar(String::new(), String::new()).await))),
+        row("vacaciones/absences.rs:265+379 team_absence_calendar's people", P::LeaveTeam, L, call!(|c| over!(c, Oneself::AdminOnly, true, |c, ids| {
+            match team_absence_calendar("2026-05".into(), String::new()).await {
+                Ok(calendar) => offered(ids.iter().all(|id| calendar.people.iter().any(|p| p.id == *id))),
+                Err(_) => Verdict::Denied,
+            }
+        }))),
+        row("vacaciones/team.rs:299 bulk_decide_leaves", P::LeaveDecide, L, call!(|c| verdict(
+            bulk_decide_leaves(Vec::new(), "true".into(), None).await))),
+        // A rejection without its reason: refused for that, after the
+        // authority of each row.
+        row("vacaciones/team.rs:299 bulk_decide_leaves per row", P::LeaveDecide, L, call!(|c| over!(c, Oneself::Never, false, |c, ids| {
+            let request = pending_leave(&c.pool, ids[0]).await;
+            match bulk_decide_leaves(vec![request.to_string()], "false".into(), None).await {
+                Ok(outcome) => offered(outcome.rows.iter().all(|row| row.error.as_deref() == Some(REJECTION_REQUIRED))),
+                Err(_) => Verdict::Denied,
+            }
+        }))),
+        row("leaves.rs:241 decide_leave", P::LeaveDecide, L, call!(|c| verdict(decide_leave(nobody(), "true".into(), None).await))),
+        row("leaves.rs:241+approver.rs:92 decide_leave per request", P::LeaveDecide, L, call!(|c| over!(c, Oneself::Never, false, |c, ids| {
+            let request = pending_leave(&c.pool, ids[0]).await;
+            past_the_guard(decide_leave(request.to_string(), "false".into(), None).await, &[REJECTION_REQUIRED])
+        }))),
+        // Who the chain names: of the company, never oneself.
+        row("leaves/approver.rs:144 chain step 3", P::LeaveDecide, L, call!(|c| over!(c, Oneself::Never, false, |c, ids| {
+            let id = ids[0];
+            let ours: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM employees WHERE id = $1 AND tenant_id = $2)",
+            )
+            .bind(id)
+            .bind(c.user.tenant_id)
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+            let deciders = crate::leaves::approver::ssr::resolve_at(&c.pool, c.user.tenant_id, id).await.unwrap();
+            offered(ours && crate::leaves::approver::ssr::decides(&c.user, id, &deciders))
+        }))),
+        row("leaves/annul.rs:24 annul_leave", P::LeaveAnnul, L, call!(|c| verdict(annul_leave(nobody(), None).await))),
+        // The request is pending: refused for that, after the authority.
+        row("leaves/annul.rs:24+58 annul_leave per request", P::LeaveAnnul, L, call!(|c| over!(c, Oneself::Never, false, |c, ids| {
+            let request = pending_leave(&c.pool, ids[0]).await;
+            past_the_guard(annul_leave(request.to_string(), None).await, &[NOT_APPROVED])
+        }))),
+        row("vacaciones/team.rs:342 create_leave_request_for", P::LeaveOnBehalf, L, call!(|c| past_the_guard(
+            create_leave_request_for(c.targets.report.to_string(), LeaveRequestInput::default(), None).await, &[NO_TYPE]))),
+        // One's own legajo is one's own request, under its rules.
+        row("vacaciones/team.rs:342+662 create_leave_request_for per person", P::LeaveOnBehalf, L, call!(|c| over!(c, Oneself::AdminOnly, false, |c, ids| {
+            past_the_guard(create_leave_request_for(ids[0].to_string(), LeaveRequestInput::default(), None).await, &[NO_TYPE])
+        }))),
+        // One's own id is one's own balances.
+        row("vacaciones/data.rs:209 leave_balances_in_period (someone else)", P::LeaveOnBehalf, L, call!(|c| over!(c, Oneself::Anyone, false, |c, ids| {
+            strict(leave_balances_in_period(ids[0].to_string(), "2026".into()).await)
+        }))),
+        row("vacaciones/absences.rs:610 area_quota (someone else)", P::LeaveOnBehalf, L, call!(|c| over!(c, Oneself::Anyone, false, |c, ids| {
+            strict(crate::vacaciones::quota::area_quota("2026-05-04".into(), "2026-05-05".into(), ids[0].to_string()).await)
+        }))),
+        // Off for Líder by default: Administrador only, over someone of the
+        // company who is not themselves (their own request has no
+        // exception and starts when it may).
+        row("leaves/exception.rs:55 exception on behalf", P::LeaveException, A, call!(|c| over!(c, Oneself::Never, false, |c, ids| {
+            offered(on_behalf(&c, &ids).await.is_some_and(|extras| extras.exception))
+        }))),
+        row("leaves/create.rs:93 past start on behalf (role == Admin)", P::LeavePastDates, A, call!(|c| over!(c, Oneself::Never, false, |c, ids| {
+            offered(on_behalf(&c, &ids).await.is_some_and(|extras| extras.past))
+        }))),
+        row("shell/nav.rs Aprobaciones", P::LeaveTeam, L, call!(|c| nav(&c, "Aprobaciones", P::LeaveTeam))),
+        // One's own request is one's own view.
+        row("vacaciones/detail.rs:114+210 leave_request_detail", P::LeaveTeam, L, call!(|c| over!(c, Oneself::Anyone, false, |c, ids| {
+            let request = pending_leave(&c.pool, ids[0]).await;
+            strict(leave_request_detail(request.to_string()).await)
+        }))),
+    ]
+}
+
 /// Every characterized row of the inventory of `super` (the step 2 rows
 /// with an empty fixture: only their sites and permissions are read).
 pub(super) fn characterized() -> Vec<Row> {
@@ -531,39 +1054,84 @@ pub(super) fn characterized() -> Vec<Row> {
     rows.extend(collaborator_rows(&Posts {
         of: Default::default(),
     }));
+    rows.extend(turnos_rows());
+    rows.extend(control_rows());
+    rows.extend(vacaciones_rows());
     rows
+}
+
+/// One caller: who, their account, their session and the legajos a call
+/// over people is tried on.
+pub(super) struct Caller {
+    pub who: Who,
+    pub user: AuthUser,
+    pub token: String,
+    pub targets: Targets,
 }
 
 /// Everyone who calls: the seven users of the world and an account of
 /// company A without a legajo (stored `'employee'`).
-pub(super) async fn callers(pool: &sqlx::PgPool, w: &World) -> Vec<(Who, AuthUser, String)> {
-    let mut all: Vec<(Who, AuthUser, String)> = Situation::ALL
+pub(super) async fn callers(pool: &sqlx::PgPool, w: &World) -> Vec<Caller> {
+    let targets = |who: Who| {
+        let (report, stranger, foreign) = match who {
+            Who::In(
+                Situation::Admin | Situation::Leader | Situation::StoredLeaderWithoutReports,
+            )
+            | Who::NoLegajo => (w.r1, w.r3, w.b_report),
+            Who::In(Situation::EmployeeWithReports) => (w.r3, w.r1, w.b_report),
+            Who::In(Situation::Plain) => (w.r3, w.lone, w.b_report),
+            Who::In(Situation::OtherAdmin) => (w.b_report, w.b_lead, w.r1),
+            Who::In(Situation::OtherLeader) => (w.b_report, w.b_admin_legajo, w.r1),
+        };
+        Targets {
+            report,
+            stranger,
+            foreign,
+        }
+    };
+    let mut all: Vec<Caller> = Situation::ALL
         .into_iter()
         .map(|situation| {
             let who = w.get(situation);
-            (Who::In(situation), who.user.clone(), who.token.clone())
+            Caller {
+                who: Who::In(situation),
+                user: who.user.clone(),
+                token: who.token.clone(),
+                targets: targets(Who::In(situation)),
+            }
         })
         .collect();
     let (user, token) = account(pool, w.a, "sin-legajo@a.dev", "employee", None).await;
-    all.push((Who::NoLegajo, user, token));
+    all.push(Caller {
+        who: Who::NoLegajo,
+        user,
+        token,
+        targets: targets(Who::NoLegajo),
+    });
     all
 }
 
 /// The verdict of every row for every caller, against what it expects.
-async fn check(pool: &sqlx::PgPool, rows: &[Row], callers: &[(Who, AuthUser, String)]) {
+pub(super) async fn check(pool: &sqlx::PgPool, rows: &[Row], callers: &[Caller]) {
     let rows: Vec<&Row> = rows.iter().collect();
     check_by(pool, &rows, callers, |row, who| row.expect.of(who)).await;
 }
 
 /// The verdict of every row for every caller, against `expected`.
-async fn check_by(
+pub(super) async fn check_by(
     pool: &sqlx::PgPool,
     rows: &[&Row],
-    callers: &[(Who, AuthUser, String)],
+    callers: &[Caller],
     expected: impl Fn(&Row, Who) -> Verdict,
 ) {
     let mut wrong = Vec::new();
-    for (who, user, token) in callers {
+    for Caller {
+        who,
+        user,
+        token,
+        targets,
+    } in callers
+    {
         let held = match in_session(pool, token, crate::shell::panel_session).await {
             Ok(Some((_, _, held))) => held,
             other => panic!("{who:?}: no panel session: {other:?}"),
@@ -572,6 +1140,7 @@ async fn check_by(
             pool: pool.clone(),
             user: user.clone(),
             held,
+            targets: *targets,
         };
         for row in rows {
             let got = in_session(pool, token, || (row.call)(ctx.clone())).await;
@@ -606,13 +1175,13 @@ async fn the_collaborator_guards_answer_as_before(pool: sqlx::PgPool) {
 
 /// What `who` gets from `row` while Colaborador of company A does not hold
 /// `revoked`: refused, unless Administrador (who holds everything), of the
-/// other company, a stored leader reading the team's schedule (step 3), or
-/// an account without a legajo on a permission of one's own (it has no
-/// legajo to use it on and gets the same answer as before).
+/// other company, a leader (an active direct report) reading the team's
+/// schedule, or an account without a legajo on a permission of one's own
+/// (it has no legajo to use it on and gets the same answer as before).
 fn while_revoked(row: &Row, who: Who, revoked: P) -> Verdict {
     let unaffected = match who {
         Who::In(Situation::Admin | Situation::OtherAdmin | Situation::OtherLeader) => true,
-        Who::In(Situation::Leader | Situation::StoredLeaderWithoutReports) => {
+        Who::In(Situation::Leader | Situation::EmployeeWithReports) => {
             revoked == P::ScheduleOwn && row.site.starts_with("turnos/")
         }
         Who::In(_) => false,
@@ -627,15 +1196,125 @@ fn while_revoked(row: &Row, who: Who, revoked: P) -> Verdict {
 
 /// Saves Colaborador's permissions of company A as the roles screen does.
 async fn save_collaborator(pool: &sqlx::PgPool, admin: &AuthUser, granted: &[P]) {
-    let keys: Vec<String> = granted.iter().map(|g| P::key(*g).to_owned()).collect();
-    super::roles::ssr::save(
+    save_role(
         pool,
         admin,
         super::catalogue::SystemRole::Collaborator,
-        &keys,
+        granted,
     )
-    .await
-    .unwrap();
+    .await;
+}
+
+/// Saves `role`'s permissions of the admin's company as the roles screen
+/// does.
+pub(super) async fn save_role(
+    pool: &sqlx::PgPool,
+    admin: &AuthUser,
+    role: super::catalogue::SystemRole,
+    granted: &[P],
+) {
+    let keys: Vec<String> = granted.iter().map(|g| P::key(*g).to_owned()).collect();
+    super::roles::ssr::save(pool, admin, role, &keys)
+        .await
+        .unwrap();
+}
+
+/// The rows of `vacaciones.ver_equipo` that deciding also opens: whoever
+/// decides a request sees it in the list and in its detail, so a leader who
+/// keeps `vacaciones.decidir` keeps them for the requests of their reports.
+const DECIDING_SHOWS: [&str; 2] = [
+    "vacaciones/team.rs:266 team_leave_requests",
+    "vacaciones/detail.rs:114+210 leave_request_detail",
+];
+
+/// What `who` gets from `row` while Líder of company A does not hold
+/// `revoked`: refused, unless Administrador or of the other company (whose
+/// Líder keeps it), or a leader still deciding the request ([`DECIDING_SHOWS`]).
+pub(super) fn while_leader_revoked(row: &Row, who: Who, revoked: P) -> Verdict {
+    let unaffected = match who {
+        Who::In(Situation::Admin | Situation::OtherAdmin | Situation::OtherLeader) => true,
+        Who::In(Situation::Leader | Situation::EmployeeWithReports) => {
+            revoked == P::LeaveTeam && DECIDING_SHOWS.contains(&row.site)
+        }
+        _ => false,
+    };
+    if unaffected {
+        row.expect.of(who)
+    } else {
+        Verdict::Denied
+    }
+}
+
+/// Rule 4 of this part of T9: each Líder permission of `rows`, revoked in
+/// the roles screen, refuses every row of it (and every screen's check)
+/// for the leaders of company A, and granting it back restores them.
+pub(super) async fn revoke_each_leader_permission(pool: &sqlx::PgPool, w: &World, rows: &[Row]) {
+    use super::catalogue::SystemRole;
+
+    let callers = callers(pool, w).await;
+    let admin = w.get(Situation::Admin).user.clone();
+    let defaults: Vec<P> = P::all()
+        .filter(|g| g.default_for(SystemRole::Leader))
+        .collect();
+    let mut revoked_some = false;
+    for revoked in defaults.iter().copied() {
+        let mine: Vec<&Row> = rows
+            .iter()
+            .filter(|row| row.permission == revoked)
+            .collect();
+        if mine.is_empty() {
+            continue;
+        }
+        revoked_some = true;
+        let rest: Vec<P> = defaults.iter().copied().filter(|g| *g != revoked).collect();
+        save_role(pool, &admin, SystemRole::Leader, &rest).await;
+        check_by(pool, &mine, &callers, |row, who| {
+            while_leader_revoked(row, who, revoked)
+        })
+        .await;
+        save_role(pool, &admin, SystemRole::Leader, &defaults).await;
+        check_by(pool, &mine, &callers, |row, who| row.expect.of(who)).await;
+    }
+    assert!(revoked_some, "no Líder permission among the rows");
+}
+
+#[sqlx::test]
+async fn the_schedule_guards_answer_the_leaders_over_their_reports(pool: sqlx::PgPool) {
+    let w = World::build(&pool).await;
+    let callers = callers(&pool, &w).await;
+    check(&pool, &turnos_rows(), &callers).await;
+}
+
+#[sqlx::test]
+async fn a_revoked_schedule_permission_is_refused_until_granted_back(pool: sqlx::PgPool) {
+    let w = World::build(&pool).await;
+    revoke_each_leader_permission(&pool, &w, &turnos_rows()).await;
+}
+
+#[sqlx::test]
+async fn the_time_control_guards_answer_the_leaders_over_their_reports(pool: sqlx::PgPool) {
+    let w = World::build(&pool).await;
+    let callers = callers(&pool, &w).await;
+    check(&pool, &control_rows(), &callers).await;
+}
+
+#[sqlx::test]
+async fn a_revoked_time_control_permission_is_refused_until_granted_back(pool: sqlx::PgPool) {
+    let w = World::build(&pool).await;
+    revoke_each_leader_permission(&pool, &w, &control_rows()).await;
+}
+
+#[sqlx::test]
+async fn the_leave_guards_answer_the_leaders_over_their_reports(pool: sqlx::PgPool) {
+    let w = World::build(&pool).await;
+    let callers = callers(&pool, &w).await;
+    check(&pool, &vacaciones_rows(), &callers).await;
+}
+
+#[sqlx::test]
+async fn a_revoked_leave_permission_is_refused_until_granted_back(pool: sqlx::PgPool) {
+    let w = World::build(&pool).await;
+    revoke_each_leader_permission(&pool, &w, &vacaciones_rows()).await;
 }
 
 /// Rule 7 of T9: revoking a Colaborador permission in the roles screen
@@ -817,31 +1496,67 @@ async fn an_own_id_does_not_skip_the_permission(pool: sqlx::PgPool) {
     save_collaborator(&pool, &admin, &defaults).await;
 }
 
-/// No row of the inventory silently disappears: each one is compared with
-/// today's guard or characterized here, never both.
+/// The rows of the inventory of `super` that protect no permission:
+/// session plumbing (signing in and out, the shell's session, one's own
+/// notifications), which every signed-in account keeps.
+const EXCLUDED: [&str; 1] = ["`auth.rs` `current_user`/`login`/`logout`"];
+
+/// No row of the inventory silently disappears (rule 6 of the second part
+/// of T9): the 171 rows of the proof of T7 are all characterized here (115
+/// in steps 1 and 2, 56 in steps 3 to 5; no row is compared with the old
+/// guards any more), and every row of the table of `super` is either
+/// excluded ([`EXCLUDED`]) or migrated with each permission it names
+/// characterized by some row.
 #[test]
-fn every_inventory_row_is_compared_or_characterized() {
+fn every_inventory_row_is_characterized_or_excluded() {
     use std::collections::BTreeSet;
 
-    let compared: Vec<&str> = super::equivalence_tests::inventory()
-        .iter()
-        .map(|row| row.site)
+    let rows = characterized();
+    let sites: BTreeSet<&str> = rows.iter().map(|row| row.site).collect();
+    assert_eq!(sites.len(), rows.len(), "a row is characterized twice");
+    assert_eq!(rows.len(), CHARACTERIZED, "the reconciliation changed");
+    assert_eq!(CHARACTERIZED, 115 + 56);
+    assert_eq!(CHARACTERIZED, 171);
+    let pinned: BTreeSet<P> = rows.iter().map(|row| row.permission).collect();
+    let missing: Vec<P> = P::all().filter(|p| !pinned.contains(p)).collect();
+    assert!(missing.is_empty(), "permissions without a row: {missing:?}");
+
+    let table: Vec<&str> = include_str!("../permissions.rs")
+        .lines()
+        .filter(|line| line.starts_with("//! | `"))
         .collect();
-    let characterized: Vec<&str> = characterized().iter().map(|row| row.site).collect();
-    let all: BTreeSet<&str> = compared.iter().chain(&characterized).copied().collect();
-    assert_eq!(
-        all.len(),
-        compared.len() + characterized.len(),
-        "a row is in both"
-    );
-    assert_eq!(
-        (compared.len(), characterized.len()),
-        (super::equivalence_tests::COMPARED, CHARACTERIZED),
-        "the reconciliation of the 171 rows changed"
-    );
-    assert_eq!(compared.len() + characterized.len(), 171);
+    assert!(table.len() > 50, "the inventory table is read");
+    for excluded in EXCLUDED {
+        assert_eq!(
+            table.iter().filter(|line| line.contains(excluded)).count(),
+            1,
+            "{excluded}"
+        );
+    }
+    for line in table {
+        if EXCLUDED.iter().any(|excluded| line.contains(excluded)) {
+            continue;
+        }
+        assert!(line.contains("**migrated**"), "not migrated: {line}");
+        let cell = line
+            .trim_end_matches('|')
+            .rsplit('|')
+            .next()
+            .expect("a permission column");
+        let named: Vec<&str> = cell
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|token| token.contains('.') && !token.starts_with('.'))
+            .collect();
+        assert!(!named.is_empty(), "no permission: {line}");
+        for name in named {
+            let permission = P::from_key(name).unwrap_or_else(|| panic!("{name}: {line}"));
+            assert!(pinned.contains(&permission), "{name} has no row: {line}");
+        }
+    }
 }
 
-/// The rows characterized here (the rest of the 171 are compared): 64 of
-/// step 1, 51 of step 2.
-const CHARACTERIZED: usize = 115;
+/// The rows characterized here: 64 of step 1, 51 of step 2, 24 of step 3
+/// (Turnos), 11 of step 4 (Control horario) and 21 of step 5 (Vacaciones).
+const CHARACTERIZED: usize = 171;

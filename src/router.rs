@@ -139,6 +139,18 @@ mod tests {
     // A revoked permission leaves the collaborator's screens (T9 of
     // `odd/tasks/usuarios-roles-ajustes.md`) through HTTP.
     mod permissions_http;
+    // A revoked Líder permission leaves the leader's screens (T9, second
+    // part) through HTTP.
+    mod leader_http;
+    // Access links: invitation, reset and the public page (T10a of
+    // `odd/tasks/usuarios-roles-ajustes.md`) through HTTP.
+    mod access_http;
+    // The create-user wizard (T10c of `odd/tasks/usuarios-roles-ajustes.md`)
+    // through HTTP.
+    mod new_user_http;
+    // The user profile (T10d of `odd/tasks/usuarios-roles-ajustes.md`)
+    // through HTTP.
+    mod profile_http;
 
     use super::{build_router, build_router_with, build_router_with_limiter};
     use crate::auth::ssr::{hash_password, LoginRateLimiter, MAX_LOGIN_EMAIL_LEN};
@@ -441,7 +453,8 @@ mod tests {
             "an anonymous write must hit the session guard, got: {text}"
         );
 
-        // Signed in as an employee: `require_any_role(&[Admin])` rejects it.
+        // Signed in as an employee: the permission guard
+        // (`usuarios.editar`, Administrador's alone) rejects it.
         let employee_session = login(app.clone(), "empleado@nexo.test").await;
         let response = form_post(
             app.clone(),
@@ -1116,7 +1129,8 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn an_empty_role_list_admits_only_admins(pool: sqlx::PgPool) {
-        // `pending_redemptions` guards with `require_any_role(&[])`.
+        // `pending_redemptions` guards with `reconocimientos.decidir_canjes`,
+        // Administrador's alone.
         for (email, role) in [
             ("colabora@nexo.test", "employee"),
             ("lider@nexo.test", "leader"),
@@ -1443,17 +1457,11 @@ mod tests {
                 &EMPLOYEE_NAV[..],
                 &["/panel/aprobaciones", "/panel/control-horario"][..],
             ),
-            // A stored leader without a legajo: the general reads, and the
-            // leader's pages that still follow the stored role.
-            (
-                "lider@nexo.test",
-                &GENERAL[..],
-                &[
-                    "/panel/aprobaciones",
-                    "/panel/control-horario",
-                    "/panel/turnos",
-                ][..],
-            ),
+            // A stored leader without a legajo: the general reads only.
+            // Without a legajo nobody reports to them, so they are no Líder
+            // ((a) of `crate::permissions`, T9): Turnos, Control horario and
+            // Aprobaciones left with their modules.
+            ("lider@nexo.test", &GENERAL[..], &[][..]),
             ("colabora@nexo.test", &GENERAL[..], &[][..]),
             ("con-legajo@nexo.test", &EMPLOYEE_NAV[..], &[][..]),
         ] {

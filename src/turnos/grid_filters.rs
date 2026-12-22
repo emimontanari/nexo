@@ -673,6 +673,7 @@ mod tests {
             days,
             drafts: 0,
             conflicts: 0,
+            own: None,
         }
     }
 
