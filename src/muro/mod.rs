@@ -8,8 +8,7 @@
 //! - [`feed`]: pinned posts and the wall posts, with reactions and
 //!   comments.
 //! - [`aside`]: Celebraciones and Accesos rápidos.
-//! - [`data`]: the read-only server fns only the Muro uses (viewer and
-//!   audience reach), scoped to the session's tenant.
+//! - [`data`]: the read-only server fn only the Muro uses (the viewer).
 //!
 //! Posting, reacting and commenting keep using the server fns of
 //! [`crate::comms`]. Controls the artboard shows without a Nexo feature
@@ -19,11 +18,12 @@
 
 mod aside;
 mod composer;
-pub(crate) mod data;
+mod data;
 mod feed;
 mod page;
 
 pub use data::*;
+pub(crate) use feed::AudienceLine;
 pub use page::MuroPage;
 
 #[cfg(all(test, feature = "ssr"))]

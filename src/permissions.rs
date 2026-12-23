@@ -138,8 +138,9 @@
 //! | `control_horario/requests.rs:302` + `:847` | `decide_request` | Admin, Líder | company / direct reports, never own | `control_horario.decidir_correcciones` · **migrated** |
 //! | `comms.rs:54` + `:216`, `:230` | `wall_feed` | require_user | community + own área; Admin every área | `comunicacion.ver_muro` · **migrated** |
 //! | `comms.rs:66` | `news_feed` | require_user | as above | `comunicacion.ver_noticias` · **migrated** |
-//! | `comms.rs:77` | `community_departments` | require_user | company | `comunicacion.publicar` · **migrated** |
-//! | `muro/data.rs:47` | `audience_reach` | require_user | company | `comunicacion.publicar` · **migrated** |
+//! | `segments/audience.rs` (T5 of `odd/tasks/segmentacion.md`) | `audience_options` (before, `community_departments`) | require_user | company; an axis not everybody sees, Administrador | `comunicacion.publicar` · **migrated** |
+//! | `segments/audience.rs` (T5 of `odd/tasks/segmentacion.md`) | `audience_reach` | require_user | company; an axis not everybody sees, Administrador | `comunicacion.publicar` · **migrated** |
+//! | `segments/audience.rs` (T5 of `odd/tasks/segmentacion.md`) | `reached_people` | — (new) | company | `usuarios.segmentacion` · **migrated** |
 //! | `comms.rs:96` | `create_post` (post) | require_user + active legajo | self | `comunicacion.publicar` · **migrated** |
 //! | `comms.rs:335` | `create_post` (news) | Admin | company | `comunicacion.publicar_noticias` · **migrated** |
 //! | `comms.rs:537` | news composer (UI) | Admin | — | `comunicacion.publicar_noticias` · **migrated** |

@@ -527,6 +527,47 @@ async fn the_console_profile_has_the_card_and_its_form(pool: sqlx::PgPool) {
     lacks(&body, &[">Segmentación</h3>"]);
 }
 
+/// A resource gets its number where it is created, and the browser counts
+/// again while it hydrates: one created after the list's transition gets
+/// another number there, and the profile would hydrate without its data
+/// (defect 7 of L16 in `odd/tasks/personas.md`). So the profile's resources
+/// come before the list's own, which the list creates before its
+/// transition.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_data_of_the_console_profile_is_created_before_the_list(pool: sqlx::PgPool) {
+    seed_user(&pool, "admin@nexo.test", "admin").await;
+    let ana = demo_person(&pool, "Ana", "Paz", "ana@nexo.test").await;
+    axis(&pool, DEMO_ORG_ID, "Proyecto", "todos", &["Norte"]).await;
+    let app = test_router(pool.clone());
+    let admin = login(app.clone(), "admin@nexo.test").await;
+    let path = format!("/admin/usuarios?perfil={ana}&seccion=trabajo&editar=segmentacion");
+    let (status, _, body) = page_get(app, &path, Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK);
+    let number = |text: &str| -> u32 {
+        let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
+        digits
+            .parse()
+            .unwrap_or_else(|_| panic!("no number: {text:.40}"))
+    };
+    // The number of the resource whose answer holds `marker`.
+    let resource = |marker: &str| {
+        body.split("__RESOLVED_RESOURCES[")
+            .skip(1)
+            .find(|rest| {
+                rest.split("</script>")
+                    .next()
+                    .is_some_and(|r| r.contains(marker))
+            })
+            .map(number)
+            .unwrap_or_else(|| panic!("no resource with {marker}: {body}"))
+    };
+    let list = resource(r#"{\"rows\":"#);
+    for marker in ["opening_leave_days", "options"] {
+        let number = resource(marker);
+        assert!(number < list, "{marker}: {number}, the list: {list}");
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn the_public_profile_shows_each_viewer_only_what_they_may_see(pool: sqlx::PgPool) {
     seed_user(&pool, "admin@nexo.test", "admin").await;

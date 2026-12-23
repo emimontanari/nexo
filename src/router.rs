@@ -140,6 +140,8 @@ mod tests {
     mod segments_http;
     // Its page and the people of a value (T4), every state of the URL.
     mod segmentation_page_http;
+    // Audiences by segment in the Muro and Noticias (T5).
+    mod audience_http;
     // The roles screen (T8 of `odd/tasks/usuarios-roles-ajustes.md`)
     // through HTTP.
     mod roles_http;

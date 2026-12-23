@@ -1,29 +1,47 @@
 //! The wall composer: viewer, audience, reach, text and Publicar.
 //!
+//! The audience is chosen in a dialog
+//! ([`crate::segments::audience_picker`], T5 of
+//! `odd/tasks/segmentacion.md`, after
+//! `design/segmentacion/03-selector-de-audiencia.html`); the button under
+//! the name says it and opens it, and the reach is next to it.
+//!
 //! Only controls backed by Nexo today (S5): no attachments, GIF, poll or
-//! scheduling, and the reach is a number, not a "who" list.
+//! scheduling.
 
 use leptos::prelude::*;
 
 use crate::comms::CreatePost;
-use crate::employees::Department;
+use crate::segments::audience::{Audience, AudienceAxis};
+use crate::segments::audience_picker::{
+    summary, AudienceDialog, Picker, ReachPill, ReachedDialog, MURO_BUTTON_ID,
+};
 use crate::ui::{Avatar, Button, ButtonType, Icon, IconName};
 
 /// The composer card. Publishes `kind=post` through the existing
-/// `create_post`, then clears the text and bumps `refresh`.
+/// `create_post`, then clears the text (the audience stays, said on its
+/// button) and bumps `refresh`.
 #[component]
 pub(super) fn Composer(
     viewer: super::data::Viewer,
-    departments: Vec<Department>,
-    /// Selected department id ("" = toda la comunidad).
-    audience: RwSignal<String>,
-    reach: Resource<Result<i64, ServerFnError>>,
+    /// What the viewer may address a post to.
+    axes: Vec<AudienceAxis>,
+    /// The reach of the whole company, or why it is not known.
+    everyone: Result<u64, String>,
     refresh: RwSignal<i64>,
 ) -> impl IntoView {
     let create = ServerAction::<CreatePost>::new();
     let result = create.value();
     let pending = create.pending();
     let body = RwSignal::new(String::new());
+    // The audience in use, and the one being chosen in the dialog.
+    let saved = Picker::new(everyone.clone());
+    let draft = Picker::new(everyone);
+    saved.watch();
+    draft.watch();
+    let open = RwSignal::new(false);
+    // The audience whose people are asked for.
+    let asked = RwSignal::new(None::<Audience>);
 
     // On success: empty the field, re-fetch the feed, forget the result so
     // it does not fire again.
@@ -46,7 +64,13 @@ pub(super) fn Composer(
     } else {
         format!("¿Qué querés compartir, {first_name}?")
     };
-    let blank = Signal::derive(move || body.with(|text| text.trim().is_empty()) || pending.get());
+    let blocked = Signal::derive(move || {
+        body.with(|text| text.trim().is_empty()) || pending.get() || !saved.ready()
+    });
+    let said = {
+        let axes = axes.clone();
+        Memo::new(move |_| summary(saved.audience().as_ref(), &axes))
+    };
 
     view! {
         <section
@@ -57,36 +81,27 @@ pub(super) fn Composer(
             <ActionForm action=create>
                 // The wall always publishes kind='post'.
                 <input type="hidden" name="kind" value="post"/>
-                <div class="flex items-start gap-2">
+                <input type="hidden" name="audience" value=move || saved.field()/>
+                <div class="flex flex-wrap items-start gap-2">
                     <Avatar name=viewer.name.clone() decorative=true/>
-                    <div class="min-w-0 flex-1">
+                    <div class="min-w-0 flex-1 basis-48">
                         <p class="text-base font-semibold text-ink">{viewer.name.clone()}</p>
-                        <label for="muro-audiencia" class="sr-only">"Audiencia"</label>
-                        <select
-                            id="muro-audiencia"
-                            name="department_id"
-                            on:change=move |ev| audience.set(event_target_value(&ev))
-                            prop:value=move || audience.get()
-                            class="mt-0.5 h-6 max-w-full cursor-pointer rounded-pill border border-brand-100 bg-brand-50 px-2 text-xs font-semibold text-brand-700 transition-colors hover:bg-brand-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
+                        <button
+                            type="button"
+                            id=MURO_BUTTON_ID
+                            aria-haspopup="dialog"
+                            aria-label=move || format!("Audiencia: {}. Cambiar", said.get())
+                            on:click=move |_| {
+                                draft.copy_from(saved);
+                                open.set(true);
+                            }
+                            class="mt-0.5 inline-flex min-h-6 max-w-full items-center gap-1 rounded-card border border-brand-100 bg-brand-50 px-2.5 py-0.5 text-left text-xs font-semibold text-brand-700 transition-colors hover:bg-brand-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
                         >
-                            <option value="">"Toda la comunidad"</option>
-                            {departments
-                                .into_iter()
-                                .map(|department| view! {
-                                    <option value=department.id.to_string()>{department.name}</option>
-                                })
-                                .collect_view()}
-                        </select>
+                            <span class="min-w-0 [overflow-wrap:anywhere]">{move || said.get()}</span>
+                            <Icon name=IconName::ChevronDown size=14 class="shrink-0"/>
+                        </button>
                     </div>
-                    <Transition fallback=|| view! { <ReachLine reach=Reach::Loading/> }>
-                        {move || Suspend::new(async move {
-                            let reach = match reach.await {
-                                Ok(count) => Reach::Count(count),
-                                Err(_) => Reach::Unavailable,
-                            };
-                            view! { <ReachLine reach/> }
-                        })}
-                    </Transition>
+                    <ReachPill picker=saved id="muro-alcance" asked/>
                 </div>
                 <label for="muro-texto" class="sr-only">"Escribí tu publicación"</label>
                 <textarea
@@ -103,83 +118,21 @@ pub(super) fn Composer(
                 <div class="mt-3 flex items-center justify-end gap-3">
                     {move || match result.get() {
                         Some(Err(err)) => view! {
-                            <p role="alert" class="mr-auto text-sm text-danger-fg">{err.to_string()}</p>
+                            <p role="alert" class="mr-auto text-sm text-danger-fg">
+                                {crate::attendance::clock::refusal_text(&err)}
+                            </p>
                         }
                         .into_any(),
                         _ => ().into_any(),
                     }}
-                    <Button kind=ButtonType::Submit disabled=blank class="h-11.5! min-w-26">
+                    <Button kind=ButtonType::Submit disabled=blocked class="h-11.5! min-w-26">
                         "Publicar"
                     </Button>
                 </div>
             </ActionForm>
         </section>
-    }
-}
-
-/// State of the audience reach query.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Reach {
-    Loading,
-    Count(i64),
-    /// The query failed: say so instead of loading forever.
-    Unavailable,
-}
-
-/// "Alcance: N" (people the audience reaches); "…" while loading;
-/// "Alcance no disponible" when the query failed.
-#[component]
-fn ReachLine(reach: Reach) -> impl IntoView {
-    let text = match reach {
-        Reach::Count(count) => format!("Alcance: {count}"),
-        Reach::Loading => "Alcance: …".to_string(),
-        Reach::Unavailable => "Alcance no disponible".to_string(),
-    };
-    // Screen readers hear the unit the number stands for.
-    let unit = match reach {
-        Reach::Count(1) => Some(" persona"),
-        Reach::Count(_) => Some(" personas"),
-        _ => None,
-    };
-    let (icon, tone) = match reach {
-        Reach::Unavailable => (IconName::TriangleAlert, "text-danger-fg"),
-        _ => (IconName::Users, "text-brand-700"),
-    };
-    view! {
-        <p
-            data-muro="reach"
-            class=format!(
-                "inline-flex shrink-0 items-center gap-1.5 pt-1 text-sm font-semibold tabular-nums {tone}",
-            )
-        >
-            <Icon name=icon size=16/>
-            <span>{text}</span>
-            {unit.map(|unit| view! { <span class="sr-only">{unit}</span> })}
-        </p>
-    }
-}
-
-#[cfg(all(test, feature = "ssr"))]
-mod tests {
-    use super::*;
-
-    fn render(reach: Reach) -> String {
-        Owner::new().with(|| view! { <ReachLine reach/> }.into_view().to_html())
-    }
-
-    #[test]
-    fn reach_line_tells_loading_count_and_failure_apart() {
-        let loading = render(Reach::Loading);
-        assert!(loading.contains(">Alcance: …<"), "{loading}");
-
-        let count = render(Reach::Count(14));
-        assert!(count.contains(">Alcance: 14<"), "{count}");
-        assert!(count.contains(" personas<"), "{count}");
-
-        // A failed query says so instead of loading forever.
-        let failed = render(Reach::Unavailable);
-        assert!(failed.contains(">Alcance no disponible<"), "{failed}");
-        assert!(!failed.contains("…"), "{failed}");
-        assert!(!failed.contains("personas"), "{failed}");
+        // Outside the form: nothing in them is sent with the post.
+        <AudienceDialog saved draft open axes=axes.clone() asked/>
+        <ReachedDialog asked axes/>
     }
 }

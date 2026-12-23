@@ -47,7 +47,13 @@ fn value(axis: AxisKey, n: u128, name: &str, total: u64, active: u64) -> AxisVal
         archived: false,
         people_total: total,
         people_active: active,
+        posts: 0,
     }
+}
+
+/// Used by `people` persons and `posts` publications.
+fn used(people: u64, posts: u64) -> ValueUse {
+    ValueUse { people, posts }
 }
 
 const PROYECTO: AxisKey = AxisKey::Custom(Uuid::from_u128(0x90));
@@ -61,6 +67,7 @@ fn area(values: u128) -> Axis {
         values: (1..=values)
             .map(|n| value(AxisKey::Area, n, &format!("Área {n}"), n as u64 - 1, 0))
             .collect(),
+        posts: 0,
     }
 }
 
@@ -78,6 +85,7 @@ fn proyecto() -> Axis {
             value(PROYECTO, 0x12, "Inventario anual", 0, 0),
             old,
         ],
+        posts: 0,
     }
 }
 
@@ -88,6 +96,7 @@ fn turno() -> Axis {
         system: false,
         visibility: Visibility::Everyone,
         values: Vec::new(),
+        posts: 0,
     }
 }
 
@@ -261,6 +270,16 @@ fn the_dialogs_that_name_an_axis_or_a_value() {
     let ask = edit(proyecto().values[1].clone());
     let html = grid(vec![proyecto()], |ui| ui.open(ask));
     assert!(!html.contains("pasan a verlo"), "{html}");
+    let mut addressed = proyecto().values[0].clone();
+    addressed.posts = 1;
+    let ask = edit(addressed);
+    let html = grid(vec![proyecto()], |ui| ui.open(ask));
+    assert!(
+        html.contains(
+            "Las 6 personas y las publicaciones que lo usan pasan a verlo con el nombre nuevo."
+        ),
+        "{html}"
+    );
 }
 
 #[test]
@@ -289,7 +308,7 @@ fn a_value_nobody_has_is_asked_and_one_in_use_offers_archiving() {
         dialog,
         &[
             ">No podés eliminar «Apertura Rosario»</h2>",
-            &value_in_use_text(6),
+            &value_in_use_text(used(6, 0), false),
             ">Ver las 6 personas<",
             ">Archivar<",
             ">Entendido<",
@@ -301,19 +320,43 @@ fn a_value_nobody_has_is_asked_and_one_in_use_offers_archiving() {
     let dialog = &html[html.find(r#"role="alertdialog""#).unwrap()..];
     assert!(dialog.contains(">Ver a la persona<"), "{dialog}");
     assert!(!dialog.contains(">Archivar<"), "{dialog}");
-    // Nobody had it when the page was read, but somebody does now: the
-    // server's refusal, and archiving instead of deleting.
+    assert!(!dialog.contains("archivalo"), "{dialog}");
+    // Only a publication uses it (T5): no people to see, and archiving.
     let html = grid(vec![proyecto()], move |ui| {
-        ui.open(ask(1));
-        ui.begin();
-        ui.answered(Err(ServerFnError::new(value_in_use_text(1))));
+        let mut value = proyecto().values[1].clone();
+        value.posts = 2;
+        ui.open(Ask::DeleteValue {
+            axis_name: "Proyecto".into(),
+            value,
+        });
     });
     let dialog = &html[html.find(r#"role="alertdialog""#).unwrap()..];
     in_order(
         dialog,
         &[
             ">No podés eliminar «Inventario anual»</h2>",
-            &value_in_use_text(1),
+            &value_in_use_text(used(0, 2), false),
+            ">Archivar<",
+            ">Entendido<",
+        ],
+    );
+    assert!(!dialog.contains("Ver las"), "{dialog}");
+    // Nobody had it when the page was read, but somebody does now: the
+    // server's refusal, and archiving instead of deleting.
+    let html = grid(vec![proyecto()], move |ui| {
+        ui.open(ask(1));
+        ui.begin();
+        ui.answered(Err(ServerFnError::new(value_in_use_text(
+            used(1, 0),
+            false,
+        ))));
+    });
+    let dialog = &html[html.find(r#"role="alertdialog""#).unwrap()..];
+    in_order(
+        dialog,
+        &[
+            ">No podés eliminar «Inventario anual»</h2>",
+            &value_in_use_text(used(1, 0), false),
             ">Archivar<",
             ">Entendido<",
         ],
@@ -340,11 +383,22 @@ fn an_axis_is_deleted_only_when_nobody_has_its_values() {
         dialog,
         &[
             ">No podés eliminar la segmentación Proyecto</h2>",
-            &axis_in_use_text("Proyecto", 7),
+            &axis_in_use_text("Proyecto", used(7, 0)),
             ">Entendido<",
         ],
     );
     assert!(!dialog.contains(">Eliminar segmentación<"), "{dialog}");
+    // Or a publication is addressed to them.
+    let mut addressed = proyecto();
+    addressed.posts = 2;
+    let html = grid(vec![proyecto()], |ui| ui.open(Ask::DeleteAxis(addressed)));
+    assert!(
+        html.contains(
+            "Hay 7 personas con un valor de Proyecto y 2 publicaciones del Muro o de Noticias \
+             dirigidas a sus valores."
+        ),
+        "{html}"
+    );
     // With values nobody has, it says that they go too.
     let mut empty = proyecto();
     empty.values.retain(|value| value.people_total == 0);
@@ -695,6 +749,41 @@ async fn without_the_permission_the_page_is_only_its_refusal() {
     for absent in ["<button", "<a ", "<h2", "aria-modal", SUBTITLE, COUNTING] {
         assert!(!html.contains(absent), "{absent}: {html}");
     }
+}
+
+#[test]
+fn somebody_who_changed_meanwhile_is_asked_again() {
+    use super::people_dialog::{asked_again, Confirm, Head};
+    let head = Head {
+        axis_name: "Proyecto".into(),
+        value: proyecto().values[0].clone(),
+    };
+    let person = |current: Option<NamedValue>| Candidate {
+        id: Uuid::from_u128(0x77),
+        first_name: "Nicolás".into(),
+        last_name: "Paz".into(),
+        email: "nicolas@nexo.dev".into(),
+        current,
+    };
+    // With another value now: the S4 notice, with that one.
+    let now = person(Some(named(PROYECTO, 0x12, "Inventario anual")));
+    assert_eq!(
+        asked_again(head.clone(), now.clone()),
+        Ok(Confirm::Move {
+            head: head.clone(),
+            person: now,
+            from: "Inventario anual".into(),
+            again: true,
+        })
+    );
+    // With none: there is nothing to ask.
+    assert_eq!(
+        asked_again(head, person(None)),
+        Err(
+            "Nicolás Paz ya no tiene otro valor de Proyecto: agregalo de nuevo desde la búsqueda."
+                .to_owned()
+        )
+    );
 }
 
 #[test]

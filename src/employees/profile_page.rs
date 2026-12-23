@@ -284,42 +284,74 @@ pub fn admin_switch(profile: &UserProfile, console: bool) -> AdminSwitch {
     }
 }
 
+/// An answer about the person whose profile is open, with who that was.
+type AnswerOf<T> = Option<(Uuid, Result<T, ServerFnError>)>;
+
+/// What the page of the users reads for the profile the URL opens, each
+/// answer with the person it is of (`None` while none is open). The page
+/// creates it before the users list: a resource created after the list's
+/// transition gets another id in the browser than on the server, and a full
+/// load of the profile would hydrate without its data (defect 7 of L16 in
+/// `odd/tasks/personas.md`).
+#[derive(Clone, Copy)]
+pub struct ProfileData {
+    /// Bumped after every write: the profile is read again.
+    refresh: RwSignal<u64>,
+    profile: Resource<AnswerOf<UserProfile>>,
+    /// The person's segmentation (`None` too for who may not manage it, who
+    /// is not asked about it).
+    axes: Resource<AnswerOf<Vec<PersonAxis>>>,
+}
+
+impl ProfileData {
+    /// The data of the legajo `open`.
+    pub fn new(open: Memo<Option<Uuid>>) -> Self {
+        let refresh = RwSignal::new(0u64);
+        let managed = held().has(Permission::Segmentation);
+        Self {
+            refresh,
+            profile: Resource::new(
+                move || (open.get(), refresh.get()),
+                |(id, _)| async move {
+                    let id = id?;
+                    Some((id, load_profile(id.to_string()).await))
+                },
+            ),
+            axes: Resource::new(
+                move || (open.get().filter(|_| managed), refresh.get()),
+                |(id, _)| async move {
+                    let id = id?;
+                    Some((id, person_axes(id).await))
+                },
+            ),
+        }
+    }
+}
+
 /// The profile of legajo `id`, over the list.
 #[component]
-pub fn UserProfilePage(id: Uuid, access: AccessUi) -> impl IntoView {
+pub fn UserProfilePage(id: Uuid, access: AccessUi, data: ProfileData) -> impl IntoView {
     let query = use_query_map();
-    // Bumped after every write: the profile is read again.
-    let refresh = RwSignal::new(0u64);
-    let data = Resource::new(move || refresh.get(), move |_| load_profile(id.to_string()));
-    // Read with the profile; who may not manage it is not asked about it.
-    let managed = held().has(Permission::Segmentation);
+    let refresh = data.refresh;
     let segments_ui = SegmentsUi::new();
-    let axes = Resource::new(
-        move || refresh.get(),
-        move |_| async move {
-            if managed {
-                Some(person_axes(id).await)
-            } else {
-                None
-            }
-        },
-    );
+    let loading = || view! { <Skeleton kind=SkeletonKind::Card label="Cargando el perfil…"/> };
     view! {
         <FullScreenLayer labelledby="perfil-titulo" attr:data-usuarios="perfil" class="overflow-y-auto">
-            <Transition fallback=move || view! {
-                <div class="p-6">
-                    <Skeleton kind=SkeletonKind::Card label="Cargando el perfil…"/>
-                </div>
-            }>
+            <Transition fallback=move || view! { <div class="p-6">{loading()}</div> }>
                 {move || Suspend::new(async move {
-                    let axes = axes.await;
-                    match data.await {
+                    let axes = data.axes.await.filter(|(of, _)| *of == id);
+                    let answer = match data.profile.await {
+                        Some((of, answer)) if of == id => answer,
+                        // Still the answer of whoever was open before.
+                        _ => return EitherOf3::C(view! { <div class="p-6">{loading()}</div> }),
+                    };
+                    match answer {
                         Ok(profile) => {
-                            let axes = axes.map(|axes| axes.map_err(|err| refusal_text(&err)));
+                            let axes = axes.map(|(_, axes)| axes.map_err(|err| refusal_text(&err)));
                             let segments = ProfileSegments { axes, ui: segments_ui };
-                            Either::Left(view! { <ProfileView profile segments access refresh/> })
+                            EitherOf3::A(view! { <ProfileView profile segments access refresh/> })
                         }
-                        Err(err) => Either::Right(view! {
+                        Err(err) => EitherOf3::B(view! {
                             <header class="flex h-topbar shrink-0 items-center gap-3 border-b border-line bg-surface px-6">
                                 <IconButton
                                     icon=IconName::ArrowLeft

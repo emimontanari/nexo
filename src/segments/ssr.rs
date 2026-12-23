@@ -12,6 +12,7 @@ use leptos::prelude::ServerFnError;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use super::audience::ssr::posts_addressed;
 use super::*;
 use crate::auth::AuthUser;
 use crate::employees::ssr::{employee_in_tenant, EMPLOYEE_NOT_FOUND};
@@ -82,6 +83,7 @@ struct ValueRow {
     archived: bool,
     total: i64,
     active: i64,
+    posts: i64,
 }
 
 impl ValueRow {
@@ -92,6 +94,7 @@ impl ValueRow {
             archived: self.archived,
             people_total: self.total.max(0) as u64,
             people_active: self.active.max(0) as u64,
+            posts: self.posts.max(0) as u64,
         }
     }
 }
@@ -108,8 +111,10 @@ async fn values(
         // The people of an entry are counted as Ajustes does
         // (`crate::settings::catalog`): every legajo that points at it.
         Source::System { table, column } => {
+            let posts = posts_addressed("x.tenant_id", &format!("av.{column} = x.id"));
             sqlx::query_as(&format!(
-                "SELECT x.id, x.name, false AS archived, {COUNTS} FROM {table} x \
+                "SELECT x.id, x.name, false AS archived, {COUNTS}, {posts} AS posts \
+                 FROM {table} x \
                  LEFT JOIN employees e ON e.tenant_id = x.tenant_id AND e.{column} = x.id \
                  WHERE x.tenant_id = $1 GROUP BY x.id, x.name ORDER BY x.name, x.id"
             ))
@@ -118,8 +123,10 @@ async fn values(
             .await?
         }
         Source::Custom(id) => {
+            let posts = posts_addressed("v.tenant_id", "av.value_id = v.id");
             sqlx::query_as(&format!(
-                "SELECT v.id, v.name, v.archived_at IS NOT NULL AS archived, {COUNTS} \
+                "SELECT v.id, v.name, v.archived_at IS NOT NULL AS archived, {COUNTS}, \
+                        {posts} AS posts \
                  FROM segment_values v \
                  LEFT JOIN employee_segments s ON s.tenant_id = v.tenant_id \
                       AND s.axis_id = v.axis_id AND s.value_id = v.id \
@@ -135,6 +142,27 @@ async fn values(
         }
     };
     Ok(rows.into_iter().map(|row| row.into_value(axis)).collect())
+}
+
+/// The publications addressed to any value of `axis`, each once.
+async fn axis_posts(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    axis: AxisKey,
+) -> Result<u64, ServerFnError> {
+    let (any, id) = match Source::from(axis) {
+        Source::System { column, .. } => (
+            format!("av.{column} IS NOT NULL AND $2::uuid IS NULL"),
+            None,
+        ),
+        Source::Custom(id) => ("av.axis_id = $2".to_owned(), Some(id)),
+    };
+    let posts: i64 = sqlx::query_scalar(&format!("SELECT {}", posts_addressed("$1", &any)))
+        .bind(tenant_id)
+        .bind(id)
+        .fetch_one(conn)
+        .await?;
+    Ok(posts.max(0) as u64)
 }
 
 /// The company's own axes of `tenant_id` (only `id` when given), in order.
@@ -160,6 +188,7 @@ async fn own_axes(
             system: false,
             visibility: stored_visibility(&visibility),
             values: values(&mut *conn, tenant_id, key).await?,
+            posts: axis_posts(&mut *conn, tenant_id, key).await?,
         });
     }
     Ok(axes)
@@ -183,6 +212,7 @@ pub async fn axes(conn: &mut PgConnection, tenant_id: Uuid) -> Result<Vec<Axis>,
             system: true,
             visibility: Visibility::Everyone,
             values: values(&mut *conn, tenant_id, key).await?,
+            posts: axis_posts(&mut *conn, tenant_id, key).await?,
         });
     }
     axes.extend(own_axes(conn, tenant_id, None).await?);
@@ -349,17 +379,19 @@ pub async fn delete_axis(
     let mut tx = pool.begin().await?;
     lock(&mut tx, tenant_id).await?;
     let axis = read_axis(&mut tx, tenant_id, id).await?;
-    sqlx::query("SELECT id FROM segment_values WHERE tenant_id = $1 AND axis_id = $2 FOR UPDATE")
-        .bind(tenant_id)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    // By id, like a publication shares the ones of its audience: the two
+    // never wait for each other.
+    sqlx::query(
+        "SELECT id FROM segment_values WHERE tenant_id = $1 AND axis_id = $2 \
+         ORDER BY id FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
     let used = value_in_use(&mut tx, tenant_id, id, None).await?;
-    if used.people > 0 {
-        return Err(ServerFnError::new(axis_in_use_text(
-            &axis.name,
-            used.people,
-        )));
+    if used.any() {
+        return Err(ServerFnError::new(axis_in_use_text(&axis.name, used)));
     }
     for delete in [
         "DELETE FROM segment_values WHERE tenant_id = $1 AND axis_id = $2",
@@ -379,25 +411,24 @@ pub async fn delete_axis(
 // Values
 // ---------------------------------------------------------------------------
 
-/// What uses a value: it is not deleted while anything does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ValueUse {
-    /// The legajos that have it, active or not.
-    pub people: u64,
-}
-
 /// What uses value `value` of the company's own axis `axis`, or any of its
-/// values (`None`). The one place that knows it: T5 adds the audiences.
+/// values (`None`): the people who have it and the publications addressed
+/// to it. The one place that knows it.
 pub async fn value_in_use(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     axis: Uuid,
     value: Option<Uuid>,
 ) -> Result<ValueUse, ServerFnError> {
-    let people: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM employee_segments \
-         WHERE tenant_id = $1 AND axis_id = $2 AND ($3::uuid IS NULL OR value_id = $3)",
-    )
+    let posts = posts_addressed(
+        "$1",
+        "av.axis_id = $2 AND ($3::uuid IS NULL OR av.value_id = $3)",
+    );
+    let (people, posts): (i64, i64) = sqlx::query_as(&format!(
+        "SELECT (SELECT count(*) FROM employee_segments \
+                 WHERE tenant_id = $1 AND axis_id = $2 AND ($3::uuid IS NULL OR value_id = $3)), \
+                {posts}"
+    ))
     .bind(tenant_id)
     .bind(axis)
     .bind(value)
@@ -405,6 +436,7 @@ pub async fn value_in_use(
     .await?;
     Ok(ValueUse {
         people: people.max(0) as u64,
+        posts: posts.max(0) as u64,
     })
 }
 
@@ -561,10 +593,10 @@ pub async fn delete_value(
     allowed(actor)?;
     let tenant_id = actor.tenant_id;
     let mut tx = pool.begin().await?;
-    let (axis_id, _) = lock_value(&mut tx, tenant_id, value, RowLock::Update).await?;
+    let (axis_id, archived) = lock_value(&mut tx, tenant_id, value, RowLock::Update).await?;
     let used = value_in_use(&mut tx, tenant_id, axis_id, Some(value.id)).await?;
-    if used.people > 0 {
-        return Err(ServerFnError::new(value_in_use_text(used.people)));
+    if used.any() {
+        return Err(ServerFnError::new(value_in_use_text(used, archived)));
     }
     sqlx::query("DELETE FROM segment_values WHERE tenant_id = $1 AND id = $2")
         .bind(tenant_id)
@@ -585,23 +617,27 @@ pub async fn assign_person(
     actor: &AuthUser,
     value: ValueKey,
     person: Uuid,
-) -> Result<(), ServerFnError> {
+    expected: Option<Uuid>,
+) -> Result<Assignment, ServerFnError> {
     allowed(actor)?;
     let mut tx = pool.begin().await?;
-    assign_in(&mut tx, actor.tenant_id, value, person).await?;
+    let answer = assign_in(&mut tx, actor.tenant_id, value, person, expected).await?;
     tx.commit().await?;
-    Ok(())
+    Ok(answer)
 }
 
 /// Gives `person` of `tenant_id` the value, active or not, moving them from
-/// the one they had in its axis in the same statement (S4); an archived
-/// value receives nobody. Two at once end with the last one's.
+/// `expected` (the value of its axis they were seen with, or none) in the
+/// same statement (S4). If they have another by then, nobody is moved and
+/// the answer says which: two at once end with the first one's. An archived
+/// value receives nobody.
 pub async fn assign_in(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     value: ValueKey,
     person: Uuid,
-) -> Result<(), ServerFnError> {
+    expected: Option<Uuid>,
+) -> Result<Assignment, ServerFnError> {
     let (axis_id, archived) = lock_value(&mut *conn, tenant_id, value, RowLock::Share).await?;
     if !employee_in_tenant(&mut *conn, tenant_id, person).await? {
         return Err(ServerFnError::new(EMPLOYEE_NOT_FOUND));
@@ -609,18 +645,54 @@ pub async fn assign_in(
     if archived {
         return Err(ServerFnError::new(VALUE_ARCHIVED));
     }
-    sqlx::query(
-        "INSERT INTO employee_segments (tenant_id, employee_id, axis_id, value_id) \
-         VALUES ($1, $2, $3, $4) \
-         ON CONFLICT (tenant_id, employee_id, axis_id) DO UPDATE SET value_id = EXCLUDED.value_id",
+    // Each waits for a write of the same person and axis in progress, and
+    // then sees what it left.
+    let write = match expected {
+        None => {
+            "INSERT INTO employee_segments (tenant_id, employee_id, axis_id, value_id) \
+             SELECT $1, $2, $3, $4 WHERE $5::uuid IS NULL \
+             ON CONFLICT (tenant_id, employee_id, axis_id) DO NOTHING"
+        }
+        Some(_) => {
+            "UPDATE employee_segments SET value_id = $4 \
+             WHERE tenant_id = $1 AND employee_id = $2 AND axis_id = $3 AND value_id = $5"
+        }
+    };
+    let written = sqlx::query(write)
+        .bind(tenant_id)
+        .bind(person)
+        .bind(axis_id)
+        .bind(value.id)
+        .bind(expected)
+        .execute(&mut *conn)
+        .await?;
+    if written.rows_affected() > 0 {
+        return Ok(Assignment::Done);
+    }
+    let current: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT v.id, v.name FROM employee_segments s \
+         JOIN segment_values v ON v.tenant_id = s.tenant_id AND v.axis_id = s.axis_id \
+                              AND v.id = s.value_id \
+         WHERE s.tenant_id = $1 AND s.employee_id = $2 AND s.axis_id = $3",
     )
     .bind(tenant_id)
     .bind(person)
     .bind(axis_id)
-    .bind(value.id)
-    .execute(conn)
+    .fetch_optional(conn)
     .await?;
-    Ok(())
+    Ok(match current {
+        // They already have what was asked for.
+        Some((id, _)) if id == value.id => Assignment::Done,
+        current => Assignment::Changed {
+            current: current.map(|(id, name)| NamedValue {
+                key: ValueKey {
+                    axis: value.axis,
+                    id,
+                },
+                name,
+            }),
+        },
+    })
 }
 
 /// Leaves `person` without `value`; refused when they no longer have it

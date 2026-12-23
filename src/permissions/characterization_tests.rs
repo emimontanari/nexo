@@ -311,9 +311,11 @@ fn console_rows() -> Vec<Row> {
         row("segments.rs rename_value", P::Segmentation, A, call!(|c| verdict(segments::rename_value(value(), "X".into()).await))),
         row("segments.rs archive_value", P::Segmentation, A, call!(|c| verdict(segments::archive_value(value(), true).await))),
         row("segments.rs delete_value", P::Segmentation, A, call!(|c| verdict(segments::delete_value(value()).await))),
-        row("segments.rs assign_person", P::Segmentation, A, call!(|c| verdict(segments::assign_person(value(), Uuid::new_v4()).await))),
+        row("segments.rs assign_person", P::Segmentation, A, call!(|c| verdict(segments::assign_person(value(), Uuid::new_v4(), None).await))),
         row("segments.rs remove_person", P::Segmentation, A, call!(|c| verdict(segments::remove_person(value(), Uuid::new_v4()).await))),
         row("segments.rs value_candidates", P::Segmentation, A, call!(|c| verdict(segments::value_candidates(value(), "x".into()).await))),
+        row("segments/audience.rs reached_people", P::Segmentation, A, call!(|c| verdict(
+            segments::audience::reached_people(Default::default(), None).await))),
         row("segments.rs person_axes", P::Segmentation, A, call!(|c| verdict(segments::person_axes(Uuid::new_v4()).await))),
         row("segments.rs value_people", P::Segmentation, A, call!(|c| verdict(segments::value_people(value(), String::new(), None).await))),
         // Ajustes
@@ -457,8 +459,12 @@ impl Posts {
             let mut ids = Vec::new();
             for kind in ["post", "news"] {
                 let id: Uuid = sqlx::query_scalar(
-                    "INSERT INTO posts (tenant_id, author_id, kind, title, body, department_id) \
-                     VALUES ($1, $2, $3, 'Título', 'Hola', $4) RETURNING id",
+                    "WITH a AS (INSERT INTO audiences (tenant_id) VALUES ($1) RETURNING id), \
+                          v AS (INSERT INTO audience_values \
+                                    (tenant_id, audience_id, department_id) \
+                                SELECT $1, id, $4 FROM a) \
+                     INSERT INTO posts (tenant_id, author_id, kind, title, body, audience_id) \
+                     SELECT $1, $2, $3, 'Título', 'Hola', id FROM a RETURNING id",
                 )
                 .bind(tenant)
                 .bind(author)
@@ -500,7 +506,7 @@ fn nav(c: &Ctx, label: &str, permission: P) -> Verdict {
 #[rustfmt::skip]
 pub(super) fn collaborator_rows(posts: &Posts) -> Vec<Row> {
     use crate::attendance::clock as clock;
-    use crate::comms::{add_comment, community_departments, create_post, news_feed, toggle_reaction, wall_feed};
+    use crate::comms::{add_comment, create_post, news_feed, toggle_reaction, wall_feed};
     use crate::control_horario::requests as corrections;
     use crate::culture as culture;
     use crate::employees::{list_departments, my_employee};
@@ -626,8 +632,10 @@ pub(super) fn collaborator_rows(posts: &Posts) -> Vec<Row> {
                 }
             }) as Pin<Box<dyn Future<Output = Verdict>>>
         })),
-        row("comms.rs:77 community_departments", P::WallPost, C(Pass), call!(|c| verdict(community_departments().await))),
-        row("muro/data.rs:47 audience_reach", P::WallPost, C(Pass), call!(|c| verdict(crate::muro::data::audience_reach(None).await))),
+        row("segments/audience.rs audience_options", P::WallPost, C(Pass), call!(|c| verdict(
+            crate::segments::audience::audience_options().await))),
+        row("segments/audience.rs audience_reach", P::WallPost, C(Pass), call!(|c| verdict(
+            crate::segments::audience::audience_reach(Default::default()).await))),
         row("comms.rs:96 create_post (post)", P::WallPost, C(NoL), call!(|c| verdict(
             create_post("post".into(), String::new(), None, None, None).await))),
         row("comms.rs:125 toggle_reaction", P::WallReact, C(NoL), call!(|c| verdict(toggle_reaction(nobody()).await))),
@@ -1542,8 +1550,8 @@ fn every_inventory_row_is_characterized_or_excluded() {
     let sites: BTreeSet<&str> = rows.iter().map(|row| row.site).collect();
     assert_eq!(sites.len(), rows.len(), "a row is characterized twice");
     assert_eq!(rows.len(), CHARACTERIZED, "the reconciliation changed");
-    assert_eq!(CHARACTERIZED, 115 + 56 + 2 + 15);
-    assert_eq!(CHARACTERIZED, 188);
+    assert_eq!(CHARACTERIZED, 115 + 56 + 2 + 16);
+    assert_eq!(CHARACTERIZED, 189);
     let pinned: BTreeSet<P> = rows.iter().map(|row| row.permission).collect();
     let missing: Vec<P> = P::all().filter(|p| !pinned.contains(p)).collect();
     assert!(missing.is_empty(), "permissions without a row: {missing:?}");
@@ -1587,7 +1595,9 @@ fn every_inventory_row_is_characterized_or_excluded() {
 /// The rows characterized here: 64 of step 1, 51 of step 2, 24 of step 3
 /// (Turnos), 11 of step 4 (Control horario) and 21 of step 5 (Vacaciones),
 /// and 2 of the directory (T2 of `odd/tasks/personas.md`: its server
-/// function and its entry of the navigation), and 15 of the segmentation
-/// (T3 and T4 of `odd/tasks/segmentacion.md`: its 14 server functions and
-/// its entry of the navigation).
-const CHARACTERIZED: usize = 188;
+/// function and its entry of the navigation), and 16 of the segmentation
+/// (T3, T4 and T5 of `odd/tasks/segmentacion.md`: its 14 server functions,
+/// its entry of the navigation and the people an audience reaches; what the
+/// composers ask, `audience_options` and `audience_reach`, takes the place
+/// of the two rows of step 2 that chose an área).
+const CHARACTERIZED: usize = 189;

@@ -8,11 +8,13 @@ use leptos::prelude::*;
 
 use super::aside::{CelebrationsCard, QuickAccessCard};
 use super::composer::Composer;
-use super::data::{audience_reach, muro_viewer};
+use super::data::muro_viewer;
 use super::feed::{Feed, FeedUi};
-use crate::comms::{community_departments, news_feed, wall_feed, PostView};
+use crate::attendance::clock::refusal_text;
+use crate::comms::{news_feed, wall_feed, PostView};
 use crate::culture::upcoming_celebrations;
 use crate::permissions::Permission;
+use crate::segments::audience::{audience_options, audience_reach, Audience};
 use crate::ui::{Icon, IconName, Skeleton, SkeletonKind};
 
 /// The Muro (`/panel` and `/panel/muro`): a 600 px main column (banner of
@@ -23,8 +25,6 @@ use crate::ui::{Icon, IconName, Skeleton, SkeletonKind};
 pub fn MuroPage() -> impl IntoView {
     // Bumped by every successful write: the feed re-fetches.
     let refresh = RwSignal::new(0i64);
-    // The composer's audience ("" = toda la comunidad); drives the reach.
-    let audience = RwSignal::new(String::new());
 
     // Each part for who holds its permission (what the shell brought): the
     // pinned news `comunicacion.ver_noticias`, the composer
@@ -39,11 +39,16 @@ pub fn MuroPage() -> impl IntoView {
     // Every resource is created unconditionally (hooks never sit behind a
     // conditional); what the user does not hold is not asked or rendered.
     let viewer = Resource::new(|| (), |_| muro_viewer());
-    let departments = Resource::new(
+    // What the composer needs: whom a post may be addressed to, and the
+    // reach of the whole company, where it starts.
+    let audiences = Resource::new(
         || (),
         move |_| async move {
             if posts {
-                community_departments().await.map(Some)
+                let everyone = audience_reach(Audience::Everyone)
+                    .await
+                    .map_err(|err| refusal_text(&err));
+                audience_options().await.map(|axes| Some((axes, everyone)))
             } else {
                 Ok(None)
             }
@@ -70,16 +75,6 @@ pub fn MuroPage() -> impl IntoView {
         },
     );
     let feed = Resource::new(move || refresh.get(), |_| wall_feed());
-    let reach = Resource::new(
-        move || audience.get(),
-        move |department| async move {
-            if posts {
-                audience_reach((!department.is_empty()).then_some(department)).await
-            } else {
-                Ok(0)
-            }
-        },
-    );
 
     // Open comment lists, expanded bodies and "Ver todas" survive the
     // feed re-fetch.
@@ -108,9 +103,9 @@ pub fn MuroPage() -> impl IntoView {
                 {posts.then(|| view! {
                     <Suspense fallback=|| view! { <Skeleton kind=SkeletonKind::Card class="mt-6"/> }>
                         {move || Suspend::new(async move {
-                            match (viewer.await, departments.await) {
-                                (Ok(viewer), Ok(Some(departments))) => view! {
-                                    <Composer viewer departments audience reach refresh/>
+                            match (viewer.await, audiences.await) {
+                                (Ok(viewer), Ok(Some((axes, everyone)))) => view! {
+                                    <Composer viewer axes everyone refresh/>
                                 }
                                 .into_any(),
                                 (Err(err), _) | (_, Err(err)) => load_error(err).into_any(),

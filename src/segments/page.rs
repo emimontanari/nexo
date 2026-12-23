@@ -23,7 +23,7 @@ use super::people_dialog::{focus_first, follow_search, PeopleAnswers, PeopleDial
 use super::{
     archive_value, axis_in_use_text, create_axis, create_value, delete_axis, delete_value,
     list_axes, rename_value, update_axis, value_candidates, value_in_use_text, value_people, Axis,
-    AxisKey, AxisValue, Candidates, ValueKey, Visibility, VALUE_NOT_FOUND,
+    AxisKey, AxisValue, Candidates, ValueKey, ValueUse, Visibility, VALUE_NOT_FOUND,
 };
 use crate::attendance::clock::refusal_text;
 use crate::permissions::roles::DENIED;
@@ -91,13 +91,18 @@ impl Ask {
         let Ask::EditValue { value, .. } = self else {
             return None;
         };
-        match value.people_total {
-            0 => None,
-            1 => Some("La persona que lo tiene pasa a verlo con el nombre nuevo.".to_owned()),
-            n => Some(format!(
-                "Las {n} personas que lo tienen pasan a verlo con el nombre nuevo."
-            )),
-        }
+        Some(match (value.people_total, value.posts) {
+            (0, 0) => return None,
+            (0, _) => "Las publicaciones que lo usan pasan a mostrarlo con el nombre nuevo.".into(),
+            (1, 0) => "La persona que lo tiene pasa a verlo con el nombre nuevo.".into(),
+            (n, 0) => format!("Las {n} personas que lo tienen pasan a verlo con el nombre nuevo."),
+            (1, _) => "La persona que lo tiene y las publicaciones que lo usan pasan a verlo con \
+                       el nombre nuevo."
+                .into(),
+            (n, _) => format!(
+                "Las {n} personas y las publicaciones que lo usan pasan a verlo con el nombre nuevo."
+            ),
+        })
     }
 }
 
@@ -824,6 +829,7 @@ struct Deletion {
 fn deletion(ask: &Ask, failed: Option<String>) -> Option<Deletion> {
     const GONE: &str = "Deja de aparecer en los perfiles y al elegir la audiencia, y no se puede \
         deshacer.";
+    let used = |used: ValueUse| used.any().then_some(used);
     let (subject, text, why, submit, value) = match ask {
         Ask::DeleteValue { axis_name, value } => (
             format!("«{}»", value.name),
@@ -831,7 +837,11 @@ fn deletion(ask: &Ask, failed: Option<String>) -> Option<Deletion> {
                 "Ninguna persona lo tiene y ninguna publicación lo usa. Se borra de {axis_name} \
                  y no se puede deshacer."
             ),
-            (value.people_total > 0).then(|| value_in_use_text(value.people_total)),
+            used(ValueUse {
+                people: value.people_total,
+                posts: value.posts,
+            })
+            .map(|used| value_in_use_text(used, value.archived)),
             "Eliminar valor",
             Some(value),
         ),
@@ -846,7 +856,11 @@ fn deletion(ask: &Ask, failed: Option<String>) -> Option<Deletion> {
             (
                 format!("la segmentación {}", axis.name),
                 text,
-                (people > 0).then(|| axis_in_use_text(&axis.name, people)),
+                used(ValueUse {
+                    people,
+                    posts: axis.posts,
+                })
+                .map(|used| axis_in_use_text(&axis.name, used)),
                 "Eliminar segmentación",
                 None,
             )

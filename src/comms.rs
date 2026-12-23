@@ -1,12 +1,24 @@
 //! Comunicación interna: the social wall (posts, reactions, comments) and
 //! the institutional news channel — one `posts` table segmented by
-//! `kind`, with department-scoped visibility.
+//! `kind`.
+//!
+//! Each is addressed to the whole company or to an audience by segment
+//! ([`crate::segments::audience`], T5 of `odd/tasks/segmentacion.md`). Who
+//! reads one, reacts and comments: the people of its audience, its author
+//! always (S10) and Administrador, who reads every one of the company. An
+//! account without a legajo reads what is addressed to the whole company.
 //!
 //! Wall posts come from any employee with an active legajo; news is
 //! admin-only and can be pinned. Timestamps are rendered server-side
 //! (`to_char`): the wasm build has no clock.
 
-use crate::employees::Department;
+use crate::attendance::clock::refusal_text;
+use crate::muro::AudienceLine;
+use crate::segments::audience::{
+    audience_options, audience_reach, Audience, AudienceAxis, AudienceLabel,
+};
+use crate::segments::audience_picker::{AudiencePicker, Picker, ReachedDialog, Shown};
+use crate::ui::{Button, ButtonType, Skeleton, SkeletonKind, TextAreaField, TextField};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -32,8 +44,13 @@ pub struct PostView {
     pub author_name: String,
     /// The author's own department, if any.
     pub author_department: Option<Uuid>,
-    /// The department the post is addressed to (`None` = toda la comunidad).
-    pub department_name: Option<String>,
+    /// Its stored audience (none: the whole company); only for the server's
+    /// second pass, never in the answer.
+    #[serde(skip)]
+    pub audience_id: Option<Uuid>,
+    /// Whom it is addressed to, as its reader may see it.
+    #[cfg_attr(feature = "ssr", sqlx(skip))]
+    pub audience: AudienceLabel,
     pub pinned: bool,
     pub created_label: String,
     pub reaction_count: i64,
@@ -44,8 +61,7 @@ pub struct PostView {
 }
 
 /// The wall feed: kind='post', newest first, for every authenticated
-/// user (department posts only reach their own department; admins see
-/// everything).
+/// user: the posts they may read (see the module).
 #[server]
 pub async fn wall_feed() -> Result<Vec<PostView>, ServerFnError> {
     use crate::auth::ssr::pool;
@@ -72,28 +88,16 @@ pub async fn news_feed() -> Result<Vec<PostView>, ServerFnError> {
     db::feed_for(&pool, &user, "news").await
 }
 
-/// Departments for the composers' audience `<select>`.
-#[server]
-pub async fn community_departments() -> Result<Vec<Department>, ServerFnError> {
-    use crate::auth::ssr::pool;
-    use crate::comms::ssr as db;
-    use crate::permissions::{ssr::signed_in, Permission};
-
-    let (user, grants) = signed_in().await?;
-    grants.check_own(Permission::WallPost)?;
-    let pool = pool().await?;
-    db::audience_departments(&pool, &user).await
-}
-
 /// Creates a wall post or a news item. News is admin-only; posts come
-/// from any employee with an active legajo. `pinned` only applies to
-/// news (ignored for posts).
+/// from any employee with an active legajo. `audience` is an
+/// [`Audience::to_field`] (none: the whole company, for the forms that
+/// offer no audience). `pinned` only applies to news (ignored for posts).
 #[server]
 pub async fn create_post(
     kind: String,
     body: String,
     title: Option<String>,
-    department_id: Option<String>,
+    audience: Option<String>,
     pinned: Option<String>,
 ) -> Result<Uuid, ServerFnError> {
     use crate::auth::ssr::pool;
@@ -112,18 +116,12 @@ pub async fn create_post(
         "news" => "news",
         _ => return Err(ServerFnError::new("Tipo de publicación inválido.")),
     };
-    // Optional uuids arrive as strings; empty means "no department".
-    let department_id = match department_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        None => None,
-        Some(text) => Some(Uuid::parse_str(text).map_err(|_| ServerFnError::new("Id inválido."))?),
-    };
+    let audience = Audience::from_field(audience.as_deref()).map_err(ServerFnError::new)?;
     // An unchecked checkbox sends nothing; a checked one sends its value.
     let pinned = matches!(pinned.as_deref(), Some("true") | Some("on"));
-    db::create_post_for(&pool, &user, kind, &body, title, department_id, pinned).await
+    let created =
+        db::create_post_for(&pool, &user, kind, &body, title, Some(&audience), pinned).await;
+    crate::leaves::failures::masked("create_post", user.tenant_id, created)
 }
 
 /// Toggles the signed-in employee's reaction on a post: insert when
@@ -160,28 +158,25 @@ pub async fn add_comment(post_id: String, body: String) -> Result<(), ServerFnEr
     db::add_comment_for(&pool, &user, post_id, &body).await
 }
 
-/// Shared Tailwind class for form fields.
-const FIELD_CLASS: &str =
-    "w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500";
-
 // ---------------------------------------------------------------------------
 // Server-only implementation
 // ---------------------------------------------------------------------------
 
 #[cfg(feature = "ssr")]
 pub mod ssr {
-    use super::{CommentView, PostView};
+    use super::{Audience, AudienceLabel, CommentView, PostView};
     use crate::auth::AuthUser;
     use crate::permissions::ssr::{over_company, AdminOnly};
     use crate::permissions::Permission;
+    use crate::segments::audience::ssr as audiences;
     use leptos::prelude::*;
     use sqlx::{PgConnection, PgExecutor, PgPool};
     use std::collections::BTreeMap;
     use uuid::Uuid;
 
     /// The shared feed SELECT: a post joined with its author (name + the
-    /// author's department) and its audience department. Timestamps are
-    /// rendered server-side (the wasm build has no clock).
+    /// author's department). Timestamps are rendered server-side (the wasm
+    /// build has no clock).
     ///
     /// Tenant isolation: callers filter `p.tenant_id`; joins and reaction
     /// counts only take rows of the post's own tenant (no composite FK
@@ -190,7 +185,7 @@ pub mod ssr {
         SELECT p.id, p.kind, p.title, p.body, \
                (e.first_name || ' ' || e.last_name) AS author_name, \
                e.department_id AS author_department, \
-               d.name AS department_name, \
+               p.audience_id, \
                p.pinned, \
                to_char(p.created_at, 'DD/MM HH24:MI') AS created_label, \
                (SELECT COUNT(*) FROM post_reactions pr \
@@ -201,9 +196,21 @@ pub mod ssr {
                         AND pr.tenant_id = p.tenant_id) \
                    AS reacted_by_me \
         FROM posts p \
-        JOIN employees e ON e.id = p.author_id AND e.tenant_id = p.tenant_id \
-        LEFT JOIN departments d \
-               ON d.id = p.department_id AND d.tenant_id = p.tenant_id";
+        JOIN employees e ON e.id = p.author_id AND e.tenant_id = p.tenant_id";
+
+    /// Whether the legajo `employee` (a parameter, NULL without one) reads
+    /// post `p` of their company: addressed to everybody, theirs (S10), or
+    /// to an audience they are in.
+    fn reads(employee: &str) -> String {
+        let in_audience =
+            audiences::in_audience("r", &audiences::stored("p.tenant_id", "p.audience_id"));
+        format!(
+            "(p.audience_id IS NULL OR p.author_id = {employee} \
+              OR EXISTS (SELECT 1 FROM employees r \
+                         WHERE r.id = {employee} AND r.tenant_id = p.tenant_id \
+                           AND r.status = 'active' AND {in_audience}))"
+        )
+    }
 
     /// A comment row with its post id, for grouping (the shared
     /// `CommentView` deliberately omits the post id).
@@ -217,69 +224,53 @@ pub mod ssr {
     }
 
     /// The feed of one kind: `post` (muro) or `news` (noticias), pinned
-    /// first then newest, of the caller's tenant only. Within the tenant,
-    /// community-wide posts reach everyone; a department post only that
-    /// department; admins see everything. Comments ride along: they are
-    /// visible to everyone who can see the post.
+    /// first then newest, of the caller's tenant only: every one for
+    /// Administrador, those they read ([`reads`]) for anyone else. Comments
+    /// ride along: they are visible to everyone who can see the post.
     pub async fn feed_for(
         pool: &PgPool,
         user: &AuthUser,
         kind: &str,
     ) -> Result<Vec<PostView>, ServerFnError> {
-        let my_department = my_department(pool, user).await?;
-
-        // Admins see every post of the kind in their tenant; everyone else
-        // sees the community plus their own department.
         let permission = if kind == "news" {
             Permission::NewsView
         } else {
             Permission::WallView
         };
-        let whole_company = over_company(user, permission);
-        let visibility_sql = if whole_company {
-            ""
-        } else {
-            " AND (p.department_id IS NULL OR p.department_id = $4)"
-        };
         let sql = format!(
             "{POST_SELECT} \
-             WHERE p.kind = $1 AND p.tenant_id = $3{visibility_sql} \
-             ORDER BY p.pinned DESC, p.created_at DESC"
+             WHERE p.kind = $1 AND p.tenant_id = $3 AND ($4 OR {}) \
+             ORDER BY p.pinned DESC, p.created_at DESC",
+            reads("$2")
         );
-        let mut query = sqlx::query_as::<_, PostView>(&sql)
+        let mut posts = sqlx::query_as::<_, PostView>(&sql)
             .bind(kind)
             .bind(user.employee_id)
-            .bind(user.tenant_id);
-        if !whole_company {
-            query = query.bind(my_department);
-        }
-        let mut posts = query.fetch_all(pool).await?;
+            .bind(user.tenant_id)
+            .bind(over_company(user, permission))
+            .fetch_all(pool)
+            .await?;
+        attach_audiences(pool, user, &mut posts).await?;
         attach_comments(pool, user.tenant_id, &mut posts).await?;
         Ok(posts)
     }
 
-    /// The caller's department: without a legajo or department, only
-    /// community-wide posts are visible to them.
-    async fn my_department(pool: &PgPool, user: &AuthUser) -> Result<Option<Uuid>, ServerFnError> {
-        let Some(employee_id) = user.employee_id else {
-            return Ok(None);
-        };
-        let row: Option<(Option<Uuid>,)> =
-            sqlx::query_as("SELECT department_id FROM employees WHERE id = $1 AND tenant_id = $2")
-                .bind(employee_id)
-                .bind(user.tenant_id)
-                .fetch_optional(pool)
-                .await?;
-        Ok(row.and_then(|(department_id,)| department_id))
-    }
-
-    /// The departments offered by the composers' audience `<select>`: the
-    /// caller's tenant only.
-    pub async fn audience_departments(
+    /// Says whom each post is addressed to, as `user` may see it, in one
+    /// extra query.
+    async fn attach_audiences(
         pool: &PgPool,
         user: &AuthUser,
-    ) -> Result<Vec<crate::employees::Department>, ServerFnError> {
-        crate::employees::ssr::list_departments_in_tenant(pool, user.tenant_id).await
+        posts: &mut [PostView],
+    ) -> Result<(), ServerFnError> {
+        let ids: Vec<Uuid> = posts.iter().filter_map(|post| post.audience_id).collect();
+        let mut labels = audiences::labels(pool, user, &ids).await?;
+        for post in posts {
+            post.audience = match post.audience_id {
+                None => AudienceLabel::Everyone,
+                Some(id) => labels.remove(&id).unwrap_or_default(),
+            };
+        }
+        Ok(())
     }
 
     /// Attaches each post's comments, oldest first, in one extra query.
@@ -325,30 +316,33 @@ pub mod ssr {
 
     /// Creates a post or news item under the module rules: the news
     /// channel is admin-only; every author needs an active legajo;
-    /// bodies are non-empty and at most 2000 characters. Pinning only
-    /// applies to news.
+    /// bodies are non-empty and at most 2000 characters; the audience
+    /// (none: the whole company) is one the author may choose and reaches
+    /// somebody. Pinning only applies to news. Refused, nothing is written.
     pub async fn create_post_for(
         pool: &PgPool,
         actor: &AuthUser,
         kind: &str,
         body: &str,
         title: Option<String>,
-        department_id: Option<Uuid>,
+        audience: Option<&Audience>,
         pinned: bool,
     ) -> Result<Uuid, ServerFnError> {
-        let mut conn = pool.acquire().await?;
-        create_post_in(&mut conn, actor, kind, body, title, department_id, pinned).await
+        let mut tx = pool.begin().await?;
+        let id = create_post_in(&mut tx, actor, kind, body, title, audience, pinned).await?;
+        tx.commit().await?;
+        Ok(id)
     }
 
-    /// [`create_post_for`] on a given connection, so a caller can write the
-    /// post inside its own transaction (a recognition and its wall post).
+    /// [`create_post_for`] inside the caller's transaction (a recognition
+    /// and its wall post).
     pub async fn create_post_in(
         conn: &mut PgConnection,
         actor: &AuthUser,
         kind: &str,
         body: &str,
         title: Option<String>,
-        department_id: Option<Uuid>,
+        audience: Option<&Audience>,
         pinned: bool,
     ) -> Result<Uuid, ServerFnError> {
         if !matches!(kind, "post" | "news") {
@@ -367,24 +361,15 @@ pub mod ssr {
         let title = title
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
-        // The audience department must exist in the actor's organization
-        // (friendlier than the FK error).
-        if let Some(department_id) = department_id {
-            let exists: Option<(Uuid,)> =
-                sqlx::query_as("SELECT id FROM departments WHERE id = $1 AND tenant_id = $2")
-                    .bind(department_id)
-                    .bind(actor.tenant_id)
-                    .fetch_optional(&mut *conn)
-                    .await?;
-            if exists.is_none() {
-                return Err(ServerFnError::new("Esa área no existe."));
-            }
-        }
+        let audience_id = match audience {
+            None => None,
+            Some(audience) => audiences::publish_to(&mut *conn, actor, audience).await?,
+        };
         // Pinning is a news-channel feature; wall posts ignore it.
         let pinned = kind == "news" && pinned;
         let (id,): (Uuid,) = sqlx::query_as(
             "INSERT INTO posts \
-                 (tenant_id, author_id, kind, title, body, department_id, pinned) \
+                 (tenant_id, author_id, kind, title, body, audience_id, pinned) \
              VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
         )
         .bind(actor.tenant_id)
@@ -392,7 +377,7 @@ pub mod ssr {
         .bind(kind)
         .bind(&title)
         .bind(&body)
-        .bind(department_id)
+        .bind(audience_id)
         .bind(pinned)
         .fetch_one(&mut *conn)
         .await?;
@@ -402,8 +387,8 @@ pub mod ssr {
     /// Toggles the caller's reaction on a post: insert when absent,
     /// delete when present (the (post, employee) primary key makes
     /// duplicates impossible). A post the actor cannot see (another
-    /// tenant's, or another department's) is rejected exactly like a
-    /// nonexistent one, so the reaction always carries the post's tenant
+    /// tenant's, or for an audience they are not in) is rejected exactly
+    /// like a nonexistent one, so the reaction always carries the post's tenant
     /// (= the actor's).
     pub async fn toggle_reaction_for(
         pool: &PgPool,
@@ -438,8 +423,8 @@ pub mod ssr {
 
     /// Adds a comment to a post: any authenticated user with an active
     /// legajo; bodies follow the module-wide non-empty rule. A post the
-    /// actor cannot see (another tenant's, or another department's) is
-    /// rejected exactly like a nonexistent one, so the comment always
+    /// actor cannot see (another tenant's, or for an audience they are not
+    /// in) is rejected exactly like a nonexistent one, so the comment always
     /// carries the post's tenant (= the actor's).
     pub async fn add_comment_for(
         pool: &PgPool,
@@ -495,23 +480,23 @@ pub mod ssr {
 
     /// Rejects a post `actor` cannot see in the feed with a friendly error
     /// (the FK would only surface a database message): a missing post,
-    /// another tenant's, or, for non-admins, one targeted at another
-    /// department. Same error for all, so a hidden post's existence never
+    /// another tenant's, or, for non-admins, one they do not read
+    /// ([`reads`]). Same error for all, so a hidden post's existence never
     /// leaks.
     async fn ensure_post_visible(
         pool: &PgPool,
         actor: &AuthUser,
         post_id: Uuid,
     ) -> Result<(), ServerFnError> {
-        let my_department = my_department(pool, actor).await?;
-        let (visible,): (bool,) = sqlx::query_as(
+        let (visible,): (bool,) = sqlx::query_as(&format!(
             "SELECT EXISTS (SELECT 1 FROM posts p WHERE p.id = $1 AND p.tenant_id = $2 \
-               AND ($3 OR p.department_id IS NULL OR p.department_id = $4))",
-        )
+               AND ($3 OR {}))",
+            reads("$4")
+        ))
         .bind(post_id)
         .bind(actor.tenant_id)
         .bind(over_company(actor, Permission::WallReact))
-        .bind(my_department)
+        .bind(actor.employee_id)
         .fetch_one(pool)
         .await?;
         if !visible {
@@ -549,146 +534,168 @@ pub use crate::muro::MuroPage;
 pub fn NoticiasPage() -> impl IntoView {
     // Bumped by every successful write: the resource below re-fetches.
     let refresh = RwSignal::new(0i64);
-    // A resource, not a bare server-fn future: the server streams its value
-    // with the HTML, so the client hydrates the same content it received:
-    // `(is_admin, departments, feed)`.
+    // Resources, not bare server-fn futures: the server streams their value
+    // with the HTML, so the client hydrates the same content it received.
     // The composer exists only for who publishes news
-    // (`comunicacion.publicar_noticias`, as the shell brought it).
+    // (`comunicacion.publicar_noticias`, as the shell brought it). What it
+    // needs is read once: a refresh of the feed never rebuilds it, so what
+    // is being written, and whom it is addressed to, stay.
     let publishes = crate::permissions::held().has(crate::permissions::Permission::NewsPublish);
-    let data = Resource::new(
-        move || refresh.get(),
+    let audiences = Resource::new(
+        || (),
         move |_| async move {
-            let is_admin = publishes;
-            let departments = if is_admin {
-                community_departments().await.ok().unwrap_or_default()
+            if publishes {
+                let everyone = audience_reach(Audience::Everyone)
+                    .await
+                    .map_err(|err| refusal_text(&err));
+                audience_options().await.map(|axes| Some((axes, everyone)))
             } else {
-                Vec::new()
-            };
-            (is_admin, departments, news_feed().await)
+                Ok(None)
+            }
         },
     );
+    let feed = Resource::new(move || refresh.get(), |_| news_feed());
+    let failure = |err: ServerFnError| {
+        view! {
+            <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">{refusal_text(&err)}</p>
+        }
+        .into_any()
+    };
 
     view! {
-        <div class="max-w-2xl mx-auto">
+        <div class="max-w-3xl mx-auto">
             <h1 class="text-2xl font-bold">"Noticias"</h1>
             <p class="mt-1 mb-4 text-sm text-slate-500">
                 "Comunicación institucional: novedades y anuncios de la organización."
             </p>
-            <Suspense fallback=move || {
-                view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
-            }>
-                {move || {
-                    Suspend::new(async move {
-                        let (is_admin, departments, feed) = data.await;
-                        match feed {
-                            Ok(posts) => view! {
-                                <div class="space-y-6">
-                                    {if is_admin {
-                                        view! { <NewsComposer departments refresh/> }.into_any()
-                                    } else {
-                                        ().into_any()
-                                    }}
-                                    <PostFeed posts refresh news=true/>
-                                </div>
+            <div class="space-y-6">
+                {publishes.then(|| view! {
+                    <Suspense fallback=|| view! { <Skeleton kind=SkeletonKind::Card/> }>
+                        {move || Suspend::new(async move {
+                            match audiences.await {
+                                Ok(Some((axes, everyone))) => view! {
+                                    <NewsComposer axes everyone refresh/>
+                                }
+                                .into_any(),
+                                Ok(None) => ().into_any(),
+                                Err(err) => failure(err),
                             }
-                            .into_any(),
-                            Err(err) => view! {
-                                <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                    {err.to_string()}
-                                </p>
-                            }
-                            .into_any(),
+                        })}
+                    </Suspense>
+                })}
+                <Transition fallback=move || {
+                    view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
+                }>
+                    {move || Suspend::new(async move {
+                        match feed.await {
+                            Ok(posts) => view! { <PostFeed posts refresh news=true/> }.into_any(),
+                            Err(err) => failure(err),
                         }
-                    })
-                    .into_any()
-                }}
-            </Suspense>
+                    })}
+                </Transition>
+            </div>
         </div>
     }
 }
 
-/// The admin news composer: title, body, pin checkbox and audience.
+/// The admin news composer: title, body, audience (chosen in place, after
+/// `design/segmentacion/03-selector-de-audiencia.html`) and pin checkbox.
 #[component]
-fn NewsComposer(departments: Vec<Department>, refresh: RwSignal<i64>) -> impl IntoView {
+fn NewsComposer(
+    /// What the news may be addressed to.
+    axes: Vec<AudienceAxis>,
+    /// The reach of the whole company, or why it is not known.
+    everyone: Result<u64, String>,
+    refresh: RwSignal<i64>,
+) -> impl IntoView {
     let create_action = ServerAction::<CreatePost>::new();
     let create_value = create_action.value();
+    let pending = create_action.pending();
+    let title = RwSignal::new(String::new());
+    let body = RwSignal::new(String::new());
+    let pinned = RwSignal::new(false);
+    let picker = Picker::new(everyone);
+    picker.watch();
+    // The audience whose people are asked for.
+    let asked = RwSignal::new(None::<Audience>);
 
-    // On success, bump `refresh` (the parent branch re-fetches) and clear
-    // the value so the same result does not re-trigger.
+    // On success, bump `refresh` (the feed re-fetches), start from a blank
+    // one and clear the value so the same result does not re-trigger.
     Effect::new(move |_| {
         if let Some(Ok(_)) = create_value.get() {
             create_value.set(None);
+            title.set(String::new());
+            body.set(String::new());
+            pinned.set(false);
+            picker.reset();
             refresh.set(refresh.get_untracked() + 1);
         }
     });
+    let blocked = Signal::derive(move || {
+        body.with(|text| text.trim().is_empty()) || pending.get() || !picker.ready()
+    });
+    let named = axes.clone();
+    let why = move || match picker.shown() {
+        Shown::Nothing => Some("Falta elegir a quién le llega."),
+        Shown::Count(0) => Some("No se puede publicar: no le llega a nadie."),
+        _ => None,
+    };
 
     view! {
-        <div class="rounded-xl border border-blue-200 bg-white p-5">
-            <h2 class="text-lg font-semibold mb-4">"Nueva noticia"</h2>
+        <section
+            data-noticias="editor"
+            aria-labelledby="noticia-nueva"
+            class="rounded-card border border-line bg-surface p-6 shadow-card"
+        >
+            <h2 id="noticia-nueva" class="mb-5 text-lg font-semibold text-ink">"Nueva noticia"</h2>
             <ActionForm action=create_action>
                 // The channel always publishes kind='news'.
                 <input type="hidden" name="kind" value="news"/>
-                <div class="space-y-4">
-                    <label class="block">
-                        <span class="block text-sm font-medium text-slate-700 mb-1">
-                            "Título"
-                        </span>
-                        <input name="title" class=FIELD_CLASS placeholder="Título de la noticia"/>
+                <input type="hidden" name="audience" value=move || picker.field()/>
+                <div class="flex flex-col gap-5">
+                    <TextField label="Título" value=title id="noticia-titulo" name="title"/>
+                    <TextAreaField
+                        label="Contenido"
+                        value=body
+                        id="noticia-contenido"
+                        name="body"
+                        rows=3
+                        required=true
+                        max_length=2000
+                    />
+                    <fieldset class="min-w-0">
+                        <legend class="mb-2 text-sm font-medium text-ink">"Audiencia"</legend>
+                        <AudiencePicker picker axes what="la noticia" id="noticia" asked/>
+                    </fieldset>
+                    <label class="flex items-center gap-2.5 text-base text-ink">
+                        <input
+                            type="checkbox"
+                            name="pinned"
+                            value="true"
+                            prop:checked=move || pinned.get()
+                            on:change=move |ev| pinned.set(event_target_checked(&ev))
+                            class="size-4.5 shrink-0 accent-brand-600"
+                        />
+                        "Fijar arriba del canal"
                     </label>
-                    <label class="block">
-                        <span class="block text-sm font-medium text-slate-700 mb-1">
-                            "Contenido"
-                        </span>
-                        <textarea
-                            name="body"
-                            rows="3"
-                            required=true
-                            class=FIELD_CLASS
-                            placeholder="Escribí el comunicado…"
-                        ></textarea>
-                    </label>
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
-                        <label class="block">
-                            <span class="block text-sm font-medium text-slate-700 mb-1">
-                                "Visible para"
-                            </span>
-                            <select name="department_id" class=FIELD_CLASS>
-                                <option value="">"Toda la comunidad"</option>
-                                {departments.iter().map(|department| view! {
-                                    <option value=department.id.to_string()>
-                                        {department.name.clone()}
-                                    </option>
-                                }).collect_view()}
-                            </select>
-                        </label>
-                        <label class="flex items-center gap-2 text-sm text-slate-700">
-                            <input
-                                type="checkbox"
-                                name="pinned"
-                                value="true"
-                                class="rounded border-slate-300"
-                            />
-                            "Fijar arriba del canal"
-                        </label>
-                    </div>
-                    <div class="flex flex-wrap items-center gap-3">
-                        <button
-                            type="submit"
-                            class="rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 transition-colors"
-                        >
-                            "Publicar noticia"
-                        </button>
+                    <div class="flex flex-wrap items-center justify-end gap-4 border-t border-line pt-5">
                         {move || match create_value.get() {
                             Some(Err(ref err)) => view! {
-                                <span class="text-sm text-red-600">{err.to_string()}</span>
+                                <p role="alert" class="mr-auto text-sm text-danger-fg">
+                                    {refusal_text(err)}
+                                </p>
                             }
                             .into_any(),
                             _ => ().into_any(),
                         }}
+                        <p class="text-right text-sm text-ink-muted">{why}</p>
+                        <Button kind=ButtonType::Submit disabled=blocked>"Publicar noticia"</Button>
                     </div>
                 </div>
             </ActionForm>
-        </div>
+        </section>
+        // Outside the form: nothing in it is sent with the news.
+        <ReachedDialog asked axes=named/>
     }
 }
 
@@ -719,7 +726,7 @@ fn PostFeed(posts: Vec<PostView>, refresh: RwSignal<i64>, news: bool) -> impl In
     }
 }
 
-/// One post: author + audience badge + timestamp, the body, the reaction
+/// One post: author + timestamp, its audience, the body, the reaction
 /// toggle, and expandable comments with their own form.
 #[component]
 fn PostCard(post: PostView, refresh: RwSignal<i64>, news: bool) -> impl IntoView {
@@ -770,20 +777,6 @@ fn PostCard(post: PostView, refresh: RwSignal<i64>, news: bool) -> impl IntoView
         <article class=card_class>
             <header class="flex flex-wrap items-center gap-2">
                 <span class="font-medium text-slate-900">{post.author_name.clone()}</span>
-                {match post.department_name.clone() {
-                    Some(name) => view! {
-                        <span class="rounded-full px-2 py-0.5 text-xs font-medium bg-blue-100 text-blue-700">
-                            {name}
-                        </span>
-                    }
-                    .into_any(),
-                    None => view! {
-                        <span class="rounded-full px-2 py-0.5 text-xs font-medium bg-slate-100 text-slate-500">
-                            "Toda la comunidad"
-                        </span>
-                    }
-                    .into_any(),
-                }}
                 {if news && post.pinned {
                     view! { <span title="Fijada">"📌"</span> }.into_any()
                 } else {
@@ -791,6 +784,7 @@ fn PostCard(post: PostView, refresh: RwSignal<i64>, news: bool) -> impl IntoView
                 }}
                 <span class="text-xs text-slate-400">{post.created_label.clone()}</span>
             </header>
+            <AudienceLine text=post.audience.text()/>
             {post.title.clone().map(|title| view! {
                 <h3 class="mt-1 font-semibold text-slate-900">{title}</h3>
             })}
@@ -868,13 +862,26 @@ fn PostCard(post: PostView, refresh: RwSignal<i64>, news: bool) -> impl IntoView
 // ---------------------------------------------------------------------------
 
 #[cfg(all(test, feature = "ssr"))]
+mod audience_tests;
+
+#[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::ssr;
     use crate::auth::{AuthUser, Role};
     use crate::employees::ssr as legajo;
     use crate::employees::EmployeeInput;
+    use crate::segments::audience::Audience;
+    use crate::segments::{AxisKey, ValueKey};
     use crate::tenant::DEMO_ORG_ID;
     use uuid::Uuid;
+
+    /// The people of the department `id`.
+    fn area(id: Uuid) -> Audience {
+        Audience::of(vec![ValueKey {
+            axis: AxisKey::Area,
+            id,
+        }])
+    }
 
     /// A minimal employee form input with an optional department line.
     fn employee_input(
@@ -1188,7 +1195,7 @@ mod tests {
             "post",
             "Meta del trimestre",
             None,
-            Some(ventas),
+            Some(&area(ventas)),
             false,
         )
         .await
@@ -1199,7 +1206,7 @@ mod tests {
             "post",
             "Deploy del viernes",
             None,
-            Some(tecnologia),
+            Some(&area(tecnologia)),
             false,
         )
         .await
@@ -1250,7 +1257,7 @@ mod tests {
             "post",
             "Deploy",
             None,
-            Some(tecnologia),
+            Some(&area(tecnologia)),
             false,
         )
         .await
@@ -1408,7 +1415,7 @@ mod tests {
             "post",
             "Post de área B",
             None,
-            Some(department_id),
+            Some(&area(department_id)),
             false,
         )
         .await
@@ -1630,8 +1637,9 @@ mod tests {
         let posts_before = count(&pool, "SELECT COUNT(*) FROM posts").await;
 
         for (user, kind) in [(&a_employee, "post"), (&a_admin, "news")] {
+            let missing = area(Uuid::new_v4());
             let missing =
-                ssr::create_post_for(&pool, user, kind, "Hola", None, Some(Uuid::new_v4()), false)
+                ssr::create_post_for(&pool, user, kind, "Hola", None, Some(&missing), false)
                     .await
                     .expect_err("a nonexistent department is rejected")
                     .to_string();
@@ -1641,13 +1649,16 @@ mod tests {
                 kind,
                 "Hola",
                 None,
-                Some(b.department_id),
+                Some(&area(b.department_id)),
                 false,
             )
             .await
             .expect_err("another tenant's department must be rejected")
             .to_string();
-            assert!(missing.contains("Esa área no existe."), "{missing}");
+            assert!(
+                missing.contains(crate::segments::VALUE_NOT_FOUND),
+                "{missing}"
+            );
             assert_eq!(
                 foreign, missing,
                 "a foreign department must look nonexistent"
@@ -1672,17 +1683,25 @@ mod tests {
                 .await
                 .unwrap();
         assert!(!a_ids.is_empty());
-
+        let areas = |user: AuthUser| {
+            let pool = pool.clone();
+            async move {
+                let axes = crate::segments::audience::ssr::options(&pool, &user)
+                    .await
+                    .unwrap();
+                assert_eq!(axes[0].key, AxisKey::Area);
+                let values = axes[0].values.iter();
+                values.map(|value| value.key.id).collect::<Vec<Uuid>>()
+            }
+        };
         for user in [&a_admin, &a_employee] {
-            let catalog = ssr::audience_departments(&pool, user).await.unwrap();
-            let ids: Vec<Uuid> = catalog.iter().map(|department| department.id).collect();
-            assert_eq!(ids, a_ids, "A's catalog for {}", user.email);
-            assert!(!catalog
-                .iter()
-                .any(|department| department.name == "Ventas B"));
+            assert_eq!(
+                areas(user.clone()).await,
+                a_ids,
+                "A's catalog for {}",
+                user.email
+            );
         }
-        let b_catalog = ssr::audience_departments(&pool, &b.employee).await.unwrap();
-        let b_ids: Vec<Uuid> = b_catalog.iter().map(|department| department.id).collect();
-        assert_eq!(b_ids, [b.department_id]);
+        assert_eq!(areas(b.employee.clone()).await, [b.department_id]);
     }
 }

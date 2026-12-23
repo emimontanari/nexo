@@ -165,6 +165,23 @@ fn PinnedCard(posts: Vec<PostView>, ui: FeedUi) -> impl IntoView {
     }
 }
 
+/// Whom a post is addressed to, under its author (Noticias too).
+#[component]
+pub(crate) fn AudienceLine(text: String) -> impl IntoView {
+    view! {
+        <p
+            data-audience=""
+            class="mt-1 flex items-start gap-1.5 text-xs leading-4.5 font-semibold text-ink-muted"
+        >
+            <Icon name=IconName::Users size=14 class="mt-0.5 shrink-0"/>
+            <span class="min-w-0 [overflow-wrap:anywhere]">
+                <span class="sr-only">"Audiencia. "</span>
+                {text}
+            </span>
+        </p>
+    }
+}
+
 /// One post: author, date and audience; the body (clamped when long); the
 /// reaction toggle; the collapsible comments with their form.
 #[component]
@@ -194,10 +211,7 @@ fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl Int
     let comments_open = move || ui.open_comments.with(|set| set.contains(&id));
     let body_id = format!("post-{id}-cuerpo");
     let comments_id = format!("post-{id}-comentarios");
-    let audience = post
-        .department_name
-        .clone()
-        .unwrap_or_else(|| "Toda la comunidad".to_string());
+    let audience = post.audience.text();
     let reaction_label = if post.reacted_by_me {
         format!("Me gusta, {}. Reaccionaste", post.reaction_count)
     } else {
@@ -225,12 +239,8 @@ fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl Int
                 <Avatar name=post.author_name.clone() size=AvatarSize::Md decorative=true/>
                 <div class="min-w-0 flex-1">
                     <p class="text-base leading-5 font-semibold text-ink">{post.author_name.clone()}</p>
-                    <p class="mt-0.5 flex flex-wrap items-center gap-2 text-sm text-ink-muted">
-                        <span>{post.created_label.clone()}</span>
-                        <span class="inline-flex h-5 items-center rounded-pill border border-brand-100 bg-brand-50 px-2 text-xs font-semibold text-brand-700">
-                            {audience}
-                        </span>
-                    </p>
+                    <p class="mt-0.5 text-sm text-ink-muted">{post.created_label.clone()}</p>
+                    <AudienceLine text=audience/>
                 </div>
             </div>
             {post.title.clone().map(|title| view! {
@@ -390,7 +400,8 @@ mod tests {
             body: body.into(),
             author_name: "Paula Prueba".into(),
             author_department: None,
-            department_name: None,
+            audience_id: None,
+            audience: crate::segments::audience::AudienceLabel::Everyone,
             pinned: true,
             created_label: "hoy".into(),
             reaction_count: 0,

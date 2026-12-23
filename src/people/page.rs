@@ -272,111 +272,19 @@ pub fn count_text(total: u64, search: &str, sort: Option<Sort>) -> String {
 }
 
 /// What the directory shows of one query and what "Cargar más" does with
-/// it, without the browser: the rows (each once), the latest total, where
-/// the next page starts (the server's cursor: the only thing that ends the
-/// list), the page on its way and the one that failed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Paging {
-    input: PeopleInput,
-    rows: Vec<PersonRow>,
-    total: u64,
-    next: Option<PeopleCursor>,
-    /// The page on its way: where it starts.
-    loading: Option<PeopleCursor>,
-    /// The page that could not be read: where it starts and why.
-    failed: Option<(PeopleCursor, String)>,
-}
+/// it.
+pub type Paging = crate::ui::Paging<PeopleInput, PeoplePage>;
 
-impl Paging {
-    /// The first page of `input`.
-    pub fn new(input: PeopleInput, first: PeoplePage) -> Self {
-        Self {
-            input,
-            rows: first.rows,
-            total: first.total,
-            next: first.next,
-            loading: None,
-            failed: None,
-        }
+impl crate::ui::Page for PeoplePage {
+    type Row = PersonRow;
+    type Cursor = PeopleCursor;
+
+    fn row_id(row: &PersonRow) -> Uuid {
+        row.id
     }
 
-    /// The query these rows belong to.
-    pub fn input(&self) -> &PeopleInput {
-        &self.input
-    }
-
-    /// The rows shown, in order.
-    pub fn rows(&self) -> &[PersonRow] {
-        &self.rows
-    }
-
-    /// The total of the latest answer.
-    pub fn total(&self) -> u64 {
-        self.total
-    }
-
-    /// Whether the server said a next page exists.
-    pub fn has_more(&self) -> bool {
-        self.next.is_some()
-    }
-
-    /// Whether a page is on its way.
-    pub fn loading(&self) -> bool {
-        self.loading.is_some()
-    }
-
-    /// Why the last page could not be read, until it is read.
-    pub fn failed(&self) -> Option<&str> {
-        self.failed.as_ref().map(|(_, text)| text.as_str())
-    }
-
-    /// "Cargar más" (or "Reintentar" after a failure): where the page to
-    /// ask for starts — the failed one again, or the next one — now on its
-    /// way. `None` while one is on its way, or when there is nothing to ask.
-    pub fn ask(&mut self) -> Option<PeopleCursor> {
-        if self.loading.is_some() {
-            return None;
-        }
-        let after = match &self.failed {
-            Some((after, _)) => after.clone(),
-            None => self.next.clone()?,
-        };
-        self.loading = Some(after.clone());
-        Some(after)
-    }
-
-    /// The answer to the page asked after `after`, arriving while the page
-    /// shows the query `current`: an answer nobody waits for changes
-    /// nothing; one for a query that changed meanwhile only ends the
-    /// request; a page appends the rows not shown yet and brings the total
-    /// and the next page; a refusal keeps every row and the same page to
-    /// retry.
-    pub fn answered(
-        &mut self,
-        after: &PeopleCursor,
-        current: &PeopleInput,
-        answer: Result<PeoplePage, String>,
-    ) {
-        if self.loading.as_ref() != Some(after) {
-            return;
-        }
-        self.loading = None;
-        if *current != self.input {
-            return;
-        }
-        match answer {
-            Ok(page) => {
-                for row in page.rows {
-                    if !self.rows.iter().any(|seen| seen.id == row.id) {
-                        self.rows.push(row);
-                    }
-                }
-                self.total = page.total;
-                self.next = page.next;
-                self.failed = None;
-            }
-            Err(text) => self.failed = Some((after.clone(), text)),
-        }
+    fn into_parts(self) -> (Vec<PersonRow>, u64, Option<PeopleCursor>) {
+        (self.rows, self.total, self.next)
     }
 }
 

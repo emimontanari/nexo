@@ -55,7 +55,7 @@ mod tests {
 
     /// Every data table created after 0010, which therefore holds no
     /// legacy row.
-    const LATER_DATA_TABLES: [&str; 13] = [
+    const LATER_DATA_TABLES: [&str; 15] = [
         "shift_patterns",
         "shift_pattern_days",
         // 0036: the schedule of a person (manual entries and pattern
@@ -77,6 +77,9 @@ mod tests {
         "segment_axes",
         "segment_values",
         "employee_segments",
+        // 0048: whom a publication is addressed to.
+        "audiences",
+        "audience_values",
     ];
 
     /// Rows written the pre-0010 way (no tenant_id), one or more per data
@@ -252,7 +255,9 @@ mod tests {
         // both are backfilled (below). 0041 adds the área's `description`
         // (empty for every row) and links every legajo to the position of
         // its text (`position_id`, below); its text stays as it was. 0046
-        // does the same with the sede (`location_id`, below).
+        // does the same with the sede (`location_id`, below). 0048 moves whom
+        // a publication is addressed to from its área (`department_id`) to
+        // its audience (`audience_id`): checked below.
         let fingerprint = |table: &'static str| {
             let pool = pool.clone();
             let row = match table {
@@ -270,6 +275,7 @@ mod tests {
                 }
                 "departments" => "(to_jsonb(t) - 'max_absent' - 'description')",
                 "attendance_events" => "(to_jsonb(t) - 'workplace' - 'voided_at')",
+                "posts" => "(to_jsonb(t) - 'department_id' - 'audience_id')",
                 // 0033 adds the template's colour and archive trail, 0034
                 // its description; the seeded rows keep every other column.
                 "shifts" => "(to_jsonb(t) - 'color' - 'archived_at' - 'description')",
@@ -289,6 +295,13 @@ mod tests {
         for table in DATA_TABLES {
             before.push(fingerprint(table).await);
         }
+        // Every legacy publication is for the whole company.
+        let to_an_area: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM posts WHERE department_id IS NOT NULL")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(to_an_area, 0);
         for migration in migrator.iter().filter(|m| m.version >= 11) {
             sqlx::raw_sql(&migration.sql)
                 .execute(&pool)
@@ -434,6 +447,14 @@ mod tests {
             (0, 0),
             "0046 links every legajo to its sede"
         );
+        // 0048: a publication for the whole company still is (those for an
+        // área, in `crate::segments::migration_0048_tests`).
+        let to_an_audience: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM posts WHERE audience_id IS NOT NULL")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(to_an_audience, 0);
         let (openings, cancellations): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM employees WHERE opening_leave_days <> 0), \
                     (SELECT COUNT(*) FROM leave_requests \

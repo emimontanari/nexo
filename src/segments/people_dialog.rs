@@ -24,8 +24,9 @@ use uuid::Uuid;
 
 use super::page::{deactivated, NoticeRegion, PageUi, PAGE_HREF};
 use super::{
-    assign_person, remove_person, value_people, Axis, AxisKey, AxisValue, Candidate, Candidates,
-    Holder, HolderCursor, HoldersPage, NamedValue, ValueKey, VALUE_ARCHIVED, VALUE_NOT_FOUND,
+    assign_person, remove_person, value_people, Assignment, Axis, AxisKey, AxisValue, Candidate,
+    Candidates, Holder, HolderCursor, HoldersPage, NamedValue, ValueKey, VALUE_ARCHIVED,
+    VALUE_NOT_FOUND,
 };
 use crate::attendance::clock::refusal_text;
 use crate::employees::profile_page::{profile_href, Section};
@@ -155,108 +156,19 @@ pub struct PeopleAnswers {
 // "Cargar más"
 // ---------------------------------------------------------------------------
 
-/// What the list shows of one view and what "Cargar más" does with it,
-/// without the browser: the rows (each once), the latest total, where the
-/// next page starts (the server's cursor: the only thing that ends the
-/// list), the page on its way and the one that failed. The rules of the
-/// directory's list ([`crate::people::page::Paging`]) over its own rows,
-/// cursor and query.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HoldersPaging {
-    view: PeopleView,
-    rows: Vec<Holder>,
-    total: u64,
-    next: Option<HolderCursor>,
-    /// The page on its way: where it starts.
-    loading: Option<HolderCursor>,
-    /// The page that could not be read: where it starts and why.
-    failed: Option<(HolderCursor, String)>,
-}
+/// What the list shows of one view and what "Cargar más" does with it.
+pub type HoldersPaging = crate::ui::Paging<PeopleView, HoldersPage>;
 
-impl HoldersPaging {
-    /// The first page of `view`.
-    pub fn new(view: PeopleView, first: HoldersPage) -> Self {
-        Self {
-            view,
-            rows: first.rows,
-            total: first.total,
-            next: first.next,
-            loading: None,
-            failed: None,
-        }
+impl crate::ui::Page for HoldersPage {
+    type Row = Holder;
+    type Cursor = HolderCursor;
+
+    fn row_id(row: &Holder) -> Uuid {
+        row.id
     }
 
-    /// The rows shown, in order.
-    pub fn rows(&self) -> &[Holder] {
-        &self.rows
-    }
-
-    /// The total of the latest answer.
-    pub fn total(&self) -> u64 {
-        self.total
-    }
-
-    /// Whether the server said a next page exists.
-    pub fn has_more(&self) -> bool {
-        self.next.is_some()
-    }
-
-    /// Whether a page is on its way.
-    pub fn loading(&self) -> bool {
-        self.loading.is_some()
-    }
-
-    /// Why the last page could not be read, until it is read.
-    pub fn failed(&self) -> Option<&str> {
-        self.failed.as_ref().map(|(_, text)| text.as_str())
-    }
-
-    /// "Cargar más" (or "Reintentar" after a failure): where the page to
-    /// ask for starts, now on its way. `None` while one is on its way, or
-    /// when there is nothing to ask.
-    pub fn ask(&mut self) -> Option<HolderCursor> {
-        if self.loading.is_some() {
-            return None;
-        }
-        let after = match &self.failed {
-            Some((after, _)) => after.clone(),
-            None => self.next.clone()?,
-        };
-        self.loading = Some(after.clone());
-        Some(after)
-    }
-
-    /// The answer to the page asked after `after`, arriving while the URL
-    /// opens `current`: an answer nobody waits for changes nothing; one for
-    /// a view that changed meanwhile only ends the request; a page appends
-    /// the rows not shown yet; a refusal keeps every row and the same page
-    /// to retry.
-    pub fn answered(
-        &mut self,
-        after: &HolderCursor,
-        current: Option<&PeopleView>,
-        answer: Result<HoldersPage, String>,
-    ) {
-        if self.loading.as_ref() != Some(after) {
-            return;
-        }
-        self.loading = None;
-        if current != Some(&self.view) {
-            return;
-        }
-        match answer {
-            Ok(page) => {
-                for row in page.rows {
-                    if !self.rows.iter().any(|seen| seen.id == row.id) {
-                        self.rows.push(row);
-                    }
-                }
-                self.total = page.total;
-                self.next = page.next;
-                self.failed = None;
-            }
-            Err(text) => self.failed = Some((after.clone(), text)),
-        }
+    fn into_parts(self) -> (Vec<Holder>, u64, Option<HolderCursor>) {
+        (self.rows, self.total, self.next)
     }
 }
 
@@ -268,18 +180,28 @@ fn full_name(first: &str, last: &str) -> String {
     format!("{first} {last}")
 }
 
-/// Gives `value` (called `name`) to `person`, moving them from the one they
-/// have, and answers what it did.
-pub async fn give(
-    value: ValueKey,
-    name: &str,
-    person: &Candidate,
-) -> Result<String, ServerFnError> {
-    assign_person(value, person.id).await?;
+/// What became of giving a value to somebody the search found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Given {
+    /// What it did, as the message says it.
+    Done(String),
+    /// Nobody was moved: the person, with what they have now.
+    Changed(Candidate),
+}
+
+/// Gives `value` (called `name`) to `person`, moving them from the one the
+/// search found them with, if they still have it.
+pub async fn give(value: ValueKey, name: &str, person: &Candidate) -> Result<Given, ServerFnError> {
+    let expected = person.current.as_ref().map(|value| value.key.id);
+    let answer = assign_person(value, person.id, expected).await?;
     let who = full_name(&person.first_name, &person.last_name);
-    Ok(match person.current {
-        Some(_) => format!("{who} pasó a {name}."),
-        None => format!("Agregaste a {who} a {name}."),
+    Ok(match (answer, &person.current) {
+        (Assignment::Changed { current }, _) => Given::Changed(Candidate {
+            current,
+            ..person.clone()
+        }),
+        (Assignment::Done, Some(_)) => Given::Done(format!("{who} pasó a {name}.")),
+        (Assignment::Done, None) => Given::Done(format!("Agregaste a {who} a {name}.")),
     })
 }
 
@@ -297,22 +219,44 @@ pub async fn take(
 
 /// A change that is asked first.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Confirm {
+pub(super) enum Confirm {
     /// Somebody who has another value, `from`, of the axis.
     Move {
         head: Head,
         person: Candidate,
         from: String,
+        /// They got it after the search: nobody was moved, and it is asked
+        /// again.
+        again: bool,
     },
     /// Taking the value from somebody.
     Take { head: Head, id: Uuid, who: String },
 }
 
+/// What follows when nobody was moved because `person` changed meanwhile:
+/// with another value now, the change is asked again (S4); with none, what
+/// to say.
+pub(super) fn asked_again(head: Head, person: Candidate) -> Result<Confirm, String> {
+    match &person.current {
+        Some(current) => Ok(Confirm::Move {
+            from: current.name.clone(),
+            head,
+            person,
+            again: true,
+        }),
+        None => Err(format!(
+            "{} ya no tiene otro valor de {}: agregalo de nuevo desde la búsqueda.",
+            full_name(&person.first_name, &person.last_name),
+            head.axis_name,
+        )),
+    }
+}
+
 /// The value the dialog is about, by name.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Head {
-    axis_name: String,
-    value: AxisValue,
+pub(super) struct Head {
+    pub axis_name: String,
+    pub value: AxisValue,
 }
 
 /// The value `key` of `axes`, if it is there.
@@ -351,12 +295,14 @@ impl DialogUi {
         }
     }
 
-    /// Sends `change`, unless one is on its way: done, everything is read
-    /// again, the message says it and `then` runs; refused, what was asked
-    /// stays open and says why.
+    /// Sends `change` about the value `head`, unless one is on its way:
+    /// done, everything is read again, the message says it and `then` runs;
+    /// if the person changed meanwhile, it is asked again ([`asked_again`]);
+    /// refused, what was asked stays open and says why.
     fn run(
         self,
-        change: impl Future<Output = Result<String, ServerFnError>> + 'static,
+        head: Head,
+        change: impl Future<Output = Result<Given, ServerFnError>> + 'static,
         then: Callback<()>,
     ) {
         if self.busy.get_untracked() {
@@ -377,11 +323,18 @@ impl DialogUi {
             }
             self.busy.set(false);
             match answer {
-                Ok(done) => {
+                Ok(Given::Done(done)) => {
                     self.confirm.set(None);
                     self.page.notice.set(Some(done));
                     then.run(());
                 }
+                Ok(Given::Changed(person)) => match asked_again(head, person) {
+                    Ok(confirm) => self.confirm.set(Some(confirm)),
+                    Err(text) => {
+                        self.confirm.set(None);
+                        self.failed.set(Some(text));
+                    }
+                },
                 Err(err) => self.failed.set(Some(refusal_text(&err))),
             }
         });
@@ -704,7 +657,7 @@ fn load_more(ui: DialogUi, paging: RwSignal<HoldersPaging>) {
     let Some(after) = paging.try_update(HoldersPaging::ask).flatten() else {
         return;
     };
-    let asked = paging.with_untracked(|paging| paging.view.clone());
+    let asked = paging.with_untracked(|paging| paging.input().clone());
     leptos::task::spawn_local(async move {
         let answer = value_people(asked.value, asked.search, Some(after.clone()))
             .await
@@ -954,6 +907,7 @@ fn candidate_end(
                         head: head.clone(),
                         person: person.clone(),
                         from: from.clone(),
+                        again: false,
                     })
                 >
                     "Cambiar"
@@ -972,6 +926,7 @@ fn candidate_end(
                     on:click=move |_| {
                         let (value, person) = (head.value.clone(), person.clone());
                         ui.run(
+                            head.clone(),
                             async move { give(value.key, &value.name, &person).await },
                             to_list,
                         );
@@ -1010,21 +965,36 @@ fn ConfirmDialog(
     });
     let stay = Callback::new(|()| ());
     let on_yes = move |_| match asked.get_untracked() {
-        Some(Confirm::Move { head, person, .. }) => ui.run(
-            async move { give(value, &head.value.name, &person).await },
-            to_list,
-        ),
-        Some(Confirm::Take { head, id, who }) => ui.run(
-            async move { take(value, &head.value.name, id, &who).await },
-            stay,
-        ),
+        Some(Confirm::Move { head, person, .. }) => {
+            let name = head.value.name.clone();
+            ui.run(
+                head,
+                async move { give(value, &name, &person).await },
+                to_list,
+            );
+        }
+        Some(Confirm::Take { head, id, who }) => {
+            let name = head.value.name.clone();
+            ui.run(
+                head,
+                async move { take(value, &name, id, &who).await.map(Given::Done) },
+                stay,
+            );
+        }
         None => {}
     };
     let body = move || {
         asked.get().map(|confirm| match confirm {
-            Confirm::Move { head, from, .. } => {
+            Confirm::Move {
+                head, from, again, ..
+            } => {
                 let Head { axis_name, value } = head;
                 view! {
+                    {again.then(|| view! {
+                        <p role="alert" class="mb-3 text-sm font-medium text-warning-fg">
+                            "Su valor cambió recién y todavía no se lo cambiaste."
+                        </p>
+                    })}
                     <p>
                         "Hoy tiene "
                         <b class="font-semibold text-ink">{from}</b>

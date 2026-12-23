@@ -1,10 +1,12 @@
-//! Muro tests: the audience reach query, and the page rendered through the
-//! real router (session cookie, shell, Suspense streaming).
+//! Muro tests: the reach endpoint, and the page rendered through the real
+//! router (session cookie, shell, Suspense streaming). What an audience
+//! reaches is proven in `crate::segments::audience_tests`.
 
-use super::data::ssr;
 use crate::auth::Role;
 use crate::employees::ssr as legajo;
 use crate::employees::EmployeeInput;
+use crate::segments::audience::{Audience, AudienceReach};
+use crate::segments::{AxisKey, ValueKey, VALUE_NOT_FOUND};
 use crate::tenant::DEMO_ORG_ID;
 use crate::test_support::{attr, has_class, links, nesting_violations, open_tags};
 use axum::body::{to_bytes, Body};
@@ -319,49 +321,6 @@ fn suspense_boundaries(body: &str) -> usize {
 // ---------------------------------------------------------------------------
 
 #[sqlx::test(migrations = "./migrations")]
-async fn reach_counts_the_active_people_of_the_audience(pool: sqlx::PgPool) {
-    let ventas = department(&pool, DEMO_ORG_ID, "Ventas").await;
-    let tecnologia = department(&pool, DEMO_ORG_ID, "Tecnología").await;
-    employee(&pool, DEMO_ORG_ID, "Ana", Some(ventas)).await;
-    employee(&pool, DEMO_ORG_ID, "Beto", Some(ventas)).await;
-    let gone = employee(&pool, DEMO_ORG_ID, "Ceci", Some(ventas)).await;
-    deactivate(&pool, gone).await;
-    employee(&pool, DEMO_ORG_ID, "Dani", Some(tecnologia)).await;
-    employee(&pool, DEMO_ORG_ID, "Eli", None).await;
-    // Another organization, with a department of its own.
-    let org_b = organization(&pool, "org-b").await;
-    let ventas_b = department(&pool, org_b, "Ventas B").await;
-    employee(&pool, org_b, "Fede", Some(ventas_b)).await;
-    employee(&pool, org_b, "Gabi", None).await;
-
-    // Community: every active person of the tenant (the inactive one and
-    // org B's people never count).
-    assert_eq!(ssr::reach_for(&pool, DEMO_ORG_ID, None).await.unwrap(), 4);
-    // A department: its active members only.
-    assert_eq!(
-        ssr::reach_for(&pool, DEMO_ORG_ID, Some(ventas))
-            .await
-            .unwrap(),
-        2
-    );
-    assert_eq!(
-        ssr::reach_for(&pool, DEMO_ORG_ID, Some(tecnologia))
-            .await
-            .unwrap(),
-        1
-    );
-    // Another tenant's department reaches nobody here.
-    assert_eq!(
-        ssr::reach_for(&pool, DEMO_ORG_ID, Some(ventas_b))
-            .await
-            .unwrap(),
-        0
-    );
-    // Org B sees its own numbers.
-    assert_eq!(ssr::reach_for(&pool, org_b, None).await.unwrap(), 2);
-}
-
-#[sqlx::test(migrations = "./migrations")]
 async fn reach_endpoint_is_scoped_to_the_session_tenant(pool: sqlx::PgPool) {
     let ventas = department(&pool, DEMO_ORG_ID, "Ventas").await;
     user_with_legajo(&pool, "ana@nexo.test", "Ana", Role::Employee, Some(ventas)).await;
@@ -371,33 +330,54 @@ async fn reach_endpoint_is_scoped_to_the_session_tenant(pool: sqlx::PgPool) {
     employee(&pool, org_b, "Fede", Some(ventas_b)).await;
     let app = app(pool.clone());
     let session = login(&app, "ana@nexo.test").await;
-    let path = super::AudienceReach::PATH;
-
-    for (department, expected) in [
-        // Community: Ana and Beto (org B's Fede never counts).
-        (None, "2"),
+    let area = |id: Uuid| {
+        Audience::of(vec![ValueKey {
+            axis: AxisKey::Area,
+            id,
+        }])
+    };
+    let reach = |audience: Audience, session: Option<String>| {
+        let app = app.clone();
+        async move {
+            let body = leptos::serde_json::json!({ "audience": audience }).to_string();
+            let mut request = Request::builder()
+                .method("POST")
+                .uri(AudienceReach::PATH)
+                .header(CONTENT_TYPE, "application/json");
+            if let Some(session) = session {
+                request = request.header(COOKIE, format!("nexo_session={session}"));
+            }
+            let response = app
+                .oneshot(request.body(Body::from(body)).unwrap())
+                .await
+                .unwrap();
+            (response.status(), text(response).await)
+        }
+    };
+    for (audience, expected) in [
+        // Everybody: Ana and Beto (org B's Fede never counts).
+        (Audience::Everyone, "2"),
         // Her own department: Ana only.
-        (Some(ventas), "1"),
-        // Another tenant's department reaches nobody here.
-        (Some(ventas_b), "0"),
+        (area(ventas), "1"),
     ] {
-        let id = department.map(|id| id.to_string()).unwrap_or_default();
-        let pairs: &[(&str, &str)] = if department.is_some() {
-            &[("department_id", id.as_str())]
-        } else {
-            &[]
-        };
-        let (status, _, body) = post(&app, path, &form_body(pairs), Some(&session)).await;
+        let (status, body) = reach(audience.clone(), Some(session.clone())).await;
         assert_eq!(
             (status, body.as_str()),
             (StatusCode::OK, expected),
-            "{department:?}"
+            "{audience:?}"
         );
+    }
+    // Another tenant's department is refused like one that does not exist.
+    for id in [ventas_b, Uuid::new_v4()] {
+        let (status, body) = reach(area(id), Some(session.clone())).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(body.contains(VALUE_NOT_FOUND), "{body}");
     }
 
     // Signed out: no numbers.
-    let (status, _, _) = post(&app, path, &form_body(&[]), None).await;
+    let (status, body) = reach(Audience::Everyone, None).await;
     assert_ne!(status, StatusCode::OK);
+    assert!(body.contains("Necesitás iniciar sesión."), "{body}");
 }
 
 // ---------------------------------------------------------------------------
@@ -444,20 +424,25 @@ async fn muro_renders_two_columns_and_an_idle_composer(pool: sqlx::PgPool) {
         // of the tenant: Ana and Beto) and a disabled Publicar.
         let composer = region(&body, r#"data-muro="composer""#);
         assert!(composer.contains(">Ana Prueba<"), "{path}: viewer name");
-        let select = open_tags(composer, r#"name="department_id""#)[0];
-        assert!(select.starts_with("<select"), "{select}");
-        assert!(composer.contains(">Toda la comunidad</option>"), "{path}");
-        assert!(composer.contains(">Ventas</option>"), "{path}");
-        // The reach streams in its own boundary (out-of-order streaming
-        // sends it as a later template that replaces the "…" fallback).
-        let reach_lines: Vec<&str> = body
-            .match_indices(r#"<p data-muro="reach""#)
-            .map(|(at, _)| region(&body[at..], "data-muro"))
-            .collect();
-        assert!(
-            reach_lines.iter().any(|line| line.contains(">Alcance: 2<")),
-            "{path}: reach {reach_lines:?}"
+        let choose = open_tags(composer, r#"id="muro-audiencia""#)[0];
+        assert!(choose.starts_with("<button"), "{choose}");
+        assert_eq!(attr(choose, "type"), Some("button"), "{choose}");
+        assert_eq!(attr(choose, "aria-haspopup"), Some("dialog"));
+        assert_eq!(
+            attr(choose, "aria-label"),
+            Some("Audiencia: Toda la empresa. Cambiar")
         );
+        assert!(composer.contains(">Toda la empresa</span>"), "{path}");
+        let sent = open_tags(composer, r#"name="audience""#)[0].replace("&quot;", "\"");
+        assert!(
+            sent.contains(&format!(r#"value="{}""#, Audience::Everyone.to_field())),
+            "{sent}"
+        );
+        // A number for who is not RR.HH., not a list; nothing opened yet.
+        let reach = region(composer, r#"id="muro-alcance""#);
+        assert!(reach.contains("Alcance: 2 personas"), "{path}: {reach}");
+        assert!(!reach.starts_with("<button"), "{path}: {reach}");
+        assert!(!body.contains("¿A quién le llega?"), "{path}");
         let textarea = open_tags(composer, r#"name="body""#)[0];
         assert!(textarea.starts_with("<textarea"), "{textarea}");
         // One 46 px line that grows with the text, without a resize grip.
@@ -625,7 +610,9 @@ async fn posts_render_reactions_comments_and_ver_mas(pool: sqlx::PgPool) {
     let short_card = region(feed, &format!(r#"data-post="{short}""#));
     assert_flat_card(open_tags(feed, &format!(r#"data-post="{short}""#))[0]);
     assert!(short_card.contains(">Paula Prueba<"), "author");
-    assert!(short_card.contains(">Toda la comunidad<"), "audience chip");
+    let audience = region(short_card, "data-audience");
+    assert!(audience.contains("Audiencia. "), "{audience}");
+    assert!(audience.contains("Toda la empresa"), "{audience}");
     // The reaction toggle: pressed (the viewer reacted), with its count.
     let reaction = open_tags(short_card, "aria-pressed")[0];
     assert!(reaction.starts_with("<button"), "{reaction}");
@@ -832,8 +819,8 @@ async fn muro_streams_the_data_of_every_suspense(pool: sqlx::PgPool) {
         let boundaries = suspense_boundaries(&body);
         let resources = resolved_resources(&body);
         // One resource is the shell's session guard; the Muro has one per
-        // data source (viewer, departments, reach, news, feed,
-        // celebrations), more than its boundaries.
+        // data source (viewer, audiences, news, feed, celebrations), more
+        // than its boundaries.
         assert!(boundaries >= 4, "{path}: {boundaries} boundaries");
         assert!(
             resources.len() > boundaries,

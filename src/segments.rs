@@ -16,7 +16,8 @@
 //! active ones (whom an audience reaches).
 //!
 //! **Values of a person.** At most one per axis (S4), by the key of
-//! `employee_segments`: assigning moves the person from the value they had,
+//! `employee_segments`: assigning moves the person from the value the
+//! caller saw them with, and nobody if that changed ([`Assignment`]),
 //! in one statement ([`ssr::assign_in`]). An archived value (S8) stays with
 //! whoever has it but receives nobody. Deactivating or reactivating a
 //! person changes nothing here.
@@ -24,12 +25,15 @@
 //! **Who manages.** Only `usuarios.segmentacion` (Administrador), always in
 //! its own company: another company's axis, value or person is refused like
 //! one that does not exist. The system axes are read here, never written
-//! ([`SYSTEM_AXIS`]). Nothing with people is deleted and nothing cascades
-//! ([`ssr::value_in_use`]).
+//! ([`SYSTEM_AXIS`]). Nothing that a person has or a publication is
+//! addressed to is deleted, and nothing cascades ([`ssr::value_in_use`]).
 //!
 //! **Who sees.** Each axis says who sees a person's value of it
 //! ([`Visibility`]); [`may_see`] is the one rule, for every reader, and
 //! [`ssr::person_segments`] applies it.
+//!
+//! **Audiences** (T5): [`audience`], whom a publication is addressed to by
+//! these values.
 //!
 //! **Screens** (T4): the console page ([`page`]) and the people of a value
 //! ([`people_dialog`]); the cards of the console's user profile and of the
@@ -40,6 +44,8 @@ use leptos::server_fn::codec::Json;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod audience;
+pub mod audience_picker;
 pub mod page;
 pub mod people_dialog;
 pub mod profile_card;
@@ -47,7 +53,13 @@ pub mod profile_card;
 pub mod ssr;
 
 #[cfg(all(test, feature = "ssr"))]
+mod audience_picker_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod audience_tests;
+#[cfg(all(test, feature = "ssr"))]
 mod migration_0047_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod migration_0048_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod page_tests;
 #[cfg(all(test, feature = "ssr"))]
@@ -71,7 +83,7 @@ pub const SYSTEM_AXIS: &str = "Área, Puesto y Sede son de sistema: sus valores 
     Ajustes, y el de cada persona se cambia desde su perfil.";
 
 /// An axis: one of the system, or one of the company's own by its id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum AxisKey {
     /// Área (`departments`).
     Area,
@@ -117,7 +129,7 @@ impl AxisKey {
 }
 
 /// A value of an axis: its axis and its id there.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ValueKey {
     pub axis: AxisKey,
     pub id: Uuid,
@@ -225,6 +237,8 @@ pub struct Axis {
     /// Of the system: by name, as Ajustes lists them. Of the company's own:
     /// in their order, the archived ones last.
     pub values: Vec<AxisValue>,
+    /// The publications addressed to any of its values, each once.
+    pub posts: u64,
 }
 
 /// One value of an axis, with its people.
@@ -239,6 +253,37 @@ pub struct AxisValue {
     pub people_total: u64,
     /// The active ones.
     pub people_active: u64,
+    /// The publications of the Muro and Noticias addressed to it.
+    pub posts: u64,
+}
+
+/// What uses a value, or any value of an axis: nothing used is deleted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ValueUse {
+    /// The legajos that have it, active or not.
+    pub people: u64,
+    /// The publications addressed to it.
+    pub posts: u64,
+}
+
+impl ValueUse {
+    /// Whether anything uses it.
+    pub const fn any(self) -> bool {
+        self.people > 0 || self.posts > 0
+    }
+
+    /// "1 publicación del Muro o de Noticias dirigida", in the number of
+    /// [`Self::posts`].
+    fn posts_text(self) -> String {
+        if self.posts == 1 {
+            "1 publicación del Muro o de Noticias dirigida".to_owned()
+        } else {
+            format!(
+                "{} publicaciones del Muro o de Noticias dirigidas",
+                self.posts
+            )
+        }
+    }
 }
 
 /// Where a page of the people of a value starts: right after the row with
@@ -290,6 +335,16 @@ pub struct NamedValue {
     pub name: String,
 }
 
+/// What became of giving somebody a value ([`assign_person`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Assignment {
+    /// They have it.
+    Done,
+    /// Nobody was moved: they no longer had what the caller saw. What they
+    /// have now in that axis, for the caller to ask again (S4).
+    Changed { current: Option<NamedValue> },
+}
+
 /// One active person who may receive a value, with the one they have now in
 /// its axis.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -335,30 +390,54 @@ pub fn value_taken(existing: &str) -> String {
     format!("Ya existe un valor llamado «{existing}» en esta segmentación.")
 }
 
-/// Why a value with `people` legajos is not deleted, and what can be done
-/// instead (S8).
-pub fn value_in_use_text(people: u64) -> String {
-    let who = if people == 1 {
-        "Lo tiene 1 persona.".to_owned()
-    } else {
-        format!("Lo tienen {people} personas.")
+/// Why a value `used` is not deleted, and what can be done instead (S8):
+/// taking it from its people, when only they use it (a publication is not
+/// deleted), and archiving it, unless it already is.
+pub fn value_in_use_text(used: ValueUse, archived: bool) -> String {
+    let who = match used.people {
+        0 => None,
+        1 => Some("Lo tiene 1 persona.".to_owned()),
+        n => Some(format!("Lo tienen {n} personas.")),
     };
-    format!(
-        "{who} Quitáselo desde la lista de personas y volvé a intentarlo, o archivalo: deja de \
-         ofrecerse y quien lo tiene lo conserva."
-    )
+    let mut parts: Vec<String> = who.into_iter().collect();
+    if used.posts > 0 {
+        let exist = if used.posts == 1 { "exista" } else { "existan" };
+        parts.push(format!(
+            "Hay {} a este valor: mientras {exist} no se puede borrar{}.",
+            used.posts_text(),
+            if archived {
+                ""
+            } else {
+                ", pero sí archivar. Deja de ofrecerse, y lo conservan las publicaciones y las \
+                 personas que lo tienen"
+            }
+        ));
+    } else if archived {
+        parts.push("Quitáselo desde la lista de personas y volvé a intentarlo.".to_owned());
+    } else {
+        parts.push(
+            "Quitáselo desde la lista de personas y volvé a intentarlo, o archivalo: deja de \
+             ofrecerse y quien lo tiene lo conserva."
+                .to_owned(),
+        );
+    }
+    parts.join(" ")
 }
 
-/// Why axis `name`, whose values `people` legajos have, is not deleted.
-pub fn axis_in_use_text(name: &str, people: u64) -> String {
-    let who = if people == 1 {
-        "Hay 1 persona".to_owned()
-    } else {
-        format!("Hay {people} personas")
+/// Why axis `name`, whose values are `used`, is not deleted.
+pub fn axis_in_use_text(name: &str, used: ValueUse) -> String {
+    let people = match used.people {
+        1 => format!("1 persona con un valor de {name}"),
+        n => format!("{n} personas con un valor de {name}"),
+    };
+    let what = match (used.people, used.posts) {
+        (_, 0) => people,
+        (0, _) => format!("{} a valores de {name}", used.posts_text()),
+        _ => format!("{people} y {} a sus valores", used.posts_text()),
     };
     format!(
-        "{who} con un valor de {name}. Mientras tanto, podés cambiarle el nombre o la \
-         visibilidad, o archivar sus valores."
+        "Hay {what}. Mientras tanto, podés cambiarle el nombre o la visibilidad, o archivar sus \
+         valores."
     )
 }
 
@@ -443,11 +522,18 @@ pub async fn delete_value(value: ValueKey) -> Result<(), ServerFnError> {
     ))
 }
 
-/// Gives `person` the value, instead of the one they had in its axis.
+/// Gives `person` the value, instead of the one they have in its axis:
+/// `expected`, the id of the value the caller saw them with (none, when they
+/// had none). If that changed, nobody is moved and the answer says what they
+/// have now.
 #[server(input = Json)]
-pub async fn assign_person(value: ValueKey, person: Uuid) -> Result<(), ServerFnError> {
+pub async fn assign_person(
+    value: ValueKey,
+    person: Uuid,
+    expected: Option<Uuid>,
+) -> Result<Assignment, ServerFnError> {
     managed!("assign_person", |pool, admin| ssr::assign_person(
-        &pool, &admin, value, person
+        &pool, &admin, value, person, expected
     ))
 }
 
