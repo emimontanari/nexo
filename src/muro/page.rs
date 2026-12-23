@@ -39,8 +39,10 @@ pub fn MuroPage() -> impl IntoView {
     // Every resource is created unconditionally (hooks never sit behind a
     // conditional); what the user does not hold is not asked or rendered.
     let viewer = Resource::new(|| (), |_| muro_viewer());
-    // What the composer needs: whom a post may be addressed to, and the
-    // reach of the whole company, where it starts.
+    // What the composer needs: whom a post may be addressed to (`None`: it
+    // could not be read), and the reach of the whole company, where it
+    // starts. Neither failure takes the composer away: a post can still go
+    // to the whole company.
     let audiences = Resource::new(
         || (),
         move |_| async move {
@@ -48,9 +50,9 @@ pub fn MuroPage() -> impl IntoView {
                 let everyone = audience_reach(Audience::Everyone)
                     .await
                     .map_err(|err| refusal_text(&err));
-                audience_options().await.map(|axes| Some((axes, everyone)))
+                Some((audience_options().await.ok(), everyone))
             } else {
-                Ok(None)
+                None
             }
         },
     );
@@ -104,12 +106,12 @@ pub fn MuroPage() -> impl IntoView {
                     <Suspense fallback=|| view! { <Skeleton kind=SkeletonKind::Card class="mt-6"/> }>
                         {move || Suspend::new(async move {
                             match (viewer.await, audiences.await) {
-                                (Ok(viewer), Ok(Some((axes, everyone)))) => view! {
+                                (Ok(viewer), Some((axes, everyone))) => view! {
                                     <Composer viewer axes everyone refresh/>
                                 }
                                 .into_any(),
-                                (Err(err), _) | (_, Err(err)) => load_error(err).into_any(),
-                                _ => ().into_any(),
+                                (Err(err), _) => load_error(err).into_any(),
+                                (_, None) => ().into_any(),
                             }
                         })}
                     </Suspense>

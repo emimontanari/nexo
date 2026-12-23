@@ -618,6 +618,9 @@ pub fn AudienceDialog(
     draft: Picker,
     open: RwSignal<bool>,
     axes: Vec<AudienceAxis>,
+    /// The axes could not be read ([`AudiencePicker`]).
+    #[prop(optional)]
+    unavailable: bool,
     asked: RwSignal<Option<Audience>>,
 ) -> impl IntoView {
     let close = Callback::new(move |()| {
@@ -642,7 +645,14 @@ pub fn AudienceDialog(
                         />
                     </header>
                     <div data-autofocus="" class="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
-                        <AudiencePicker picker=draft axes what="la publicación" id="audiencia" asked/>
+                        <AudiencePicker
+                            picker=draft
+                            axes
+                            unavailable
+                            what="la publicación"
+                            id="audiencia"
+                            asked
+                        />
                     </div>
                     <footer class="flex shrink-0 flex-wrap items-center justify-end gap-3 border-t border-line px-4 py-4 sm:px-6">
                         <Button variant=ButtonVariant::Text on:click=move |_| close.run(())>

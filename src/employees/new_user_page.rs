@@ -18,7 +18,7 @@
 //! app does not intercept the browser's history, L26).
 
 use chrono::NaiveDate;
-use leptos::either::{Either, EitherOf4};
+use leptos::either::{Either, EitherOf3, EitherOf4};
 use leptos::prelude::*;
 use leptos_router::hooks::{use_navigate, use_query_map};
 use leptos_router::params::ParamsMap;
@@ -378,27 +378,56 @@ impl Draft {
     }
 }
 
+/// What the page of the users reads for the wizard: the legajo form's
+/// options (`None` while it is closed). The page creates it before the users
+/// list, as [`super::profile_page::ProfileData`] and for the same reason: a
+/// resource created after the list's transition gets another id in the
+/// browser than on the server, and a full load of the wizard does not
+/// hydrate.
+#[derive(Clone, Copy)]
+pub struct WizardData(Resource<Option<Result<EmployeeFormData, ServerFnError>>>);
+
+impl WizardData {
+    /// The options, read each time the wizard opens.
+    pub fn new(open: Memo<bool>) -> Self {
+        Self(Resource::new(
+            move || open.get(),
+            |open| async move {
+                if open {
+                    Some(employee_form(None).await)
+                } else {
+                    None
+                }
+            },
+        ))
+    }
+}
+
 /// The wizard: the legajo form's options, then the view.
 #[component]
-pub fn NewUserWizard(access: AccessUi) -> impl IntoView {
+pub fn NewUserWizard(access: AccessUi, data: WizardData) -> impl IntoView {
     let query = use_query_map();
     let navigate = use_navigate();
     let close = Callback::new(move |()| {
         navigate(&list_href(&query.get_untracked()), Default::default());
     });
-    let data = Resource::new(|| (), |()| employee_form(None));
+    let loading = move || {
+        view! {
+            <WizardHeader on_close=close/>
+            <div class="px-6 py-8">
+                <Skeleton kind=SkeletonKind::Card label="Cargando el alta de usuario…"/>
+            </div>
+        }
+    };
     view! {
         <FullScreenLayer labelledby="alta-titulo" attr:data-usuarios="alta">
-            <Suspense fallback=move || view! {
-                <WizardHeader on_close=close/>
-                <div class="px-6 py-8">
-                    <Skeleton kind=SkeletonKind::Card label="Cargando el alta de usuario…"/>
-                </div>
-            }>
+            <Suspense fallback=loading>
                 {move || Suspend::new(async move {
-                    match data.await {
-                        Ok(data) => Either::Left(view! { <WizardView data access/> }),
-                        Err(err) => Either::Right(view! {
+                    match data.0.await {
+                        Some(Ok(data)) => EitherOf3::A(view! { <WizardView data access/> }),
+                        // Still the answer from before it opened.
+                        None => EitherOf3::C(loading()),
+                        Some(Err(err)) => EitherOf3::B(view! {
                             <WizardHeader on_close=close/>
                             <p role="alert" class="m-6 rounded-card bg-danger-subtle px-4 py-3 text-sm text-danger-fg">
                                 {refusal_text(&err)}

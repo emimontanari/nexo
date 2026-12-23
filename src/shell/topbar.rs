@@ -49,9 +49,10 @@ pub const USER_MENU_TRIGGER_ID: &str = "menu-usuario-trigger";
 pub const ATTENDANCE_ROUTE: &str = "/panel/asistencia";
 
 /// Classes of a top bar action link (the artboard's outline button: 40 px,
-/// 14/600, brand border and ink; at least 104 px wide when labelled).
+/// 14/600, brand border and ink; at least 104 px wide when labelled). Below
+/// `sm` every control of the bar is tighter, so that all of them fit a phone.
 const ACTION: &str = "inline-flex h-10 shrink-0 items-center justify-center gap-1.5 \
-    whitespace-nowrap rounded-control border border-brand-600 bg-surface px-3 text-sm \
+    whitespace-nowrap rounded-control border border-brand-600 bg-surface px-2 text-sm sm:px-3 \
     font-semibold text-brand-600 transition-colors hover:bg-brand-50 lg:min-w-26 \
     focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600";
 
@@ -157,8 +158,8 @@ pub fn TopBar(
         .then(|| view! { <ShiftPunch route=pathname/> });
 
     view! {
-        <header class="sticky top-0 z-30 flex h-topbar w-full shrink-0 items-center justify-between gap-4 border-b border-line bg-surface px-4">
-            <div class="flex min-w-0 items-center gap-2.5">
+        <header class="sticky top-0 z-30 flex h-topbar w-full shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-2 sm:gap-4 sm:px-4">
+            <div class="flex min-w-0 items-center gap-1 sm:gap-2.5">
                 <MobileNav items=kind.items_for(user.role, &held)/>
                 <RailToggle/>
                 <a
@@ -181,7 +182,7 @@ pub fn TopBar(
                 </a>
                 {badge}
             </div>
-            <div class="flex shrink-0 items-center gap-2">
+            <div class="flex shrink-0 items-center gap-1 sm:gap-2">
                 {invite}
                 {switcher}
                 {jornada}
@@ -199,7 +200,7 @@ pub fn TopBar(
 /// Classes of the idle state: the compact brand button that starts the day,
 /// the same colors as the kit's primary [`Button`](crate::ui::Button).
 const START: &str = "inline-flex h-10 shrink-0 items-center justify-center gap-1.5 \
-    whitespace-nowrap rounded-control border border-transparent bg-brand-600 px-3 text-sm \
+    whitespace-nowrap rounded-control border border-transparent bg-brand-600 px-2 text-sm sm:px-3 \
     font-semibold text-on-brand transition-colors hover:bg-brand-700 \
     disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 \
     focus-visible:outline-offset-2 focus-visible:outline-brand-600";
@@ -207,7 +208,7 @@ const START: &str = "inline-flex h-10 shrink-0 items-center justify-center gap-1
 /// Classes of the chip while the shift runs: the danger tone over the
 /// surface, with tabular numerals so the ticking time never shifts the bar.
 const CHIP_RUNNING: &str = "inline-flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap \
-    rounded-control border border-danger bg-surface px-3 text-sm font-semibold tabular-nums \
+    rounded-control border border-danger bg-surface px-2 text-sm sm:px-3 font-semibold tabular-nums \
     text-danger-fg transition-colors hover:bg-danger-subtle disabled:cursor-not-allowed \
     disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 \
     focus-visible:outline-brand-600";
@@ -215,7 +216,7 @@ const CHIP_RUNNING: &str = "inline-flex h-10 shrink-0 items-center gap-1.5 white
 /// The same chip while the shift is paused: the warning tone, and the counter
 /// holding still.
 const CHIP_PAUSED: &str = "inline-flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap \
-    rounded-control border border-warning bg-surface px-3 text-sm font-semibold tabular-nums \
+    rounded-control border border-warning bg-surface px-2 text-sm sm:px-3 font-semibold tabular-nums \
     text-warning-fg transition-colors hover:bg-warning-subtle disabled:cursor-not-allowed \
     disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 \
     focus-visible:outline-brand-600";
@@ -343,7 +344,13 @@ fn PunchControl(
 ) -> impl IntoView {
     let face = PunchFace::of(phase);
     let total = live_secs(worked_secs, face == PunchFace::Running);
-    let text = move || format!("{} {}", format::hm(total.get()), format::secs(total.get()));
+    // The seconds show from `sm`: a phone has no room for them.
+    let text = move || {
+        view! {
+            {format::hm(total.get())}
+            <span class="hidden sm:inline">{format!(" {}", format::secs(total.get()))}</span>
+        }
+    };
     let stamp = move || iso_duration(total.get());
     let press = move |_| on.run(face.action());
     let disabled = move || busy.get();
@@ -353,12 +360,13 @@ fn PunchControl(
             <button
                 type="button"
                 data-punch="start"
+                title="Arrancar jornada"
                 class=START
                 disabled=disabled
                 on:click=press
             >
                 <Icon name=IconName::Play size=16 class="shrink-0"/>
-                "Arrancar jornada"
+                <span class="sr-only sm:not-sr-only">"Arrancar jornada"</span>
             </button>
         }
         .into_any(),
@@ -501,7 +509,7 @@ const ITEM: &str = "flex w-full items-center gap-2 px-3 py-2 text-left text-sm f
     whitespace-nowrap text-ink outline-none hover:bg-surface-muted focus-visible:bg-surface-muted";
 
 /// Classes of the trigger (`<summary>`, without its default marker).
-const TRIGGER: &str = "flex cursor-pointer list-none items-center gap-2 rounded-pill p-1 pr-2 \
+const TRIGGER: &str = "flex cursor-pointer list-none items-center gap-2 rounded-pill p-1 sm:pr-2 \
     text-ink hover:bg-surface-muted [&::-webkit-details-marker]:hidden \
     focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600";
 
@@ -641,7 +649,11 @@ fn AvatarMenu(name: String, role_label: &'static str) -> impl IntoView {
                     <span class="block max-w-48 truncate text-sm font-medium">{name.clone()}</span>
                     <span class="block text-xs text-ink-muted">{role_label}</span>
                 </span>
-                <Icon name=IconName::ChevronDown size=16 class="shrink-0 text-ink-muted"/>
+                <Icon
+                    name=IconName::ChevronDown
+                    size=16
+                    class="hidden shrink-0 text-ink-muted sm:block"
+                />
             </summary>
             <div
                 id=USER_MENU_ID
@@ -711,7 +723,8 @@ mod tests {
         assert!(html.contains(r#"data-punch="running""#), "{html}");
         // The counter of the server, in tabular numerals so the ticking
         // never shifts the layout of the bar.
-        assert!(html.contains(">05h 12m 47s<"), "{html}");
+        assert!(html.contains(">05h 12m<"), "{html}");
+        assert!(html.contains("> 47s</span>"), "{html}");
         assert!(html.contains("tabular-nums"), "{html}");
         assert!(html.contains(r#"datetime="PT5H12M47S""#), "{html}");
         // A border and the danger tone, as in the reference.
@@ -749,7 +762,8 @@ mod tests {
         assert!(html.contains("text-warning-fg"), "{html}");
         assert!(!html.contains("border-danger"), "{html}");
         // Holding still: the pause is already outside the worked time.
-        assert!(html.contains(">03h 20m 00s<"), "{html}");
+        assert!(html.contains(">03h 20m<"), "{html}");
+        assert!(html.contains("> 00s</span>"), "{html}");
         assert!(html.contains(r#"data-icon="pause""#), "{html}");
         assert!(html.contains(">Detener la jornada en pausa: <"), "{html}");
         assert!(html.contains(r#"aria-live="off""#), "{html}");

@@ -363,3 +363,35 @@ async fn the_wizard_renders_each_step_from_its_url(pool: sqlx::PgPool) {
     let (_, _, body) = page_get(app.clone(), "/admin/usuarios", Some(&admin)).await;
     assert!(!body.contains("Alta de usuario"), "{body}");
 }
+
+/// The options of the wizard come before the list's rows, as the data of
+/// the console profile does (`the_data_of_the_console_profile_is_created_before_the_list`):
+/// created after the list's transition, their resource gets another number
+/// in the browser and a full load of this URL does not hydrate.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_data_of_the_wizard_is_created_before_the_list(pool: sqlx::PgPool) {
+    let app = test_router(pool.clone());
+    let (admin, ..) = people(&pool, app.clone()).await;
+    // The number of the resource whose answer holds `marker`.
+    let resource = |body: &str, marker: &str| -> Option<u32> {
+        body.split("__RESOLVED_RESOURCES[")
+            .skip(1)
+            .find(|rest| {
+                rest.split("</script>")
+                    .next()
+                    .is_some_and(|answer| answer.contains(marker))
+            })
+            .map(|rest| rest.split(']').next().unwrap().parse().unwrap())
+    };
+    let (rows, managers) = (r#"{\"rows\":"#, r#"\"managers\":"#);
+    let path = "/admin/usuarios?alta=usuario";
+    let (status, _, body) = page_get(app.clone(), path, Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK);
+    let list = resource(&body, rows).expect("the list is streamed");
+    let wizard = resource(&body, managers).expect("the wizard's options are streamed");
+    assert!(wizard < list, "the wizard: {wizard}, the list: {list}");
+    // Closed, they are not read, and the list keeps its number.
+    let (_, _, body) = page_get(app, "/admin/usuarios", Some(&admin)).await;
+    assert_eq!(resource(&body, managers), None);
+    assert_eq!(resource(&body, rows), Some(list));
+}
