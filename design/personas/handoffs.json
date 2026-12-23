@@ -3,31 +3,34 @@
   "chosen": "01-directorio.html",
   "handoffs": {
     "01-directorio.html": {
-      "status": "in_progress",
+      "status": "implemented",
       "queued": false,
       "sentAt": "2026-12-22T13:23:23.147Z",
       "startedAt": "2026-12-22T13:23:29.481Z",
-      "implementedAt": null,
+      "implementedAt": "2026-12-23T09:57:24.506Z",
       "feature": "odd/tasks/personas.md",
-      "note": "Ya implementado en feat/personas (commits fe22093 y f6f9e68, suite en verde, revisión aprobada). Falta la prueba en navegador real sobre una imagen compilada, que se hace cuando termine el organigrama."
+      "note": "Implementado en feat/personas (4a0d263). Comprobado en navegador real a 1440 y 390 px. Diferencias: una opción más de orden (más nueva primero), «Volver arriba» en el pie y la fecha de ingreso nunca falta. La vista previa solo abre con la demo prendida.",
+      "previewUrl": "http://localhost:3084/panel/personas"
     },
     "02-perfil-publico.html": {
-      "status": "in_progress",
+      "status": "implemented",
       "queued": true,
       "sentAt": "2026-12-22T13:21:12.082Z",
       "startedAt": "2026-12-22T13:23:42.545Z",
-      "implementedAt": null,
+      "implementedAt": "2026-12-23T09:57:24.514Z",
       "feature": "odd/tasks/personas.md",
-      "note": "Ya implementado en feat/personas (commit f6f9e68, suite en verde, revisión aprobada). Falta la prueba en navegador real sobre una imagen compilada, que se hace cuando termine el organigrama."
+      "note": "Implementado en feat/personas (4a0d263). Comprobado en navegador real a 1440 y 390 px. Se entra desde el directorio, tocando un nombre. Diferencias: antigüedad con el texto de la consola, fecha de ingreso sin la línea de años y meses, jefe directo sin puesto. La vista previa solo abre con la demo prendida.",
+      "previewUrl": "http://localhost:3084/panel/personas"
     },
     "03-organigrama.html": {
-      "status": "in_progress",
+      "status": "implemented",
       "queued": true,
       "sentAt": "2026-12-22T13:21:13.987Z",
       "startedAt": "2026-12-22T13:23:57.324Z",
-      "implementedAt": null,
+      "implementedAt": "2026-12-23T09:57:24.521Z",
       "feature": "odd/tasks/personas.md",
-      "note": "En implementación en feat/personas: primero el lienzo con tarjetas, conectores, ramas y filtro por área (T4, en curso); después el zoom, «ir a mí», la búsqueda y la llegada desde el directorio (T5)."
+      "note": "Implementado en feat/personas (4a0d263). Comprobado en navegador real a 1440 y 390 px. Diferencias: arranca al 100 % y no al 85 %, los carteles van en una fila arriba del lienzo, el pellizco en celular lo maneja el navegador y el email solo se ve con el permiso del directorio. La vista previa solo abre con la demo prendida.",
+      "previewUrl": "http://localhost:3084/panel/organigrama"
     }
   }
 }
