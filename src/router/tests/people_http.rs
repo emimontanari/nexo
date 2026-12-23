@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::people::tests::person;
-use crate::people::{ListPeople, UNKNOWN_SORT};
+use crate::people::{ListPeople, PAGE_SIZE, UNKNOWN_SORT};
 use crate::permissions::roles::DENIED;
 
 /// POSTs the directory's server function as the page does (JSON).
@@ -26,7 +26,23 @@ async fn list(app: axum::Router, body: &str, session: Option<&str>) -> (StatusCo
     (status, body_text(response).await)
 }
 
-const ALL: &str = r#"{"filter":{"search":"","sort":"nombre"},"after":null}"#;
+const ALL: &str = r#"{"filter":{"search":"","sort_slug":"nombre"},"after":null}"#;
+
+/// GETs a page as a browser at a pinned instant (`x-test-now`): the org
+/// chart's seniority chips come from the company's day (L21).
+async fn page_pinned(app: axum::Router, path: &str, session: &str) -> (StatusCode, String) {
+    let request = Request::builder()
+        .method("GET")
+        .uri(path)
+        .header(axum::http::header::ACCEPT, "text/html")
+        .header("x-test-now", "2026-12-22T15:00:00Z")
+        .header(COOKIE, format!("nexo_session={session}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    (status, body_text(response).await)
+}
 
 /// Links the account `email` to legajo `legajo`.
 async fn link(pool: &sqlx::PgPool, email: &str, legajo: Uuid) {
@@ -157,7 +173,7 @@ async fn the_directory_answers_its_company_with_the_public_data_only(pool: sqlx:
 
     // An unknown sort is refused through the boundary too.
     let session = login(app.clone(), "colabora@nexo.test").await;
-    let body = r#"{"filter":{"search":"","sort":"apellido"},"after":null}"#;
+    let body = r#"{"filter":{"search":"","sort_slug":"apellido"},"after":null}"#;
     let (status, text) = list(app.clone(), body, Some(&session)).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(text.contains(UNKNOWN_SORT), "{text}");
@@ -256,9 +272,11 @@ async fn the_page_renders_every_state_the_server_knows(pool: sqlx::PgPool) {
         body.contains(&format!(r#"href="/panel/personas/{colab}""#)),
         "{body}"
     );
+    // One link per row shown: the first page of the eleven people seeded.
+    const { assert!(11 > PAGE_SIZE, "the seed fills more than a page") };
     assert_eq!(
         body.matches(r#"href="/panel/personas/"#).count(),
-        10,
+        PAGE_SIZE as usize,
         "{body}"
     );
     assert!(body.contains("Ingresó el 17/05/2023"), "{body}");
@@ -372,7 +390,7 @@ async fn the_org_chart_shares_the_tabs_and_ignores_the_persona_parameter(pool: s
     let colab = seed_people(&pool).await;
     let app = test_router(pool.clone());
     let session = login(app.clone(), "colabora@nexo.test").await;
-    let (status, _, plain) = page_get(app.clone(), "/panel/organigrama", Some(&session)).await;
+    let (status, plain) = page_pinned(app.clone(), "/panel/organigrama", &session).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         links(tabs(&plain).expect("the tabs")),
@@ -381,22 +399,52 @@ async fn the_org_chart_shares_the_tabs_and_ignores_the_persona_parameter(pool: s
             ("/panel/organigrama".to_owned(), true)
         ]
     );
-    assert!(plain.contains(">Organigrama</h1>"), "{plain}");
+    // The page is a tab of Personas (T4, artboard 03).
+    assert!(plain.contains(">Personas</h1>"), "{plain}");
     // `?persona=` (the directory's link, honoured in T5) changes nothing
     // today, whatever it carries.
     for query in [
         format!("?persona={colab}"),
         "?persona=no-es-un-id".to_owned(),
     ] {
-        let (status, _, body) = page_get(
-            app.clone(),
-            &format!("/panel/organigrama{query}"),
-            Some(&session),
-        )
-        .await;
+        let (status, body) =
+            page_pinned(app.clone(), &format!("/panel/organigrama{query}"), &session).await;
         assert_eq!(status, StatusCode::OK, "{query}");
         let main = |html: &str| element(html, "main").len();
         assert_eq!(main(&body), main(&plain), "{query}");
         assert_eq!(tabs(&body), tabs(&plain), "{query}");
+    }
+}
+
+/// Defect F of the first browser check (L15): a copy is announced by a
+/// status region that is always on the page (like `CopyField`), whose text
+/// changes; on arrival it says nothing.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_directory_has_a_status_region_for_the_copy(pool: sqlx::PgPool) {
+    seed_people(&pool).await;
+    let app = test_router(pool.clone());
+    let session = login(app.clone(), "colabora@nexo.test").await;
+    let (status, _, body) = page_get(app.clone(), "/panel/personas", Some(&session)).await;
+    assert_eq!(status, StatusCode::OK);
+    let region = open_tags(&body, r#"data-personas="copiado""#);
+    assert_eq!(region.len(), 1, "{body}");
+    assert_eq!(attr(region[0], "role"), Some("status"));
+    let start = body.find(r#"data-personas="copiado""#).unwrap();
+    let end = start + body[start..].find("</p>").unwrap();
+    assert!(!body[start..end].contains("Copiaste"), "silent on arrival");
+}
+
+/// Defect 6 of L16: on a narrow screen the "Ordenar por" select shrinks
+/// with the row instead of widening the page.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_sort_select_never_widens_the_page(pool: sqlx::PgPool) {
+    seed_people(&pool).await;
+    let app = test_router(pool.clone());
+    let session = login(app.clone(), "colabora@nexo.test").await;
+    let (_, _, body) = page_get(app.clone(), "/panel/personas", Some(&session)).await;
+    let select = open_tags(&body, r#"id="personas-orden""#);
+    assert_eq!(select.len(), 1, "{body}");
+    for class in ["min-w-0", "flex-1"] {
+        assert!(has_class(select[0], class), "{class}: {}", select[0]);
     }
 }

@@ -131,3 +131,10 @@
     color: var(--color-ink);
   }
 }
+
+/* Lienzo del organigrama (T4 de personas): la grilla de puntos de
+   design/personas/03-organigrama.html. */
+@utility org-dots {
+  background-image: radial-gradient(circle, var(--color-line-strong) 1px, transparent 1.2px);
+  background-size: 20px 20px;
+}

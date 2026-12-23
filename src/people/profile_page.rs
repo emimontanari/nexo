@@ -12,18 +12,17 @@ use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
 
 use super::profile::{person_profile, profile_href, PublicProfile};
-use super::PAGE_HREF;
+use super::{NO_POSITION, PAGE_HREF};
 use crate::attendance::clock::refusal_text;
 use crate::permissions::roles::DENIED;
 use crate::permissions::{held, Permission};
-use crate::shell::nav::ORG_CHART_ROUTE;
+use crate::shell::nav::{ORG_CHART_ROUTE, OWN_LEGAJO_ROUTE};
 use crate::ui::{
     Avatar, AvatarSize, Button, ButtonVariant, Icon, IconButton, IconName, PageHeader, Skeleton,
     SkeletonKind,
 };
 
-/// Where one's own legajo is.
-const OWN_LEGAJO: &str = "/panel/legajo";
+const NO_AREA: &str = "Sin área";
 
 const ALERT: &str = "mt-4 rounded-control bg-danger-subtle px-4 py-3 text-sm text-danger-fg";
 const CARD: &str = "rounded-card border border-line bg-surface shadow-card";
@@ -36,6 +35,16 @@ const LINK: &str = "font-semibold text-brand-700 hover:underline focus-visible:o
 /// Muted text for what is missing.
 fn missing(text: &'static str) -> AnyView {
     view! { <span class="font-normal text-ink-muted">{text}</span> }.into_any()
+}
+
+/// The position or the área, or what says it is missing ("Sin puesto",
+/// "Sin área"): the one place the header and the "Trabajo" card take it
+/// from.
+fn job_part(value: Option<&str>, absent: &'static str) -> AnyView {
+    match value {
+        Some(value) => value.to_owned().into_any(),
+        None => missing(absent),
+    }
 }
 
 /// "dd/mm/aaaa".
@@ -102,7 +111,7 @@ pub fn PersonProfilePage() -> impl IntoView {
 #[component]
 fn NotFound() -> impl IntoView {
     view! {
-        <section class=format!("{CARD} mt-3")>
+        <section data-perfil="no-encontrado" class=format!("{CARD} mt-3")>
             <div class="flex flex-col items-center px-6 py-12 text-center">
                 <span class="mb-4 inline-flex size-14 items-center justify-center rounded-pill bg-brand-50 text-brand-600">
                     <Icon name=IconName::UserX size=28/>
@@ -125,13 +134,15 @@ fn Profile(profile: PublicProfile, org_chart: bool) -> impl IntoView {
     let name = profile.full_name();
     let first = profile.first_name.clone();
     let own = profile.own;
-    let position = profile.position.trim().to_owned();
-    let job = match (position.is_empty(), profile.area.clone()) {
-        (false, Some(area)) => format!("{position} · {area}").into_any(),
-        (empty, area) => view! {
-            {if empty { missing("Sin puesto") } else { position.clone().into_any() }}
+    let position = Some(profile.position.trim().to_owned()).filter(|p| !p.is_empty());
+    let area = profile.area.clone();
+    let job = match (position.as_deref(), area.as_deref()) {
+        // Both there: one text.
+        (Some(position), Some(area)) => format!("{position} · {area}").into_any(),
+        (position, area) => view! {
+            {job_part(position, NO_POSITION)}
             " · "
-            {match area { Some(area) => area.into_any(), None => missing("Sin área") }}
+            {job_part(area, NO_AREA)}
         }
         .into_any(),
     };
@@ -142,7 +153,7 @@ fn Profile(profile: PublicProfile, org_chart: bool) -> impl IntoView {
                 <Icon name=IconName::Info size=20 class="shrink-0"/>
                 <span>
                     "Así te ven tus compañeros. Si algún dato no es correcto, pedile a RR.HH. que lo actualice desde tu legajo. "
-                    <a href=OWN_LEGAJO class="font-semibold underline">"Ver mi legajo"</a>
+                    <a href=OWN_LEGAJO_ROUTE class="font-semibold underline">"Ver mi legajo"</a>
                 </span>
             </p>
         }
@@ -173,7 +184,7 @@ fn Profile(profile: PublicProfile, org_chart: bool) -> impl IntoView {
     });
     let to_legajo = own.then(|| {
         view! {
-            <Button variant=ButtonVariant::Outline href=OWN_LEGAJO class="flex-1 sm:flex-none">
+            <Button variant=ButtonVariant::Outline href=OWN_LEGAJO_ROUTE class="flex-1 sm:flex-none">
                 <Icon name=IconName::User size=16/>
                 "Ver mi legajo"
             </Button>
@@ -231,9 +242,9 @@ fn Profile(profile: PublicProfile, org_chart: bool) -> impl IntoView {
                 <h2 id="perfil-trabajo" class="text-base font-semibold text-ink">"Trabajo"</h2>
                 <dl class=KV>
                     <dt class=DT>"Puesto"</dt>
-                    <dd class=DD>{if position.is_empty() { missing("Sin puesto") } else { position.clone().into_any() }}</dd>
+                    <dd class=DD>{job_part(position.as_deref(), NO_POSITION)}</dd>
                     <dt class=DT>"Área"</dt>
-                    <dd class=DD>{match profile.area.clone() { Some(area) => area.into_any(), None => missing("Sin área") }}</dd>
+                    <dd class=DD>{job_part(area.as_deref(), NO_AREA)}</dd>
                     <dt class=DT>"Jefe directo"</dt>
                     <dd class=DD>{manager}</dd>
                     <dt class=DT>"Sede"</dt>

@@ -23,14 +23,16 @@ use leptos_router::NavigateOptions;
 use uuid::Uuid;
 
 use super::profile::profile_href;
-use super::{list_people, PeopleCursor, PeopleInput, PeoplePage, PeopleQuery, PersonRow, Sort};
+use super::{
+    list_people, PeopleCursor, PeopleInput, PeoplePage, PeopleQuery, PersonRow, Sort, NO_POSITION,
+};
 use crate::attendance::clock::refusal_text;
 use crate::permissions::roles::DENIED;
 use crate::permissions::{held, Permission};
 use crate::shell::nav::{DIRECTORY_ROUTE, ORG_CHART_ROUTE};
 use crate::ui::{
     copy_text, Avatar, AvatarSize, Button, ButtonSize, ButtonVariant, EmptyState, Icon, IconButton,
-    IconName, LoadMoreFooter, PageHeader, SearchInput, Skeleton, SkeletonKind, ToastRegion, Toasts,
+    IconName, LoadMoreFooter, PageHeader, SearchInput, Skeleton, SkeletonKind,
 };
 
 /// The id of the search input (its visible label points at it).
@@ -82,7 +84,8 @@ struct Ui {
     search: RwSignal<String>,
     /// The person whose e-mail was copied last.
     copied: RwSignal<Option<Uuid>>,
-    toasts: Toasts,
+    /// What the copy status region says (defect F of L15).
+    copy_note: RwSignal<CopyNote>,
     /// Whether the reader sees the organigrama (the row's link to it).
     org_chart: bool,
 }
@@ -134,7 +137,7 @@ pub fn PersonasPage() -> impl IntoView {
         input,
         search: RwSignal::new(url.with_untracked(|url| url.search.clone())),
         copied: RwSignal::new(None),
-        toasts: Toasts::new(),
+        copy_note: RwSignal::new(CopyNote::default()),
         org_chart: held().has(Permission::OrgChart),
     };
     follow_search(url, ui.search);
@@ -213,7 +216,7 @@ pub fn PersonasPage() -> impl IntoView {
         <div data-personas="directorio" class="pb-6">
             <PageHeader title="Personas"/>
             {body()}
-            <ToastRegion toasts=ui.toasts/>
+            <CopyStatus note=ui.copy_note/>
         </div>
     }
 }
@@ -224,10 +227,10 @@ fn SortSelect(url: Memo<PeopleQuery>, on_sort: Callback<Sort>) -> impl IntoView 
     let current = move || url.with(PeopleQuery::sort);
     view! {
         <div class="mt-3 flex items-center justify-between gap-3 sm:hidden">
-            <label for="personas-orden" class="text-sm font-medium text-ink">"Ordenar por"</label>
+            <label for="personas-orden" class="shrink-0 text-sm font-medium text-ink">"Ordenar por"</label>
             <select
                 id="personas-orden"
-                class="h-10 rounded-control border border-line-strong bg-surface px-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-brand-600"
+                class="h-10 min-w-0 flex-1 rounded-control border border-line-strong bg-surface px-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-brand-600"
                 on:change=move |ev| {
                     if let Some(sort) = Sort::parse(&event_target_value(&ev)) {
                         on_sort.run(sort);
@@ -587,7 +590,7 @@ fn PersonLine(row: PersonRow, ui: Ui, needle: StoredValue<String>) -> impl IntoV
     let id = row.id;
     let search = needle.get_value();
     let position = if row.position.trim().is_empty() {
-        view! { <span class="text-ink-muted">"Sin puesto"</span> }.into_any()
+        view! { <span class="text-ink-muted">{NO_POSITION}</span> }.into_any()
     } else {
         row.position.clone().into_any()
     };
@@ -606,14 +609,10 @@ fn PersonLine(row: PersonRow, ui: Ui, needle: StoredValue<String>) -> impl IntoV
         copy_text(email.get_value(), move |done| {
             if done {
                 ui.copied.try_set(Some(id));
-                ui.toasts
-                    .push(format!("Copiaste el email de {name}."), None);
+                say(ui, NoteKind::Copied(name));
             } else {
                 select_text(email_node);
-                ui.toasts.push(
-                    "No se pudo copiar el email. Seleccionalo y copialo.".to_owned(),
-                    None,
-                );
+                say(ui, NoteKind::Failed);
             }
         });
     };
@@ -770,4 +769,123 @@ fn select_text(node: NodeRef<leptos::html::Span>) {
 #[cfg(not(feature = "hydrate"))]
 fn select_text(node: NodeRef<leptos::html::Span>) {
     let _ = node;
+}
+
+/// How long the copy's message stays on screen, as a toast.
+const NOTE_MS: u64 = 4000;
+
+/// Says `kind` in the copy status region: it first goes quiet, so the
+/// text changes even when it repeats (a second copy of the same e-mail is
+/// announced again), and after [`NOTE_MS`] that note, unless a newer one
+/// replaced it, leaves the screen and the copy button goes back to idle.
+fn say(ui: Ui, kind: NoteKind) {
+    ui.copy_note.try_update(CopyNote::hush);
+    set_timeout(
+        move || {
+            let Some(generation) = ui.copy_note.try_update(|note| note.say(kind)) else {
+                return;
+            };
+            set_timeout(
+                move || {
+                    if ui.copy_note.try_update(|note| note.expire(generation)) == Some(true) {
+                        ui.copied.try_set(None);
+                    }
+                },
+                std::time::Duration::from_millis(NOTE_MS),
+            );
+        },
+        std::time::Duration::ZERO,
+    );
+}
+
+/// The status region of the copy (defect F of L15): always on the page,
+/// like `CopyField`'s, so a copy is announced as a change of its text;
+/// while it says something it shows as the artboard's toast.
+#[component]
+fn CopyStatus(note: RwSignal<CopyNote>) -> impl IntoView {
+    let text = move || note.with(CopyNote::text);
+    view! {
+        <p
+            role="status"
+            data-personas="copiado"
+            class=move || if note.with(|note| note.text().is_empty()) {
+                "sr-only"
+            } else {
+                "fixed bottom-6 left-1/2 z-40 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-control bg-ink px-4 py-3 text-sm font-medium text-white shadow-overlay"
+            }
+        >
+            {move || {
+                let (shown, failed) = note.with(|note| (!note.text().is_empty(), note.failed()));
+                shown.then(|| {
+                    let (icon, tone) = if failed {
+                        (IconName::CircleAlert, "shrink-0 text-danger-subtle")
+                    } else {
+                        (IconName::CircleCheck, "shrink-0 text-success-subtle")
+                    };
+                    view! { <Icon name=icon size=16 class=tone/> }
+                })
+            }}
+            {text}
+        </p>
+    }
+}
+
+/// What the copy's status region says (defect F of L15; R3-copy-same-text
+/// and R3-copy-failure-icon of the 7867dba review): each copy is a new
+/// note, numbered, so its timer only clears that note and a second copy of
+/// the same e-mail is announced again.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CopyNote {
+    generation: u64,
+    kind: Option<NoteKind>,
+}
+
+/// What a copy said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoteKind {
+    /// The e-mail of this person is on the clipboard.
+    Copied(String),
+    /// The browser refused: the e-mail is selected, to copy by hand.
+    Failed,
+}
+
+impl CopyNote {
+    /// A new note; returns its number.
+    pub fn say(&mut self, kind: NoteKind) -> u64 {
+        self.generation += 1;
+        self.kind = Some(kind);
+        self.generation
+    }
+
+    /// Says nothing (a new copy first empties the region, so its text
+    /// changes even when it repeats).
+    pub fn hush(&mut self) {
+        self.kind = None;
+    }
+
+    /// Clears note `generation` when it is still the one shown; whether
+    /// it did.
+    pub fn expire(&mut self, generation: u64) -> bool {
+        let current = self.generation == generation && self.kind.is_some();
+        if current {
+            self.kind = None;
+        }
+        current
+    }
+
+    /// Whether the note is a failure.
+    pub fn failed(&self) -> bool {
+        self.kind == Some(NoteKind::Failed)
+    }
+
+    /// The text of the region.
+    pub fn text(&self) -> String {
+        match &self.kind {
+            None => String::new(),
+            Some(NoteKind::Copied(name)) => format!("Copiaste el email de {name}."),
+            Some(NoteKind::Failed) => {
+                "No se pudo copiar el email. Seleccionalo y copialo.".to_owned()
+            }
+        }
+    }
 }

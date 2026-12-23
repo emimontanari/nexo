@@ -504,12 +504,14 @@ pub(super) fn collaborator_rows(posts: &Posts) -> Vec<Row> {
         row("employees.rs:104 list_departments", P::OrgChart, C(Pass), call!(|c| verdict(list_departments().await))),
         row("orgchart.rs:32 org_chart", P::OrgChart, C(Pass), call!(|c| verdict(crate::orgchart::org_chart().await))),
         row("people.rs list_people", P::Directory, C(Pass), call!(|c| verdict(crate::people::list_people(
-            crate::people::PeopleInput { search: String::new(), sort: "nombre".into() }, None).await))),
-        row("orgchart.rs:120 org_chart beyond one's área", P::OrgChart, A, call!(|c| {
+            crate::people::PeopleInput { search: String::new(), sort_slug: "nombre".into() }, None).await))),
+        // T4 of `odd/tasks/personas.md` (S5): the reach is the company for
+        // every holder; before, Administrador only (`A`).
+        row("orgchart.rs:120 org_chart beyond one's área", P::OrgChart, C(Pass), call!(|c| {
             let mine = area_of(&c.pool, c.user.employee_id).await;
             match crate::orgchart::org_chart().await {
-                Ok((forest, _)) => {
-                    let mut stack: Vec<&crate::orgchart::OrgNode> = forest.iter().collect();
+                Ok(chart) => {
+                    let mut stack: Vec<&crate::orgchart::OrgNode> = chart.tree.iter().collect();
                     let mut beyond = false;
                     while let Some(node) = stack.pop() {
                         beyond |= node.department_id != mine;
