@@ -4,8 +4,9 @@
 //! pages say of an audience to each reader.
 
 use super::*;
-use crate::comms::CreatePost;
+use crate::comms::{CreatePost, OLD_FORM};
 use crate::segments::audience::{Audience, REACHES_NOBODY};
+use crate::segments::audience_picker::AXES_UNAVAILABLE;
 use crate::segments::{AxisKey, ValueKey, VALUE_NOT_FOUND};
 
 /// An axis of the demo company with one value, and whoever has it.
@@ -139,6 +140,107 @@ async fn each_account_composes_with_the_axes_it_may_use(pool: sqlx::PgPool) {
     let body = page(&app, "/panel/muro", &colleague).await;
     has(&body, &["Proyecto", "Norte", "Alcance: 2 personas"]);
     lacks(&body, &["Centro", "Uno<", "Turno<", "Noche"]);
+}
+
+/// A page loaded before audiences by segment says whom it is for in
+/// `department_id` and sends no audience: what was for one área must not
+/// reach everybody. Blank, its author chose the whole company.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_form_from_before_the_audiences_never_reaches_more_people(pool: sqlx::PgPool) {
+    seed_linked_user(&pool, DEMO_ORG_ID, "admin@nexo.test", "admin").await;
+    seed_linked_user(&pool, DEMO_ORG_ID, "ana@nexo.test", "employee").await;
+    let area: Uuid = sqlx::query_scalar(
+        "INSERT INTO departments (tenant_id, name) VALUES ($1, 'Depósito') RETURNING id",
+    )
+    .bind(DEMO_ORG_ID)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let app = test_router(pool.clone());
+    let admin = login(app.clone(), "admin@nexo.test").await;
+    let ana = login(app.clone(), "ana@nexo.test").await;
+    let area = area.to_string();
+    let everyone = Audience::Everyone.to_field();
+    let forms = [(&ana, "post"), (&admin, "post"), (&admin, "news")];
+    let old = |kind: &'static str, department: &str| {
+        [
+            ("kind", kind.to_owned()),
+            ("title", "Aviso".to_owned()),
+            ("body", "Escrito antes".to_owned()),
+            ("department_id", department.to_owned()),
+        ]
+    };
+    // For one área: refused, and nothing written.
+    for (session, kind) in forms {
+        let form = old(kind, &area);
+        let mut form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        for _ in 0..2 {
+            let (status, text) = publish(&app, session, &form).await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+            assert!(text.contains(OLD_FORM), "{text}");
+            // Nor with an audience beside it.
+            form.push(("audience", &everyone));
+        }
+    }
+    let written: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM posts) + (SELECT count(*) FROM audiences)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(written, 0);
+    // For everybody: published, to everybody.
+    for (session, kind) in forms {
+        let form = old(kind, "");
+        let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let (status, text) = publish(&app, session, &form).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+    }
+    let everybody: i64 = sqlx::query_scalar("SELECT count(*) FROM posts WHERE audience_id IS NULL")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(everybody, 3);
+}
+
+/// When the axes cannot be read, the news can still go to everybody.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_news_editor_works_without_the_axes(pool: sqlx::PgPool) {
+    seed_linked_user(&pool, DEMO_ORG_ID, "admin@nexo.test", "admin").await;
+    let app = test_router(pool.clone());
+    let admin = login(app.clone(), "admin@nexo.test").await;
+    let body = page(&app, "/panel/noticias", &admin).await;
+    lacks(&body, &[AXES_UNAVAILABLE]);
+    sqlx::query("ALTER TABLE segment_values RENAME TO segment_values_away")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let body = page(&app, "/panel/noticias", &admin).await;
+    has(
+        &body,
+        &[
+            r#"data-noticias="editor""#,
+            "Toda la empresa",
+            "Alcance: 1 persona<",
+            AXES_UNAVAILABLE,
+            "Publicar noticia",
+        ],
+    );
+    let segment = open_tags(&body, r#"value="segmentar""#)[0];
+    assert!(segment.contains(" disabled"), "{segment}");
+    let everyone = open_tags(&body, r#"value="todos""#)[0];
+    assert!(everyone.contains(" checked"), "{everyone}");
+    let (status, text) = publish(
+        &app,
+        &admin,
+        &[
+            ("kind", "news"),
+            ("audience", &Audience::Everyone.to_field()),
+            ("body", "Para todos"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
 }
 
 #[sqlx::test(migrations = "./migrations")]

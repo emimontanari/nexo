@@ -380,14 +380,33 @@ pub struct PersonAxis {
     pub options: Vec<NamedValue>,
 }
 
+/// How the refusals of a taken name start.
+const AXIS_TAKEN: &str = "Ya existe una segmentación llamada";
+const VALUE_TAKEN: &str = "Ya existe un valor llamado";
+
 /// The refusal of an axis name already taken (`existing`, as it is shown).
 pub fn axis_taken(existing: &str) -> String {
-    format!("Ya existe una segmentación llamada «{existing}».")
+    format!("{AXIS_TAKEN} «{existing}».")
 }
 
 /// The refusal of a value name its axis already has.
 pub fn value_taken(existing: &str) -> String {
-    format!("Ya existe un valor llamado «{existing}» en esta segmentación.")
+    format!("{VALUE_TAKEN} «{existing}» en esta segmentación.")
+}
+
+/// Whether `refusal` is [`axis_taken`] or [`value_taken`].
+pub fn is_name_taken(refusal: &str) -> bool {
+    refusal.starts_with(AXIS_TAKEN) || refusal.starts_with(VALUE_TAKEN)
+}
+
+/// How the refusals to delete something in use start: who has it, or what
+/// there is.
+const HELD_BY: &str = "Lo tiene";
+const THERE_IS: &str = "Hay ";
+
+/// Whether `refusal` is [`value_in_use_text`] or [`axis_in_use_text`].
+pub fn is_in_use(refusal: &str) -> bool {
+    refusal.starts_with(HELD_BY) || refusal.starts_with(THERE_IS)
 }
 
 /// Why a value `used` is not deleted, and what can be done instead (S8):
@@ -396,14 +415,14 @@ pub fn value_taken(existing: &str) -> String {
 pub fn value_in_use_text(used: ValueUse, archived: bool) -> String {
     let who = match used.people {
         0 => None,
-        1 => Some("Lo tiene 1 persona.".to_owned()),
-        n => Some(format!("Lo tienen {n} personas.")),
+        1 => Some(format!("{HELD_BY} 1 persona.")),
+        n => Some(format!("{HELD_BY}n {n} personas.")),
     };
     let mut parts: Vec<String> = who.into_iter().collect();
     if used.posts > 0 {
         let exist = if used.posts == 1 { "exista" } else { "existan" };
         parts.push(format!(
-            "Hay {} a este valor: mientras {exist} no se puede borrar{}.",
+            "{THERE_IS}{} a este valor: mientras {exist} no se puede borrar{}.",
             used.posts_text(),
             if archived {
                 ""
@@ -436,7 +455,7 @@ pub fn axis_in_use_text(name: &str, used: ValueUse) -> String {
         _ => format!("{people} y {} a sus valores", used.posts_text()),
     };
     format!(
-        "Hay {what}. Mientras tanto, podés cambiarle el nombre o la visibilidad, o archivar sus \
+        "{THERE_IS}{what}. Mientras tanto, podés cambiarle el nombre o la visibilidad, o archivar sus \
          valores."
     )
 }

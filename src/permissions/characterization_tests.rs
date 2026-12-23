@@ -637,7 +637,7 @@ pub(super) fn collaborator_rows(posts: &Posts) -> Vec<Row> {
         row("segments/audience.rs audience_reach", P::WallPost, C(Pass), call!(|c| verdict(
             crate::segments::audience::audience_reach(Default::default()).await))),
         row("comms.rs:96 create_post (post)", P::WallPost, C(NoL), call!(|c| verdict(
-            create_post("post".into(), String::new(), None, None, None).await))),
+            create_post("post".into(), String::new(), None, None, None, None).await))),
         row("comms.rs:125 toggle_reaction", P::WallReact, C(NoL), call!(|c| verdict(toggle_reaction(nobody()).await))),
         row("comms.rs:140 add_comment", P::WallReact, C(NoL), call!(|c| verdict(add_comment(nobody(), String::new()).await))),
         row("comms.rs:490 reacting beyond one's área", P::WallReact, A, Box::new(move |c: Ctx| {

@@ -13,7 +13,7 @@
 //! (`to_char`): the wasm build has no clock.
 
 use crate::attendance::clock::refusal_text;
-use crate::muro::AudienceLine;
+use crate::muro::PostAudience;
 use crate::segments::audience::{
     audience_options, audience_reach, Audience, AudienceAxis, AudienceLabel,
 };
@@ -22,6 +22,10 @@ use crate::ui::{Button, ButtonType, Skeleton, SkeletonKind, TextAreaField, TextF
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+/// The refusal of a form from before audiences by segment.
+pub const OLD_FORM: &str =
+    "La página que tenés abierta quedó vieja y no publicamos nada. Recargala y volvé a publicar.";
 
 /// A comment as shown under a post.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -92,6 +96,10 @@ pub async fn news_feed() -> Result<Vec<PostView>, ServerFnError> {
 /// from any employee with an active legajo. `audience` is an
 /// [`Audience::to_field`] (none: the whole company, for the forms that
 /// offer no audience). `pinned` only applies to news (ignored for posts).
+///
+/// `department_id` is how a page loaded before audiences by segment says
+/// which área it is for, and it sends no `audience`: the request is refused
+/// ([`OLD_FORM`]), never published to the whole company.
 #[server]
 pub async fn create_post(
     kind: String,
@@ -99,12 +107,18 @@ pub async fn create_post(
     title: Option<String>,
     audience: Option<String>,
     pinned: Option<String>,
+    // A blank one arrives as none and is published: on that page it was
+    // «Toda la comunidad», so its author chose the whole company.
+    department_id: Option<String>,
 ) -> Result<Uuid, ServerFnError> {
     use crate::auth::ssr::pool;
     use crate::comms::ssr as db;
     use crate::permissions::{ssr::signed_in, Permission};
 
     let (user, grants) = signed_in().await?;
+    if department_id.is_some() {
+        return Err(ServerFnError::new(OLD_FORM));
+    }
     let pool = pool().await?;
     // The composers post the literal kind; anything else never lands. A
     // news item is checked where it is written (Administrador only).
@@ -528,6 +542,20 @@ pub mod ssr {
 /// (re-exported here so routes keep naming `comms::MuroPage`).
 pub use crate::muro::MuroPage;
 
+/// What the composer of Noticias starts from: whom the news may be addressed
+/// to (`None`: it could not be read), and the reach of the whole company, or
+/// why it is not known.
+type Addressing = (Option<Vec<AudienceAxis>>, Result<u64, String>);
+
+/// [`Addressing`] for the signed-in account. Neither failure takes the
+/// composer away: the news can still go to the whole company.
+async fn addressing() -> Addressing {
+    let everyone = audience_reach(Audience::Everyone)
+        .await
+        .map_err(|err| refusal_text(&err));
+    (audience_options().await.ok(), everyone)
+}
+
 /// The institutional news channel: everyone reads; admins also get the
 /// composer with title, pinning and audience.
 #[component]
@@ -545,12 +573,9 @@ pub fn NoticiasPage() -> impl IntoView {
         || (),
         move |_| async move {
             if publishes {
-                let everyone = audience_reach(Audience::Everyone)
-                    .await
-                    .map_err(|err| refusal_text(&err));
-                audience_options().await.map(|axes| Some((axes, everyone)))
+                Some(addressing().await)
             } else {
-                Ok(None)
+                None
             }
         },
     );
@@ -572,14 +597,9 @@ pub fn NoticiasPage() -> impl IntoView {
                 {publishes.then(|| view! {
                     <Suspense fallback=|| view! { <Skeleton kind=SkeletonKind::Card/> }>
                         {move || Suspend::new(async move {
-                            match audiences.await {
-                                Ok(Some((axes, everyone))) => view! {
-                                    <NewsComposer axes everyone refresh/>
-                                }
-                                .into_any(),
-                                Ok(None) => ().into_any(),
-                                Err(err) => failure(err),
-                            }
+                            audiences.await.map(|(axes, everyone)| view! {
+                                <NewsComposer axes everyone refresh/>
+                            })
                         })}
                     </Suspense>
                 })}
@@ -602,12 +622,15 @@ pub fn NoticiasPage() -> impl IntoView {
 /// `design/segmentacion/03-selector-de-audiencia.html`) and pin checkbox.
 #[component]
 fn NewsComposer(
-    /// What the news may be addressed to.
-    axes: Vec<AudienceAxis>,
+    /// What the news may be addressed to besides the whole company (`None`:
+    /// it could not be read).
+    axes: Option<Vec<AudienceAxis>>,
     /// The reach of the whole company, or why it is not known.
     everyone: Result<u64, String>,
     refresh: RwSignal<i64>,
 ) -> impl IntoView {
+    let unavailable = axes.is_none();
+    let axes = axes.unwrap_or_default();
     let create_action = ServerAction::<CreatePost>::new();
     let create_value = create_action.value();
     let pending = create_action.pending();
@@ -665,7 +688,14 @@ fn NewsComposer(
                     />
                     <fieldset class="min-w-0">
                         <legend class="mb-2 text-sm font-medium text-ink">"Audiencia"</legend>
-                        <AudiencePicker picker axes what="la noticia" id="noticia" asked/>
+                        <AudiencePicker
+                            picker
+                            axes
+                            unavailable
+                            what="la noticia"
+                            id="noticia"
+                            asked
+                        />
                     </fieldset>
                     <label class="flex items-center gap-2.5 text-base text-ink">
                         <input
@@ -784,7 +814,7 @@ fn PostCard(post: PostView, refresh: RwSignal<i64>, news: bool) -> impl IntoView
                 }}
                 <span class="text-xs text-slate-400">{post.created_label.clone()}</span>
             </header>
-            <AudienceLine text=post.audience.text()/>
+            <PostAudience text=post.audience.text()/>
             {post.title.clone().map(|title| view! {
                 <h3 class="mt-1 font-semibold text-slate-900">{title}</h3>
             })}

@@ -9,7 +9,7 @@ use uuid::Uuid;
 use super::*;
 use crate::permissions::tests::{in_session, refusal, Situation, World};
 use crate::segments::audience::{
-    ARCHIVED_CHOSEN, AUDIENCE_INVALID, NOTHING_CHOSEN, REACHES_NOBODY,
+    ARCHIVED_CHOSEN, AUDIENCE_INVALID, MAX_VALUES, NOTHING_CHOSEN, REACHES_NOBODY, TOO_MANY_VALUES,
 };
 use crate::segments::{
     archive_value, assign_person, create_axis, create_value, delete_axis, delete_value, list_axes,
@@ -123,7 +123,7 @@ macro_rules! publish {
         as_user!(
             $f,
             $who,
-            create_post("post".into(), $body.into(), None, field(&$to), None)
+            create_post("post".into(), $body.into(), None, field(&$to), None, None)
         )
     };
 }
@@ -135,7 +135,7 @@ async fn each_one_reads_what_is_addressed_to_them_and_what_they_wrote(pool: sqlx
     let everyone = as_user!(
         f,
         Leader,
-        create_post("post".into(), "a todos".into(), None, None, None)
+        create_post("post".into(), "a todos".into(), None, None, None, None)
     );
     everyone.unwrap();
     publish!(f, Leader, "a ventas", [f.ventas]).unwrap();
@@ -212,6 +212,7 @@ async fn news_are_addressed_the_same_way(pool: sqlx::PgPool) {
             Some("Título".into()),
             audience,
             None,
+            None,
         );
         as_user!(f, Admin, news).unwrap();
     }
@@ -258,14 +259,56 @@ async fn a_refused_audience_writes_nothing(pool: sqlx::PgPool) {
     }
     // Something else than an audience is not the whole company.
     for bad in ["todos", "{\"Segments\":\"x\"}"] {
-        let call = create_post("post".into(), "x".into(), None, Some(bad.into()), None);
+        let call = create_post(
+            "post".into(),
+            "x".into(),
+            None,
+            Some(bad.into()),
+            None,
+            None,
+        );
         assert_eq!(refusal(as_user!(f, Plain, call)), AUDIENCE_INVALID);
     }
+    // More values than an audience has, whatever they are.
+    let many: Vec<ValueKey> = (0..=MAX_VALUES as u128)
+        .map(|n| ValueKey {
+            id: Uuid::from_u128(n),
+            ..f.ventas
+        })
+        .collect();
+    assert_eq!(refusal(publish!(f, Admin, "x", many)), TOO_MANY_VALUES);
+    assert_eq!(f.stored().await, before);
     // Archived (S8).
     let norte = f.norte;
     as_user!(f, Admin, archive_value(norte, true)).unwrap();
     assert_eq!(refusal(publish!(f, Admin, "x", [f.norte])), ARCHIVED_CHOSEN);
     assert_eq!(f.stored().await, before);
+}
+
+/// Publishing news and publishing on the wall are two permissions: whoever
+/// has only the first is told nothing of the axes nor the reach, and still
+/// writes news for the whole company.
+#[sqlx::test]
+async fn the_news_editor_does_not_need_the_permission_of_the_wall(pool: sqlx::PgPool) {
+    use crate::permissions::{Held, Permission};
+    use crate::segments::audience_picker::AXES_UNAVAILABLE;
+    use crate::test_support::open_tags;
+    let f = Fixture::new(&pool).await;
+    sqlx::query("DELETE FROM role_permissions WHERE permission = 'comunicacion.publicar'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (axes, everyone) = as_user!(f, Plain, addressing());
+    assert!(axes.is_none() && everyone.is_err(), "{axes:?} {everyone:?}");
+    let html = Owner::new().with(|| {
+        provide_context(Held::of([Permission::NewsPublish]));
+        view! { <NewsComposer axes everyone refresh=RwSignal::new(0)/> }.to_html()
+    });
+    assert!(html.contains(r#"data-noticias="editor""#), "{html}");
+    assert!(html.contains(AXES_UNAVAILABLE), "{html}");
+    assert!(html.contains("Publicar noticia"), "{html}");
+    let segment = open_tags(&html, r#"value="segmentar""#)[0];
+    assert!(segment.contains(" disabled"), "{segment}");
 }
 
 /// What the reader is told, as it is sent to them.

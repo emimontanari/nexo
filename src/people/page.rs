@@ -630,7 +630,7 @@ fn empty_state(query: &PeopleQuery) -> AnyView {
 /// shows by then.
 fn load_more(ui: Ui, paging: RwSignal<Paging>) {
     let Some(asked) = paging
-        .try_update(|paging| paging.ask().map(|after| (paging.input().clone(), after)))
+        .try_update(|paging| paging.ask().map(|after| (paging.query().clone(), after)))
         .flatten()
     else {
         return;

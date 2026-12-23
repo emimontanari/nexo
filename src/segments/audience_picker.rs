@@ -29,6 +29,10 @@ use crate::ui::{
     LoadMoreFooter, Paging, Skeleton, SkeletonKind,
 };
 
+/// What the selector says when the axes could not be read.
+pub const AXES_UNAVAILABLE: &str = "No pudimos cargar las segmentaciones: por ahora solo podés \
+    publicar para toda la empresa. Recargá la página para volver a intentarlo.";
+
 /// How long after the last change the reach is asked.
 const PAUSE: Duration = Duration::from_millis(300);
 
@@ -36,10 +40,16 @@ const PAUSE: Duration = Duration::from_millis(300);
 // What is chosen and whom it reaches
 // ---------------------------------------------------------------------------
 
-/// The last reach that was answered and the selection it is of.
+/// The last reach that was answered and the selection it is of, and the
+/// request on its way: each has a number, so only the answer of the latest
+/// one counts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reach {
     answer: Option<(Audience, Result<u64, String>)>,
+    /// The selection being asked and the number of its request.
+    asking: Option<(Audience, u64)>,
+    /// The number of the last request.
+    sent: u64,
 }
 
 /// The reach of a selection, as it is shown.
@@ -59,20 +69,49 @@ impl Reach {
     pub fn known(audience: Audience, reach: Result<u64, String>) -> Self {
         Self {
             answer: Some((audience, reach)),
+            asking: None,
+            sent: 0,
         }
     }
 
-    /// The answer for `asked`, arriving while `current` is chosen: kept only
-    /// if it is still what is chosen.
+    /// To ask the reach of `wanted`, also again after a failure: the number
+    /// of its request, now on its way. `None` while one for it already is, or
+    /// when it is known (it was answered during the pause of [`PAUSE`]).
+    pub fn ask(&mut self, wanted: &Audience) -> Option<u64> {
+        let known = matches!(self.shown(Some(wanted)), Shown::Count(_));
+        if known || self.is_asking(wanted) {
+            return None;
+        }
+        self.sent += 1;
+        self.asking = Some((wanted.clone(), self.sent));
+        Some(self.sent)
+    }
+
+    /// The answer of request `number`, arriving while `current` is chosen:
+    /// kept only if nothing was asked after it and what it asked is still
+    /// what is chosen.
     pub fn answered(
         &mut self,
         current: Option<&Audience>,
-        asked: Audience,
+        number: u64,
         reach: Result<u64, String>,
     ) {
+        let Some((asked, _)) = self.asking.take_if(|(_, latest)| *latest == number) else {
+            return;
+        };
         if current == Some(&asked) {
             self.answer = Some((asked, reach));
         }
+    }
+
+    fn is_asking(&self, wanted: &Audience) -> bool {
+        matches!(&self.asking, Some((asked, _)) if asked == wanted)
+    }
+
+    /// Takes what `other` knows; a request of this one no longer counts.
+    fn take_answer(&mut self, other: &Reach) {
+        self.answer = other.answer.clone();
+        self.asking = None;
     }
 
     /// The reach of `current` (`None`: nothing is chosen), never the one of
@@ -82,7 +121,7 @@ impl Reach {
             return Shown::Nothing;
         };
         match &self.answer {
-            Some((of, reach)) if of == current => match reach {
+            Some((of, reach)) if of == current && !self.is_asking(current) => match reach {
                 Ok(count) => Shown::Count(*count),
                 Err(why) => Shown::Failed(why.clone()),
             },
@@ -178,7 +217,9 @@ impl Picker {
         self.open.set(open);
         self.chosen.set(chosen);
         self.segmented.set(other.segmented.get_untracked());
-        self.reach.set(other.reach.get_untracked());
+        self.reach.update(|reach| {
+            other.reach.with_untracked(|other| reach.take_answer(other));
+        });
     }
 
     /// Back to the whole company, with nothing marked.
@@ -211,10 +252,14 @@ impl Picker {
         });
     }
 
-    /// Asks the reach of `wanted` now.
+    /// Asks the reach of `wanted` now, unless it is being asked.
     fn ask(self, wanted: Audience) {
+        let number = self.reach.try_update(|reach| reach.ask(&wanted)).flatten();
+        let Some(number) = number else {
+            return;
+        };
         leptos::task::spawn_local(async move {
-            let answer = audience_reach(wanted.clone())
+            let answer = audience_reach(wanted)
                 .await
                 .map_err(|err| refusal_text(&err));
             // The selector may be gone when the answer arrives.
@@ -223,7 +268,7 @@ impl Picker {
             }
             let current = untrack(|| self.audience());
             self.reach
-                .update(|reach| reach.answered(current.as_ref(), wanted, answer));
+                .update(|reach| reach.answered(current.as_ref(), number, answer));
         });
     }
 
@@ -288,6 +333,10 @@ pub fn AudiencePicker(
     picker: Picker,
     /// The axes offered ([`super::audience::audience_options`]).
     axes: Vec<AudienceAxis>,
+    /// They could not be read: there is only the whole company, and it says
+    /// why.
+    #[prop(optional)]
+    unavailable: bool,
     /// What is being addressed ("la noticia").
     what: &'static str,
     /// The start of the ids of its controls.
@@ -298,14 +347,16 @@ pub fn AudiencePicker(
     let first = axes.first().map(|axis| axis.key);
     let mode = move |segment: bool, label: &'static str| {
         view! {
-            <label class="flex min-h-8 cursor-pointer items-center gap-2 font-medium text-ink">
+            <label class="flex min-h-8 cursor-pointer items-center gap-2 font-medium text-ink has-disabled:cursor-not-allowed has-disabled:opacity-60">
                 <input
                     type="radio"
+                    id=mode_id(id, segment)
                     // Its own group; the server reads the hidden field.
                     name=format!("{id}-audiencia-modo")
                     value=if segment { "segmentar" } else { "todos" }
                     checked=picker.segmented.get_untracked() == segment
                     prop:checked=move || picker.segmented.get() == segment
+                    disabled=segment && unavailable
                     on:change=move |_| picker.segment(segment, first)
                     class="size-4.5 shrink-0 accent-brand-600"
                 />
@@ -344,15 +395,32 @@ pub fn AudiencePicker(
                 </div>
                 <ReachPill picker id=format!("{id}-alcance") asked/>
             </div>
-            <Problem picker what/>
+            <Problem picker what id/>
+            {unavailable.then(|| view! {
+                <p class="flex items-start gap-2 text-sm text-ink-muted">
+                    <Icon name=IconName::Info size=16 class="mt-0.5 shrink-0"/>
+                    <span>{AXES_UNAVAILABLE}</span>
+                </p>
+            })}
             {sections}
         </div>
     }
 }
 
+/// The id of the radio of «Segmentar» (`segment`) or «Toda la empresa» in the
+/// selector `id`.
+fn mode_id(id: &str, segment: bool) -> String {
+    format!("{id}-modo-{}", if segment { "segmentar" } else { "todos" })
+}
+
 /// Why nothing can be published to what is chosen.
 #[component]
-fn Problem(picker: Picker, what: &'static str) -> impl IntoView {
+fn Problem(
+    picker: Picker,
+    what: &'static str,
+    /// The one of the selector.
+    id: &'static str,
+) -> impl IntoView {
     // The kind of problem, so a reach that stays the same says it once.
     let shown = Memo::new(move |_| picker.shown());
     move || {
@@ -385,7 +453,12 @@ fn Problem(picker: Picker, what: &'static str) -> impl IntoView {
                     <Button
                         variant=ButtonVariant::Outline
                         size=ButtonSize::Sm
-                        on:click=move |_| picker.retry()
+                        on:click=move |_| {
+                            picker.retry();
+                            // This button goes while it is asked again.
+                            let segmented = picker.segmented.get_untracked();
+                            focus_first(vec![mode_id(id, segmented)]);
+                        }
                     >
                         "Reintentar"
                     </Button>
