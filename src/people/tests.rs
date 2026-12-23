@@ -83,7 +83,7 @@ fn admin(tenant: Uuid) -> AuthUser {
 fn input(search: &str, sort: &str) -> PeopleInput {
     PeopleInput {
         search: search.into(),
-        sort: sort.into(),
+        sort_slug: sort.into(),
     }
 }
 
@@ -691,4 +691,240 @@ async fn who_reads_the_directory(pool: sqlx::PgPool) {
             assert_eq!(refusal(result), DENIED, "{who}");
         }
     }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_server_says_whether_a_next_page_exists(pool: sqlx::PgPool) {
+    let who = admin(DEMO_ORG_ID);
+    for n in 0..10 {
+        person(
+            &pool,
+            DEMO_ORG_ID,
+            &format!("P{n:02}"),
+            "Prueba",
+            &format!("p{n}@nexo.test"),
+            "2020-03-01",
+        )
+        .await;
+    }
+    let page = read(&pool, &who, &input("", "nombre"), None).await.unwrap();
+    assert_eq!((page.rows.len(), page.total, page.next), (10, 10, None));
+    person(
+        &pool,
+        DEMO_ORG_ID,
+        "P10",
+        "Prueba",
+        "p10@nexo.test",
+        "2020-03-01",
+    )
+    .await;
+    for sort in Sort::ALL {
+        let first = read(&pool, &who, &input("", sort.slug()), None)
+            .await
+            .unwrap();
+        assert_eq!(first.next, Some(first.rows[9].cursor()), "{sort:?}");
+        let second = read(&pool, &who, &input("", sort.slug()), first.next.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            (second.rows.len(), second.total, second.next),
+            (1, 11, None),
+            "{sort:?}"
+        );
+    }
+    // A search that keeps exactly ten: no next page either.
+    let page = read(&pool, &who, &input("p0", "nombre"), None)
+        .await
+        .unwrap();
+    assert_eq!((page.rows.len(), page.next), (10, None));
+}
+
+// ---------------------------------------------------------------------------
+// "Cargar más" on the client (pure: `super::page::Paging`)
+// ---------------------------------------------------------------------------
+
+use super::page::Paging;
+use super::PersonRow;
+
+/// Person `n` of a made-up list, sorted by name.
+fn someone(n: u8) -> PersonRow {
+    PersonRow {
+        id: Uuid::from_u128(u128::from(n) + 1),
+        first_name: format!("P{n:02}"),
+        last_name: "Prueba".into(),
+        position: String::new(),
+        area: None,
+        email: format!("p{n}@nexo.test"),
+        hire_date: NaiveDate::from_ymd_opt(2020, 3, 1).unwrap(),
+    }
+}
+
+/// A page with people `ns`, the `total` and, when `more`, a next page
+/// after its last row.
+fn answer(ns: std::ops::Range<u8>, total: u64, more: bool) -> PeoplePage {
+    let rows: Vec<PersonRow> = ns.map(someone).collect();
+    let next = more.then(|| rows.last().unwrap().cursor());
+    PeoplePage { rows, total, next }
+}
+
+fn shown(paging: &Paging) -> Vec<u8> {
+    paging
+        .rows()
+        .iter()
+        .map(|row| row.first_name[1..].parse().unwrap())
+        .collect()
+}
+
+#[test]
+fn paging_appends_the_next_page_once_and_follows_the_latest_total() {
+    let all = input("", "nombre");
+    let mut paging = Paging::new(all.clone(), answer(0..10, 21, true));
+    assert!(paging.has_more());
+    let after = paging.ask().expect("the second page");
+    assert_eq!(after, someone(9).cursor());
+    assert!(paging.loading());
+    assert_eq!(paging.ask(), None, "one page at a time");
+    // Somebody joined meanwhile: the answer repeats a row shown and says
+    // there are 22 now.
+    paging.answered(&after, &all, Ok(answer(9..19, 22, true)));
+    assert_eq!(shown(&paging), (0..19).collect::<Vec<_>>());
+    assert_eq!(paging.total(), 22);
+    assert!(!paging.loading());
+    let after = paging.ask().unwrap();
+    assert_eq!(after, someone(18).cursor());
+    // The same answer twice (a double click) appends nothing twice.
+    paging.answered(&after, &all, Ok(answer(19..22, 22, false)));
+    paging.answered(&after, &all, Ok(answer(19..22, 22, false)));
+    assert_eq!(shown(&paging), (0..22).collect::<Vec<_>>());
+    assert!(!paging.has_more());
+    assert_eq!(paging.ask(), None);
+}
+
+#[test]
+fn paging_ends_when_the_server_says_so_not_when_the_count_does() {
+    let all = input("", "nombre");
+    // Ten shown, the count says eleven, the server says no next page
+    // (somebody left meanwhile).
+    let paging = Paging::new(all.clone(), answer(0..10, 11, false));
+    assert!(!paging.has_more());
+    // Ten shown, the count said ten, the server says there is a next one
+    // (somebody joined).
+    let mut paging = Paging::new(all.clone(), answer(0..10, 10, true));
+    assert!(paging.has_more());
+    let after = paging.ask().unwrap();
+    paging.answered(&after, &all, Ok(answer(10..11, 11, false)));
+    assert_eq!(paging.total(), 11);
+    assert!(!paging.has_more());
+}
+
+#[test]
+fn paging_discards_an_answer_for_a_query_that_changed() {
+    let all = input("", "nombre");
+    let mut paging = Paging::new(all.clone(), answer(0..10, 21, true));
+    let after = paging.ask().unwrap();
+    let typed = input("p1", "nombre");
+    paging.answered(&after, &typed, Ok(answer(10..20, 21, true)));
+    assert_eq!(shown(&paging), (0..10).collect::<Vec<_>>());
+    assert_eq!(paging.total(), 21);
+    assert!(!paging.loading(), "the request is over");
+    // An answer nobody is waiting for (another cursor) changes nothing.
+    let after = paging.ask().unwrap();
+    paging.answered(&someone(3).cursor(), &all, Ok(answer(4..14, 30, true)));
+    assert_eq!(shown(&paging), (0..10).collect::<Vec<_>>());
+    assert!(paging.loading());
+    paging.answered(&after, &all, Ok(answer(10..20, 21, true)));
+    assert_eq!(shown(&paging), (0..20).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_failed_page_keeps_the_rows_and_retries_the_same_cursor() {
+    let all = input("", "nombre");
+    let mut paging = Paging::new(all.clone(), answer(0..10, 21, true));
+    let after = paging.ask().unwrap();
+    paging.answered(&after, &all, Err("No pudimos completar la acción.".into()));
+    assert_eq!(shown(&paging), (0..10).collect::<Vec<_>>());
+    assert_eq!(paging.failed(), Some("No pudimos completar la acción."));
+    assert!(!paging.loading());
+    let again = paging.ask().expect("Reintentar");
+    assert_eq!(again, after, "the same page");
+    paging.answered(&again, &all, Ok(answer(10..20, 21, true)));
+    assert_eq!(paging.failed(), None);
+    assert_eq!(shown(&paging), (0..20).collect::<Vec<_>>());
+    assert_eq!(paging.input(), &all);
+}
+
+/// The `orden` of the URL: absent or blank is the name, a known one is
+/// kept, an unknown one goes to the server as sent (which refuses it).
+#[test]
+fn the_url_sort_has_one_default() {
+    use super::PeopleQuery;
+    use crate::employees::users::params;
+
+    for (raw, sort, sent, href) in [
+        ("", Some(Sort::Name), "nombre", "/panel/personas"),
+        ("orden=", Some(Sort::Name), "nombre", "/panel/personas"),
+        ("orden=%20", Some(Sort::Name), "nombre", "/panel/personas"),
+        (
+            "orden=nombre",
+            Some(Sort::Name),
+            "nombre",
+            "/panel/personas",
+        ),
+        (
+            "orden=ingreso",
+            Some(Sort::HiredFirst),
+            "ingreso",
+            "/panel/personas?orden=ingreso",
+        ),
+        (
+            "q=ana&orden=ingreso-desc",
+            Some(Sort::HiredLast),
+            "ingreso-desc",
+            "/panel/personas?q=ana&orden=ingreso-desc",
+        ),
+        (
+            "orden=apellido",
+            None,
+            "apellido",
+            "/panel/personas?orden=apellido",
+        ),
+    ] {
+        let query = PeopleQuery::from_params(&params(raw));
+        assert_eq!(query.sort(), sort, "{raw}");
+        assert_eq!(query.input().sort_slug, sent, "{raw}");
+        assert_eq!(query.href(), href, "{raw}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The copy's note (`super::page::CopyNote`)
+// ---------------------------------------------------------------------------
+
+use super::page::{CopyNote, NoteKind};
+
+/// R3-copy-same-text and R3-copy-failure-icon of the 7867dba review: each
+/// copy is a new note (a second copy of the same e-mail too), an older
+/// note's timer never clears a newer one, and a failure says so.
+#[test]
+fn each_copy_is_its_own_note_with_its_kind() {
+    let mut note = CopyNote::default();
+    assert_eq!(note.text(), "");
+    let first = note.say(NoteKind::Copied("Camila González".into()));
+    assert_eq!(note.text(), "Copiaste el email de Camila González.");
+    assert!(!note.failed());
+    // The same e-mail again: another note, with its own time.
+    let second = note.say(NoteKind::Copied("Camila González".into()));
+    assert_ne!(first, second);
+    assert!(!note.expire(first), "the first copy's timer is stale");
+    assert_eq!(note.text(), "Copiaste el email de Camila González.");
+    assert!(note.expire(second));
+    assert_eq!(note.text(), "");
+    let failed = note.say(NoteKind::Failed);
+    assert!(note.failed());
+    assert_eq!(
+        note.text(),
+        "No se pudo copiar el email. Seleccionalo y copialo."
+    );
+    assert!(note.expire(failed));
+    assert!(!note.failed());
 }

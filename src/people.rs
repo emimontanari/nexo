@@ -26,14 +26,22 @@ use leptos_router::params::ParamsMap;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::employees::users::encoded;
+
 pub mod page;
+pub mod profile;
+pub mod profile_page;
 
 pub use page::{PeopleTab, PeopleTabs, PersonasPage};
+pub use profile_page::PersonProfilePage;
 
 /// The page of the directory.
 pub const PAGE_HREF: &str = crate::shell::nav::DIRECTORY_ROUTE;
 /// Rows per page ("Cargar más" asks for the next ones).
 pub const PAGE_SIZE: i64 = 10;
+/// What a person without a position shows, wherever a position goes (the
+/// directory, the public profile, the organigrama).
+pub const NO_POSITION: &str = "Sin puesto";
 /// A sort that is not one of [`Sort::ALL`].
 pub const UNKNOWN_SORT: &str = "El orden elegido no existe.";
 
@@ -89,8 +97,10 @@ impl Sort {
 pub struct PeopleQuery {
     /// As typed (the server trims it).
     pub search: String,
-    /// The `orden` of the URL, empty without one (the name).
-    pub sort: String,
+    /// The sort's slug as the URL's `orden` brought it, empty without one:
+    /// read it through [`Self::sort`] (what it means) or [`Self::input`]
+    /// (what is sent).
+    pub sort_slug: String,
 }
 
 impl PeopleQuery {
@@ -98,17 +108,22 @@ impl PeopleQuery {
     pub fn from_params(params: &ParamsMap) -> Self {
         Self {
             search: params.get_str(SEARCH).unwrap_or_default().to_owned(),
-            sort: params.get_str(SORT).unwrap_or_default().to_owned(),
+            sort_slug: params.get_str(SORT).unwrap_or_default().to_owned(),
+        }
+    }
+
+    /// The slug asked for: the `orden` of the URL, or the name's without
+    /// one (the one place the default is decided).
+    fn requested(&self) -> &str {
+        match self.sort_slug.trim() {
+            "" => Sort::Name.slug(),
+            slug => slug,
         }
     }
 
     /// The sort asked for, when the server knows it.
     pub fn sort(&self) -> Option<Sort> {
-        if self.sort.trim().is_empty() {
-            Some(Sort::Name)
-        } else {
-            Sort::parse(&self.sort)
-        }
+        Sort::parse(self.requested())
     }
 
     /// The page with this query: the search when there is one, the sort
@@ -120,7 +135,7 @@ impl PeopleQuery {
             pairs.push(format!("{SEARCH}={}", encoded(search)));
         }
         if self.sort() != Some(Sort::Name) {
-            pairs.push(format!("{SORT}={}", encoded(self.sort.trim())));
+            pairs.push(format!("{SORT}={}", encoded(self.requested())));
         }
         if pairs.is_empty() {
             PAGE_HREF.to_owned()
@@ -133,37 +148,18 @@ impl PeopleQuery {
     pub fn sorted(&self, sort: Sort) -> Self {
         Self {
             search: self.search.clone(),
-            sort: sort.slug().to_owned(),
+            sort_slug: sort.slug().to_owned(),
         }
     }
 
     /// What the server is asked for: the sort as the URL says it (the name
     /// without one).
     pub fn input(&self) -> PeopleInput {
-        let sort = self.sort.trim();
         PeopleInput {
             search: self.search.clone(),
-            sort: if sort.is_empty() {
-                Sort::Name.slug().to_owned()
-            } else {
-                sort.to_owned()
-            },
+            sort_slug: self.requested().to_owned(),
         }
     }
-}
-
-/// `value` for a URL: letters, digits, `-`, `.`, `_` and `~` as they are,
-/// every other byte percent-encoded.
-fn encoded(value: &str) -> String {
-    value
-        .bytes()
-        .map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                char::from(byte).to_string()
-            }
-            other => format!("%{other:02X}"),
-        })
-        .collect()
 }
 
 /// The search and the sort as the server receives them (checked there).
@@ -171,7 +167,7 @@ fn encoded(value: &str) -> String {
 pub struct PeopleInput {
     pub search: String,
     /// A [`Sort::slug`].
-    pub sort: String,
+    pub sort_slug: String,
 }
 
 /// Where a page starts: right after the row with this sort key (the name
@@ -220,8 +216,11 @@ impl PersonRow {
 pub struct PeoplePage {
     /// At most [`PAGE_SIZE`], in the order asked for.
     pub rows: Vec<PersonRow>,
-    /// Every person the search keeps.
+    /// Every person the search keeps, when this page was read.
     pub total: u64,
+    /// Where the next page starts; `None` when this one is the last (what
+    /// ends the list, never a comparison with `total`).
+    pub next: Option<PeopleCursor>,
 }
 
 /// One page of the directory of the caller's company: the first rows, or
@@ -251,6 +250,7 @@ pub mod ssr {
 
     use super::{PeopleCursor, PeopleInput, PeoplePage, PersonRow, Sort, PAGE_SIZE, UNKNOWN_SORT};
     use crate::auth::AuthUser;
+    use crate::employees::users::ssr::literal;
     use crate::employees::users::{MAX_SEARCH_CHARS, SEARCH_TOO_LONG};
     use crate::permissions::ssr::Grants;
     use crate::permissions::Permission;
@@ -263,26 +263,13 @@ pub mod ssr {
         sort: Sort,
     }
 
-    /// `text` as a literal inside an `ILIKE` pattern (`\` is the escape),
-    /// as the user list escapes its search (whose helper is private to it).
-    fn literal(text: &str) -> String {
-        let mut out = String::with_capacity(text.len());
-        for c in text.chars() {
-            if matches!(c, '\\' | '%' | '_') {
-                out.push('\\');
-            }
-            out.push(c);
-        }
-        out
-    }
-
     /// `input` checked, or the refusal.
     fn check(input: &PeopleInput) -> Result<Filter, &'static str> {
         let search = input.search.trim();
         if search.chars().count() > MAX_SEARCH_CHARS {
             return Err(SEARCH_TOO_LONG);
         }
-        let sort = Sort::parse(&input.sort).ok_or(UNKNOWN_SORT)?;
+        let sort = Sort::parse(&input.sort_slug).ok_or(UNKNOWN_SORT)?;
         Ok(Filter {
             pattern: (!search.is_empty()).then(|| format!("%{}%", literal(search))),
             sort,
@@ -347,38 +334,57 @@ pub mod ssr {
         grants.check(Permission::Directory)?;
         let filter = check(input).map_err(ServerFnError::new)?;
         let tenant_id = actor.tenant_id;
-        let rows = sqlx::query_as::<_, Row>(&format!("{KEPT}{} LIMIT $7", order(filter.sort)))
+        // The rows and the total of one snapshot: a person joining or
+        // leaving between the two reads moves neither.
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *tx)
+            .await?;
+        // One row more than a page says whether a next page exists.
+        let mut rows = sqlx::query_as::<_, Row>(&format!("{KEPT}{} LIMIT $7", order(filter.sort)))
             .bind(tenant_id)
             .bind(&filter.pattern)
             .bind(after.as_ref().map(|after| after.first_name.as_str()))
             .bind(after.as_ref().map(|after| after.last_name.as_str()))
             .bind(after.as_ref().map(|after| after.hire_date))
             .bind(after.as_ref().map(|after| after.id))
-            .bind(PAGE_SIZE)
-            .fetch_all(pool)
+            .bind(PAGE_SIZE + 1)
+            .fetch_all(&mut *tx)
             .await?;
         let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM ({KEPT}) kept"))
             .bind(tenant_id)
             .bind(&filter.pattern)
-            .fetch_one(pool)
+            .fetch_one(&mut *tx)
             .await?;
+        tx.commit().await?;
+        let more = rows.len() > PAGE_SIZE as usize;
+        rows.truncate(PAGE_SIZE as usize);
+        let rows: Vec<PersonRow> = rows
+            .into_iter()
+            .map(|row| PersonRow {
+                id: row.id,
+                first_name: row.first_name,
+                last_name: row.last_name,
+                position: row.position,
+                area: row.area,
+                email: row.email,
+                hire_date: row.hire_date,
+            })
+            .collect();
+        let next = if more {
+            rows.last().map(PersonRow::cursor)
+        } else {
+            None
+        };
         Ok(PeoplePage {
-            rows: rows
-                .into_iter()
-                .map(|row| PersonRow {
-                    id: row.id,
-                    first_name: row.first_name,
-                    last_name: row.last_name,
-                    position: row.position,
-                    area: row.area,
-                    email: row.email,
-                    hire_date: row.hire_date,
-                })
-                .collect(),
+            rows,
             total: total.max(0) as u64,
+            next,
         })
     }
 }
 
+#[cfg(all(test, feature = "ssr"))]
+mod profile_tests;
 #[cfg(all(test, feature = "ssr"))]
 pub(crate) mod tests;

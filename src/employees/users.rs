@@ -170,7 +170,7 @@ fn distinct(values: impl IntoIterator<Item = String>) -> Vec<String> {
 /// `value` for a URL: letters, digits, `-`, `.`, `_` and `~` as they are,
 /// every other byte percent-encoded (the same text on the server and in
 /// the browser).
-fn encoded(value: &str) -> String {
+pub fn encoded(value: &str) -> String {
     value
         .bytes()
         .map(|byte| match byte {
@@ -524,7 +524,7 @@ pub mod ssr {
     }
 
     /// `text` as a literal inside an `ILIKE` pattern (`\` is the escape).
-    fn literal(text: &str) -> String {
+    pub fn literal(text: &str) -> String {
         let mut out = String::with_capacity(text.len());
         for c in text.chars() {
             if matches!(c, '\\' | '%' | '_') {

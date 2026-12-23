@@ -145,6 +145,11 @@ pub fn LoadMoreFooter(
     /// Total rows of the listing.
     #[prop(into)]
     total: Signal<usize>,
+    /// Whether a next page exists, when the server says so (a cursor):
+    /// it then decides "Cargar más" and the end of the list instead of
+    /// `shown < total`, which a count read earlier can get wrong.
+    #[prop(optional, into)]
+    more: Option<Signal<bool>>,
     /// Called when "Cargar más" is pressed.
     #[prop(into)]
     on_load_more: Callback<()>,
@@ -159,7 +164,10 @@ pub fn LoadMoreFooter(
     #[prop(optional, into)]
     top_id: Option<String>,
 ) -> impl IntoView {
-    let has_more = move || shown.get() < total.get();
+    let has_more = move || match more {
+        Some(more) => more.get(),
+        None => shown.get() < total.get(),
+    };
     let load_more = move || {
         has_more().then(|| {
             view! {
@@ -409,5 +417,27 @@ mod tests {
             "{html}"
         );
         assert!(html.contains(r#"aria-busy="true""#), "{html}");
+    }
+
+    /// A list whose server says whether a next page exists: that decides
+    /// "Cargar más" and the end of the list, whatever the count says.
+    #[test]
+    fn the_servers_next_page_decides_the_button_over_the_count() {
+        let over = render(|| {
+            view! {
+                <LoadMoreFooter shown=10usize total=11usize more=false on_load_more=|()| {}/>
+            }
+        });
+        assert!(!over.contains("<button"), "{over}");
+        assert!(over.contains("No hay más resultados"), "{over}");
+        assert!(over.contains("10 de 11"), "{over}");
+        let under = render(|| {
+            view! {
+                <LoadMoreFooter shown=10usize total=10usize more=true on_load_more=|()| {}/>
+            }
+        });
+        assert!(under.contains(">Cargar más</button>"), "{under}");
+        assert!(!under.contains("No hay más resultados"), "{under}");
+        assert!(under.contains("10 de 10"), "{under}");
     }
 }

@@ -467,9 +467,9 @@ pub const CATALOGUE: &[Info] = &[
         "Ver celebraciones",
         "Los cumpleaños y aniversarios que se vienen.").applied().general(),
     // Organigrama
-    info(P::OrgChart, "organigrama.ver", M::Organigrama, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
+    info(P::OrgChart, "organigrama.ver", M::Organigrama, S::App, R::Company, COLLABORATOR, BY_COLLABORATOR,
         "Ver el organigrama",
-        "La estructura de su área y la lista de áreas.").applied().general(),
+        "La estructura de toda la empresa, con el filtro por área.").applied().general(),
     // Consola
     info(P::Console, "consola.ingresar", M::Consola, S::Consola, R::Company, ADMIN, NONE,
         "Entrar a la consola",

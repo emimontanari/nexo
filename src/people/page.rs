@@ -8,29 +8,33 @@
 //! Everything comes from [`super::list_people`]; the URL holds the search
 //! (`q`) and the sort (`orden`), so a reload, Back and Forward or a shared
 //! link show the same list. The page owns what a refetch must not rebuild
-//! (the search input, the rows "Cargar más" appended, the copied row and
-//! the messages); the table is rebuilt from each answer and writes nothing
-//! when it mounts. A page "Cargar más" could not bring keeps the rows shown
-//! and offers "Reintentar" for that same page.
+//! (the search input, the copied row and the messages); the listing of
+//! each answer owns its rows and what "Cargar más" appends to them
+//! ([`Paging`]), so another query starts afresh, and writes nothing when it
+//! mounts. The list ends when the server says there is no next page; a page
+//! "Cargar más" could not bring keeps the rows shown and offers
+//! "Reintentar" for that same page.
 //!
-//! The name is plain text until the public profile exists (T3).
+//! Each name leads to the person's public profile (T3, [`super::profile_page`]).
 
 use leptos::prelude::*;
 use leptos_router::hooks::{use_navigate, use_query_map};
 use leptos_router::NavigateOptions;
 use uuid::Uuid;
 
-use super::{list_people, PeopleCursor, PeopleInput, PeoplePage, PeopleQuery, PersonRow, Sort};
+use super::profile::profile_href;
+use super::{
+    list_people, PeopleCursor, PeopleInput, PeoplePage, PeopleQuery, PersonRow, Sort, NO_POSITION,
+};
 use crate::attendance::clock::refusal_text;
+use crate::permissions::roles::DENIED;
 use crate::permissions::{held, Permission};
 use crate::shell::nav::{DIRECTORY_ROUTE, ORG_CHART_ROUTE};
 use crate::ui::{
     copy_text, Avatar, AvatarSize, Button, ButtonSize, ButtonVariant, EmptyState, Icon, IconButton,
-    IconName, LoadMoreFooter, PageHeader, SearchInput, Skeleton, SkeletonKind, ToastRegion, Toasts,
+    IconName, LoadMoreFooter, PageHeader, SearchInput, Skeleton, SkeletonKind,
 };
 
-/// The refusal of whoever does not hold the directory (the server's).
-const DENIED: &str = "No tenés permisos para esta acción.";
 /// The id of the search input (its visible label points at it).
 const SEARCH_ID: &str = "personas-buscar";
 
@@ -78,14 +82,10 @@ struct Ui {
     input: Memo<PeopleInput>,
     /// The search as it is typed (the URL follows it).
     search: RwSignal<String>,
-    /// The rows "Cargar más" appended after the first page.
-    more: RwSignal<Vec<PersonRow>>,
-    loading_more: RwSignal<bool>,
-    /// The page "Cargar más" could not bring: where it starts and why.
-    more_failed: RwSignal<Option<(PeopleCursor, String)>>,
     /// The person whose e-mail was copied last.
     copied: RwSignal<Option<Uuid>>,
-    toasts: Toasts,
+    /// What the copy status region says (defect F of L15).
+    copy_note: RwSignal<CopyNote>,
     /// Whether the reader sees the organigrama (the row's link to it).
     org_chart: bool,
 }
@@ -136,24 +136,11 @@ pub fn PersonasPage() -> impl IntoView {
     let ui = Ui {
         input,
         search: RwSignal::new(url.with_untracked(|url| url.search.clone())),
-        more: RwSignal::new(Vec::new()),
-        loading_more: RwSignal::new(false),
-        more_failed: RwSignal::new(None),
         copied: RwSignal::new(None),
-        toasts: Toasts::new(),
+        copy_note: RwSignal::new(CopyNote::default()),
         org_chart: held().has(Permission::OrgChart),
     };
     follow_search(url, ui.search);
-    // Another query starts again from the first page.
-    Effect::new(move |_| {
-        input.track();
-        if ui.more.with_untracked(|more| !more.is_empty()) {
-            ui.more.set(Vec::new());
-        }
-        if ui.more_failed.with_untracked(Option::is_some) {
-            ui.more_failed.set(None);
-        }
-    });
     // Who does not hold the directory is not asked about it.
     let data = Resource::new(
         move || input.get(),
@@ -229,7 +216,7 @@ pub fn PersonasPage() -> impl IntoView {
         <div data-personas="directorio" class="pb-6">
             <PageHeader title="Personas"/>
             {body()}
-            <ToastRegion toasts=ui.toasts/>
+            <CopyStatus note=ui.copy_note/>
         </div>
     }
 }
@@ -240,10 +227,10 @@ fn SortSelect(url: Memo<PeopleQuery>, on_sort: Callback<Sort>) -> impl IntoView 
     let current = move || url.with(PeopleQuery::sort);
     view! {
         <div class="mt-3 flex items-center justify-between gap-3 sm:hidden">
-            <label for="personas-orden" class="text-sm font-medium text-ink">"Ordenar por"</label>
+            <label for="personas-orden" class="shrink-0 text-sm font-medium text-ink">"Ordenar por"</label>
             <select
                 id="personas-orden"
-                class="h-10 rounded-control border border-line-strong bg-surface px-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-brand-600"
+                class="h-10 min-w-0 flex-1 rounded-control border border-line-strong bg-surface px-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-brand-600"
                 on:change=move |ev| {
                     if let Some(sort) = Sort::parse(&event_target_value(&ev)) {
                         on_sort.run(sort);
@@ -284,6 +271,115 @@ pub fn count_text(total: u64, search: &str, sort: Option<Sort>) -> String {
     text
 }
 
+/// What the directory shows of one query and what "Cargar más" does with
+/// it, without the browser: the rows (each once), the latest total, where
+/// the next page starts (the server's cursor: the only thing that ends the
+/// list), the page on its way and the one that failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Paging {
+    input: PeopleInput,
+    rows: Vec<PersonRow>,
+    total: u64,
+    next: Option<PeopleCursor>,
+    /// The page on its way: where it starts.
+    loading: Option<PeopleCursor>,
+    /// The page that could not be read: where it starts and why.
+    failed: Option<(PeopleCursor, String)>,
+}
+
+impl Paging {
+    /// The first page of `input`.
+    pub fn new(input: PeopleInput, first: PeoplePage) -> Self {
+        Self {
+            input,
+            rows: first.rows,
+            total: first.total,
+            next: first.next,
+            loading: None,
+            failed: None,
+        }
+    }
+
+    /// The query these rows belong to.
+    pub fn input(&self) -> &PeopleInput {
+        &self.input
+    }
+
+    /// The rows shown, in order.
+    pub fn rows(&self) -> &[PersonRow] {
+        &self.rows
+    }
+
+    /// The total of the latest answer.
+    pub fn total(&self) -> u64 {
+        self.total
+    }
+
+    /// Whether the server said a next page exists.
+    pub fn has_more(&self) -> bool {
+        self.next.is_some()
+    }
+
+    /// Whether a page is on its way.
+    pub fn loading(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    /// Why the last page could not be read, until it is read.
+    pub fn failed(&self) -> Option<&str> {
+        self.failed.as_ref().map(|(_, text)| text.as_str())
+    }
+
+    /// "Cargar más" (or "Reintentar" after a failure): where the page to
+    /// ask for starts — the failed one again, or the next one — now on its
+    /// way. `None` while one is on its way, or when there is nothing to ask.
+    pub fn ask(&mut self) -> Option<PeopleCursor> {
+        if self.loading.is_some() {
+            return None;
+        }
+        let after = match &self.failed {
+            Some((after, _)) => after.clone(),
+            None => self.next.clone()?,
+        };
+        self.loading = Some(after.clone());
+        Some(after)
+    }
+
+    /// The answer to the page asked after `after`, arriving while the page
+    /// shows the query `current`: an answer nobody waits for changes
+    /// nothing; one for a query that changed meanwhile only ends the
+    /// request; a page appends the rows not shown yet and brings the total
+    /// and the next page; a refusal keeps every row and the same page to
+    /// retry.
+    pub fn answered(
+        &mut self,
+        after: &PeopleCursor,
+        current: &PeopleInput,
+        answer: Result<PeoplePage, String>,
+    ) {
+        if self.loading.as_ref() != Some(after) {
+            return;
+        }
+        self.loading = None;
+        if *current != self.input {
+            return;
+        }
+        match answer {
+            Ok(page) => {
+                for row in page.rows {
+                    if !self.rows.iter().any(|seen| seen.id == row.id) {
+                        self.rows.push(row);
+                    }
+                }
+                self.total = page.total;
+                self.next = page.next;
+                self.failed = None;
+            }
+            Err(text) => self.failed = Some((after.clone(), text)),
+        }
+    }
+}
+
 /// The count, the table and its footer for one answer of the server.
 #[component]
 fn Listing(
@@ -292,32 +388,30 @@ fn Listing(
     ui: Ui,
     on_sort: Callback<Sort>,
 ) -> impl IntoView {
-    let PeoplePage { rows, total } = page;
-    let first = StoredValue::new(rows);
-    let rows = Signal::derive(move || {
-        let mut rows = first.get_value();
-        ui.more.with(|more| rows.extend(more.iter().cloned()));
-        rows
-    });
-    let shown = Signal::derive(move || rows.with(Vec::len));
+    // The rows of this query, "Cargar más" appending to them: owned by
+    // this answer's listing, so another query starts from a new one (its
+    // rows, its total and no page on its way).
+    let first_total = page.total;
+    let paging = RwSignal::new(Paging::new(ui.input.get_untracked(), page));
+    let rows = Signal::derive(move || paging.with(|paging| paging.rows().to_vec()));
+    let shown = Signal::derive(move || paging.with(|paging| paging.rows().len()));
+    let total = Signal::derive(move || paging.with(Paging::total));
+    let more = Signal::derive(move || paging.with(Paging::has_more));
+    let loading = Signal::derive(move || paging.with(Paging::loading));
     let (search, sort) = url.with_untracked(|url| (url.search.trim().to_owned(), url.sort()));
-    let on_more = Callback::new(move |()| {
-        if let Some(last) = rows.with_untracked(|rows| rows.last().map(PersonRow::cursor)) {
-            load_more(ui, last);
-        }
-    });
+    let on_more = Callback::new(move |()| load_more(ui, paging));
     let needle = StoredValue::new(search.clone());
-    let empty = (total == 0).then(|| empty_state(&url.get_untracked()));
+    let empty = (first_total == 0).then(|| empty_state(&url.get_untracked()));
     let footer = move || {
-        match ui.more_failed.get() {
-        Some((after, message)) => view! {
+        match paging.with(|paging| paging.failed().map(str::to_owned)) {
+        Some(message) => view! {
             <div role="alert" class="mt-4 flex flex-wrap items-center gap-3 rounded-control bg-danger-subtle px-3 py-2 text-sm text-danger-fg">
                 <span class="flex-1">{message}</span>
                 <Button
                     variant=ButtonVariant::Outline
                     size=ButtonSize::Sm
-                    disabled=Signal::derive(move || ui.loading_more.get())
-                    on:click=move |_| load_more(ui, after.clone())
+                    disabled=loading
+                    on:click=move |_| load_more(ui, paging)
                 >
                     "Reintentar"
                 </Button>
@@ -327,19 +421,24 @@ fn Listing(
         None => view! {
             <LoadMoreFooter
                 shown=shown
-                total=Signal::stored(total as usize)
+                total=Signal::derive(move || total.get() as usize)
+                more=more
                 on_load_more=on_more
-                loading=ui.loading_more
+                loading=loading
                 end_message="Llegaste al final de la lista."
             />
         }
         .into_any(),
     }
     };
+    let count = {
+        let search = search.clone();
+        move || count_text(total.get(), &search, sort)
+    };
     view! {
         <p role="status" aria-live="polite" class="mt-4 mb-3 text-sm text-ink-muted" data-personas="total">
             <b class="font-semibold tabular-nums text-ink">{total}</b>
-            {count_text(total, &search, sort)}
+            {count}
         </p>
         <div class="overflow-hidden rounded-card border border-line bg-surface shadow-card">
             {match empty {
@@ -349,10 +448,10 @@ fn Listing(
                         <caption class="sr-only">"Personas"</caption>
                         <thead class="hidden sm:table-header-group">
                             <tr class="bg-surface-muted">
-                                <SortHeader label="Nombre" sort on_sort/>
+                                <SortHeader column=SortColumn::Name sort on_sort/>
                                 <th scope="col" class=TH>"Email"</th>
                                 <th scope="col" class=TH>"Área"</th>
-                                <SortHeader label="Fecha de ingreso" sort on_sort/>
+                                <SortHeader column=SortColumn::Hired sort on_sort/>
                                 <th scope="col" class="h-15 w-14 px-2">
                                     <span class="sr-only">"Organigrama"</span>
                                 </th>
@@ -370,10 +469,10 @@ fn Listing(
                 .into_any(),
             }}
         </div>
-        {move || ui.loading_more.get().then(|| view! {
+        {move || loading.get().then(|| view! {
             <Skeleton kind=SkeletonKind::List rows=3 label="Cargando más personas…" class="mt-2"/>
         })}
-        {(total > 0).then_some(footer)}
+        {(first_total > 0).then_some(footer)}
     }
 }
 
@@ -386,22 +485,42 @@ const TD: &str =
 const TD_WIDE: &str =
     "hidden border-line align-middle text-ink sm:table-cell sm:h-16 sm:border-t sm:px-4 sm:py-2";
 
-/// A sortable header: "Nombre" (A to Z) or "Fecha de ingreso" (the
-/// oldest first, then, pressed again, the newest first).
+/// A column the table sorts by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SortColumn {
+    /// "Nombre": A to Z.
+    Name,
+    /// "Fecha de ingreso": the oldest first, then, pressed again, the
+    /// newest first.
+    Hired,
+}
+
+impl SortColumn {
+    const fn label(self) -> &'static str {
+        match self {
+            SortColumn::Name => "Nombre",
+            SortColumn::Hired => "Fecha de ingreso",
+        }
+    }
+}
+
+/// The header of `column`: whether the table is sorted by it (and how)
+/// and the sort pressing it asks for.
 #[component]
-fn SortHeader(label: &'static str, sort: Option<Sort>, on_sort: Callback<Sort>) -> impl IntoView {
-    let by_name = label == "Nombre";
-    let (aria, icon, next) = if by_name {
-        match sort {
-            Some(Sort::Name) => (Some("ascending"), IconName::ChevronUp, Sort::Name),
-            _ => (None, IconName::ArrowUpDown, Sort::Name),
+fn SortHeader(column: SortColumn, sort: Option<Sort>, on_sort: Callback<Sort>) -> impl IntoView {
+    let label = column.label();
+    let (aria, icon, next) = match (column, sort) {
+        (SortColumn::Name, Some(Sort::Name)) => {
+            (Some("ascending"), IconName::ChevronUp, Sort::Name)
         }
-    } else {
-        match sort {
-            Some(Sort::HiredFirst) => (Some("ascending"), IconName::ChevronUp, Sort::HiredLast),
-            Some(Sort::HiredLast) => (Some("descending"), IconName::ChevronDown, Sort::HiredFirst),
-            _ => (None, IconName::ArrowUpDown, Sort::HiredFirst),
+        (SortColumn::Name, _) => (None, IconName::ArrowUpDown, Sort::Name),
+        (SortColumn::Hired, Some(Sort::HiredFirst)) => {
+            (Some("ascending"), IconName::ChevronUp, Sort::HiredLast)
         }
+        (SortColumn::Hired, Some(Sort::HiredLast)) => {
+            (Some("descending"), IconName::ChevronDown, Sort::HiredFirst)
+        }
+        (SortColumn::Hired, _) => (None, IconName::ArrowUpDown, Sort::HiredFirst),
     };
     view! {
         <th scope="col" class=TH aria-sort=aria>
@@ -471,7 +590,7 @@ fn PersonLine(row: PersonRow, ui: Ui, needle: StoredValue<String>) -> impl IntoV
     let id = row.id;
     let search = needle.get_value();
     let position = if row.position.trim().is_empty() {
-        view! { <span class="text-ink-muted">"Sin puesto"</span> }.into_any()
+        view! { <span class="text-ink-muted">{NO_POSITION}</span> }.into_any()
     } else {
         row.position.clone().into_any()
     };
@@ -490,14 +609,10 @@ fn PersonLine(row: PersonRow, ui: Ui, needle: StoredValue<String>) -> impl IntoV
         copy_text(email.get_value(), move |done| {
             if done {
                 ui.copied.try_set(Some(id));
-                ui.toasts
-                    .push(format!("Copiaste el email de {name}."), None);
+                say(ui, NoteKind::Copied(name));
             } else {
                 select_text(email_node);
-                ui.toasts.push(
-                    "No se pudo copiar el email. Seleccionalo y copialo.".to_owned(),
-                    None,
-                );
+                say(ui, NoteKind::Failed);
             }
         });
     };
@@ -528,7 +643,12 @@ fn PersonLine(row: PersonRow, ui: Ui, needle: StoredValue<String>) -> impl IntoV
                 <div class="flex min-w-0 items-center gap-3">
                     <Avatar name=name.clone() size=AvatarSize::Md decorative=true/>
                     <div class="flex min-w-0 flex-col leading-5">
-                        <span class="font-semibold text-ink">{highlight(&name, &search)}</span>
+                        <a
+                            href=profile_href(id)
+                            class="font-semibold text-ink hover:text-brand-700 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
+                        >
+                            {highlight(&name, &search)}
+                        </a>
                         <small class="text-sm text-ink-muted">
                             {position}
                             <span class="sm:hidden">{area.map(|area| format!(" · {area}"))}</span>
@@ -597,37 +717,25 @@ fn empty_state(query: &PeopleQuery) -> AnyView {
     .into_any()
 }
 
-/// Asks the server for the rows right after `after` and appends them,
-/// unless the query changed meanwhile; a refusal keeps the rows shown and
-/// remembers the page for "Reintentar".
-fn load_more(ui: Ui, after: PeopleCursor) {
-    if ui.loading_more.get_untracked() {
+/// "Cargar más" or "Reintentar": asks for the page [`Paging::ask`] says,
+/// and hands the answer to [`Paging::answered`] with the query the page
+/// shows by then.
+fn load_more(ui: Ui, paging: RwSignal<Paging>) {
+    let Some(asked) = paging
+        .try_update(|paging| paging.ask().map(|after| (paging.input().clone(), after)))
+        .flatten()
+    else {
         return;
-    }
-    let input = ui.input.get_untracked();
-    ui.loading_more.set(true);
+    };
     leptos::task::spawn_local(async move {
-        let answer = list_people(input.clone(), Some(after.clone())).await;
-        let current = ui.input.try_with_untracked(|now| *now == input) == Some(true);
-        if current {
-            match answer {
-                Ok(page) => {
-                    ui.more.try_update(|more| {
-                        for row in page.rows {
-                            // Two answers for the same last row: never twice.
-                            if !more.iter().any(|seen| seen.id == row.id) {
-                                more.push(row);
-                            }
-                        }
-                    });
-                    ui.more_failed.try_set(None);
-                }
-                Err(err) => {
-                    ui.more_failed.try_set(Some((after, refusal_text(&err))));
-                }
-            }
-        }
-        ui.loading_more.try_set(false);
+        let (input, after) = asked;
+        let answer = list_people(input, Some(after.clone()))
+            .await
+            .map_err(|err| refusal_text(&err));
+        let Some(current) = ui.input.try_get_untracked() else {
+            return;
+        };
+        paging.try_update(|paging| paging.answered(&after, &current, answer));
     });
 }
 
@@ -661,4 +769,123 @@ fn select_text(node: NodeRef<leptos::html::Span>) {
 #[cfg(not(feature = "hydrate"))]
 fn select_text(node: NodeRef<leptos::html::Span>) {
     let _ = node;
+}
+
+/// How long the copy's message stays on screen, as a toast.
+const NOTE_MS: u64 = 4000;
+
+/// Says `kind` in the copy status region: it first goes quiet, so the
+/// text changes even when it repeats (a second copy of the same e-mail is
+/// announced again), and after [`NOTE_MS`] that note, unless a newer one
+/// replaced it, leaves the screen and the copy button goes back to idle.
+fn say(ui: Ui, kind: NoteKind) {
+    ui.copy_note.try_update(CopyNote::hush);
+    set_timeout(
+        move || {
+            let Some(generation) = ui.copy_note.try_update(|note| note.say(kind)) else {
+                return;
+            };
+            set_timeout(
+                move || {
+                    if ui.copy_note.try_update(|note| note.expire(generation)) == Some(true) {
+                        ui.copied.try_set(None);
+                    }
+                },
+                std::time::Duration::from_millis(NOTE_MS),
+            );
+        },
+        std::time::Duration::ZERO,
+    );
+}
+
+/// The status region of the copy (defect F of L15): always on the page,
+/// like `CopyField`'s, so a copy is announced as a change of its text;
+/// while it says something it shows as the artboard's toast.
+#[component]
+fn CopyStatus(note: RwSignal<CopyNote>) -> impl IntoView {
+    let text = move || note.with(CopyNote::text);
+    view! {
+        <p
+            role="status"
+            data-personas="copiado"
+            class=move || if note.with(|note| note.text().is_empty()) {
+                "sr-only"
+            } else {
+                "fixed bottom-6 left-1/2 z-40 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-control bg-ink px-4 py-3 text-sm font-medium text-white shadow-overlay"
+            }
+        >
+            {move || {
+                let (shown, failed) = note.with(|note| (!note.text().is_empty(), note.failed()));
+                shown.then(|| {
+                    let (icon, tone) = if failed {
+                        (IconName::CircleAlert, "shrink-0 text-danger-subtle")
+                    } else {
+                        (IconName::CircleCheck, "shrink-0 text-success-subtle")
+                    };
+                    view! { <Icon name=icon size=16 class=tone/> }
+                })
+            }}
+            {text}
+        </p>
+    }
+}
+
+/// What the copy's status region says (defect F of L15; R3-copy-same-text
+/// and R3-copy-failure-icon of the 7867dba review): each copy is a new
+/// note, numbered, so its timer only clears that note and a second copy of
+/// the same e-mail is announced again.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CopyNote {
+    generation: u64,
+    kind: Option<NoteKind>,
+}
+
+/// What a copy said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoteKind {
+    /// The e-mail of this person is on the clipboard.
+    Copied(String),
+    /// The browser refused: the e-mail is selected, to copy by hand.
+    Failed,
+}
+
+impl CopyNote {
+    /// A new note; returns its number.
+    pub fn say(&mut self, kind: NoteKind) -> u64 {
+        self.generation += 1;
+        self.kind = Some(kind);
+        self.generation
+    }
+
+    /// Says nothing (a new copy first empties the region, so its text
+    /// changes even when it repeats).
+    pub fn hush(&mut self) {
+        self.kind = None;
+    }
+
+    /// Clears note `generation` when it is still the one shown; whether
+    /// it did.
+    pub fn expire(&mut self, generation: u64) -> bool {
+        let current = self.generation == generation && self.kind.is_some();
+        if current {
+            self.kind = None;
+        }
+        current
+    }
+
+    /// Whether the note is a failure.
+    pub fn failed(&self) -> bool {
+        self.kind == Some(NoteKind::Failed)
+    }
+
+    /// The text of the region.
+    pub fn text(&self) -> String {
+        match &self.kind {
+            None => String::new(),
+            Some(NoteKind::Copied(name)) => format!("Copiaste el email de {name}."),
+            Some(NoteKind::Failed) => {
+                "No se pudo copiar el email. Seleccionalo y copialo.".to_owned()
+            }
+        }
+    }
 }
