@@ -71,6 +71,10 @@ pub const ADMIN_USERS_ROUTE: &str = admin_path!("usuarios");
 /// (S8 of `odd/tasks/usuarios-roles-ajustes.md`, issue #107).
 pub const ADMIN_ROLES_ROUTE: &str = admin_path!("roles");
 
+/// Segmentación: the axes the company groups its people by, their values
+/// and who has each (T4 of `odd/tasks/segmentacion.md`, issue #101).
+pub const ADMIN_SEGMENTATION_ROUTE: &str = admin_path!("segmentacion");
+
 /// Vacaciones y permisos: the leave-type catalog (issue #51).
 pub const ADMIN_LEAVE_ROUTE: &str = admin_path!("vacaciones");
 
@@ -96,7 +100,7 @@ pub enum NavGroup {
     /// Vacaciones, Aprobaciones, Asistencia, Turnos, Control horario.
     MiTrabajo,
     /// Collaborator app: Directorio, Organigrama, Mi legajo. Admin console:
-    /// Usuarios, Roles y permisos.
+    /// Usuarios, Roles y permisos, Segmentación.
     Personas,
     /// Admin console: Vacaciones y permisos, Turnos.
     Tiempo,
@@ -301,7 +305,7 @@ pub const COLLAB_NAV: &[NavItem] = &[
 /// The admin console navigation (README §3.3: Personas, Tiempo,
 /// Comunicación, Cultura, Organización), in display order. Lists only the
 /// sections that have a page today: Personas → Usuarios (the Legajos
-/// page) and Roles y permisos, Tiempo → Vacaciones y permisos (the leave-type catalog) and
+/// page), Roles y permisos and Segmentación, Tiempo → Vacaciones y permisos (the leave-type catalog) and
 /// Turnos (the shift-template catalog, issue #65), and Organización →
 /// Ajustes (the general settings).
 pub const ADMIN_NAV: &[NavItem] = &[
@@ -320,6 +324,14 @@ pub const ADMIN_NAV: &[NavItem] = &[
         group: NavGroup::Personas,
         roles: NOBODY,
         permissions: &[Permission::Console],
+    },
+    NavItem {
+        label: "Segmentación",
+        route: ADMIN_SEGMENTATION_ROUTE,
+        icon: IconName::Network,
+        group: NavGroup::Personas,
+        roles: NOBODY,
+        permissions: &[Permission::Segmentation],
     },
     NavItem {
         label: "Vacaciones y permisos",
@@ -651,6 +663,7 @@ mod tests {
             [
                 ("Usuarios", ADMIN_USERS_ROUTE, NavGroup::Personas),
                 ("Roles y permisos", ADMIN_ROLES_ROUTE, NavGroup::Personas),
+                ("Segmentación", ADMIN_SEGMENTATION_ROUTE, NavGroup::Personas),
                 ("Vacaciones y permisos", ADMIN_LEAVE_ROUTE, NavGroup::Tiempo),
                 ("Turnos", ADMIN_SHIFTS_ROUTE, NavGroup::Tiempo),
                 ("Ajustes", ADMIN_SETTINGS_ROUTE, NavGroup::Organizacion),
@@ -664,14 +677,20 @@ mod tests {
             .is_empty());
         for item in ADMIN_NAV {
             assert!(item.route.starts_with("/admin/"), "{item:?}");
+            let permission = if item.route == ADMIN_SEGMENTATION_ROUTE {
+                Permission::Segmentation
+            } else {
+                Permission::Console
+            };
             assert_eq!(
                 (item.roles, item.permissions),
-                (NOBODY, &[Permission::Console][..]),
+                (NOBODY, &[permission][..]),
                 "{item:?}"
             );
         }
         assert_eq!(ADMIN_USERS_ROUTE, "/admin/usuarios");
         assert_eq!(ADMIN_ROLES_ROUTE, "/admin/roles");
+        assert_eq!(ADMIN_SEGMENTATION_ROUTE, "/admin/segmentacion");
         assert_eq!(ADMIN_LEAVE_ROUTE, "/admin/vacaciones");
         assert_eq!(ADMIN_SHIFTS_ROUTE, "/admin/turnos");
         assert_eq!(ADMIN_SETTINGS_ROUTE, "/admin/ajustes");
@@ -687,6 +706,22 @@ mod tests {
             .expect("the entry");
         assert_eq!(roles.icon, IconName::ShieldCheck);
         assert_eq!(LEGACY_LEGAJOS_ROUTE, "/panel/colaboradores");
+    }
+
+    #[test]
+    fn segmentation_is_listed_only_with_its_permission() {
+        let listed = |held: &Held| {
+            ShellKind::Admin
+                .items_for(Role::Admin, held)
+                .iter()
+                .any(|item| item.route == ADMIN_SEGMENTATION_ROUTE)
+        };
+        assert!(listed(&Held::of([
+            Permission::Console,
+            Permission::Segmentation
+        ])));
+        let without = Permission::all().filter(|p| *p != Permission::Segmentation);
+        assert!(!listed(&Held::of(without)));
     }
 
     #[test]

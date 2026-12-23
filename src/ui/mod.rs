@@ -29,7 +29,7 @@ pub use calendar::{
 pub use calendar_marks::DayMark;
 pub use card::{Card, CardActions, Chip, StatusPill, StatusTone};
 pub use copy::{copy_text, CopyField, CopyState};
-pub use dialog::{Dialog, DialogFooter};
+pub use dialog::{Dialog, DialogFooter, DialogPanel};
 pub use drawer::{Drawer, DrawerFooter, DrawerSection, DrawerSubmit};
 pub use feedback::{EmptyState, Skeleton, SkeletonKind, Toast, ToastRegion, Toasts};
 pub use filter::{AppliedFilter, FilterBar, SearchInput};

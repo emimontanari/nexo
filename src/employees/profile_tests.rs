@@ -15,7 +15,7 @@ use super::profile::{ProfileAccount, UserProfile};
 use super::profile_page::{
     admin_switch, age_text, birthday_text, editing_of, leader_text, profile_actions, profile_href,
     profile_of, reports_warning, seniority_text, AdminFlow, AdminSwitch, DeactivateDialog,
-    DeactivateFlow, ProfileView, Section,
+    DeactivateFlow, ProfileSegments, ProfileView, Section,
 };
 use super::users::{params, Invitation, UserRow, UserState};
 use super::users_page::{ROW_DEACTIVATE, ROW_LINK, ROW_RESET};
@@ -119,7 +119,12 @@ fn render(path: &str, held: Held, profile: UserProfile) -> String {
         provide_context(held);
         view! {
             <Router>
-                <ProfileView profile access=AccessUi::new() refresh=RwSignal::new(0)/>
+                <ProfileView
+                    profile
+                    segments=ProfileSegments { axes: None, ui: Default::default() }
+                    access=AccessUi::new()
+                    refresh=RwSignal::new(0)
+                />
             </Router>
         }
         .to_html()

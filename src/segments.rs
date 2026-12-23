@@ -30,17 +30,26 @@
 //! **Who sees.** Each axis says who sees a person's value of it
 //! ([`Visibility`]); [`may_see`] is the one rule, for every reader, and
 //! [`ssr::person_segments`] applies it.
+//!
+//! **Screens** (T4): the console page ([`page`]) and the people of a value
+//! ([`people_dialog`]); the cards of the console's user profile and of the
+//! public profile ([`profile_card`]).
 
 use leptos::prelude::*;
 use leptos::server_fn::codec::Json;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod page;
+pub mod people_dialog;
+pub mod profile_card;
 #[cfg(feature = "ssr")]
 pub mod ssr;
 
 #[cfg(all(test, feature = "ssr"))]
 mod migration_0047_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod page_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod tests;
 
@@ -87,6 +96,24 @@ impl AxisKey {
             AxisKey::Custom(_) => None,
         }
     }
+
+    /// The axis in a URL ([`ValueKey::slug`]).
+    fn slug(self) -> String {
+        match self {
+            AxisKey::Area => "area".to_owned(),
+            AxisKey::Position => "puesto".to_owned(),
+            AxisKey::Location => "sede".to_owned(),
+            AxisKey::Custom(id) => id.to_string(),
+        }
+    }
+
+    /// The axis of a URL's slug.
+    fn parse(slug: &str) -> Option<Self> {
+        Self::SYSTEM
+            .into_iter()
+            .find(|axis| axis.slug() == slug)
+            .or_else(|| Uuid::parse_str(slug).ok().map(AxisKey::Custom))
+    }
 }
 
 /// A value of an axis: its axis and its id there.
@@ -94,6 +121,23 @@ impl AxisKey {
 pub struct ValueKey {
     pub axis: AxisKey,
     pub id: Uuid,
+}
+
+impl ValueKey {
+    /// The value in a URL: `area.<id>`, `puesto.<id>`, `sede.<id>`, or the
+    /// axis' own id and the value's.
+    pub fn slug(self) -> String {
+        format!("{}.{}", self.axis.slug(), self.id)
+    }
+
+    /// The value of a URL's slug.
+    pub fn parse(slug: &str) -> Option<Self> {
+        let (axis, id) = slug.trim().split_once('.')?;
+        Some(Self {
+            axis: AxisKey::parse(axis)?,
+            id: Uuid::parse_str(id).ok()?,
+        })
+    }
 }
 
 /// Who sees a person's value of an axis.
@@ -121,6 +165,24 @@ impl Visibility {
             Visibility::Everyone => "todos",
             Visibility::SelfAndAdmins => "propia_y_admin",
             Visibility::AdminsOnly => "solo_admin",
+        }
+    }
+
+    /// As the screens name it.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Visibility::Everyone => "Todos",
+            Visibility::SelfAndAdmins => "La propia persona y administradores",
+            Visibility::AdminsOnly => "Solo administradores",
+        }
+    }
+
+    /// Who does not see it, said when choosing it.
+    pub const fn detail(self) -> &'static str {
+        match self {
+            Visibility::Everyone => "Cualquiera que pueda ver el perfil.",
+            Visibility::SelfAndAdmins => "Sus compañeros no lo ven.",
+            Visibility::AdminsOnly => "La persona tampoco lo ve en su perfil.",
         }
     }
 
@@ -219,6 +281,48 @@ pub struct PersonSegment {
     pub value: ValueKey,
     pub value_name: String,
     pub archived: bool,
+}
+
+/// A value by its key and its name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedValue {
+    pub key: ValueKey,
+    pub name: String,
+}
+
+/// One active person who may receive a value, with the one they have now in
+/// its axis.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Candidate {
+    pub id: Uuid,
+    pub first_name: String,
+    pub last_name: String,
+    pub email: String,
+    pub current: Option<NamedValue>,
+}
+
+/// The first people a search finds to receive a value, by name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Candidates {
+    /// At most [`crate::people::PAGE_SIZE`].
+    pub rows: Vec<Candidate>,
+    /// The search finds more people than these.
+    pub more: bool,
+}
+
+/// One axis on a person's profile in the console.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonAxis {
+    pub key: AxisKey,
+    pub name: String,
+    pub visibility: Visibility,
+    /// The value they have.
+    pub current: Option<NamedValue>,
+    /// It is archived: kept, but not offered again.
+    pub archived: bool,
+    /// What can be chosen: the values that are not archived (none for an
+    /// axis of the system, which changes with the legajo).
+    pub options: Vec<NamedValue>,
 }
 
 /// The refusal of an axis name already taken (`existing`, as it is shown).
@@ -366,4 +470,43 @@ pub async fn value_people(
     managed!("value_people", |pool, admin| ssr::value_people(
         &pool, &admin, value, &search, after
     ))
+}
+
+/// The first active people `search` finds (none for a blank one) to give
+/// `value` to, each with the value they have now in its axis.
+#[server(input = Json)]
+pub async fn value_candidates(
+    value: ValueKey,
+    search: String,
+) -> Result<Candidates, ServerFnError> {
+    managed!("value_candidates", |pool, admin| ssr::value_candidates(
+        &pool, &admin, value, &search
+    ))
+}
+
+/// Every axis for `person`, active or not: the value they have and the ones
+/// they may be given.
+#[server(input = Json)]
+pub async fn person_axes(person: Uuid) -> Result<Vec<PersonAxis>, ServerFnError> {
+    managed!("person_axes", |pool, admin| ssr::person_axes(
+        &pool, &admin, person
+    ))
+}
+
+/// The company's own axes of person `id` that the reader may see
+/// ([`may_see`]), for the public profile: with its guard and its answer
+/// (`None`) for anybody the reader may not see that way. An axis they may
+/// not see is not in the answer.
+#[server]
+pub async fn public_segments(id: String) -> Result<Option<Vec<PersonSegment>>, ServerFnError> {
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
+
+    let (user, grants) = require(Permission::Directory).await?;
+    let pool = pool().await?;
+    crate::leaves::failures::masked(
+        "public_segments",
+        user.tenant_id,
+        ssr::public_segments(&pool, &user, &grants, &id).await,
+    )
 }

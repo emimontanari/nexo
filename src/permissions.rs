@@ -151,7 +151,8 @@
 //! | `culture.rs:810` | redemption queue (UI) | Admin | — | `reconocimientos.decidir_canjes` · **migrated** |
 //! | `culture.rs:214` | `upcoming_celebrations` | require_user | company | `reconocimientos.ver_celebraciones` · **migrated** |
 //! | `people.rs` (T2 of `odd/tasks/personas.md`) | `list_people` (the directory) | — (new) | company, active legajos | `usuarios.ver_directorio` · **migrated** |
-//! | `segments.rs` (T3 of `odd/tasks/segmentacion.md`: every server function) | the segmentation: its axes, their values and each person's | — (new) | company | `usuarios.segmentacion` · **migrated** |
+//! | `segments.rs` (T3 and T4 of `odd/tasks/segmentacion.md`: every server function but `public_segments`; its page and its entry of the navigation) | the segmentation: its axes, their values and each person's | — (new) | company | `usuarios.segmentacion` · **migrated** |
+//! | `segments.rs` (T4 of `odd/tasks/segmentacion.md`) | `public_segments` (a person's own axes, those the reader may see) | — (new) | company, active legajos | `usuarios.ver_directorio` · **migrated** |
 //! | `orgchart.rs:32` + `:120` | `org_chart` | require_user | own área; Admin company (T4 of `odd/tasks/personas.md`: company for every holder; each person's e-mail only for a holder of the directory, R1-001 of its review) | `organigrama.ver` · **migrated** |
 //! | `shell/admin.rs:47` (+ `shell/session.rs` `admin_session`) | the console gate | Admin | — | `consola.ingresar` · **migrated** |
 //! | `showcase.rs:42` | `components_access` (internal component page) | Admin | — | `consola.ingresar` · **migrated** |

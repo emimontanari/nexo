@@ -662,6 +662,22 @@ struct HolderRow {
     active: bool,
 }
 
+/// The legajos `e` whose name or e-mail the pattern `$3` finds (all of them
+/// when it is NULL), as the directory searches.
+const FOUND: &str = "($3::text IS NULL \
+    OR (e.first_name || ' ' || e.last_name) ILIKE $3 \
+    OR (e.last_name || ' ' || e.first_name) ILIKE $3 \
+    OR e.email ILIKE $3)";
+
+/// The `ILIKE` pattern of a search (`None` for a blank one), or its refusal.
+fn search_pattern(search: &str) -> Result<Option<String>, ServerFnError> {
+    let search = search.trim();
+    if search.chars().count() > MAX_SEARCH_CHARS {
+        return Err(ServerFnError::new(SEARCH_TOO_LONG));
+    }
+    Ok((!search.is_empty()).then(|| format!("%{}%", literal(search))))
+}
+
 /// One page of the people who have `value`, of any axis, by name (as the
 /// directory sorts it) from the first one or right after `after`, every one
 /// of them, active or not.
@@ -673,11 +689,7 @@ pub async fn value_people(
     after: Option<HolderCursor>,
 ) -> Result<HoldersPage, ServerFnError> {
     allowed(actor)?;
-    let search = search.trim();
-    if search.chars().count() > MAX_SEARCH_CHARS {
-        return Err(ServerFnError::new(SEARCH_TOO_LONG));
-    }
-    let pattern = (!search.is_empty()).then(|| format!("%{}%", literal(search)));
+    let pattern = search_pattern(search)?;
     let tenant_id = actor.tenant_id;
     let mut tx = pool.begin().await?;
     snapshot(&mut tx).await?;
@@ -714,11 +726,7 @@ pub async fn value_people(
     let kept = format!(
         "SELECT e.id, e.first_name, e.last_name, e.email, e.status = 'active' AS active \
          FROM employees e \
-         WHERE e.tenant_id = $1 AND {has} \
-           AND ($3::text IS NULL \
-                OR (e.first_name || ' ' || e.last_name) ILIKE $3 \
-                OR (e.last_name || ' ' || e.first_name) ILIKE $3 \
-                OR e.email ILIKE $3)"
+         WHERE e.tenant_id = $1 AND {has} AND {FOUND}"
     );
     // One row more than a page says whether a next page exists.
     let mut rows = sqlx::query_as::<_, HolderRow>(&format!(
@@ -813,6 +821,19 @@ pub async fn person_segments(
         Some(false) if viewer == Viewer::Colleague => return Ok(None),
         Some(_) => {}
     }
+    let mut segments = values_of(conn, tenant_id, person).await?;
+    segments.retain(|segment| may_see(segment.visibility, viewer));
+    Ok(Some(segments))
+}
+
+/// Every value legajo `person` of `tenant_id` has, in the axes' order,
+/// whoever may see them: only for a caller that applies [`may_see`] or
+/// answers Administrador.
+async fn values_of(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    person: Uuid,
+) -> Result<Vec<PersonSegment>, ServerFnError> {
     let mut segments = Vec::new();
     for axis in AxisKey::SYSTEM {
         let Source::System { table, column } = Source::from(axis) else {
@@ -858,6 +879,166 @@ pub async fn person_segments(
             archived,
         },
     ));
-    segments.retain(|segment| may_see(segment.visibility, viewer));
-    Ok(Some(segments))
+    Ok(segments)
+}
+
+// ---------------------------------------------------------------------------
+// What the screens ask (T4)
+// ---------------------------------------------------------------------------
+
+#[derive(sqlx::FromRow)]
+struct CandidateRow {
+    id: Uuid,
+    first_name: String,
+    last_name: String,
+    email: String,
+    value_id: Option<Uuid>,
+    value_name: Option<String>,
+}
+
+/// [`super::value_candidates`] for `actor`. An archived value receives
+/// nobody (S8), so nobody is found for it.
+pub async fn value_candidates(
+    pool: &PgPool,
+    actor: &AuthUser,
+    value: ValueKey,
+    search: &str,
+) -> Result<Candidates, ServerFnError> {
+    allowed(actor)?;
+    let axis = own(value.axis)?;
+    let pattern = search_pattern(search)?;
+    let mut conn = pool.acquire().await?;
+    let archived: Option<bool> = sqlx::query_scalar(
+        "SELECT archived_at IS NOT NULL FROM segment_values \
+         WHERE tenant_id = $1 AND axis_id = $2 AND id = $3",
+    )
+    .bind(actor.tenant_id)
+    .bind(axis)
+    .bind(value.id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    match archived {
+        None => return Err(ServerFnError::new(VALUE_NOT_FOUND)),
+        Some(true) => return Err(ServerFnError::new(VALUE_ARCHIVED)),
+        Some(false) => {}
+    }
+    if pattern.is_none() {
+        return Ok(Candidates::default());
+    }
+    // One row more than those shown says whether there are more.
+    let mut rows = sqlx::query_as::<_, CandidateRow>(&format!(
+        "SELECT e.id, e.first_name, e.last_name, e.email, v.id AS value_id, v.name AS value_name \
+         FROM employees e \
+         LEFT JOIN employee_segments s ON s.tenant_id = e.tenant_id AND s.employee_id = e.id \
+                                      AND s.axis_id = $2 \
+         LEFT JOIN segment_values v ON v.tenant_id = s.tenant_id AND v.axis_id = s.axis_id \
+                                   AND v.id = s.value_id \
+         WHERE e.tenant_id = $1 AND e.status = 'active' AND {FOUND} \
+         ORDER BY e.first_name COLLATE \"und-x-icu\", e.last_name COLLATE \"und-x-icu\", e.id \
+         LIMIT $4"
+    ))
+    .bind(actor.tenant_id)
+    .bind(axis)
+    .bind(&pattern)
+    .bind(PAGE_SIZE + 1)
+    .fetch_all(&mut *conn)
+    .await?;
+    let more = rows.len() > PAGE_SIZE as usize;
+    rows.truncate(PAGE_SIZE as usize);
+    Ok(Candidates {
+        rows: rows
+            .into_iter()
+            .map(|row| Candidate {
+                id: row.id,
+                first_name: row.first_name,
+                last_name: row.last_name,
+                email: row.email,
+                current: row
+                    .value_id
+                    .zip(row.value_name)
+                    .map(|(id, name)| NamedValue {
+                        key: ValueKey {
+                            axis: value.axis,
+                            id,
+                        },
+                        name,
+                    }),
+            })
+            .collect(),
+        more,
+    })
+}
+
+/// [`super::person_axes`] for `actor`, all read at one instant.
+pub async fn person_axes(
+    pool: &PgPool,
+    actor: &AuthUser,
+    person: Uuid,
+) -> Result<Vec<PersonAxis>, ServerFnError> {
+    allowed(actor)?;
+    let mut tx = pool.begin().await?;
+    snapshot(&mut tx).await?;
+    if !employee_in_tenant(&mut tx, actor.tenant_id, person).await? {
+        return Err(ServerFnError::new(EMPLOYEE_NOT_FOUND));
+    }
+    let held = values_of(&mut tx, actor.tenant_id, person).await?;
+    let axes = axes(&mut tx, actor.tenant_id).await?;
+    tx.commit().await?;
+    Ok(axes
+        .into_iter()
+        .map(|axis| {
+            let current = held.iter().find(|has| has.value.axis == axis.key);
+            PersonAxis {
+                key: axis.key,
+                name: axis.name,
+                visibility: axis.visibility,
+                current: current.map(|has| NamedValue {
+                    key: has.value,
+                    name: has.value_name.clone(),
+                }),
+                archived: current.is_some_and(|has| has.archived),
+                options: axis
+                    .values
+                    .into_iter()
+                    .filter(|value| !axis.system && !value.archived)
+                    .map(|value| NamedValue {
+                        key: value.key,
+                        name: value.name,
+                    })
+                    .collect(),
+            }
+        })
+        .collect())
+}
+
+/// [`super::public_segments`] for `actor`, whose grants are `grants`: what
+/// [`person_segments`] lets them see of the company's own axes (Área,
+/// Puesto and Sede are in the profile itself). `None` where the profile
+/// answers `None`: also a deactivated person, for Administrador too, and a
+/// malformed id, which looks up nobody.
+pub async fn public_segments(
+    pool: &PgPool,
+    actor: &AuthUser,
+    grants: &Grants,
+    id: &str,
+) -> Result<Option<Vec<PersonSegment>>, ServerFnError> {
+    grants.check(Permission::Directory)?;
+    let person = Uuid::parse_str(id.trim()).unwrap_or(Uuid::nil());
+    let mut conn = pool.acquire().await?;
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM employees \
+                        WHERE tenant_id = $1 AND id = $2 AND status = 'active')",
+    )
+    .bind(actor.tenant_id)
+    .bind(person)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !active {
+        return Ok(None);
+    }
+    let segments = person_segments(&mut conn, actor, grants, person).await?;
+    Ok(segments.map(|mut segments| {
+        segments.retain(|segment| matches!(segment.value.axis, AxisKey::Custom(_)));
+        segments
+    }))
 }

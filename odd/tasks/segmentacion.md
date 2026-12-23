@@ -30,8 +30,8 @@ S10 — El autor y su publicación (decisión del usuario, 23/12, verbatim): «S
 
 - T1 | S1, S2, S6 | padre + worker | hecho (commit `c921078`; tableros aprobados por el usuario el 23/12) — Relevamiento de la referencia y diseño, con OK del usuario.
 - T2 | S3 | worker | hecho (commit `cd2951f`) — Sedes como catálogo (hoy `employees.location` es texto libre), igual que se hizo con los puestos. Risk: item 1.
-- T3 | S1, S3, S4, S8 | worker | en curso — Modelo de ejes y valores, con Área, Puesto y Sede como ejes de sistema (#101). Risk: item 1 y 2.
-- T4 | S1, S8 | worker | pendiente — Pantalla de Segmentación: tarjetas por eje, valores con conteo, personas de un valor (#101).
+- T3 | S1, S3, S4, S8 | worker | hecho (commit `553542b`) — Modelo de ejes y valores, con Área, Puesto y Sede como ejes de sistema (#101). Risk: item 1 y 2.
+- T4 | S1, S8 | worker | en curso — Pantalla de Segmentación: tarjetas por eje, valores con conteo, personas de un valor (#101).
 - T5 | S2, S5, S9, S10 | worker | pendiente — Selector de audiencia y su adopción en Muro y Noticias (#102). Risk: item 1 y 3.
 
 ## Log
@@ -93,3 +93,27 @@ L8 — T3 (23/12): el modelo de ejes y valores y sus funciones de servidor, sin 
   - quitar a una persona de un valor que ya no tiene se rechaza, sin tocar el que tenga;
   - los valores de una persona desactivada los ve solo Administrador: para los demás no está, igual que en el directorio.
 - Queda para T4: la pantalla, la entrada en la navegación, el rechazo que ofrece «Archivar», y los segmentos en el perfil (`person_segments` todavía no tiene función de servidor). Queda para T5: que `value_in_use` cuente también las publicaciones, y los textos de rechazo que las nombren; la semántica de audiencia; y no ofrecer valores archivados.
+
+L9 — T4 (23/12): la pantalla de Segmentación, las personas de un valor y los segmentos en los dos perfiles. Falta la revisión en un navegador.
+- Página `/admin/segmentacion` (`src/segments/page.rs`), en Personas › Segmentación, solo con `usuarios.segmentacion`: una tarjeta por eje (Área, Puesto y Sede con «De sistema» y el enlace a su pestaña de Ajustes; después los propios), seis valores y «Ver N más», y la tarjeta punteada. Los diálogos de crear, editar y eliminar llaman a las funciones de T3 y muestran el rechazo en el lugar. Un valor archivado lleva la marca «Archivado» y «Desarchivar», después de los activos.
+- Conteo: cada valor muestra `people_total` (L8), una línea de la página lo dice, y donde hay personas desactivadas lo dicen el nombre accesible del conteo y el diálogo («12 personas, 1 desactivada»).
+- Personas de un valor (`src/segments/people_dialog.rs`), en la URL: `?ver=<valor>`, `&agregar=si`, `&buscar=<texto>`. El valor se escribe `area.<id>`, `puesto.<id>`, `sede.<id>` o `<id del eje>.<id del valor>`. Quien ya tiene otro valor del eje se pasa después de confirmar; un valor de sistema es de solo lectura y lleva al perfil de cada persona; a uno archivado no se le agrega a nadie.
+- Perfil de la consola: la tarjeta «Segmentación» en Trabajo (`&editar=segmentacion`), con un cambio por eje; un rechazo se ve en su select y no frena a los demás. Perfil público: la tarjeta aparece solo si hay algo que quien mira puede ver.
+- Tres funciones de servidor nuevas: `value_candidates` y `person_axes` (con `usuarios.segmentacion`) y `public_segments` (con `usuarios.ver_directorio`). La última responde `null` donde el perfil no muestra a nadie, y lo que quien mira no puede ver no viene en la respuesta.
+- Kit: `DialogPanel` (diálogo con su propia composición, a pantalla completa en el teléfono). Con un diálogo sobre otro, Escape y Tab los atiende solo el de arriba, y cerrar ese no libera el desplazamiento de la página. Escape en un buscador con texto lo borra sin cerrar el diálogo.
+- Desvíos de los tableros:
+  - 01: el borrado rechazado de un valor ofrece «Archivar» (S8, L6). La visibilidad es el select del kit, con la ayuda siempre a la vista y el detalle de la opción elegida, en lugar de una lista propia y un globo. Un eje con valores que nadie tiene se puede eliminar y el diálogo dice cuántos se van con él.
+  - 02: los textos no declinan el nombre del eje, que lo elige cada empresa: «Sin valor de Convenio», «¿Cambiar el valor de Convenio de Nicolás Paz?», «Cambiar valor». El pie de la lista es el del kit («Cargar más», «10 de 31», «Volver arriba»). Los avisos van dentro del diálogo, no flotando. La búsqueda para agregar muestra diez personas y dice si hay más.
+  - 04: en el formulario, la visibilidad va como texto bajo cada select, sin el ícono.
+- Decisiones: los diálogos de crear, editar, eliminar y confirmar no están en la URL, como los de borrado de Ajustes. «Cargar más» repite las reglas de la lista del directorio en un tipo propio: `src/people/page.rs` está atado a sus filas y quedaba fuera de lo permitido en esta unidad.
+- Abierto: los textos que hablan de publicaciones (subtítulo, conteo, eliminar, cambiar, quitar) valen desde T5. Si alguien recibe otro valor entre la búsqueda y «Agregar», se lo pasa sin el aviso: `assign_person` no recibe qué valor se esperaba.
+- Para revisar en el navegador, a 1440 × 900 y a 390 × 844:
+  - carga completa sin errores en la consola de `/admin/segmentacion`, `?ver=` (propio, de sistema, vacío, archivado, inexistente), con `&buscar=`, con `&agregar=si` y con las dos; y de `/admin/usuarios?perfil=<id>&seccion=trabajo`, también con `&editar=segmentacion`;
+  - crear, renombrar, cambiar la visibilidad, archivar, desarchivar y eliminar; un nombre repetido y su error al seguir escribiendo; Enter en el formulario;
+  - «Ver N más» y que siga abierta después de un cambio;
+  - buscar, borrar la búsqueda, «Cargar más», «Reintentar», agregar, cambiar y quitar, con el aviso y los conteos nuevos sin recargar;
+  - el foco al abrir, al pasar a agregar, al volver, al confirmar y al cerrar; Tab y Escape con un diálogo sobre otro; que la página de atrás no se desplace;
+  - Atrás y Adelante entre la página, la lista, la búsqueda y agregar;
+  - «Ver las N personas» desde el borrado rechazado;
+  - la tarjeta del perfil: guardar varios ejes, un rechazo parcial, dejar «Sin asignar», conservar un valor archivado;
+  - el perfil público como compañero, propio y administrador.
