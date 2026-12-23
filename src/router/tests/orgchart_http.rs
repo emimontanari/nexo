@@ -29,9 +29,20 @@ async fn page_at(app: axum::Router, path: &str, session: &str) -> (StatusCode, S
     (status, body_text(response).await)
 }
 
-/// POSTs the chart's server function.
+/// POSTs the chart's server function at [`NOW`]: its answer carries the
+/// company's day, so the instant is pinned like every page of these tests
+/// (L21: a test never asserts a value derived from the real date).
 async fn chart(app: axum::Router, session: Option<&str>) -> (StatusCode, String) {
-    let response = form_post(app, OrgChart::PATH, "", session).await;
+    chart_at(app, session, NOW).await
+}
+
+/// POSTs the chart's server function at instant `now` (`x-test-now`).
+async fn chart_at(app: axum::Router, session: Option<&str>, now: &str) -> (StatusCode, String) {
+    let mut request = form_request(OrgChart::PATH, "", session);
+    request
+        .headers_mut()
+        .insert("x-test-now", now.parse().unwrap());
+    let response = app.oneshot(request).await.unwrap();
     let status = response.status();
     (status, body_text(response).await)
 }
@@ -221,7 +232,10 @@ async fn every_holder_reads_the_whole_company(pool: sqlx::PgPool) {
                 "reports"
             ]
         );
-        assert_eq!(answer["today"], "2026-12-22");
+        assert_eq!(
+            answer["today"], "2026-12-22",
+            "the day of NOW in Buenos Aires"
+        );
         for absent in [
             "5555",
             "1990",
@@ -233,6 +247,19 @@ async fn every_holder_reads_the_whole_company(pool: sqlx::PgPool) {
         ] {
             assert!(!text.contains(absent), "{email} {absent}: {text}");
         }
+    }
+
+    // The day is the company's at the instant asked, whatever the real
+    // clock: 01/03/2027 02:30 UTC is still 28/02 in Buenos Aires.
+    let session = login(app.clone(), "martina@nexo.test").await;
+    for (now, today) in [
+        ("2027-03-01T02:30:00Z", "2027-02-28"),
+        ("2027-03-01T03:30:00Z", "2027-03-01"),
+    ] {
+        let (status, text) = chart_at(app.clone(), Some(&session), now).await;
+        assert_eq!(status, StatusCode::OK, "{now}");
+        let answer: leptos::serde_json::Value = leptos::serde_json::from_str(&text).unwrap();
+        assert_eq!(answer["today"], today, "{now}");
     }
 
     // Without the permission: the refusal of every guard, nothing listed;

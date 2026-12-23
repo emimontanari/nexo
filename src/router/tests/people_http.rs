@@ -28,6 +28,22 @@ async fn list(app: axum::Router, body: &str, session: Option<&str>) -> (StatusCo
 
 const ALL: &str = r#"{"filter":{"search":"","sort_slug":"nombre"},"after":null}"#;
 
+/// GETs a page as a browser at a pinned instant (`x-test-now`): the org
+/// chart's seniority chips come from the company's day (L21).
+async fn page_pinned(app: axum::Router, path: &str, session: &str) -> (StatusCode, String) {
+    let request = Request::builder()
+        .method("GET")
+        .uri(path)
+        .header(axum::http::header::ACCEPT, "text/html")
+        .header("x-test-now", "2026-12-22T15:00:00Z")
+        .header(COOKIE, format!("nexo_session={session}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    (status, body_text(response).await)
+}
+
 /// Links the account `email` to legajo `legajo`.
 async fn link(pool: &sqlx::PgPool, email: &str, legajo: Uuid) {
     sqlx::query("UPDATE users SET employee_id = $1 WHERE email = $2")
@@ -374,7 +390,7 @@ async fn the_org_chart_shares_the_tabs_and_ignores_the_persona_parameter(pool: s
     let colab = seed_people(&pool).await;
     let app = test_router(pool.clone());
     let session = login(app.clone(), "colabora@nexo.test").await;
-    let (status, _, plain) = page_get(app.clone(), "/panel/organigrama", Some(&session)).await;
+    let (status, plain) = page_pinned(app.clone(), "/panel/organigrama", &session).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         links(tabs(&plain).expect("the tabs")),
@@ -391,12 +407,8 @@ async fn the_org_chart_shares_the_tabs_and_ignores_the_persona_parameter(pool: s
         format!("?persona={colab}"),
         "?persona=no-es-un-id".to_owned(),
     ] {
-        let (status, _, body) = page_get(
-            app.clone(),
-            &format!("/panel/organigrama{query}"),
-            Some(&session),
-        )
-        .await;
+        let (status, body) =
+            page_pinned(app.clone(), &format!("/panel/organigrama{query}"), &session).await;
         assert_eq!(status, StatusCode::OK, "{query}");
         let main = |html: &str| element(html, "main").len();
         assert_eq!(main(&body), main(&plain), "{query}");
