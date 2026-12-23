@@ -1439,7 +1439,13 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 // sedes and the legajo's sede; its keys, index and CHECKs
                 // add no other column.
                 || x.starts_with("locations|")
-                || x.as_str() == "employees|location_id|uuid"),
+                || x.as_str() == "employees|location_id|uuid"
+                // 0047 (the segmentation, T3 of `segmentacion`) too: its
+                // axes, their values and each person's; its keys, indexes
+                // and CHECKs add no other column.
+                || x.starts_with("segment_axes|")
+                || x.starts_with("segment_values|")
+                || x.starts_with("employee_segments|")),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

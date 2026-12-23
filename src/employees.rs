@@ -568,7 +568,7 @@ pub mod ssr {
     }
 
     /// Whether `id` names an employee of `tenant_id`.
-    async fn employee_in_tenant(
+    pub(crate) async fn employee_in_tenant(
         conn: &mut PgConnection,
         tenant_id: Uuid,
         id: Uuid,

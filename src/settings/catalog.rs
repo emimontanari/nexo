@@ -656,6 +656,32 @@ pub mod ssr {
         Named(&'a str),
     }
 
+    /// The lists whose entry a legajo write resolves ([`resolve`]). Not the
+    /// áreas: they are never written as text, and their names may differ
+    /// only in case.
+    #[derive(Clone, Copy)]
+    enum LegajoList {
+        Position,
+        Location,
+    }
+
+    impl LegajoList {
+        const fn kind(self) -> Kind {
+            match self {
+                LegajoList::Position => Kind::Position,
+                LegajoList::Location => Kind::Location,
+            }
+        }
+
+        /// The refusal of a choice that is not one of the company.
+        const fn not_chosen(self) -> &'static str {
+            match self {
+                LegajoList::Position => POSITION_NOT_CHOSEN,
+                LegajoList::Location => LOCATION_NOT_CHOSEN,
+            }
+        }
+    }
+
     /// The position a legajo write of `tenant_id` stores for `choice`: its
     /// id and the text the legajo shows (its name; blank without one)
     /// ([`resolve`]).
@@ -664,7 +690,7 @@ pub mod ssr {
         tenant_id: Uuid,
         choice: EntryChoice<'_>,
     ) -> Result<(Option<Uuid>, String), ServerFnError> {
-        let found = resolve(conn, tenant_id, Kind::Position, POSITION_NOT_CHOSEN, choice).await?;
+        let found = resolve(conn, tenant_id, LegajoList::Position, choice).await?;
         Ok(found.map_or((None, String::new()), |(id, name)| (Some(id), name)))
     }
 
@@ -676,21 +702,21 @@ pub mod ssr {
         tenant_id: Uuid,
         choice: EntryChoice<'_>,
     ) -> Result<(Option<Uuid>, Option<String>), ServerFnError> {
-        let found = resolve(conn, tenant_id, Kind::Location, LOCATION_NOT_CHOSEN, choice).await?;
+        let found = resolve(conn, tenant_id, LegajoList::Location, choice).await?;
         Ok(found.unzip())
     }
 
-    /// The entry of the list `kind` (positions or sedes) for `choice`, or
-    /// `not_chosen` when it is not one of `tenant_id`. The entry stays
-    /// locked until the transaction ends, so a rename rewrites this legajo
-    /// too and a delete sees it.
+    /// The entry of `list` for `choice`, or [`LegajoList::not_chosen`] when
+    /// it is not one of `tenant_id`. The entry stays locked until the
+    /// transaction ends, so a rename rewrites this legajo too and a delete
+    /// sees it.
     async fn resolve(
         conn: &mut PgConnection,
         tenant_id: Uuid,
-        kind: Kind,
-        not_chosen: &'static str,
+        list: LegajoList,
         choice: EntryChoice<'_>,
     ) -> Result<Option<(Uuid, String)>, ServerFnError> {
+        let (kind, not_chosen) = (list.kind(), list.not_chosen());
         let table = table(kind);
         match choice {
             EntryChoice::Chosen(raw) => {

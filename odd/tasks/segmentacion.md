@@ -29,8 +29,8 @@ S10 — El autor y su publicación (decisión del usuario, 23/12, verbatim): «S
 ## Tasks
 
 - T1 | S1, S2, S6 | padre + worker | hecho (commit `c921078`; tableros aprobados por el usuario el 23/12) — Relevamiento de la referencia y diseño, con OK del usuario.
-- T2 | S3 | worker | en curso — Sedes como catálogo (hoy `employees.location` es texto libre), igual que se hizo con los puestos. Risk: item 1.
-- T3 | S1, S3, S4, S8 | worker | pendiente — Modelo de ejes y valores, con Área, Puesto y Sede como ejes de sistema (#101). Risk: item 1 y 2.
+- T2 | S3 | worker | hecho (commit `cd2951f`) — Sedes como catálogo (hoy `employees.location` es texto libre), igual que se hizo con los puestos. Risk: item 1.
+- T3 | S1, S3, S4, S8 | worker | en curso — Modelo de ejes y valores, con Área, Puesto y Sede como ejes de sistema (#101). Risk: item 1 y 2.
 - T4 | S1, S8 | worker | pendiente — Pantalla de Segmentación: tarjetas por eje, valores con conteo, personas de un valor (#101).
 - T5 | S2, S5, S9, S10 | worker | pendiente — Selector de audiencia y su adopción en Muro y Noticias (#102). Risk: item 1 y 3.
 
@@ -74,3 +74,22 @@ L7 — T2 (23/12): sedes como catálogo, igual que los puestos (L15 de `odd/task
 - El perfil público lee el mismo texto y no cambió. El directorio, el organigrama y las columnas del CSV no muestran la sede, y el alta de usuario no la pide: no se agregó en ninguno. La semilla de demo usa sedes del catálogo.
 - Abierto: archivar una sede en uso (S8) queda para T3 y T4; hoy el borrado se rechaza como en Puestos.
 - Para revisar en el navegador: crear, renombrar y eliminar una sede; el rechazo por estar en uso y su enlace a las personas; el select de sede en el perfil de usuario; el filtro Sede en Usuarios (abrir, buscar, Aplicar y Limpiar) y que la fila de filtros, con un botón más, entre bien en pantallas angostas.
+
+L8 — T3 (23/12): el modelo de ejes y valores y sus funciones de servidor, sin pantallas.
+- Review `review-601ad34bce901774` de `cd2951f`: aprobada el 23/12, después de corregir la configuración de los modelos revisores, con tres sugerencias que se cierran acá:
+  - R2-001: en `src/settings/catalog.rs`, la búsqueda interna de la entrada de un legajo recibe un tipo que solo tiene Puesto y Sede; con un área no compila.
+  - R2-002: los filtros Puesto y Sede de Usuarios se validan con una sola función.
+  - R3-001: esos filtros aceptan un nombre de cualquier largo. Las columnas de los catálogos no tienen tope y las migraciones 0041 y 0046 trajeron los nombres como estaban, así que se quitó el tope de 200 caracteres por nombre (y sus dos mensajes); sigue el de 50 nombres por filtro.
+- La unidad la empezó un worker, quedó interrumpida al cerrarse la sesión del padre y la terminó otro sobre ese árbol sin verificar: compilaba y sus tests enfocados pasaban. Se conservó. Se agregaron el cierre de las tres sugerencias y el test de una asignación que espera a que se archive o borre su valor; los tests de concurrencia pasaron de esperar un tiempo fijo a esperar el bloqueo en la base.
+- Migración `0047_segments.sql`, aditiva, tres tablas vacías: `segment_axes` (nombre, visibilidad, posición), `segment_values` (nombre, posición, `archived_at`) y `employee_segments`, cuya clave primaria es empresa, persona y eje: un valor por eje (S4). Todas las claves llevan la empresa, y la del valor también su eje; nada borra en cascada desde un eje, un valor o una persona. Área, Puesto y Sede no se copian: siguen en `departments`, `positions` y `locations`.
+- `src/segments.rs`: un modelo de lectura único (`ssr::axes`) con claves tipadas (`AxisKey`, `ValueKey`): Área, Puesto, Sede y después los ejes propios por posición. Los valores de sistema van por nombre, como en Ajustes; los propios, por posición, con los archivados al final.
+- Regla de conteo: `people_total` cuenta todos los legajos con el valor, activos o no (lo mismo que muestra Ajustes, y lo que impide borrar); `people_active`, solo los activos (a quienes llega una audiencia).
+- Permiso nuevo `usuarios.segmentacion`, en el módulo Usuarios, solo de Administrador: "Administrar la segmentación" — "Crea, edita, archiva y borra segmentaciones y sus valores, y define el valor de cada persona.". Protege las once funciones de servidor. La migración no lo inserta: Administrador tiene todos los permisos por definición y nunca se guardan.
+- Quién ve: `may_see` es la única regla y `ssr::person_segments` la aplica; lo que no se puede ver no viene en la respuesta. Un líder es un colega más. Sin el permiso del directorio, una persona ve solo lo suyo.
+- Decisiones que las specs no fijan:
+  - nombres de hasta 60 caracteres, como los catálogos de Ajustes;
+  - el nombre de un valor archivado sigue ocupado, y un valor archivado se puede renombrar;
+  - borrar un eje sin personas borra también sus valores;
+  - quitar a una persona de un valor que ya no tiene se rechaza, sin tocar el que tenga;
+  - los valores de una persona desactivada los ve solo Administrador: para los demás no está, igual que en el directorio.
+- Queda para T4: la pantalla, la entrada en la navegación, el rechazo que ofrece «Archivar», y los segmentos en el perfil (`person_segments` todavía no tiene función de servidor). Queda para T5: que `value_in_use` cuente también las publicaciones, y los textos de rechazo que las nombren; la semántica de audiencia; y no ofrecer valores archivados.

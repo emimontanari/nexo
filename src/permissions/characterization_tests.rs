@@ -277,6 +277,7 @@ fn console_rows() -> Vec<Row> {
         reactivate_employee, save_employee, EmployeeInput, SentField,
     };
     use crate::settings::catalog::{delete_catalog_entry, list_catalog, save_catalog_entry, EntryInput, Kind};
+    use crate::segments::{self, AxisKey, ValueKey, Visibility};
     use crate::settings::{load_settings, save_settings, SettingsInput};
     use crate::turnos::server as shifts;
     use crate::vacaciones::admin::policies::server as policies;
@@ -285,6 +286,9 @@ fn console_rows() -> Vec<Row> {
     use Expect::AdminOnly as A;
 
     let now = Utc.with_ymd_and_hms(2026, 3, 4, 15, 0, 0).unwrap();
+    // An axis and a value of nobody.
+    let axis = || AxisKey::Custom(Uuid::new_v4());
+    let value = move || ValueKey { axis: axis(), id: Uuid::new_v4() };
     let mut rows = vec![
         // Usuarios
         row("employees.rs:82 list_employees", P::UsersView, A, call!(|c| verdict(list_employees().await))),
@@ -298,6 +302,18 @@ fn console_rows() -> Vec<Row> {
         row("employees/users.rs:459 user_filters", P::UsersView, A, call!(|c| verdict(crate::employees::users::user_filters().await))),
         row("employees/users.rs:826+685 users CSV (role == Admin)", P::UsersExport, A, call!(|c| verdict(
             export_at(&c.pool, &c.user, &UsersInput::default(), now).await))),
+        // Segmentación (T3 of `odd/tasks/segmentacion.md`)
+        row("segments.rs list_axes", P::Segmentation, A, call!(|c| verdict(segments::list_axes().await))),
+        row("segments.rs create_axis", P::Segmentation, A, call!(|c| verdict(segments::create_axis(String::new(), Visibility::Everyone).await))),
+        row("segments.rs update_axis", P::Segmentation, A, call!(|c| verdict(segments::update_axis(axis(), "X".into(), Visibility::Everyone).await))),
+        row("segments.rs delete_axis", P::Segmentation, A, call!(|c| verdict(segments::delete_axis(axis()).await))),
+        row("segments.rs create_value", P::Segmentation, A, call!(|c| verdict(segments::create_value(axis(), "X".into()).await))),
+        row("segments.rs rename_value", P::Segmentation, A, call!(|c| verdict(segments::rename_value(value(), "X".into()).await))),
+        row("segments.rs archive_value", P::Segmentation, A, call!(|c| verdict(segments::archive_value(value(), true).await))),
+        row("segments.rs delete_value", P::Segmentation, A, call!(|c| verdict(segments::delete_value(value()).await))),
+        row("segments.rs assign_person", P::Segmentation, A, call!(|c| verdict(segments::assign_person(value(), Uuid::new_v4()).await))),
+        row("segments.rs remove_person", P::Segmentation, A, call!(|c| verdict(segments::remove_person(value(), Uuid::new_v4()).await))),
+        row("segments.rs value_people", P::Segmentation, A, call!(|c| verdict(segments::value_people(value(), String::new(), None).await))),
         // Ajustes
         row("settings.rs:233 load_settings", P::SettingsGeneral, A, call!(|c| verdict(load_settings().await))),
         row("settings.rs:249 save_settings", P::SettingsGeneral, A, call!(|c| verdict(save_settings(SettingsInput::default()).await))),
@@ -1521,8 +1537,8 @@ fn every_inventory_row_is_characterized_or_excluded() {
     let sites: BTreeSet<&str> = rows.iter().map(|row| row.site).collect();
     assert_eq!(sites.len(), rows.len(), "a row is characterized twice");
     assert_eq!(rows.len(), CHARACTERIZED, "the reconciliation changed");
-    assert_eq!(CHARACTERIZED, 115 + 56 + 2);
-    assert_eq!(CHARACTERIZED, 173);
+    assert_eq!(CHARACTERIZED, 115 + 56 + 2 + 11);
+    assert_eq!(CHARACTERIZED, 184);
     let pinned: BTreeSet<P> = rows.iter().map(|row| row.permission).collect();
     let missing: Vec<P> = P::all().filter(|p| !pinned.contains(p)).collect();
     assert!(missing.is_empty(), "permissions without a row: {missing:?}");
@@ -1566,5 +1582,6 @@ fn every_inventory_row_is_characterized_or_excluded() {
 /// The rows characterized here: 64 of step 1, 51 of step 2, 24 of step 3
 /// (Turnos), 11 of step 4 (Control horario) and 21 of step 5 (Vacaciones),
 /// and 2 of the directory (T2 of `odd/tasks/personas.md`: its server
-/// function and its entry of the navigation).
-const CHARACTERIZED: usize = 173;
+/// function and its entry of the navigation), and the 11 server functions
+/// of the segmentation (T3 of `odd/tasks/segmentacion.md`).
+const CHARACTERIZED: usize = 184;

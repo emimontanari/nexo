@@ -22,6 +22,7 @@ pub mod notifications;
 pub mod orgchart;
 pub mod people;
 pub mod permissions;
+pub mod segments;
 pub mod settings;
 pub mod shell;
 pub mod showcase;

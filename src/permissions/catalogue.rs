@@ -174,6 +174,7 @@ pub enum Permission {
     UsersDeactivate,
     OwnProfile,
     Directory,
+    Segmentation,
     SettingsGeneral,
     SettingsCatalog,
     LeaveRequestOwn,
@@ -342,6 +343,9 @@ pub const CATALOGUE: &[Info] = &[
     info(P::Directory, "usuarios.ver_directorio", M::Usuarios, S::App, R::Company, COLLABORATOR, BY_COLLABORATOR,
         "Ver el directorio de personas",
         "Las personas activas de la empresa y su perfil público: puesto, área, jefe, sede, email, ingreso y cumpleaños sin el año.").applied().general(),
+    info(P::Segmentation, "usuarios.segmentacion", M::Usuarios, S::Consola, R::Company, ADMIN, NONE,
+        "Administrar la segmentación",
+        "Crea, edita, archiva y borra segmentaciones y sus valores, y define el valor de cada persona.").applied(),
     // Ajustes
     info(P::SettingsGeneral, "ajustes.generales", M::Ajustes, S::Consola, R::Company, ADMIN, NONE,
         "Editar los ajustes de la empresa",

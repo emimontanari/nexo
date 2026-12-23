@@ -1,0 +1,369 @@
+//! Segmentación: the axes a company groups its people by and their values
+//! (T3 of `odd/tasks/segmentacion.md`, issue #101; S1, S3, S4 and S8).
+//!
+//! **Axes.** Área, Puesto and Sede are of the system: they stay in their
+//! own catalogues (`departments`, `positions`, `locations`, managed in
+//! Ajustes) and in the legajo, never copied here. The others are the
+//! company's own (`segment_axes`, `segment_values`, migration 0047). Both
+//! kinds are read through one model ([`Axis`], [`ssr::axes`]): Área, Puesto,
+//! Sede, then the company's own in their order. An axis and a value are
+//! named by a typed key ([`AxisKey`], [`ValueKey`]).
+//!
+//! **Counting.** A value counts its people twice, by name:
+//! [`AxisValue::people_total`] is every legajo that has it, active or not
+//! (what Ajustes shows for the same área, position or sede, and what keeps
+//! a value from being deleted); [`AxisValue::people_active`] only the
+//! active ones (whom an audience reaches).
+//!
+//! **Values of a person.** At most one per axis (S4), by the key of
+//! `employee_segments`: assigning moves the person from the value they had,
+//! in one statement ([`ssr::assign_in`]). An archived value (S8) stays with
+//! whoever has it but receives nobody. Deactivating or reactivating a
+//! person changes nothing here.
+//!
+//! **Who manages.** Only `usuarios.segmentacion` (Administrador), always in
+//! its own company: another company's axis, value or person is refused like
+//! one that does not exist. The system axes are read here, never written
+//! ([`SYSTEM_AXIS`]). Nothing with people is deleted and nothing cascades
+//! ([`ssr::value_in_use`]).
+//!
+//! **Who sees.** Each axis says who sees a person's value of it
+//! ([`Visibility`]); [`may_see`] is the one rule, for every reader, and
+//! [`ssr::person_segments`] applies it.
+
+use leptos::prelude::*;
+use leptos::server_fn::codec::Json;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[cfg(feature = "ssr")]
+pub mod ssr;
+
+#[cfg(all(test, feature = "ssr"))]
+mod migration_0047_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod tests;
+
+/// A blank axis name.
+pub const AXIS_NAME_REQUIRED: &str = "Escribí el nombre de la segmentación.";
+/// A blank value name.
+pub const VALUE_NAME_REQUIRED: &str = "Escribí el nombre del valor.";
+/// An axis that is not one of the company.
+pub const AXIS_NOT_FOUND: &str = "La segmentación no existe.";
+/// A value that is not one of that axis of the company.
+pub const VALUE_NOT_FOUND: &str = "El valor no existe.";
+/// A person who does not have the value they are removed from.
+pub const NOT_HELD: &str = "Esa persona ya no tiene este valor.";
+/// An archived value asked to receive somebody.
+pub const VALUE_ARCHIVED: &str =
+    "Este valor está archivado: no se le pueden agregar personas. Desarchivalo primero.";
+/// A write over an axis of the system.
+pub const SYSTEM_AXIS: &str = "Área, Puesto y Sede son de sistema: sus valores se administran en \
+    Ajustes, y el de cada persona se cambia desde su perfil.";
+
+/// An axis: one of the system, or one of the company's own by its id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AxisKey {
+    /// Área (`departments`).
+    Area,
+    /// Puesto (`positions`).
+    Position,
+    /// Sede (`locations`).
+    Location,
+    /// One of the company's own (`segment_axes`).
+    Custom(Uuid),
+}
+
+impl AxisKey {
+    /// The axes of the system, in their order.
+    pub const SYSTEM: [AxisKey; 3] = [AxisKey::Area, AxisKey::Position, AxisKey::Location];
+
+    /// The name of an axis of the system (`None` for the company's own).
+    pub const fn system_name(self) -> Option<&'static str> {
+        match self {
+            AxisKey::Area => Some("Área"),
+            AxisKey::Position => Some("Puesto"),
+            AxisKey::Location => Some("Sede"),
+            AxisKey::Custom(_) => None,
+        }
+    }
+}
+
+/// A value of an axis: its axis and its id there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ValueKey {
+    pub axis: AxisKey,
+    pub id: Uuid,
+}
+
+/// Who sees a person's value of an axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Visibility {
+    /// Todos: whoever sees the person's profile.
+    Everyone,
+    /// La propia persona y administradores.
+    SelfAndAdmins,
+    /// Solo administradores.
+    AdminsOnly,
+}
+
+impl Visibility {
+    /// Every visibility, from the widest.
+    pub const ALL: [Visibility; 3] = [
+        Visibility::Everyone,
+        Visibility::SelfAndAdmins,
+        Visibility::AdminsOnly,
+    ];
+
+    /// What `segment_axes.visibility` stores.
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Visibility::Everyone => "todos",
+            Visibility::SelfAndAdmins => "propia_y_admin",
+            Visibility::AdminsOnly => "solo_admin",
+        }
+    }
+
+    /// The visibility of a stored slug.
+    pub fn parse(slug: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.slug() == slug)
+    }
+}
+
+/// Who looks at a person's values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Viewer {
+    /// Administrador.
+    Admin,
+    /// The person themself.
+    Oneself,
+    /// Anybody else of the company who may read the directory.
+    Colleague,
+}
+
+/// Whether `viewer` sees a person's value of an axis of `visibility`: the
+/// one rule every reader asks (the axes of the system are
+/// [`Visibility::Everyone`]).
+pub const fn may_see(visibility: Visibility, viewer: Viewer) -> bool {
+    match visibility {
+        Visibility::Everyone => true,
+        Visibility::SelfAndAdmins => matches!(viewer, Viewer::Admin | Viewer::Oneself),
+        Visibility::AdminsOnly => matches!(viewer, Viewer::Admin),
+    }
+}
+
+/// One axis with its values.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Axis {
+    pub key: AxisKey,
+    pub name: String,
+    /// Área, Puesto or Sede: managed in Ajustes, not here.
+    pub system: bool,
+    pub visibility: Visibility,
+    /// Of the system: by name, as Ajustes lists them. Of the company's own:
+    /// in their order, the archived ones last.
+    pub values: Vec<AxisValue>,
+}
+
+/// One value of an axis, with its people.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AxisValue {
+    pub key: ValueKey,
+    pub name: String,
+    /// Not offered for new people nor new audiences (never one of the
+    /// system).
+    pub archived: bool,
+    /// The legajos that have it, active or not.
+    pub people_total: u64,
+    /// The active ones.
+    pub people_active: u64,
+}
+
+/// Where a page of the people of a value starts: right after the row with
+/// this name and id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HolderCursor {
+    pub first_name: String,
+    pub last_name: String,
+    pub id: Uuid,
+}
+
+/// One person who has a value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Holder {
+    pub id: Uuid,
+    pub first_name: String,
+    pub last_name: String,
+    pub email: String,
+    /// Whether the legajo is active (a deactivated person keeps the value).
+    pub active: bool,
+}
+
+/// One page of the people of a value, by name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HoldersPage {
+    /// At most [`crate::people::PAGE_SIZE`].
+    pub rows: Vec<Holder>,
+    /// Everybody the search keeps.
+    pub total: u64,
+    /// Where the next page starts; `None` when this one is the last.
+    pub next: Option<HolderCursor>,
+}
+
+/// The value one person has in one axis, as [`ssr::person_segments`]
+/// answers it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonSegment {
+    pub axis: String,
+    pub visibility: Visibility,
+    pub value: ValueKey,
+    pub value_name: String,
+    pub archived: bool,
+}
+
+/// The refusal of an axis name already taken (`existing`, as it is shown).
+pub fn axis_taken(existing: &str) -> String {
+    format!("Ya existe una segmentación llamada «{existing}».")
+}
+
+/// The refusal of a value name its axis already has.
+pub fn value_taken(existing: &str) -> String {
+    format!("Ya existe un valor llamado «{existing}» en esta segmentación.")
+}
+
+/// Why a value with `people` legajos is not deleted, and what can be done
+/// instead (S8).
+pub fn value_in_use_text(people: u64) -> String {
+    let who = if people == 1 {
+        "Lo tiene 1 persona.".to_owned()
+    } else {
+        format!("Lo tienen {people} personas.")
+    };
+    format!(
+        "{who} Quitáselo desde la lista de personas y volvé a intentarlo, o archivalo: deja de \
+         ofrecerse y quien lo tiene lo conserva."
+    )
+}
+
+/// Why axis `name`, whose values `people` legajos have, is not deleted.
+pub fn axis_in_use_text(name: &str, people: u64) -> String {
+    let who = if people == 1 {
+        "Hay 1 persona".to_owned()
+    } else {
+        format!("Hay {people} personas")
+    };
+    format!(
+        "{who} con un valor de {name}. Mientras tanto, podés cambiarle el nombre o la \
+         visibilidad, o archivar sus valores."
+    )
+}
+
+/// The body of a server function of this module: whoever holds
+/// `usuarios.segmentacion`, over their own company, an unexpected failure
+/// kept in the server's log.
+#[cfg(feature = "ssr")]
+macro_rules! managed {
+    ($operation:literal, |$pool:ident, $admin:ident| $body:expr) => {{
+        use crate::auth::ssr::pool;
+        use crate::permissions::{ssr::require, Permission};
+
+        let ($admin, _) = require(Permission::Segmentation).await?;
+        let $pool = pool().await?;
+        crate::leaves::failures::masked($operation, $admin.tenant_id, $body.await)
+    }};
+}
+
+/// Every axis of the caller's company with its values and their people.
+#[server(input = Json)]
+pub async fn list_axes() -> Result<Vec<Axis>, ServerFnError> {
+    managed!("list_axes", |pool, admin| ssr::list(&pool, &admin))
+}
+
+/// Creates an axis of the caller's company, after the others.
+#[server(input = Json)]
+pub async fn create_axis(name: String, visibility: Visibility) -> Result<Axis, ServerFnError> {
+    managed!("create_axis", |pool, admin| ssr::create_axis(
+        &pool, &admin, &name, visibility
+    ))
+}
+
+/// Renames an axis and says who sees its values.
+#[server(input = Json)]
+pub async fn update_axis(
+    axis: AxisKey,
+    name: String,
+    visibility: Visibility,
+) -> Result<Axis, ServerFnError> {
+    managed!("update_axis", |pool, admin| ssr::update_axis(
+        &pool, &admin, axis, &name, visibility
+    ))
+}
+
+/// Deletes an axis whose values nobody has, with its values.
+#[server(input = Json)]
+pub async fn delete_axis(axis: AxisKey) -> Result<(), ServerFnError> {
+    managed!("delete_axis", |pool, admin| ssr::delete_axis(
+        &pool, &admin, axis
+    ))
+}
+
+/// Adds a value to an axis, after the others.
+#[server(input = Json)]
+pub async fn create_value(axis: AxisKey, name: String) -> Result<AxisValue, ServerFnError> {
+    managed!("create_value", |pool, admin| ssr::create_value(
+        &pool, &admin, axis, &name
+    ))
+}
+
+/// Renames a value.
+#[server(input = Json)]
+pub async fn rename_value(value: ValueKey, name: String) -> Result<AxisValue, ServerFnError> {
+    managed!("rename_value", |pool, admin| ssr::rename_value(
+        &pool, &admin, value, &name
+    ))
+}
+
+/// Archives a value (S8), or offers it again.
+#[server(input = Json)]
+pub async fn archive_value(value: ValueKey, archived: bool) -> Result<AxisValue, ServerFnError> {
+    managed!("archive_value", |pool, admin| ssr::archive_value(
+        &pool, &admin, value, archived
+    ))
+}
+
+/// Deletes a value nobody has.
+#[server(input = Json)]
+pub async fn delete_value(value: ValueKey) -> Result<(), ServerFnError> {
+    managed!("delete_value", |pool, admin| ssr::delete_value(
+        &pool, &admin, value
+    ))
+}
+
+/// Gives `person` the value, instead of the one they had in its axis.
+#[server(input = Json)]
+pub async fn assign_person(value: ValueKey, person: Uuid) -> Result<(), ServerFnError> {
+    managed!("assign_person", |pool, admin| ssr::assign_person(
+        &pool, &admin, value, person
+    ))
+}
+
+/// Leaves `person` without the value.
+#[server(input = Json)]
+pub async fn remove_person(value: ValueKey, person: Uuid) -> Result<(), ServerFnError> {
+    managed!("remove_person", |pool, admin| ssr::remove_person(
+        &pool, &admin, value, person
+    ))
+}
+
+/// One page of the people of a value, of the system's axes too: the first
+/// rows the search keeps, or those right after `after`.
+#[server(input = Json)]
+pub async fn value_people(
+    value: ValueKey,
+    search: String,
+    after: Option<HolderCursor>,
+) -> Result<HoldersPage, ServerFnError> {
+    managed!("value_people", |pool, admin| ssr::value_people(
+        &pool, &admin, value, &search, after
+    ))
+}

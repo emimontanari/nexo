@@ -55,7 +55,7 @@ mod tests {
 
     /// Every data table created after 0010, which therefore holds no
     /// legacy row.
-    const LATER_DATA_TABLES: [&str; 10] = [
+    const LATER_DATA_TABLES: [&str; 13] = [
         "shift_patterns",
         "shift_pattern_days",
         // 0036: the schedule of a person (manual entries and pattern
@@ -73,6 +73,10 @@ mod tests {
         "role_changes",
         // 0044: the links to choose a password (invitation, reset).
         "access_links",
+        // 0047: the segmentation (axes, values and each person's).
+        "segment_axes",
+        "segment_values",
+        "employee_segments",
     ];
 
     /// Rows written the pre-0010 way (no tenant_id), one or more per data

@@ -56,12 +56,8 @@ pub const MAX_SEARCH_CHARS: usize = 100;
 pub const MAX_AREAS: usize = 50;
 /// The most puestos one filter takes.
 pub const MAX_POSITIONS: usize = 50;
-/// The longest puesto of the filter, in characters.
-pub const MAX_POSITION_CHARS: usize = 200;
 /// The most sedes one filter takes.
 pub const MAX_LOCATIONS: usize = 50;
-/// The longest sede of the filter, in characters.
-pub const MAX_LOCATION_CHARS: usize = 200;
 /// The most people one CSV carries. The file is built in memory for one
 /// request: 10.000 rows are about 1,5 MB, more than any company Nexo is
 /// sized for has today, and the cap keeps one download from holding the
@@ -84,12 +80,8 @@ pub const UNKNOWN_AREA: &str = "El área elegida no existe.";
 pub const TOO_MANY_AREAS: &str = "Podés filtrar por hasta 50 áreas.";
 /// More than [`MAX_POSITIONS`] puestos.
 pub const TOO_MANY_POSITIONS: &str = "Podés filtrar por hasta 50 puestos.";
-/// A puesto over [`MAX_POSITION_CHARS`].
-pub const POSITION_TOO_LONG: &str = "Cada puesto del filtro puede tener hasta 200 caracteres.";
 /// More than [`MAX_LOCATIONS`] sedes.
 pub const TOO_MANY_LOCATIONS: &str = "Podés filtrar por hasta 50 sedes.";
-/// A sede over [`MAX_LOCATION_CHARS`].
-pub const LOCATION_TOO_LONG: &str = "Cada sede del filtro puede tener hasta 200 caracteres.";
 /// A CSV over [`MAX_CSV_ROWS`].
 pub const CSV_TOO_MANY: &str = "La descarga puede tener hasta 10.000 personas. \
     Usá los filtros o la búsqueda para achicarla y probá de nuevo.";
@@ -558,6 +550,20 @@ pub mod ssr {
         out
     }
 
+    /// The names of a filter by puesto or sede, trimmed, or `too_many` over
+    /// `max`. Of any length: the names the migrations 0041 and 0046 brought
+    /// to the catalogues have no limit, and each must filter.
+    fn names(
+        raw: &[String],
+        max: usize,
+        too_many: &'static str,
+    ) -> Result<Vec<String>, &'static str> {
+        if raw.len() > max {
+            return Err(too_many);
+        }
+        Ok(raw.iter().map(|name| name.trim().to_owned()).collect())
+    }
+
     /// `input` checked against the bounds, or the refusal.
     fn check(input: &UsersInput) -> Result<Filter, &'static str> {
         let search = input.search.trim();
@@ -585,28 +591,8 @@ pub mod ssr {
                 areas.push(Uuid::parse_str(raw).map_err(|_| UNKNOWN_AREA)?);
             }
         }
-        if input.positions.len() > MAX_POSITIONS {
-            return Err(TOO_MANY_POSITIONS);
-        }
-        let mut positions = Vec::new();
-        for raw in &input.positions {
-            let position = raw.trim();
-            if position.chars().count() > MAX_POSITION_CHARS {
-                return Err(POSITION_TOO_LONG);
-            }
-            positions.push(position.to_owned());
-        }
-        if input.locations.len() > MAX_LOCATIONS {
-            return Err(TOO_MANY_LOCATIONS);
-        }
-        let mut locations = Vec::new();
-        for raw in &input.locations {
-            let location = raw.trim();
-            if location.chars().count() > MAX_LOCATION_CHARS {
-                return Err(LOCATION_TOO_LONG);
-            }
-            locations.push(location.to_owned());
-        }
+        let positions = names(&input.positions, MAX_POSITIONS, TOO_MANY_POSITIONS)?;
+        let locations = names(&input.locations, MAX_LOCATIONS, TOO_MANY_LOCATIONS)?;
         Ok(Filter {
             pattern: (!search.is_empty()).then(|| format!("%{}%", literal(search))),
             states,
