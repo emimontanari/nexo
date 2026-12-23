@@ -32,7 +32,7 @@ S10 — El autor y su publicación (decisión del usuario, 23/12, verbatim): «S
 - T2 | S3 | worker | hecho (commit `cd2951f`) — Sedes como catálogo (hoy `employees.location` es texto libre), igual que se hizo con los puestos. Risk: item 1.
 - T3 | S1, S3, S4, S8 | worker | hecho (commit `553542b`) — Modelo de ejes y valores, con Área, Puesto y Sede como ejes de sistema (#101). Risk: item 1 y 2.
 - T4 | S1, S8 | worker | hecho (commit `b3add5c`) — Pantalla de Segmentación: tarjetas por eje, valores con conteo, personas de un valor (#101).
-- T5 | S2, S5, S9, S10 | worker | en curso — Selector de audiencia y su adopción en Muro y Noticias (#102). Risk: item 1 y 3.
+- T5 | S2, S5, S9, S10 | worker | hecho (commit `344a3d9`; correcciones `9a25c2f` y `8332483`) — Selector de audiencia y su adopción en Muro y Noticias (#102). Risk: item 1 y 3.
 
 ## Log
 
@@ -152,3 +152,51 @@ L11 — T5 (23/12): audiencias por segmento en Muro y Noticias. Falta la revisi�
   - un colaborador: sin ejes privados, el alcance como texto y «Audiencia segmentada» en una publicación con un eje privado;
   - radios y casillas con el teclado, secciones que abren y cierran, y el selector a pantalla completa en el teléfono;
   - borrar un valor que solo usa una publicación: el rechazo y «Archivar».
+
+L12 — Suite y revisión nativa de T4 y T5 (23/12).
+- Suite completa corrida por el padre sobre `344a3d9`: 1822 + 5 + 6 pruebas pasaron (1 ignorada), 0 fallaron.
+- T4 (`b3add5c`) y T5 (`344a3d9`) superaban, cada uno, el presupuesto de contexto del revisor. Se revisaron en partes, con árboles finales idénticos, en un worktree aparte:
+  - T4, código: `review-c0124d4c684944ce`, aprobada (3 lentes y 1 validador).
+  - T4, pruebas: `review-9b67d61bcb52258e`, aprobada (1 lente).
+  - T5, interfaz: `review-443f5be8ad06e6ca`, aprobada (2 lentes).
+  - T5, pruebas nuevas: `review-801236d199a2692b`, aprobada (1 lente).
+  - T5, servidor: `review-44fe290012d1185b`, queda abierta en `correction_required` (3 lentes y 1 refutador). Su único bloqueo es que la parte del servidor no compila sin la de la interfaz: es un efecto del corte, no del código. Sus otras observaciones no bloqueaban y se corrigieron en `9a25c2f`.
+
+L13 — Primera revisión en un navegador (23/12): Chrome sin ventana, por DevTools, a 1440 × 900 y a 390 × 844, con la imagen de `344a3d9`.
+- Las reglas de audiencia, privacidad y permisos se cumplieron.
+- Defectos encontrados:
+  - `/admin/usuarios?alta=usuario` no responde después de una carga completa (panic al hidratar);
+  - el error de nombre repetido no se borra;
+  - a 390, `/admin/usuarios` mide 646 px de ancho, los menús de los filtros quedan fuera de la pantalla y la barra superior de la consola mide 420 px;
+  - el foco se pierde después de renombrar, eliminar o quitar.
+
+L14 — Correcciones de Segmentación (23/12), commit `9a25c2f`. Revisión `review-acbd15e87145e1d1`, aprobada (2 lentes).
+- Una publicación enviada desde una página vieja que nombra un área se rechaza; con el área en blanco, se publica para toda la empresa.
+- El editor de Noticias se puede seguir usando cuando no se pueden leer los segmentos.
+- Los valores de una audiencia van sin repetidos y con un tope de 200.
+- Los pedidos de alcance van numerados, y cada respuesta queda atada al diálogo que la pidió.
+- El rechazo por estar en uso se distingue de las demás fallas.
+- El error de nombre repetido se borra. Un cambio que no se hizo se avisa después de cerrar el diálogo. El foco vuelve después de renombrar, eliminar y quitar.
+
+L15 — Correcciones de Usuarios (23/12), commit `8332483`. Revisión `review-7f8bdc5205f619a1`, aprobada (2 lentes).
+- El recurso del alta se crea antes de la lista (`WizardData` en `LegajosPage`). Cierra lo que L10 dejó sin tocar.
+- A 390: los textos ocultos de la tabla de usuarios quedan dentro de su área de desplazamiento, los menús de los filtros, dentro de la pantalla, y la barra superior es más compacta por debajo de `sm`.
+- El editor del Muro se puede seguir usando cuando no se pueden leer los segmentos.
+- Suite completa corrida por el padre sobre `8332483`: 1839 + 5 + 6 pruebas pasaron (1 ignorada), 0 fallaron.
+
+L16 — Segunda revisión en un navegador (23/12), con la imagen de `8332483`, en los dos tamaños.
+- El alta de usuario carga y funciona después de una carga completa, y el error de nombre repetido se borra.
+- A 390, Usuarios no desborda (lista, perfil y alta), los menús de los filtros quedan entre x = 49 y x = 353, y la barra superior entra en reposo y con el reloj en marcha. El diálogo de audiencia ocupa los 390 × 844.
+- Publicar desde una página vieja se rechaza y no escribe nada.
+- La pasada de regresión sobre audiencias y permisos salió limpia. S1 a S5 y S8 a S10 se cumplen.
+
+L17 — Seguimientos abiertos (23/12), sin hacer:
+- El foco cae en el cuerpo de la página después de «Desarchivar» (`src/segments/page.rs`) y después de cerrar el alta de usuario con su X.
+- Escape no hace nada en un menú de filtro recién abierto con el mouse.
+- Después de un rechazo del servidor por estar en uso, un intento fallido de archivar pierde la opción de archivar.
+- El Muro descarta la causa cuando no se pueden leer los segmentos (no queda en el log).
+- Dos pruebas por reforzar: que quien solo puede publicar noticias publique de verdad, y el paso de `unavailable` desde el editor del Muro al diálogo de audiencia.
+- `HoldersPaging` duplica la paginación genérica.
+- `posts.department_id` se elimina sin una ventana de compatibilidad: es aceptable porque Nexo nunca estuvo en producción.
+- Los rechazos responden HTTP 500.
+- Nunca se revisó: «Cargar más» y «Reintentar» en un navegador, Safari, Firefox ni un lector de pantalla.
