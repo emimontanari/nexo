@@ -51,6 +51,16 @@ pub const HOME_ROUTE: &str = panel_path!("muro");
 /// ([`NavItem::landing`]).
 pub const TIME_CONTROL_ROUTE: &str = panel_path!("control-horario");
 
+/// Personas › Directorio: the people of the company (T2 of
+/// `odd/tasks/personas.md`).
+pub const DIRECTORY_ROUTE: &str = panel_path!("personas");
+
+/// Personas › Organigrama.
+pub const ORG_CHART_ROUTE: &str = panel_path!("organigrama");
+
+/// Personas › Mi legajo: one's own legajo, read-only.
+pub const OWN_LEGAJO_ROUTE: &str = panel_path!("legajo");
+
 /// URL of the admin console home (a landing with one card per section).
 pub const ADMIN_HOME: &str = admin_path!();
 
@@ -85,8 +95,8 @@ pub enum NavGroup {
     Comunicacion,
     /// Vacaciones, Aprobaciones, Asistencia, Turnos, Control horario.
     MiTrabajo,
-    /// Collaborator app: Mi legajo, Organigrama. Admin console: Usuarios,
-    /// Roles y permisos.
+    /// Collaborator app: Directorio, Organigrama, Mi legajo. Admin console:
+    /// Usuarios, Roles y permisos.
     Personas,
     /// Admin console: Vacaciones y permisos, Turnos.
     Tiempo,
@@ -263,20 +273,28 @@ pub const COLLAB_NAV: &[NavItem] = &[
         permissions: &[Permission::TimeControlTeam, Permission::TimeControlDecide],
     },
     NavItem {
-        label: "Mi legajo",
-        route: "/panel/legajo",
-        icon: IconName::User,
+        label: "Directorio",
+        route: DIRECTORY_ROUTE,
+        icon: IconName::Users,
         group: NavGroup::Personas,
         roles: NOBODY,
-        permissions: &[Permission::OwnProfile],
+        permissions: &[Permission::Directory],
     },
     NavItem {
         label: "Organigrama",
-        route: "/panel/organigrama",
+        route: ORG_CHART_ROUTE,
         icon: IconName::Network,
         group: NavGroup::Personas,
         roles: NOBODY,
         permissions: &[Permission::OrgChart],
+    },
+    NavItem {
+        label: "Mi legajo",
+        route: OWN_LEGAJO_ROUTE,
+        icon: IconName::User,
+        group: NavGroup::Personas,
+        roles: NOBODY,
+        permissions: &[Permission::OwnProfile],
     },
 ];
 
@@ -508,6 +526,7 @@ mod tests {
                 "Asistencia",
             ),
             (vec![Permission::ScheduleOwn], "Turnos"),
+            (vec![Permission::Directory], "Directorio"),
             (vec![Permission::OrgChart], "Organigrama"),
         ] {
             assert!(without(Role::Employee, &[]).contains(&label), "{label}");
@@ -545,10 +564,49 @@ mod tests {
                 "Noticias",
                 "Reconocimientos",
                 "Celebraciones",
-                "Mi legajo",
-                "Organigrama"
+                "Directorio",
+                "Organigrama",
+                "Mi legajo"
             ]
         );
+    }
+
+    /// Personas › Directorio, Organigrama, Mi legajo (L4 of
+    /// `odd/tasks/personas.md`), each with its own permission; the
+    /// directory stays the current entry on a person's page under it.
+    #[test]
+    fn personas_lists_the_directory_the_chart_and_ones_legajo() {
+        let personas: Vec<(&str, &str)> = COLLAB_NAV
+            .iter()
+            .filter(|item| item.group == NavGroup::Personas)
+            .map(|item| (item.label, item.route))
+            .collect();
+        assert_eq!(
+            personas,
+            [
+                ("Directorio", "/panel/personas"),
+                ("Organigrama", "/panel/organigrama"),
+                ("Mi legajo", "/panel/legajo"),
+            ]
+        );
+        let directory = COLLAB_NAV
+            .iter()
+            .find(|item| item.route == DIRECTORY_ROUTE)
+            .unwrap();
+        assert_eq!(directory.permissions, [Permission::Directory]);
+        assert_eq!(directory.icon, IconName::Users);
+        assert_eq!(
+            active_route(COLLAB_NAV, "/panel/personas"),
+            Some(DIRECTORY_ROUTE)
+        );
+        assert_eq!(
+            active_route(
+                COLLAB_NAV,
+                "/panel/personas/0b0e5c4e-0000-4000-8000-000000000001"
+            ),
+            Some(DIRECTORY_ROUTE)
+        );
+        assert_eq!(active_route(COLLAB_NAV, "/panel/personasx"), None);
     }
 
     #[test]

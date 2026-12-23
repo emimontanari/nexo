@@ -44,7 +44,9 @@
 //! keeps exactly the reads `require_user` gave it, the general ones of
 //! the catalogue ([`Info::general`]: the Muro, Noticias, the values and
 //! recognitions, the celebrations, the organigrama and the page of one's
-//! legajo), while Colaborador holds them. The guards of one's own let it
+//! legajo; and, since T2 of `odd/tasks/personas.md`, the directory of
+//! people, a read of the company like the organigrama), while Colaborador
+//! holds them. The guards of one's own let it
 //! through to their own legajo check ([`ssr::Grants::check_own`]), so it
 //! gets exactly the answers it got before; the navigation offers it the
 //! general reads only.
@@ -148,7 +150,8 @@
 //! | `culture.rs:184`, `:195` + `:571` | `pending_redemptions`, `decide_redemption` | Admin | company | `reconocimientos.decidir_canjes` · **migrated** |
 //! | `culture.rs:810` | redemption queue (UI) | Admin | — | `reconocimientos.decidir_canjes` · **migrated** |
 //! | `culture.rs:214` | `upcoming_celebrations` | require_user | company | `reconocimientos.ver_celebraciones` · **migrated** |
-//! | `orgchart.rs:32` + `:120` | `org_chart` | require_user | own área; Admin company | `organigrama.ver` · **migrated** |
+//! | `people.rs` (T2 of `odd/tasks/personas.md`) | `list_people` (the directory) | — (new) | company, active legajos | `usuarios.ver_directorio` · **migrated** |
+//! | `orgchart.rs:32` + `:120` | `org_chart` | require_user | own área; Admin company (T4 of `odd/tasks/personas.md`: company for every holder; each person's e-mail only for a holder of the directory, R1-001 of its review) | `organigrama.ver` · **migrated** |
 //! | `shell/admin.rs:47` (+ `shell/session.rs` `admin_session`) | the console gate | Admin | — | `consola.ingresar` · **migrated** |
 //! | `showcase.rs:42` | `components_access` (internal component page) | Admin | — | `consola.ingresar` · **migrated** |
 //! | `permissions/roles.rs` (T8: every server function and `ssr::allowed`) | the roles screen | Admin | — | `consola.ingresar` · **migrated** |

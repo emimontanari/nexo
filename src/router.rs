@@ -151,6 +151,15 @@ mod tests {
     // The user profile (T10d of `odd/tasks/usuarios-roles-ajustes.md`)
     // through HTTP.
     mod profile_http;
+    // The directory of people (T2 of `odd/tasks/personas.md`) through
+    // HTTP.
+    mod people_http;
+    // The public profile of a person (T3 of `odd/tasks/personas.md`)
+    // through HTTP.
+    mod public_profile_http;
+    // The organigrama on its canvas (T4 of `odd/tasks/personas.md`)
+    // through HTTP.
+    mod orgchart_http;
 
     use super::{build_router, build_router_with, build_router_with_limiter};
     use crate::auth::ssr::{hash_password, LoginRateLimiter, MAX_LOGIN_EMAIL_LEN};
@@ -1246,7 +1255,7 @@ mod tests {
     /// each child page). `/panel/colaboradores` is not here since Legajos
     /// moved to the admin console (F0-24): see
     /// `legacy_legajos_url_sends_admins_to_the_console`.
-    const PANEL_URLS: [&str; 14] = [
+    const PANEL_URLS: [&str; 15] = [
         "/panel",
         "/panel/legajo",
         "/panel/asistencia",
@@ -1254,6 +1263,7 @@ mod tests {
         "/panel/control-horario",
         "/panel/control-horario/reportes",
         "/panel/organigrama",
+        "/panel/personas",
         "/panel/vacaciones",
         "/panel/aprobaciones",
         "/panel/muro",
@@ -1401,12 +1411,13 @@ mod tests {
     /// `nav_items` list it replaced. The old "Escritorio" entry (`/panel`)
     /// is left out: the panel home is now the Muro (S3), which keeps its
     /// own entry.
-    const EMPLOYEE_NAV: [&str; 10] = [
+    const EMPLOYEE_NAV: [&str; 11] = [
         "/panel/legajo",
         "/panel/asistencia",
         "/panel/turnos",
         "/panel/vacaciones",
         "/panel/organigrama",
+        "/panel/personas",
         "/panel/muro",
         "/panel/noticias",
         "/panel/reconocimientos",
@@ -1438,9 +1449,10 @@ mod tests {
         // What an account without a legajo keeps (S18 of
         // `odd/tasks/usuarios-roles-ajustes.md`): the general reads and the
         // page of its legajo, which says there is none.
-        const GENERAL: [&str; 6] = [
+        const GENERAL: [&str; 7] = [
             "/panel/legajo",
             "/panel/organigrama",
+            "/panel/personas",
             "/panel/muro",
             "/panel/noticias",
             "/panel/reconocimientos",

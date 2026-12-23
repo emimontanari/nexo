@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Personas — directorio (Nexo)</title>
+<style>
+/* Tokens de Nexo (design/system.md, style/tailwind.css): valores resueltos. */
+:root{
+  --font-sans:"Inter",ui-sans-serif,system-ui,sans-serif,"Apple Color Emoji","Segoe UI Emoji","Segoe UI Symbol","Noto Color Emoji";
+  --canvas:oklch(98.4% 0.003 247.858);--surface:#fff;--surface-muted:oklch(96.8% 0.007 247.896);
+  --line:oklch(92.9% 0.013 255.508);--line-strong:oklch(86.9% 0.022 252.894);
+  --ink:oklch(20.8% 0.042 265.755);--ink-muted:oklch(44.6% 0.043 257.281);--ink-subtle:oklch(70.4% 0.04 256.788);
+  --brand-50:oklch(97% 0.014 254.604);--brand-100:oklch(93.2% 0.032 255.585);--brand-600:oklch(54.6% 0.245 262.881);--brand-700:oklch(48.8% 0.243 264.376);--on-brand:#fff;
+  --success-subtle:oklch(97.9% 0.021 166.113);--success-fg:oklch(50.8% 0.118 165.612);
+  --danger:oklch(57.7% 0.245 27.325);--danger-subtle:oklch(97.1% 0.013 17.38);--danger-fg:oklch(50.5% 0.213 27.518);
+  --info-subtle:oklch(97.7% 0.013 236.62);--info-fg:oklch(50% 0.134 242.749);
+  --sbc:#fff;--sbc-active:oklch(97% 0.014 254.604);--sbc-ink:oklch(37.2% 0.044 257.287);--sbc-ink-active:oklch(20.8% 0.042 265.755);
+  --radius-card:1rem;--radius-control:.5rem;--radius-pill:9999px;
+  --shadow-card:0 1px 2px 0 rgb(15 23 42 / .04);
+  --shadow-overlay:0 12px 32px -4px rgb(15 23 42 / .16),0 2px 6px -2px rgb(15 23 42 / .08);
+  --topbar:4.5rem;--sidebar:17.5rem;--content:62.5rem;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font-family:var(--font-sans);font-size:1rem;line-height:1.5;color:var(--ink);background:var(--canvas);-webkit-font-smoothing:antialiased;min-height:100vh}
+h1,h2,h3,p,dl,dd{margin:0}
+ul,ol{list-style:none;margin:0;padding:0}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+input,select{font:inherit;color:inherit}
+[hidden]{display:none !important}
+.i{width:1.25rem;height:1.25rem;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.i-14{width:.875rem;height:.875rem}.i-16{width:1rem;height:1rem}.i-24{width:1.5rem;height:1.5rem}
+.sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.sprite{position:absolute;width:0;height:0;overflow:hidden}
+:focus-visible{outline:2px solid var(--brand-600);outline-offset:2px}
+.num{font-variant-numeric:tabular-nums}
+@media (prefers-reduced-motion:no-preference){
+  .tr{transition:background-color .15s ease,color .15s ease,border-color .15s ease}
+  .spin{animation:spin 1s linear infinite}
+  .pulse{animation:pulse 2s cubic-bezier(.4,0,.6,1) infinite}
+}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes pulse{50%{opacity:.5}}
+
+/* Marco: el estado #movil encierra la app en 390 px; las reglas angostas son consultas de contenedor. */
+.app{container-type:inline-size;container-name:app;min-height:100vh;background:var(--canvas)}
+html[data-state=movil] body{background:var(--line)}
+html[data-state=movil] .app{max-width:390px;margin:0 auto;box-shadow:var(--shadow-overlay)}
+
+/* Barra superior del colaborador (src/shell/topbar.rs) */
+.topbar{position:sticky;top:0;z-index:30;height:var(--topbar);display:flex;align-items:center;gap:.625rem;padding:0 1rem;background:var(--surface);border-bottom:1px solid var(--line)}
+.icon-btn{width:2.5rem;height:2.5rem;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-control);color:var(--ink);flex:none}
+.icon-btn:hover{background:var(--surface-muted)}
+.brand{display:flex;align-items:center;gap:.625rem;min-width:0}
+.brand-mark{width:2.25rem;height:2.25rem;border-radius:var(--radius-control);background:var(--brand-600);color:var(--on-brand);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:1.125rem;flex:none}
+.brand-name{font-size:1.125rem;line-height:1.75rem;font-weight:600;white-space:nowrap}
+.top-right{margin-left:auto;display:flex;align-items:center;gap:.5rem}
+.top-action{display:inline-flex;align-items:center;gap:.375rem;height:2.5rem;min-width:6.5rem;justify-content:center;padding:0 .75rem;border:1px solid var(--brand-600);border-radius:var(--radius-control);background:var(--surface);color:var(--brand-600);font-size:.875rem;font-weight:600;white-space:nowrap}
+.top-action:hover{background:var(--brand-50)}
+.bell{position:relative}
+.bell .count{position:absolute;top:.125rem;right:.125rem;min-width:1.125rem;height:1.125rem;padding:0 .3125rem;border-radius:var(--radius-pill);background:var(--danger);color:#fff;font-weight:600;font-size:.75rem;line-height:1.125rem;text-align:center;box-shadow:0 0 0 2px var(--surface)}
+.user-btn{display:flex;align-items:center;gap:.625rem;height:2.75rem;padding:0 .5rem 0 .25rem;border-radius:var(--radius-pill);text-align:left}
+.user-btn:hover{background:var(--surface-muted)}
+.user-txt{display:flex;flex-direction:column;line-height:1.1}
+.user-txt b{font-size:.875rem;font-weight:500}
+.user-txt small{font-size:.75rem;line-height:1rem;color:var(--ink-muted)}
+/* Menú lateral claro del colaborador (src/shell/sidebar.rs) */
+.shell{display:flex;align-items:flex-start}
+.sidebar{position:sticky;top:var(--topbar);width:var(--sidebar);flex:none;height:calc(100vh - var(--topbar));overflow-y:auto;background:var(--sbc);border-right:1px solid var(--line);padding:.75rem 1rem 1.5rem}
+.group+.group{margin-top:1rem}
+.group-title{height:2rem;display:flex;align-items:center;justify-content:space-between;padding:0 .625rem;font-weight:600;font-size:.75rem;line-height:1rem;letter-spacing:.025em;text-transform:uppercase;color:var(--ink-muted)}
+.nav-list{display:flex;flex-direction:column;gap:.8125rem;margin-top:.25rem}
+.nav-item{height:3rem;display:flex;align-items:center;gap:.5rem;padding:0 .5rem;border-radius:var(--radius-card);font-weight:600;font-size:1rem;line-height:1.5rem;color:var(--ink-muted)}
+.nav-item:hover{background:var(--surface-muted);color:var(--ink)}
+.nav-item[aria-current=page]{background:var(--sbc-active);color:var(--sbc-ink-active)}
+.nav-item[aria-current=page] .i{color:var(--brand-600)}
+.main{flex:1;min-width:0;padding:1.5rem 1.5rem 3rem}
+.wrap{max-width:var(--content);margin:0 auto}
+
+/* Botones (src/ui/button.rs) */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:.5rem;white-space:nowrap;border-radius:var(--radius-control);font-weight:600;font-size:.875rem;line-height:1.25rem;border:1px solid transparent}
+.btn-sm{height:2rem;padding:0 .75rem}
+.btn-md{height:2.5rem;padding:0 1rem}
+.btn-icon{width:2.5rem;padding:0}
+.btn-sm.btn-icon{width:2rem}
+.btn-outline{background:var(--surface);border-color:var(--brand-600);color:var(--brand-600)}
+.btn-outline:hover{background:var(--brand-50)}
+.btn-text{color:var(--brand-600)}
+.btn-text:hover{background:var(--brand-50)}
+.btn:disabled{background:var(--surface-muted);color:var(--ink-subtle);border-color:transparent;cursor:not-allowed}
+.btn-ghost{color:var(--ink-muted)}
+.btn-ghost:hover{background:var(--surface-muted);color:var(--ink)}
+
+/* Encabezado y pestañas (src/ui/page.rs) */
+.phd h1{font-size:1.875rem;line-height:2.25rem;font-weight:700}
+.phd p{margin-top:.25rem;color:var(--ink-muted)}
+.tabs{display:flex;gap:.25rem;margin-top:1.25rem;border-bottom:1px solid var(--line);overflow-x:auto}
+.tab{margin-bottom:-1px;display:inline-flex;align-items:center;gap:.5rem;height:2.5rem;padding:0 .5rem;border-bottom:2px solid transparent;border-radius:var(--radius-control) var(--radius-control) 0 0;font-size:.875rem;font-weight:600;color:var(--ink-muted);white-space:nowrap}
+.tab:hover{background:var(--surface-muted);color:var(--ink)}
+.tab[aria-current=page]{border-color:var(--brand-600);background:var(--brand-50);color:var(--brand-700)}
+
+/* Avatar (src/ui/avatar.rs) */
+.av{display:inline-flex;align-items:center;justify-content:center;flex:none;border-radius:var(--radius-pill);background:var(--brand-100);color:var(--brand-700);font-weight:600;line-height:1}
+.av-md{width:2.5rem;height:2.5rem;font-size:.875rem}
+
+/* Búsqueda y campos (src/ui/filter.rs, src/ui/form.rs) */
+.field{display:flex;flex-direction:column;gap:.375rem;margin-top:1.5rem}
+.field label{font-size:.875rem;font-weight:500}
+.search{display:flex;align-items:center;gap:.5rem;height:2.5rem;padding:0 .25rem 0 .75rem;border:1px solid var(--line-strong);border-radius:var(--radius-control);background:var(--surface);color:var(--ink-muted)}
+.search:focus-within{outline:2px solid var(--brand-600);outline-offset:0}
+.search input{flex:1;min-width:0;border:0;outline:0;background:transparent;font-size:.875rem;color:var(--ink)}
+.search input::placeholder{color:var(--ink-subtle)}
+.select{height:2.5rem;border:1px solid var(--line-strong);border-radius:var(--radius-control);background:var(--surface);padding:0 .75rem;font-size:.875rem}
+
+/* Resultado, tabla y pie (src/ui/table.rs) */
+.count{margin:1rem 0 .75rem;font-size:.875rem;color:var(--ink-muted)}
+.count b{color:var(--ink);font-weight:600}
+.tbl-card{overflow:hidden;border:1px solid var(--line);border-radius:var(--radius-card);background:var(--surface);box-shadow:var(--shadow-card)}
+table{width:100%;border-collapse:collapse;font-size:1rem}
+th{height:3.75rem;padding:0 1rem;background:var(--surface-muted);text-align:left;font-weight:600;color:var(--ink-muted);white-space:nowrap}
+th.act{width:3.5rem;padding:0 .5rem}
+.sort{display:inline-flex;align-items:center;gap:.375rem;height:2rem;margin-left:-.5rem;padding:0 .5rem;border-radius:var(--radius-control);font-weight:600;color:var(--ink-muted)}
+.sort:hover{background:var(--line);color:var(--ink)}
+.sort .i{color:var(--ink-subtle)}
+th[aria-sort] .sort{color:var(--ink)}
+th[aria-sort] .sort .i{color:var(--brand-600)}
+td{height:4rem;padding:.5rem 1rem;border-top:1px solid var(--line);vertical-align:middle}
+td.act{width:3.5rem;padding:.5rem}
+tbody tr:hover{background:var(--canvas)}
+.who{display:flex;align-items:center;gap:.75rem;min-width:0}
+.who-t{display:flex;flex-direction:column;min-width:0;line-height:1.25rem}
+.who-t a{font-weight:600;color:var(--ink)}
+.who-t a:hover{color:var(--brand-700);text-decoration:underline}
+.who-t small{font-size:.875rem;color:var(--ink-muted)}
+.mail{display:flex;align-items:center;gap:.25rem;min-width:0}
+.mail span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.copy{width:2rem;height:2rem;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-control);color:var(--ink-muted);flex:none}
+.copy:hover{background:var(--surface-muted);color:var(--ink)}
+.copy.done{color:var(--success-fg);background:var(--success-subtle)}
+.date{white-space:nowrap}
+.none{color:var(--ink-muted)}
+.mob-date{display:none}
+mark{background:var(--brand-100);color:inherit;border-radius:2px;padding:0 1px}
+.sk{display:block;height:.875rem;border-radius:var(--radius-control);background:var(--surface-muted)}
+.sk-av{width:2.5rem;height:2.5rem;border-radius:var(--radius-pill);background:var(--surface-muted);flex:none}
+.foot{display:flex;flex-direction:column;align-items:center;gap:.5rem;margin-top:1.25rem}
+.foot .n{font-size:.875rem;color:var(--ink-muted)}
+.foot-end{font-size:.875rem;color:var(--ink-muted)}
+/* Capa flotante: pegada al borde inferior de la ventana (fixed no sirve dentro del contenedor .app). */
+.dock{position:sticky;bottom:0;height:0;z-index:40}
+.to-top{position:absolute;right:1.5rem;bottom:1.5rem;box-shadow:var(--shadow-overlay)}
+.mob-area{display:none}
+.mob-sort{display:none}
+
+/* Estados vacíos, error y aviso (src/ui/feedback.rs) */
+.empty{display:flex;flex-direction:column;align-items:center;text-align:center;gap:.5rem;padding:3rem 1.5rem}
+.empty .ic{width:3.5rem;height:3.5rem;border-radius:var(--radius-pill);background:var(--brand-50);color:var(--brand-600);display:flex;align-items:center;justify-content:center;margin-bottom:.5rem}
+.empty h2{font-size:1rem;font-weight:600}
+.empty p{font-size:.875rem;color:var(--ink-muted);max-width:28rem}
+.empty .btn{margin-top:.5rem}
+.err{margin-top:1.5rem;border-radius:var(--radius-control);background:var(--danger-subtle);color:var(--danger-fg);padding:.75rem 1rem;font-size:.875rem}
+.toast{position:absolute;left:50%;bottom:1.5rem;transform:translateX(-50%);white-space:nowrap;display:flex;align-items:center;gap:.5rem;padding:.75rem 1rem;border-radius:var(--radius-control);background:var(--ink);color:#fff;font-size:.875rem;font-weight:500;box-shadow:var(--shadow-overlay);max-width:calc(100% - 2rem)}
+.toast .i{color:var(--success-subtle)}
+
+/* Angosto: sin menú lateral (pasa al botón Menú), la tabla se vuelve tarjetas apiladas. */
+@container app (max-width:1023px){
+  .sidebar{display:none}
+  .user-txt,.top-action span{display:none}
+  .top-action{min-width:0;width:2.5rem;padding:0}
+}
+@container app (max-width:640px){
+  .topbar{padding:0 .5rem;gap:.25rem}
+  .brand-name{display:none}
+  .hide-sm{display:none !important}
+  .main{padding:1rem 1rem 6rem}
+  .phd h1{font-size:1.5rem;line-height:2rem}
+  .tabs{margin-top:1rem}
+  .tab{flex:1;justify-content:center}
+  .mob-sort{display:flex;align-items:center;justify-content:space-between;gap:.75rem;margin-top:.75rem}
+  .mob-sort label{font-size:.875rem;font-weight:500}
+  .count{margin-top:.75rem}
+  table,tbody{display:block}
+  thead{display:none}
+  tbody tr{display:grid;grid-template-columns:1fr auto;gap:.25rem .5rem;padding:.875rem .75rem .875rem 1rem;border-top:1px solid var(--line)}
+  tbody tr:first-child{border-top:0}
+  td{display:block;height:auto;padding:0;border:0}
+  td.c-who{grid-column:1}
+  td.act{grid-column:2;grid-row:1;width:auto;padding:0}
+  td.c-mail{grid-column:1/3;padding-left:3.25rem;font-size:.875rem}
+  .mail{margin:-.375rem 0}
+  .mail span{white-space:normal;overflow-wrap:anywhere}
+  td.c-area,td.c-date{display:none}
+  .mob-date{display:block;grid-column:1/3;padding-left:3.25rem;font-size:.875rem;color:var(--ink-muted)}
+  .act .icon-btn{width:2.75rem;height:2.75rem}
+  .copy{width:2.75rem;height:2.75rem}
+  .mob-area{display:inline}
+  .to-top{right:1rem;bottom:1rem}
+  .toast{white-space:normal;width:calc(100% - 2rem)}
+}
+</style>
+</head>
+<body>
+<svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+  <symbol id="i-search-x" viewBox="0 0 24 24"><path d="m13.5 8.5-5 5"/><path d="m8.5 8.5 5 5"/><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5"/><path d="M12 17h.01"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+  <symbol id="i-house" viewBox="0 0 24 24"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-newspaper" viewBox="0 0 24 24"><path d="M15 18h-5"/><path d="M18 14h-8"/><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-4 0v-9a2 2 0 0 1 2-2h2"/><rect width="8" height="4" x="10" y="6" rx="1"/></symbol>
+  <symbol id="i-award" viewBox="0 0 24 24"><path d="m15.477 12.89 1.515 8.526a.5.5 0 0 1-.81.47l-3.58-2.687a1 1 0 0 0-1.197 0l-3.586 2.686a.5.5 0 0 1-.81-.469l1.514-8.526"/><circle cx="12" cy="8" r="6"/></symbol>
+  <symbol id="i-calendar-days" viewBox="0 0 24 24"><path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M8 13h.01"/><path d="M12 13h.01"/><path d="M16 13h.01"/><path d="M8 17h.01"/><path d="M12 17h.01"/><path d="M16 17h.01"/></symbol>
+  <symbol id="i-gift" viewBox="0 0 24 24"><path d="M12 7v14"/><path d="M20 11v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8"/><path d="M7.5 7a1 1 0 0 1 0-5A4.8 8 0 0 1 12 7a4.8 8 0 0 1 4.5-5 1 1 0 0 1 0 5"/><rect x="3" y="7" width="18" height="4" rx="1"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/></symbol>
+  <symbol id="i-calendar-clock" viewBox="0 0 24 24"><path d="M16 2v3"/><path d="M17 15.5v1.7l1 .625"/><path d="M21 8.936V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.935"/><path d="M3 9h9.873"/><path d="M8 2v3"/><circle cx="17" cy="17" r="5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-circle-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/></symbol>
+  <symbol id="i-network" viewBox="0 0 24 24"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+  <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol>
+  <symbol id="i-arrow-up-down" viewBox="0 0 24 24"><path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-loader" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></symbol>
+</svg>
+
+<div class="app">
+<a class="sr" href="#contenido">Ir al contenido</a>
+<header class="topbar">
+  <button class="icon-btn tr" type="button" aria-label="Menú lateral" aria-controls="menu-lateral" aria-expanded="true"><svg class="i"><use href="#i-menu"/></svg></button>
+  <a class="brand" href="#" aria-label="Nexo Demo, ir al inicio"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name" aria-hidden="true">Nexo Demo</span></a>
+  <div class="top-right">
+    <a class="top-action tr" href="#" aria-label="Iniciar jornada"><svg class="i i-16" aria-hidden="true"><use href="#i-clock"/></svg><span>Iniciar jornada</span></a>
+    <button class="icon-btn tr hide-sm" type="button" aria-label="Ayuda" title="Ayuda"><svg class="i"><use href="#i-help"/></svg></button>
+    <button class="icon-btn bell tr" type="button" aria-label="Notificaciones, 2 sin leer" title="Notificaciones"><svg class="i"><use href="#i-bell"/></svg><span class="count" aria-hidden="true">2</span></button>
+    <button class="user-btn tr" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Menú de Martina Sosa"><span class="av av-md" aria-hidden="true">MS</span><span class="user-txt" aria-hidden="true"><b>Martina Sosa</b><small>Colaborador</small></span></button>
+  </div>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" id="menu-lateral">
+    <nav aria-label="Navegación principal">
+      <div class="group"><p class="group-title">Comunicación</p>
+        <ul class="nav-list">
+          <li><a class="nav-item tr" href="#"><svg class="i i-24" aria-hidden="true"><use href="#i-house"/></svg><span>Muro</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i i-24" aria-hidden="true"><use href="#i-newspaper"/></svg><span>Noticias</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i i-24" aria-hidden="true"><use href="#i-award"/></svg><span>Reconocimientos</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i i-24" aria-hidden="true"><use href="#i-calendar-days"/></svg><span>Celebraciones</span></a></li>
+        </ul>
+      </div>
+      <div class="group"><p class="group-title">Mi trabajo</p>
+        <ul class="nav-list">
+          <li><a class="nav-item tr" href="#"><svg class="i i-24" aria-hidden="true"><use href="#i-calendar"/></svg><span>Vacaciones</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i i-24" aria-hidden="true"><use href="#i-clock"/></svg><span>Asistencia</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i i-24" aria-hidden="true"><use href="#i-calendar-clock"/></svg><span>Turnos</span></a></li>
+        </ul>
+      </div>
+      <div class="group"><p class="group-title">Personas</p>
+        <ul class="nav-list">
+          <li data-hide="sin-permiso"><a class="nav-item tr" href="#" aria-current="page"><svg class="i i-24" aria-hidden="true"><use href="#i-users"/></svg><span>Directorio</span></a></li>
+          <li data-hide="sin-permiso"><a class="nav-item tr" href="03-organigrama.html"><svg class="i i-24" aria-hidden="true"><use href="#i-network"/></svg><span>Organigrama</span></a></li>
+          <li><a class="nav-item tr" href="#"><svg class="i i-24" aria-hidden="true"><use href="#i-user"/></svg><span>Mi legajo</span></a></li>
+        </ul>
+      </div>
+    </nav>
+  </aside>
+
+  <main class="main" id="contenido">
+    <div class="wrap">
+      <header class="phd"><h1 id="titulo">Personas</h1></header>
+
+      <div data-hide="sin-permiso">
+        <nav class="tabs" aria-label="Vistas de Personas">
+          <a class="tab tr" href="#" aria-current="page"><svg class="i i-16" aria-hidden="true"><use href="#i-users"/></svg>Directorio</a>
+          <a class="tab tr" href="03-organigrama.html"><svg class="i i-16" aria-hidden="true"><use href="#i-network"/></svg>Organigrama</a>
+        </nav>
+
+        <form class="field" role="search" onsubmit="return false">
+          <label for="q">Búsqueda</label>
+          <div class="search">
+            <svg class="i" aria-hidden="true"><use href="#i-search"/></svg>
+            <input id="q" type="search" placeholder="Buscar por nombre o email de la persona" autocomplete="off">
+            <button class="copy tr" type="button" aria-label="Limpiar búsqueda" title="Limpiar búsqueda" data-show="buscar sin-resultados" data-go="base"><svg class="i i-16"><use href="#i-x"/></svg></button>
+          </div>
+        </form>
+
+        <div class="mob-sort">
+          <label for="orden">Ordenar por</label>
+          <select id="orden" class="select"><option>Nombre (A a Z)</option><option>Fecha de ingreso</option></select>
+        </div>
+
+        <p class="count" id="count" role="status" aria-live="polite"></p>
+
+        <div class="tbl-card">
+          <table data-hide="sin-resultados">
+            <caption class="sr">Personas de Nexo Demo</caption>
+            <thead><tr>
+              <th scope="col" id="th-nombre"><button class="sort tr" type="button" data-go="base">Nombre<svg class="i i-16" aria-hidden="true"><use href="#i-arrow-up"/></svg></button></th>
+              <th scope="col">Email</th>
+              <th scope="col">Área</th>
+              <th scope="col" id="th-ingreso"><button class="sort tr" type="button" data-go="orden-ingreso">Fecha de ingreso<svg class="i i-16" aria-hidden="true"><use href="#i-arrow-up-down"/></svg></button></th>
+              <th scope="col" class="act"><span class="sr">Organigrama</span></th>
+            </tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+          <div class="empty" data-show="sin-resultados">
+            <span class="ic" aria-hidden="true"><svg class="i i-24"><use href="#i-search-x"/></svg></span>
+            <h2>No encontramos personas para «rodrigues»</h2>
+            <p>Revisá cómo está escrito o probá con una parte del nombre o del email.</p>
+            <button class="btn btn-md btn-outline tr" type="button" data-go="base">Limpiar búsqueda</button>
+          </div>
+        </div>
+
+        <div class="foot" id="foot" data-hide="cargando sin-resultados">
+          <button class="btn btn-md btn-outline tr" type="button" data-show="base orden-ingreso copiado movil" data-go="cargando-mas">Cargar más</button>
+          <button class="btn btn-md btn-outline" type="button" disabled data-show="cargando-mas"><svg class="i i-16 spin" aria-hidden="true"><use href="#i-loader"/></svg>Cargando…</button>
+          <p class="foot-end" data-show="fin">Llegaste al final de la lista.</p>
+          <p class="n num" id="n"></p>
+        </div>
+      </div>
+
+      <p class="err" role="alert" data-show="sin-permiso">No tenés permisos para esta acción.</p>
+    </div>
+  </main>
+</div>
+
+<div class="dock">
+  <button class="btn btn-md btn-outline to-top tr" type="button" data-show="cargando-mas fin" data-go="base"><svg class="i i-16" aria-hidden="true"><use href="#i-arrow-up"/></svg>Ir al principio</button>
+  <p class="toast" role="status" data-show="copiado"><svg class="i i-16" aria-hidden="true"><use href="#i-circle-check"/></svg>Copiaste el email de Camila González.</p>
+</div>
+</div>
+<script>
+/* Estados del artboard: cada estado tiene su ancla (#estado) y se abre con un clic en los controles con data-go.
+   #base #buscar #sin-resultados #cargando #cargando-mas #fin #copiado #orden-ingreso #sin-permiso #movil */
+const STATES=['base','buscar','sin-resultados','cargando','cargando-mas','fin','copiado','orden-ingreso','sin-permiso','movil'];
+const ico=(id,c)=>`<svg class="i ${c||''}" aria-hidden="true"><use href="#i-${id}"/></svg>`;
+/* [iniciales, nombre, puesto, área, email, ingreso] ; puesto o ingreso vacíos = dato faltante */
+const P={
+  ar:['AR','Agustín Romero','Analista de datos','Tecnología','agustin.romero@nexodemo.com.ar','14/03/2022'],
+  am:['AM','Ana Paula Medina','Ejecutiva de cuentas','Comercial','anapaula.medina@nexodemo.com.ar','02/11/2020'],
+  bc:['BC','Belén Castro','Analista de liquidación de sueldos','Personas','belen.castro@nexodemo.com.ar','21/06/2019'],
+  ba:['BA','Bruno Acosta','Técnico de mantenimiento','Operaciones','bruno.acosta@nexodemo.com.ar','08/01/2024'],
+  cg:['CG','Camila González','Diseñadora UX','Tecnología','camila.gonzalez@nexodemo.com.ar','17/05/2023'],
+  cb:['CB','Carolina Benítez','Directora general','Dirección','carolina.benitez@nexodemo.com.ar','01/08/2015'],
+  df:['DF','Diego Fernández','Jefe de depósito','Operaciones','diego.fernandez@nexodemo.com.ar',''],
+  et:['ET','Emiliano Torres','Gerente de administración y finanzas','Finanzas','emiliano.torres@nexodemo.com.ar','03/04/2018'],
+  fg:['FG','Florencia Gómez','Responsable de RR.HH.','Personas','florencia.gomez@nexodemo.com.ar','12/09/2016'],
+  gp:['GP','Gonzalo Pereyra','Vendedor','Comercial','gonzalo.pereyra@nexodemo.com.ar','25/10/2025'],
+  lg:['LG','Lucía González','Recepcionista','Operaciones','lucia.gonzalez@nexodemo.com.ar','10/02/2025'],
+  nr:['NR','Natalia Ríos','Gerenta de operaciones','Operaciones','natalia.rios@nexodemo.com.ar','06/03/2017'],
+  lf:['LF','Lucas Ferreyra','Líder de Tecnología','Tecnología','lucas.ferreyra@nexodemo.com.ar','15/10/2018'],
+  pd:['PD','Pablo Díaz','Gerente comercial','Comercial','pablo.diaz@nexodemo.com.ar','04/02/2020'],
+  hv:['HV','Héctor Villalba','Chofer de reparto','Operaciones','hector.villalba@nexodemo.com.ar','11/01/2021'],
+  ms:['MS','Martina Sosa','Desarrolladora backend','Tecnología','martina.sosa@nexodemo.com.ar','01/03/2021'],
+  rl:['RL','Ramiro Ledesma','','Operaciones','ramiro.ledesma@nexodemo.com.ar','09/12/2026'],
+  rp:['RP','Ricardo Paz','Analista de compras','Finanzas','ricardo.paz@nexodemo.com.ar','20/08/2022'],
+  sl:['SL','Sebastián Luna','Supervisor de turno','Operaciones','sebastian.luna@nexodemo.com.ar','13/07/2021'],
+  sh:['SH','Sofía Herrera','Analista de selección','Personas','sofia.herrera@nexodemo.com.ar','01/06/2026'],
+  si:['SI','Sol Ibarra','Analista QA','Tecnología','sol.ibarra@nexodemo.com.ar','05/06/2023'],
+  tq:['TQ','Tomás Quiroga','Ingeniero DevOps','Tecnología','tomas.quiroga@nexodemo.com.ar','22/11/2022'],
+  vr:['VR','Valentina Ruiz','Ejecutiva de cuentas','Comercial','valentina.ruiz@nexodemo.com.ar','07/04/2025'],
+  vs:['VS','Victoria Sánchez','Asistente administrativa','Finanzas','victoria.sanchez@nexodemo.com.ar',''],
+  xc:['XC','Ximena Cabral','Repositora','Operaciones','ximena.cabral@nexodemo.com.ar','18/09/2024'],
+  yo:['YO','Yamila Ortiz','Vendedora','Comercial','yamila.ortiz@nexodemo.com.ar','30/10/2023']
+};
+const LISTS={
+  base:['ar','am','bc','ba','cg','cb','df','et','fg','gp'],
+  buscar:['cg','gp','lg'],
+  fin:['rl','rp','sl','sh','si','tq','vr','vs','xc','yo'],
+  ingreso:['cb','fg','nr','et','lf','bc','pd','am','hv','ms']
+};
+const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+const hl=(s,q)=>{if(!q) return esc(s); const i=s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').indexOf(q); return i<0?esc(s):esc(s.slice(0,i))+'<mark>'+esc(s.slice(i,i+q.length))+'</mark>'+esc(s.slice(i+q.length));};
+const profile=k=>k==='ms'?'02-perfil-publico.html#propio':k==='rl'?'02-perfil-publico.html#datos-faltantes':'02-perfil-publico.html';
+function row(k,q,copied){
+  const [ini,name,job,area,mail,date]=P[k];
+  const jobTxt=job?esc(job):'<span class="none">Sin puesto</span>';
+  const dateTxt=date?date:'<span aria-hidden="true">-</span><span class="sr">Sin fecha de ingreso</span>';
+  const copy=copied?`<button class="copy done" type="button" aria-label="Email de ${name} copiado" title="Email copiado">${ico('check','i-16')}</button>`:`<button class="copy tr" type="button" aria-label="Copiar el email de ${name}" title="Copiar email" data-go="copiado">${ico('copy','i-16')}</button>`;
+  return `<tr><td class="c-who"><div class="who"><span class="av av-md" aria-hidden="true">${ini}</span><div class="who-t"><a href="${profile(k)}">${hl(name,q)}</a><small>${jobTxt}<span class="mob-area"> · ${esc(area)}</span></small></div></div></td>`+
+    `<td class="c-mail"><div class="mail"><span>${hl(mail,q).replace('@','@<wbr>')}</span>${copy}</div></td>`+
+    `<td class="c-area">${esc(area)}</td><td class="c-date date num">${dateTxt}</td>`+
+    `<td class="mob-date">${date?'Ingresó el '+date:'Sin fecha de ingreso'}</td>`+
+    `<td class="act"><a class="icon-btn tr" href="03-organigrama.html#desde-directorio" aria-label="Ver a ${name} en el organigrama" title="Ver en el organigrama">${ico('network')}</a></td></tr>`;
+}
+const skel=n=>Array.from({length:n},()=>`<tr aria-hidden="true"><td class="c-who"><div class="who"><span class="sk-av pulse"></span><span class="sk pulse" style="width:10rem"></span></div></td><td class="c-mail"><span class="sk pulse" style="width:14rem"></span></td><td class="c-area"><span class="sk pulse" style="width:6rem"></span></td><td class="c-date"><span class="sk pulse" style="width:5.5rem"></span></td><td class="mob-date"></td><td class="act"></td></tr>`).join('');
+function render(s){
+  const q={buscar:'gonz','sin-resultados':'rodrigues'}[s]||'';
+  document.getElementById('q').value=q;
+  const list=s==='buscar'?LISTS.buscar:s==='fin'?LISTS.fin:s==='orden-ingreso'?LISTS.ingreso:LISTS.base;
+  let html='';
+  if(s==='cargando') html=skel(6);
+  else if(s!=='sin-resultados'&&s!=='sin-permiso') html=list.map(k=>row(k,q,s==='copiado'&&k==='cg')).join('')+(s==='cargando-mas'?skel(3):'');
+  document.getElementById('rows').innerHTML=html;
+  const byDate=s==='orden-ingreso';
+  const thN=document.getElementById('th-nombre'), thI=document.getElementById('th-ingreso');
+  thN.toggleAttribute('aria-sort',!byDate); if(!byDate) thN.setAttribute('aria-sort','ascending');
+  thI.toggleAttribute('aria-sort',byDate); if(byDate) thI.setAttribute('aria-sort','ascending');
+  thN.querySelector('use').setAttribute('href',byDate?'#i-arrow-up-down':'#i-arrow-up');
+  thI.querySelector('use').setAttribute('href',byDate?'#i-arrow-up':'#i-arrow-up-down');
+  document.getElementById('orden').selectedIndex=byDate?1:0;
+  const total=s==='buscar'?3:s==='sin-resultados'?0:54;
+  document.getElementById('count').innerHTML=s==='cargando'?'Buscando personas…':
+    `<b class="num">${total}</b> ${total===1?'persona encontrada':'personas encontradas'}${q?` para «${q}»`:''}${byDate?' · ordenadas por fecha de ingreso, de la más antigua a la más nueva':''}`;
+  document.getElementById('n').textContent=s==='fin'?'54 de 54':s==='buscar'?'3 de 3':'10 de 54';
+}
+function apply(){
+  let s=location.hash.slice(1); if(!STATES.includes(s)) s='base';
+  document.documentElement.dataset.state=s;
+  const has=(el,a)=>el.getAttribute(a).split(' ').includes(s);
+  document.querySelectorAll('[data-show]').forEach(el=>{el.hidden=!has(el,'data-show')});
+  document.querySelectorAll('[data-hide]').forEach(el=>{el.hidden=has(el,'data-hide')});
+  render(s);
+  if(s==='fin'||s==='cargando-mas') document.getElementById('foot').scrollIntoView({block:'end'}); else scrollTo(0,0);
+}
+document.addEventListener('click',e=>{const g=e.target.closest('[data-go]'); if(g){e.preventDefault(); const t=g.dataset.go; if(location.hash.slice(1)===t) apply(); else location.hash=t;}});
+document.getElementById('orden').addEventListener('change',e=>{location.hash=e.target.selectedIndex?'orden-ingreso':'movil';});
+addEventListener('hashchange',apply);
+apply();
+</script>
+</body>
+</html>

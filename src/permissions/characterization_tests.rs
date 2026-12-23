@@ -503,11 +503,15 @@ pub(super) fn collaborator_rows(posts: &Posts) -> Vec<Row> {
         row("employees.rs:93 my_employee", P::OwnProfile, C(Pass), call!(|c| verdict(my_employee().await))),
         row("employees.rs:104 list_departments", P::OrgChart, C(Pass), call!(|c| verdict(list_departments().await))),
         row("orgchart.rs:32 org_chart", P::OrgChart, C(Pass), call!(|c| verdict(crate::orgchart::org_chart().await))),
-        row("orgchart.rs:120 org_chart beyond one's área", P::OrgChart, A, call!(|c| {
+        row("people.rs list_people", P::Directory, C(Pass), call!(|c| verdict(crate::people::list_people(
+            crate::people::PeopleInput { search: String::new(), sort_slug: "nombre".into() }, None).await))),
+        // T4 of `odd/tasks/personas.md` (S5): the reach is the company for
+        // every holder; before, Administrador only (`A`).
+        row("orgchart.rs:120 org_chart beyond one's área", P::OrgChart, C(Pass), call!(|c| {
             let mine = area_of(&c.pool, c.user.employee_id).await;
             match crate::orgchart::org_chart().await {
-                Ok((forest, _)) => {
-                    let mut stack: Vec<&crate::orgchart::OrgNode> = forest.iter().collect();
+                Ok(chart) => {
+                    let mut stack: Vec<&crate::orgchart::OrgNode> = chart.tree.iter().collect();
                     let mut beyond = false;
                     while let Some(node) = stack.pop() {
                         beyond |= node.department_id != mine;
@@ -639,6 +643,7 @@ pub(super) fn collaborator_rows(posts: &Posts) -> Vec<Row> {
         ("shell/nav.rs Vacaciones", "Vacaciones", P::LeaveRequestOwn, Deny),
         ("shell/nav.rs Asistencia", "Asistencia", P::Clock, Deny),
         ("shell/nav.rs Turnos", "Turnos", P::ScheduleOwn, Deny),
+        ("shell/nav.rs Directorio", "Directorio", P::Directory, Pass),
         ("shell/nav.rs Mi legajo", "Mi legajo", P::OwnProfile, Pass),
         ("shell/nav.rs Organigrama", "Organigrama", P::OrgChart, Pass),
     ] {
@@ -1504,7 +1509,8 @@ const EXCLUDED: [&str; 1] = ["`auth.rs` `current_user`/`login`/`logout`"];
 /// No row of the inventory silently disappears (rule 6 of the second part
 /// of T9): the 171 rows of the proof of T7 are all characterized here (115
 /// in steps 1 and 2, 56 in steps 3 to 5; no row is compared with the old
-/// guards any more), and every row of the table of `super` is either
+/// guards any more), plus the 2 of the directory (T2 of
+/// `odd/tasks/personas.md`), and every row of the table of `super` is either
 /// excluded ([`EXCLUDED`]) or migrated with each permission it names
 /// characterized by some row.
 #[test]
@@ -1515,8 +1521,8 @@ fn every_inventory_row_is_characterized_or_excluded() {
     let sites: BTreeSet<&str> = rows.iter().map(|row| row.site).collect();
     assert_eq!(sites.len(), rows.len(), "a row is characterized twice");
     assert_eq!(rows.len(), CHARACTERIZED, "the reconciliation changed");
-    assert_eq!(CHARACTERIZED, 115 + 56);
-    assert_eq!(CHARACTERIZED, 171);
+    assert_eq!(CHARACTERIZED, 115 + 56 + 2);
+    assert_eq!(CHARACTERIZED, 173);
     let pinned: BTreeSet<P> = rows.iter().map(|row| row.permission).collect();
     let missing: Vec<P> = P::all().filter(|p| !pinned.contains(p)).collect();
     assert!(missing.is_empty(), "permissions without a row: {missing:?}");
@@ -1558,5 +1564,7 @@ fn every_inventory_row_is_characterized_or_excluded() {
 }
 
 /// The rows characterized here: 64 of step 1, 51 of step 2, 24 of step 3
-/// (Turnos), 11 of step 4 (Control horario) and 21 of step 5 (Vacaciones).
-const CHARACTERIZED: usize = 171;
+/// (Turnos), 11 of step 4 (Control horario) and 21 of step 5 (Vacaciones),
+/// and 2 of the directory (T2 of `odd/tasks/personas.md`: its server
+/// function and its entry of the navigation).
+const CHARACTERIZED: usize = 173;

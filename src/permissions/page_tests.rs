@@ -1165,9 +1165,13 @@ fn the_legajo_of_colaborador_stays_chosen() {
         );
         // Neither its own check nor "Seleccionar todo" takes it out.
         draft.toggle(Permission::OwnProfile);
-        draft.toggle_module(Module::Usuarios);
         draft.apply();
         assert!(!draft.dirty());
+        // "Seleccionar todo" takes out the rest of its module (the
+        // directory, T2 of `odd/tasks/personas.md`), never it.
+        draft.toggle_module(Module::Usuarios);
+        draft.apply();
+        assert_eq!(draft.removed(), [Permission::Directory]);
         assert!(draft
             .chosen
             .get_untracked()
@@ -1175,6 +1179,9 @@ fn the_legajo_of_colaborador_stays_chosen() {
         // Another one of the same role still goes.
         draft.toggle(Permission::WallView);
         draft.apply();
-        assert_eq!(draft.removed(), [Permission::WallView]);
+        assert_eq!(
+            draft.removed(),
+            [Permission::Directory, Permission::WallView]
+        );
     });
 }

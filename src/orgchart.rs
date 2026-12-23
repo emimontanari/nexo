@@ -1,17 +1,33 @@
-//! Organigrama: the reporting-line tree derived from `employees.manager_id`.
+//! Organigrama (T4 of `odd/tasks/personas.md`, issue #96; S3, S5 and
+//! S10): the reporting lines of the company, derived from
+//! `employees.manager_id`, drawn as cards on a canvas.
 //!
-//! The server function fetches every employee once, assembles the forest in
-//! memory (cycle-safe) and hands it to the client, which renders it with
-//! per-branch expand/collapse and a department filter. Non-admins only see
-//! their own department's slice of the organization.
+//! Whoever holds `organigrama.ver` sees every active person of their own
+//! company (S5: «Toda la empresa, en directorio y organigrama»), also an
+//! account without a legajo (S18). The server function fetches the
+//! company's active people once and assembles the forest in memory
+//! (cycle-safe); each node carries only what its card shows ([`OrgNode`]).
+//! The canvas is laid out by a pure function ([`layout`]), so the server
+//! renders the same page the browser shows; the branches open at first are
+//! the top of the company and the chain down to the reader, and the área
+//! filter (`?area=<id>`) keeps the área's people and their chain of
+//! managers from other áreas as «Otra área» cards (S10).
 
+use chrono::NaiveDate;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use uuid::Uuid;
 
-/// One node of the org chart: an employee plus their direct reports.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+pub mod canvas;
+pub mod layout;
+pub mod tree;
+pub mod view;
+
+pub use canvas::OrgChartPage;
+
+/// One node of the org chart: what its card shows, plus its direct
+/// reports.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrgNode {
     pub id: Uuid,
     pub first_name: String,
@@ -19,27 +35,70 @@ pub struct OrgNode {
     pub position: String,
     pub department: Option<String>,
     pub department_id: Option<Uuid>,
+    /// Directory data (R1-001 of the T4 review): only for a reader who
+    /// holds `usuarios.ver_directorio`; otherwise not in the answer at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    /// For the seniority chip ([`layout::seniority_chip`]).
+    pub hire_date: NaiveDate,
+    /// How many active people report to them directly (oneself never).
+    pub reports: u32,
     pub children: Vec<OrgNode>,
 }
 
-/// The chart for the signed-in user: the reporting forest plus the
-/// departments list (for the area filter).
-#[server]
-pub async fn org_chart() -> Result<(Vec<OrgNode>, Vec<crate::employees::Department>), ServerFnError>
-{
-    use crate::auth::ssr::pool;
-    use crate::permissions::{ssr::signed_in, Permission};
-
-    let (user, grants) = signed_in().await?;
-    grants.check(Permission::OrgChart)?;
-    let pool = pool().await?;
-    crate::orgchart::ssr::org_chart(&pool, &user).await
+impl OrgNode {
+    /// "Nombre Apellido".
+    pub fn full_name(&self) -> String {
+        format!("{} {}", self.first_name, self.last_name)
+    }
 }
 
-/// The filter `<select>` value as a department id; an empty or unparsable
-/// value means "no filter".
-fn parse_filter(value: &str) -> Option<Uuid> {
+/// The chart for the signed-in user.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChartData {
+    /// The reporting forest of the company's active people.
+    pub tree: Vec<OrgNode>,
+    /// The áreas of the company (the filter).
+    pub departments: Vec<crate::employees::Department>,
+    /// The company's day (the seniority chips).
+    pub today: NaiveDate,
+    /// The reader's legajo, if they have one (their card says «Vos»).
+    pub me: Option<Uuid>,
+}
+
+/// The chart for the signed-in user: the company's forest, its áreas, the
+/// company's day and the reader's legajo.
+#[server]
+pub async fn org_chart() -> Result<ChartData, ServerFnError> {
+    use crate::auth::access::ssr::request_instant;
+    use crate::auth::ssr::pool;
+    use crate::permissions::{ssr::require, Permission};
+
+    let (user, grants) = require(Permission::OrgChart).await?;
+    let pool = pool().await?;
+    let now = request_instant().await;
+    crate::leaves::failures::masked(
+        "org_chart",
+        user.tenant_id,
+        crate::orgchart::ssr::org_chart_at(&pool, &user, &grants, now).await,
+    )
+}
+
+/// The id a URL parameter carries, if it is one (an empty or unparsable
+/// value is none).
+fn parse_id(value: &str) -> Option<Uuid> {
     Uuid::parse_str(value.trim()).ok()
+}
+
+/// The área filter's value (`?area=`) as a department id; an empty or
+/// unparsable value means "no filter".
+fn parse_filter(value: &str) -> Option<Uuid> {
+    parse_id(value)
+}
+
+/// The person the URL asks for (`?persona=`), if the value is an id.
+fn parse_person_id(value: &str) -> Option<Uuid> {
+    parse_id(value)
 }
 
 /// Whether `node` is shown under the active department filter: a member of
@@ -64,13 +123,36 @@ fn node_visible(node: &OrgNode, filter: Option<Uuid>) -> bool {
 
 #[cfg(feature = "ssr")]
 pub mod ssr {
-    use super::OrgNode;
+    use super::{ChartData, OrgNode};
     use crate::auth::AuthUser;
-    use crate::employees::{Department, Employee};
+    use crate::employees::Employee;
+    use crate::permissions::ssr::Grants;
+    use crate::permissions::Permission;
+    use chrono::{DateTime, Utc};
     use leptos::prelude::*;
     use sqlx::PgPool;
     use std::collections::{HashMap, HashSet};
     use uuid::Uuid;
+
+    /// Whether the nodes carry each person's e-mail (R1-001 and R2-007 of
+    /// the reviews of T4 and T5): a colleague's e-mail is directory data,
+    /// so only a reader who holds `usuarios.ver_directorio` gets it.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum EmailAccess {
+        Shown,
+        Hidden,
+    }
+
+    impl EmailAccess {
+        /// What the holder of `grants` gets.
+        pub fn of(grants: &Grants) -> Self {
+            if grants.holds(Permission::Directory) {
+                EmailAccess::Shown
+            } else {
+                EmailAccess::Hidden
+            }
+        }
+    }
 
     // Same join shape as employees::ssr::EMPLOYEE_SELECT, duplicated on
     // purpose so this unit stays disjoint from src/employees.rs.
@@ -83,61 +165,36 @@ pub mod ssr {
         LEFT JOIN departments d ON d.id = e.department_id AND d.tenant_id = e.tenant_id \
         LEFT JOIN employees m ON m.id = e.manager_id AND m.tenant_id = e.tenant_id";
 
-    /// Which employees the viewer may see.
-    enum Scope {
-        /// The whole organization (admin).
-        Full,
-        /// One department's slice (non-admin linked to an employee).
-        Department(Uuid),
-        /// Nothing (non-admin without a linked employee or department).
-        Empty,
-    }
-
-    /// The pool-level chart builder: resolves what `user` may see, fetches
-    /// the employees of the user's tenant once and assembles the reporting
-    /// forest. Nothing outside `user.tenant_id` is ever read.
-    pub async fn org_chart(
+    /// The chart of `user`'s company at instant `now`: every active person
+    /// of the company (the reach of `organigrama.ver` is the company for
+    /// every holder, S5), its áreas, the company's day and the reader's
+    /// legajo. Nothing outside `user.tenant_id` is ever read.
+    pub async fn org_chart_at(
         pool: &PgPool,
         user: &AuthUser,
-    ) -> Result<(Vec<OrgNode>, Vec<Department>), ServerFnError> {
-        let scope = scope_for(pool, user).await?;
+        grants: &Grants,
+        now: DateTime<Utc>,
+    ) -> Result<ChartData, ServerFnError> {
         let rows = fetch_employees(pool, user.tenant_id).await?;
-        let scoped: Vec<&Employee> = match scope {
-            Scope::Full => rows.iter().collect(),
-            Scope::Department(department) => rows
-                .iter()
-                .filter(|employee| employee.department_id == Some(department))
-                .collect(),
-            Scope::Empty => Vec::new(),
-        };
-        let tree = build_forest(&scoped);
+        let all: Vec<&Employee> = rows.iter().collect();
+        // A colleague's e-mail is directory data.
+        let emails = EmailAccess::of(grants);
+        let tree = build_forest(&all, emails);
         let departments =
             crate::employees::ssr::list_departments_in_tenant(pool, user.tenant_id).await?;
-        Ok((tree, departments))
-    }
-
-    /// Admins see everything; anyone else sees their linked employee's
-    /// department, or nothing when unlinked or department-less.
-    async fn scope_for(pool: &PgPool, user: &AuthUser) -> Result<Scope, ServerFnError> {
-        if crate::permissions::ssr::over_company(user, crate::permissions::Permission::OrgChart) {
-            return Ok(Scope::Full);
-        }
-        match user.employee_id {
-            Some(employee_id) => {
-                let employee =
-                    crate::employees::ssr::get_in_tenant(pool, user.tenant_id, employee_id).await?;
-                Ok(match employee.and_then(|employee| employee.department_id) {
-                    Some(department) => Scope::Department(department),
-                    None => Scope::Empty,
-                })
-            }
-            None => Ok(Scope::Empty),
-        }
+        let today = crate::leaves::clock::today_at(pool, user.tenant_id, now).await?;
+        Ok(ChartData {
+            tree,
+            departments,
+            today,
+            me: user.employee_id,
+        })
     }
 
     /// The tenant's active employees at once, ordered by name; the tree
     /// keeps this order. Deactivated legajos are left out: their reports
-    /// become roots (their manager is missing from the set).
+    /// become roots (their manager is missing from the set) and they count
+    /// as nobody's report.
     async fn fetch_employees(
         pool: &PgPool,
         tenant_id: Uuid,
@@ -152,12 +209,11 @@ pub mod ssr {
         Ok(rows)
     }
 
-    /// Assembles the forest from the already-scoped rows.
+    /// Assembles the forest from the active rows.
     ///
     /// A root is an employee whose manager is missing from the set: no
-    /// manager at all, or a manager outside the scoped slice (a department
-    /// head whose own manager lives in another area). Children keep the
-    /// fetch order (last_name, first_name).
+    /// manager at all, or an inactive one. Children keep the fetch order
+    /// (last_name, first_name).
     ///
     /// Cycle safety: writes reject manager loops, but a direct SQL write
     /// could still produce one, so every emitted node goes into `visited`
@@ -165,7 +221,7 @@ pub mod ssr {
     /// emitted again — the build always terminates and a cycle member
     /// appears exactly once, at its first position. Rows no root reaches
     /// (a pure cycle has no root) become extra roots in fetch order.
-    fn build_forest(rows: &[&Employee]) -> Vec<OrgNode> {
+    fn build_forest(rows: &[&Employee], emails: EmailAccess) -> Vec<OrgNode> {
         let ids: HashSet<Uuid> = rows.iter().map(|employee| employee.id).collect();
         let mut children_of: HashMap<Uuid, Vec<&Employee>> = HashMap::new();
         let mut roots: Vec<&Employee> = Vec::new();
@@ -184,13 +240,13 @@ pub mod ssr {
         let mut forest: Vec<OrgNode> = Vec::new();
         for employee in roots {
             if visited.insert(employee.id) {
-                forest.push(build_node(employee, &children_of, &mut visited));
+                forest.push(build_node(employee, &children_of, &mut visited, emails));
             }
         }
 
         for employee in rows.iter().copied() {
             if visited.insert(employee.id) {
-                forest.push(build_node(employee, &children_of, &mut visited));
+                forest.push(build_node(employee, &children_of, &mut visited, emails));
             }
         }
         forest
@@ -201,13 +257,18 @@ pub mod ssr {
         employee: &Employee,
         children_of: &HashMap<Uuid, Vec<&Employee>>,
         visited: &mut HashSet<Uuid>,
+        emails: EmailAccess,
     ) -> OrgNode {
         let mut children = Vec::new();
-        if let Some(reports) = children_of.get(&employee.id) {
-            for report in reports.iter().copied() {
+        let mut reports = 0;
+        if let Some(direct) = children_of.get(&employee.id) {
+            for report in direct.iter().copied() {
+                if report.id != employee.id {
+                    reports += 1;
+                }
                 // Skip a report already emitted elsewhere (cycle guard).
                 if visited.insert(report.id) {
-                    children.push(build_node(report, children_of, visited));
+                    children.push(build_node(report, children_of, visited, emails));
                 }
             }
         }
@@ -218,168 +279,18 @@ pub mod ssr {
             position: employee.position.clone(),
             department: employee.department.clone(),
             department_id: employee.department_id,
+            email: (emails == EmailAccess::Shown).then(|| employee.email.clone()),
+            hire_date: employee.hire_date,
+            reports,
             children,
         }
     }
 }
 
-// ---------------------------------------------------------------------------
-// Pages
-// ---------------------------------------------------------------------------
-
-/// Organigrama page: the reporting tree for the signed-in user.
-#[component]
-pub fn OrgChartPage() -> impl IntoView {
-    view! {
-        <div class="max-w-3xl mx-auto">
-            <h1 class="text-2xl font-bold">"Organigrama"</h1>
-            <p class="mt-1 mb-4 text-sm text-slate-500">
-                "Líneas de reporte del equipo. Tocá la flecha para expandir o colapsar cada rama."
-            </p>
-            <Await future=org_chart() let:data>
-                {match data.clone() {
-                    Ok((tree, departments)) => view! {
-                        <OrgChartView tree departments/>
-                    }
-                    .into_any(),
-                    Err(err) => view! {
-                        <p class="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">
-                            {err.to_string()}
-                        </p>
-                    }
-                    .into_any(),
-                }}
-            </Await>
-        </div>
-    }
-}
-
-/// Chart body once data resolved: area filter + expandable forest.
-#[component]
-fn OrgChartView(
-    tree: Vec<OrgNode>,
-    departments: Vec<crate::employees::Department>,
-) -> impl IntoView {
-    // Top-level branches start expanded: the collapsed set starts empty.
-    let collapsed = RwSignal::new(HashSet::<Uuid>::new());
-    let filter = RwSignal::new(String::new());
-    let tree_empty = tree.is_empty();
-    let tree_for_list = tree.clone();
-
-    view! {
-        <label class="mb-4 flex items-center gap-2 text-sm text-slate-600">
-            <span>"Área"</span>
-            <select
-                bind:value=filter
-                class="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-            >
-                <option value="">"Todas"</option>
-                {departments.iter().map(|d| view! {
-                    <option value=d.id.to_string()>{d.name.clone()}</option>
-                }).collect_view()}
-            </select>
-        </label>
-
-        <ul class="space-y-2">
-            <For
-                each=move || {
-                    let department = parse_filter(&filter.get());
-                    tree_for_list
-                        .iter()
-                        .filter(|node| node_visible(node, department))
-                        .cloned()
-                        .collect::<Vec<_>>()
-                }
-                key=|node| node.id
-                let:node
-            >
-                <OrgBranch node=node collapsed/>
-            </For>
-        </ul>
-
-        {move || {
-            let department = parse_filter(&filter.get());
-            let any_visible = tree.iter().any(|node| node_visible(node, department));
-            if any_visible {
-                ().into_any()
-            } else {
-                let message = if tree_empty {
-                    "No hay personas para mostrar en el organigrama."
-                } else {
-                    "Nadie pertenece al área seleccionada."
-                };
-                view! {
-                    <p class="mt-3 rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-700">
-                        {message}
-                    </p>
-                }
-                .into_any()
-            }
-        }}
-    }
-}
-
-/// One employee card plus their collapsible direct reports.
-#[component]
-fn OrgBranch(node: OrgNode, collapsed: RwSignal<HashSet<Uuid>>) -> impl IntoView {
-    // Extract everything the card needs up front: the remaining `node` is
-    // consumed by the children block, and reactive closures below must own
-    // their captures outright (Show-style Fn children cannot move out).
-    let has_children = !node.children.is_empty();
-    let id = node.id;
-    let name = format!("{} {}", node.first_name, node.last_name);
-    let position = node.position.clone();
-    let department = node.department.clone();
-    let children = node.children.clone();
-
-    view! {
-        <li>
-            <div class="flex items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3">
-                {has_children.then(move || view! {
-                    <button
-                        on:click=move |_| collapsed.update(|set| {
-                            if !set.insert(id) {
-                                set.remove(&id);
-                            }
-                        })
-                        class="h-6 w-6 shrink-0 rounded text-slate-500 hover:bg-slate-100"
-                        aria-label="Expandir o colapsar"
-                    >
-                        {move || if collapsed.get().contains(&id) { "▸" } else { "▾" }}
-                    </button>
-                })}
-                <div class="min-w-0">
-                    <div class="truncate font-medium">{name}</div>
-                    <div class="truncate text-sm text-slate-500">{position}</div>
-                </div>
-                {department.map(|department| view! {
-                    <span class="ml-auto shrink-0 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700">
-                        {department}
-                    </span>
-                })}
-            </div>
-            {has_children.then(move || view! {
-                <ul
-                    class=move || if collapsed.get().contains(&id) {
-                        "hidden"
-                    } else {
-                        "mt-2 space-y-2 pl-5"
-                    }
-                >
-                    <For each=move || children.clone() key=|child| child.id let:child>
-                        // Erase the recursive view's type: an `impl IntoView`
-                        // return would embed itself (E0720 recursive opaque).
-                        {view! { <OrgBranch node=child collapsed/> }.into_any()}
-                    </For>
-                </ul>
-            })}
-        </li>
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod layout_tests;
+#[cfg(test)]
+mod view_tests;
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
@@ -525,8 +436,31 @@ mod tests {
             position: "Puesto".into(),
             department: department_id.map(|_| "Área".into()),
             department_id,
+            email: Some("nombre@nexo.dev".into()),
+            hire_date: chrono::NaiveDate::from_ymd_opt(2024, 3, 1).unwrap(),
+            reports: children.len() as u32,
             children,
         }
+    }
+
+    /// 22/12/2026 at noon in Buenos Aires.
+    fn now() -> chrono::DateTime<chrono::Utc> {
+        "2026-12-22T15:00:00Z".parse().unwrap()
+    }
+
+    /// The forest `user` reads.
+    async fn tree_of(pool: &sqlx::PgPool, user: &AuthUser) -> Vec<OrgNode> {
+        chart_at(pool, user, now()).await.tree
+    }
+
+    /// The chart `user` reads at `at`, with their grants.
+    async fn chart_at(
+        pool: &sqlx::PgPool,
+        user: &AuthUser,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> super::ChartData {
+        let grants = crate::permissions::ssr::resolve(pool, user).await.unwrap();
+        ssr::org_chart_at(pool, user, &grants, at).await.unwrap()
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -564,7 +498,7 @@ mod tests {
         .await
         .unwrap();
 
-        let (tree, _) = ssr::org_chart(&pool, &admin()).await.unwrap();
+        let tree = tree_of(&pool, &admin()).await;
 
         assert_eq!(tree.len(), 1, "the CEO is the single root");
         assert_eq!(tree[0].id, ceo);
@@ -608,7 +542,7 @@ mod tests {
 
         // Returning at all proves the builder terminates; each member of
         // the cycle must appear exactly once, at its first position.
-        let (tree, _) = ssr::org_chart(&pool, &admin()).await.unwrap();
+        let tree = tree_of(&pool, &admin()).await;
 
         let mut ids = Vec::new();
         collect_ids(&tree, &mut ids);
@@ -616,8 +550,11 @@ mod tests {
         assert_eq!(ids.iter().filter(|id| **id == y).count(), 1);
     }
 
+    /// S5 (T4 of `odd/tasks/personas.md`): whoever holds the organigrama
+    /// sees the whole company, not their área. Before T4 the collaborator
+    /// of Ventas saw only [head, rios, soto].
     #[sqlx::test(migrations = "./migrations")]
-    async fn department_scope_for_non_admin(pool: sqlx::PgPool) {
+    async fn every_holder_sees_the_whole_company(pool: sqlx::PgPool) {
         let (ventas,): (Uuid,) = sqlx::query_as(
             "INSERT INTO departments (tenant_id, name) VALUES ($1, 'Ventas') RETURNING id",
         )
@@ -677,16 +614,24 @@ mod tests {
         .unwrap();
 
         let user = linked_user(&pool, "vendedor@nexo.dev", rios, Role::Employee).await;
+        let leader = linked_user(&pool, "jefa@nexo.dev", head, Role::Employee).await;
+        let no_legajo = AuthUser {
+            employee_id: None,
+            ..user.clone()
+        };
 
-        let (tree, _) = ssr::org_chart(&pool, &user).await.unwrap();
-
-        // Only the Ventas slice, with the head as the root of the scoped
-        // forest (her own manager lives outside the department).
-        let mut ids = Vec::new();
-        collect_ids(&tree, &mut ids);
-        assert_eq!(ids, vec![head, rios, soto]);
-        assert!(!ids.contains(&ceo));
-        assert!(!ids.contains(&dev));
+        // The same company-wide forest for a collaborator of Ventas, its
+        // leader, an admin and an account without a legajo (S18); children
+        // in fetch order (Puente < Vera; Rios < Soto).
+        for viewer in [user.clone(), leader, admin(), no_legajo] {
+            let chart = chart_at(&pool, &viewer, now()).await;
+            let mut ids = Vec::new();
+            collect_ids(&chart.tree, &mut ids);
+            assert_eq!(ids, vec![ceo, dev, head, rios, soto], "{}", viewer.email);
+            assert_eq!(chart.me, viewer.employee_id);
+            assert_eq!(chart.departments.len(), 2);
+        }
+        let _ = (ventas, sistemas);
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -717,7 +662,8 @@ mod tests {
         .unwrap();
 
         // Admin of A: the whole of A, nothing of B (nodes or departments).
-        let (tree, departments) = ssr::org_chart(&pool, &admin()).await.unwrap();
+        let chart = chart_at(&pool, &admin(), now()).await;
+        let (tree, departments) = (chart.tree, chart.departments);
         let mut ids = Vec::new();
         collect_ids(&tree, &mut ids);
         assert_eq!(ids, vec![head, seller]);
@@ -725,9 +671,10 @@ mod tests {
         assert_eq!(department_ids, vec![ventas]);
         assert!(!department_ids.contains(&b_department));
 
-        // Non-admin of A scoped to its department: still no B nodes.
+        // A collaborator of A (the whole of A since T4): still no B nodes.
         let user = linked_user(&pool, "vendedor@nexo.dev", seller, Role::Employee).await;
-        let (tree, departments) = ssr::org_chart(&pool, &user).await.unwrap();
+        let chart = chart_at(&pool, &user, now()).await;
+        let (tree, departments) = (chart.tree, chart.departments);
         let mut ids = Vec::new();
         collect_ids(&tree, &mut ids);
         assert_eq!(ids, vec![head, seller]);
@@ -757,16 +704,149 @@ mod tests {
             .unwrap();
         let viewer = linked_user(&pool, "rios@nexo.dev", rios, Role::Employee).await;
 
-        // Admin and department scopes alike: the inactive lead is gone and
-        // their report becomes a root of the forest.
+        // Admin and collaborator alike: the inactive lead is gone, their
+        // report becomes a root of the forest, and the lead counts as
+        // nobody's report.
         for user in [admin(), viewer] {
-            let (tree, _) = ssr::org_chart(&pool, &user).await.unwrap();
+            let tree = tree_of(&pool, &user).await;
             let roots: Vec<Uuid> = tree.iter().map(|node| node.id).collect();
             assert_eq!(roots, vec![ceo, rios], "{:?}", user.role);
             let mut ids = Vec::new();
             collect_ids(&tree, &mut ids);
             assert!(!ids.contains(&lead));
+            assert_eq!(tree[0].reports, 0, "the inactive lead is not counted");
         }
+    }
+
+    /// A node carries what its card shows and nothing else: no phone,
+    /// birth date, sede, status nor account (T4 of `odd/tasks/personas.md`).
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_node_carries_its_card_and_counts_active_reports(pool: sqlx::PgPool) {
+        let mut boss_input = input("María", "Fuentes", "ceo@nexo.dev", None, None);
+        boss_input.phone = Some("+54 9 11 5555-0101".into());
+        boss_input.birth_date = Some("1980-07-14".into());
+        boss_input.location = Some("Sede Centro".into());
+        let boss = legajo::save(&pool, DEMO_ORG_ID, None, &boss_input)
+            .await
+            .unwrap();
+        let mut reports = Vec::new();
+        for (first, email) in [
+            ("Ana", "ana@nexo.dev"),
+            ("Beto", "beto@nexo.dev"),
+            ("Caro", "caro@nexo.dev"),
+        ] {
+            reports.push(
+                legajo::save(
+                    &pool,
+                    DEMO_ORG_ID,
+                    None,
+                    &input(first, "Rios", email, Some(boss), None),
+                )
+                .await
+                .unwrap(),
+            );
+        }
+        legajo::set_status(&pool, DEMO_ORG_ID, reports[2], "inactive")
+            .await
+            .unwrap();
+        let tree = tree_of(&pool, &admin()).await;
+        assert_eq!(tree.len(), 1);
+        let node = &tree[0];
+        assert_eq!(node.reports, 2, "only the active reports");
+        assert_eq!(node.children.len(), 2);
+        assert_eq!(node.email.as_deref(), Some("ceo@nexo.dev"));
+        assert_eq!(
+            node.hire_date,
+            chrono::NaiveDate::from_ymd_opt(2024, 3, 1).unwrap()
+        );
+        assert_eq!(node.children[0].reports, 0);
+
+        let text = leptos::serde_json::to_string(&tree).unwrap();
+        let value: leptos::serde_json::Value = leptos::serde_json::from_str(&text).unwrap();
+        let mut keys: Vec<&str> = value[0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "children",
+                "department",
+                "department_id",
+                "email",
+                "first_name",
+                "hire_date",
+                "id",
+                "last_name",
+                "position",
+                "reports"
+            ]
+        );
+        for absent in [
+            "5555",
+            "1980",
+            "07-14",
+            "Sede Centro",
+            "phone",
+            "birth",
+            "status",
+            "active",
+            "location",
+        ] {
+            assert!(!text.contains(absent), "{absent}: {text}");
+        }
+    }
+
+    /// A colleague's e-mail is directory data (R1-001 of the T4 review):
+    /// the node carries it only for a holder of `usuarios.ver_directorio`;
+    /// otherwise the field is not in the answer at all.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_email_travels_only_with_the_directory(pool: sqlx::PgPool) {
+        let ceo = legajo::save(
+            &pool,
+            DEMO_ORG_ID,
+            None,
+            &input("María", "Fuentes", "ceo@nexo.dev", None, None),
+        )
+        .await
+        .unwrap();
+        let viewer = linked_user(&pool, "ceo-cuenta@nexo.dev", ceo, Role::Employee).await;
+        let tree = tree_of(&pool, &viewer).await;
+        assert_eq!(tree[0].email.as_deref(), Some("ceo@nexo.dev"));
+        sqlx::query(
+            "DELETE FROM role_permissions WHERE tenant_id = $1 \
+             AND role = 'collaborator' AND permission = 'usuarios.ver_directorio'",
+        )
+        .bind(DEMO_ORG_ID)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let tree = tree_of(&pool, &viewer).await;
+        assert_eq!(tree[0].email, None);
+        let text = leptos::serde_json::to_string(&tree).unwrap();
+        assert!(
+            !text.contains("email") && !text.contains("ceo@nexo.dev"),
+            "{text}"
+        );
+        assert!(text.contains("hire_date"), "the seniority stays: {text}");
+        // Administrador holds every permission.
+        let tree = tree_of(&pool, &admin()).await;
+        assert_eq!(tree[0].email.as_deref(), Some("ceo@nexo.dev"));
+    }
+
+    /// The day the seniority chips count to is the company's.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_chart_brings_the_companys_day(pool: sqlx::PgPool) {
+        let late: chrono::DateTime<chrono::Utc> = "2026-12-23T02:00:00Z".parse().unwrap();
+        let chart = chart_at(&pool, &admin(), late).await;
+        assert_eq!(
+            chart.today,
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 22).unwrap()
+        );
+        assert_eq!(chart.me, None);
     }
 
     #[test]

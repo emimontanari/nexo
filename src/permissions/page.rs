@@ -406,6 +406,29 @@ fn RolesList(screen: Memo<Screen>) -> impl IntoView {
         Screen::Detail(role) => Some(role),
         _ => None,
     });
+    // The drawer's data is created here, before the list's transition, not
+    // inside the drawer: a resource created after that transition got
+    // another id in the browser than on the server, so a full load of
+    // `?ver=…` hydrated the drawer's panel without its data and panicked
+    // (defect 7 of L16).
+    let people = Resource::new(
+        move || detail.get(),
+        |role| async move {
+            match role {
+                Some(role) => Some(role_people(role).await),
+                None => None,
+            }
+        },
+    );
+    let grants = Resource::new(
+        move || detail.get(),
+        |role| async move {
+            match role {
+                Some(role) => Some(role_permissions(role).await),
+                None => None,
+            }
+        },
+    );
     view! {
         <div data-roles="lista" class="mx-auto flex w-full max-w-content flex-col gap-6">
             <PageHeader title="Roles y permisos" subtitle=SUBTITLE class="mb-0"/>
@@ -419,7 +442,7 @@ fn RolesList(screen: Memo<Screen>) -> impl IntoView {
             </Transition>
             <p class="text-sm text-ink-muted">{CUMULATIVE}</p>
         </div>
-        {move || detail.get().map(|role| view! { <RoleDetail role/> })}
+        {move || detail.get().map(|role| view! { <RoleDetail role people grants/> })}
     }
 }
 
@@ -516,14 +539,18 @@ pub fn detail_tabs() -> Vec<Tab> {
     ]
 }
 
-/// The drawer of a role: who has it and what it may do.
+/// The people of the role a drawer shows (none while no drawer is open).
+pub type PeopleOfRole = Resource<Option<Result<super::roles::PeopleWithRole, ServerFnError>>>;
+/// The permissions of the role a drawer shows.
+pub type GrantsOfRole = Resource<Option<Result<RoleGrants, ServerFnError>>>;
+
+/// The drawer of a role: who has it and what it may do, from the list's
+/// resources ([`RolesList`] creates them).
 #[component]
-pub fn RoleDetail(role: SystemRole) -> impl IntoView {
+pub fn RoleDetail(role: SystemRole, people: PeopleOfRole, grants: GrantsOfRole) -> impl IntoView {
     let navigate = use_navigate();
     let close = Callback::new(move |()| navigate(PAGE_HREF, Default::default()));
     let active = use_active_tab("tab", &detail_tabs());
-    let people = Resource::new(|| (), move |_| role_people(role));
-    let grants = Resource::new(|| (), move |_| role_permissions(role));
     let panel = move || {
         let skeleton = || view! { <Skeleton kind=SkeletonKind::Card class="h-48"/> };
         if active.get() == TAB_PERMISSIONS {
@@ -531,8 +558,9 @@ pub fn RoleDetail(role: SystemRole) -> impl IntoView {
                 <Transition fallback=skeleton>
                     {move || Suspend::new(async move {
                         match grants.await {
-                            Ok(grants) => detail_permissions(&grants),
-                            Err(err) => failure(&err),
+                            Some(Ok(grants)) => detail_permissions(&grants),
+                            Some(Err(err)) => failure(&err),
+                            None => ().into_any(),
                         }
                     })}
                 </Transition>
@@ -543,8 +571,9 @@ pub fn RoleDetail(role: SystemRole) -> impl IntoView {
                 <Transition fallback=skeleton>
                     {move || Suspend::new(async move {
                         match people.await {
-                            Ok(people) => detail_assignment(role, &people),
-                            Err(err) => failure(&err),
+                            Some(Ok(people)) => detail_assignment(role, &people),
+                            Some(Err(err)) => failure(&err),
+                            None => ().into_any(),
                         }
                     })}
                 </Transition>
