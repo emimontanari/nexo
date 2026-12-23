@@ -1,15 +1,17 @@
-//! The Áreas and Puestos tabs of `/admin/ajustes` (S5 of
-//! `odd/tasks/usuarios-roles-ajustes.md`, T5), after
+//! The Áreas, Puestos and Sedes tabs of `/admin/ajustes` (S5 of
+//! `odd/tasks/usuarios-roles-ajustes.md`, T5; the sedes, S3 of
+//! `odd/tasks/segmentacion.md`, T2, like the puestos), after
 //! `design/usuarios-roles-ajustes/06-areas-y-puestos.html` and built with
-//! [`crate::ui`]: a card per list with "Nueva área" or "Nuevo puesto", the
-//! search, how many there are and how many people have none, the table
+//! [`crate::ui`]: a card per list with "Nueva área", "Nuevo puesto" or
+//! "Nueva sede", the search, how many there are and how many people have none, the table
 //! (name and description, people, a menu per row) or the empty state;
 //! the delete dialogs (refused while something uses the entry, or asked
 //! first); and the full-screen form to create or edit one.
 //!
-//! The URL holds what is on screen: `?tab=areas`, `?tab=puestos`, and the
-//! open form, `&area=nueva`, `&area=<id>`, `&puesto=nuevo` or
-//! `&puesto=<id>` ([`form_in`]), so a reload, Back and Forward and a shared
+//! The URL holds what is on screen: `?tab=areas`, `?tab=puestos`,
+//! `?tab=sedes`, and the open form, `&area=nueva`, `&area=<id>`,
+//! `&puesto=nuevo`, `&puesto=<id>`, `&sede=nueva` or `&sede=<id>`
+//! ([`form_in`]), so a reload, Back and Forward and a shared
 //! link show the same. The list panel owns what a refetch must not rebuild
 //! (the search, the dialog, its answer and the messages); the table is
 //! rebuilt from each answer and writes nothing when it mounts.
@@ -36,11 +38,15 @@ use crate::ui::{
 /// The note of the Puestos tab: where the list came from.
 pub const POSITIONS_NOTE: &str = "Armamos esta lista con los puestos que ya estaban escritos en \
     los legajos. Desde ahora, en el alta y en el perfil se elige un puesto de acá.";
+/// The note of the Sedes tab: where the list came from (a new user is
+/// created without a sede).
+pub const LOCATIONS_NOTE: &str = "Armamos esta lista con las sedes que ya estaban escritas en \
+    los legajos. Desde ahora, en el perfil se elige una sede de acá.";
 
 /// The form an URL opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
-    /// "Nueva área", "Nuevo puesto".
+    /// "Nueva área", "Nuevo puesto", "Nueva sede".
     New,
     /// The one with this id.
     Edit(Uuid),
@@ -80,6 +86,10 @@ fn people_href(kind: Kind, entry: &Entry) -> String {
         },
         Kind::Position => UsersQuery {
             positions: vec![entry.name.clone()],
+            ..UsersQuery::default()
+        },
+        Kind::Location => UsersQuery {
+            locations: vec![entry.name.clone()],
             ..UsersQuery::default()
         },
     };
@@ -147,6 +157,25 @@ const fn words(kind: Kind) -> Words {
             submit_new: "Crear puesto",
             not_found: "No encontramos ese puesto: puede que lo hayan eliminado.",
         },
+        Kind::Location => Words {
+            title: "Sedes",
+            create: "Nueva sede",
+            first: "Crear sede",
+            one: "sede",
+            many: "sedes",
+            without: "sin sede",
+            search: "Buscar sede",
+            empty: "Todavía no hay sedes",
+            empty_help: "Cada persona tiene una sede de esta lista en su legajo, y con ella se \
+                         filtra en Usuarios.",
+            edit: "Editar sede",
+            remove: "Eliminar sede",
+            new_title: "Nueva sede",
+            edit_title: "Editar sede",
+            name_label: "Nombre de la sede",
+            submit_new: "Crear sede",
+            not_found: "No encontramos esa sede: puede que la hayan eliminado.",
+        },
     }
 }
 
@@ -176,6 +205,12 @@ pub fn delete_text(kind: Kind, entry: &Entry) -> (String, String, bool) {
             Kind::Position => (
                 format!("¿Eliminar el puesto {}?", entry.name),
                 "Nadie tiene este puesto. Se borra de la lista y no se puede deshacer.".to_owned(),
+                false,
+            ),
+            Kind::Location => (
+                format!("¿Eliminar la sede {}?", entry.name),
+                "No tiene personas asignadas. Se borra de la lista y no se puede deshacer."
+                    .to_owned(),
                 false,
             ),
         },
@@ -249,6 +284,7 @@ impl ListUi {
                     let noun = match kind {
                         Kind::Area => "el área",
                         Kind::Position => "el puesto",
+                        Kind::Location => "la sede",
                     };
                     self.toasts
                         .push(format!("Eliminaste {noun} {}.", entry.name), None);
@@ -266,11 +302,16 @@ pub fn CatalogPanel(kind: Kind) -> impl IntoView {
     let data = Resource::new(move || ui.refresh.get(), move |_| list_catalog(kind));
     let words = words(kind);
     let title_id = format!("ajustes-{}-titulo", kind.tab());
-    let note = (kind == Kind::Position).then(|| {
+    let note = match kind {
+        Kind::Area => None,
+        Kind::Position => Some(POSITIONS_NOTE),
+        Kind::Location => Some(LOCATIONS_NOTE),
+    };
+    let note = note.map(|note| {
         view! {
-            <p data-ajustes="nota-puestos" class="flex items-start gap-2 rounded-control bg-info-subtle px-4 py-3 text-sm text-info-fg">
+            <p data-ajustes=format!("nota-{}", kind.tab()) class="flex items-start gap-2 rounded-control bg-info-subtle px-4 py-3 text-sm text-info-fg">
                 <Icon name=IconName::Info size=16 class="mt-0.5 shrink-0"/>
-                <span>{POSITIONS_NOTE}</span>
+                <span>{note}</span>
             </p>
         }
     });
@@ -316,7 +357,11 @@ pub fn CatalogList(catalog: Catalog, ui: ListUi) -> AnyView {
     if catalog.entries.is_empty() {
         return view! {
             <EmptyState
-                icon=if kind == Kind::Area { IconName::Building } else { IconName::Briefcase }
+                icon=match kind {
+                    Kind::Area => IconName::Building,
+                    Kind::Position => IconName::Briefcase,
+                    Kind::Location => IconName::MapPin,
+                }
                 title=words.empty
                 description=words.empty_help
                 action_label=words.first
@@ -356,10 +401,10 @@ pub fn CatalogList(catalog: Catalog, ui: ListUi) -> AnyView {
     };
     let actions = RowActions::new(move |_: &Entry| entry_actions(kind), on_select).label(
         move |entry: &Entry| {
-            let noun = if kind == Kind::Area {
-                "del área"
-            } else {
-                "del puesto"
+            let noun = match kind {
+                Kind::Area => "del área",
+                Kind::Position => "del puesto",
+                Kind::Location => "de la sede",
             };
             format!("Acciones {noun} {}", entry.name)
         },
@@ -695,6 +740,8 @@ pub fn EntryForm(kind: Kind, entry: Option<Entry>, draft: Draft) -> impl IntoVie
             (Kind::Area, n) => format!("{n} personas están en esta área."),
             (Kind::Position, 1) => "1 persona tiene este puesto.".to_owned(),
             (Kind::Position, n) => format!("{n} personas tienen este puesto."),
+            (Kind::Location, 1) => "1 persona está en esta sede.".to_owned(),
+            (Kind::Location, n) => format!("{n} personas están en esta sede."),
         };
         view! {
             <p data-ajustes="aviso-renombre" class="flex items-start gap-2 rounded-control bg-surface-muted px-4 py-3 text-sm text-ink-muted">

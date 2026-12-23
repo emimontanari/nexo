@@ -247,13 +247,15 @@ mod tests {
         // first sign-in (`first_sign_in_at`): every other column stays, and
         // both are backfilled (below). 0041 adds the área's `description`
         // (empty for every row) and links every legajo to the position of
-        // its text (`position_id`, below); its text stays as it was.
+        // its text (`position_id`, below); its text stays as it was. 0046
+        // does the same with the sede (`location_id`, below).
         let fingerprint = |table: &'static str| {
             let pool = pool.clone();
             let row = match table {
                 "leave_types" => "(t.id, t.code, t.name, t.deducts_balance, t.tenant_id)",
                 "employees" => {
-                    "(to_jsonb(t) - 'opening_leave_days' - 'status_changed_at' - 'position_id')"
+                    "(to_jsonb(t) - 'opening_leave_days' - 'status_changed_at' - 'position_id' \
+                      - 'location_id')"
                 }
                 "users" => "(to_jsonb(t) - 'first_sign_in_at')",
                 "leave_requests" => {
@@ -411,6 +413,22 @@ mod tests {
             (unlinked, mismatched, described),
             (0, 0, 0),
             "0041 links every legajo to its position and describes no área"
+        );
+        // 0046: every legajo with a sede points at the one of its company
+        // named as its text (which stays as it was, above).
+        let (unlinked, mismatched): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM employees \
+                     WHERE location IS NOT NULL AND location_id IS NULL), \
+                    (SELECT COUNT(*) FROM employees e JOIN locations l ON l.id = e.location_id \
+                     WHERE l.name IS DISTINCT FROM e.location OR l.tenant_id <> e.tenant_id)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (unlinked, mismatched),
+            (0, 0),
+            "0046 links every legajo to its sede"
         );
         let (openings, cancellations): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM employees WHERE opening_leave_days <> 0), \

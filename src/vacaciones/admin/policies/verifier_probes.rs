@@ -1434,7 +1434,12 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 // 0044 (access links, T10a of `usuarios-roles-ajustes`)
                 // too: the links to choose a password; its keys and CHECKs
                 // add no other column.
-                || x.starts_with("access_links|")),
+                || x.starts_with("access_links|")
+                // 0046 (sedes, S3 of `segmentacion`) too: the catalogue of
+                // sedes and the legajo's sede; its keys, index and CHECKs
+                // add no other column.
+                || x.starts_with("locations|")
+                || x.as_str() == "employees|location_id|uuid"),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

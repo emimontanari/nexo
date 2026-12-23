@@ -23,8 +23,8 @@
 //! that change and the first sign-in for an active one.
 //!
 //! The URL holds the search and the filters ([`UsersQuery`]): `buscar`, and
-//! the repeated keys `estado`, `area` and `puesto` (a puesto is the name of
-//! a position of the catalogue, so it may hold a comma). The list and the
+//! the repeated keys `estado`, `area`, `puesto` and `sede` (a puesto or a
+//! sede is a name of its catalogue, so it may hold a comma). The list and the
 //! CSV read the same filters and go through the same query, sorted by
 //! creation, newest first. Only RR.HH. (the admin role) reads them, always
 //! inside its company.
@@ -58,6 +58,10 @@ pub const MAX_AREAS: usize = 50;
 pub const MAX_POSITIONS: usize = 50;
 /// The longest puesto of the filter, in characters.
 pub const MAX_POSITION_CHARS: usize = 200;
+/// The most sedes one filter takes.
+pub const MAX_LOCATIONS: usize = 50;
+/// The longest sede of the filter, in characters.
+pub const MAX_LOCATION_CHARS: usize = 200;
 /// The most people one CSV carries. The file is built in memory for one
 /// request: 10.000 rows are about 1,5 MB, more than any company Nexo is
 /// sized for has today, and the cap keeps one download from holding the
@@ -82,6 +86,10 @@ pub const TOO_MANY_AREAS: &str = "Podés filtrar por hasta 50 áreas.";
 pub const TOO_MANY_POSITIONS: &str = "Podés filtrar por hasta 50 puestos.";
 /// A puesto over [`MAX_POSITION_CHARS`].
 pub const POSITION_TOO_LONG: &str = "Cada puesto del filtro puede tener hasta 200 caracteres.";
+/// More than [`MAX_LOCATIONS`] sedes.
+pub const TOO_MANY_LOCATIONS: &str = "Podés filtrar por hasta 50 sedes.";
+/// A sede over [`MAX_LOCATION_CHARS`].
+pub const LOCATION_TOO_LONG: &str = "Cada sede del filtro puede tener hasta 200 caracteres.";
 /// A CSV over [`MAX_CSV_ROWS`].
 pub const CSV_TOO_MANY: &str = "La descarga puede tener hasta 10.000 personas. \
     Usá los filtros o la búsqueda para achicarla y probá de nuevo.";
@@ -90,6 +98,7 @@ const SEARCH: &str = "buscar";
 const STATE: &str = "estado";
 const AREA: &str = "area";
 const POSITION: &str = "puesto";
+const LOCATION: &str = "sede";
 
 /// The state of a person in the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -154,6 +163,8 @@ pub struct UsersQuery {
     pub areas: Vec<String>,
     /// Puestos, trimmed.
     pub positions: Vec<String>,
+    /// Sedes, trimmed.
+    pub locations: Vec<String>,
 }
 
 /// `values` without blanks nor repeats, in order.
@@ -217,12 +228,13 @@ impl UsersQuery {
                 Uuid::parse_str(raw).ok().map(|id| id.to_string())
             }
         }));
-        let positions = distinct(all(POSITION).into_iter().map(|raw| raw.trim().to_owned()));
+        let names = |key: &str| distinct(all(key).into_iter().map(|raw| raw.trim().to_owned()));
         Self {
             search: params.get_str(SEARCH).unwrap_or_default().to_owned(),
             states,
             areas,
-            positions,
+            positions: names(POSITION),
+            locations: names(LOCATION),
         }
     }
 
@@ -237,6 +249,9 @@ impl UsersQuery {
         }
         for position in &self.positions {
             pairs.push((POSITION, position.clone()));
+        }
+        for location in &self.locations {
+            pairs.push((LOCATION, location.clone()));
         }
         if !self.search.trim().is_empty() {
             pairs.push((SEARCH, self.search.trim().to_owned()));
@@ -273,6 +288,7 @@ impl UsersQuery {
             || !self.states.is_empty()
             || !self.areas.is_empty()
             || !self.positions.is_empty()
+            || !self.locations.is_empty()
     }
 
     /// What the server is asked for.
@@ -282,6 +298,7 @@ impl UsersQuery {
             states: self.states.iter().map(|s| s.slug().to_owned()).collect(),
             areas: self.areas.clone(),
             positions: self.positions.clone(),
+            locations: self.locations.clone(),
         }
     }
 }
@@ -308,6 +325,10 @@ pub struct UsersInput {
     /// Área ids and [`NO_AREA`].
     pub areas: Vec<String>,
     pub positions: Vec<String>,
+    /// None when the caller does not send them (a page loaded before the
+    /// filter existed).
+    #[serde(default)]
+    pub locations: Vec<String>,
 }
 
 /// Where a page of the list starts: right after the row with this sort
@@ -377,7 +398,7 @@ pub struct UsersPage {
     pub today: NaiveDate,
 }
 
-/// One option of the Área or Puesto filter, with how many legajos of the
+/// One option of the Área, Puesto or Sede filter, with how many legajos of the
 /// company have it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Facet {
@@ -387,11 +408,12 @@ pub struct Facet {
     pub count: u64,
 }
 
-/// The options of the Área and Puesto filters.
+/// The options of the Área, Puesto and Sede filters.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FilterOptions {
     pub areas: Vec<Facet>,
     pub positions: Vec<Facet>,
+    pub locations: Vec<Facet>,
 }
 
 /// The name of the CSV downloaded on `today`.
@@ -468,7 +490,7 @@ pub async fn list_users(
     )
 }
 
-/// The options of the Área and Puesto filters (RR.HH. only).
+/// The options of the Área, Puesto and Sede filters (RR.HH. only).
 #[server]
 pub async fn user_filters() -> Result<FilterOptions, ServerFnError> {
     use crate::auth::ssr::pool;
@@ -521,6 +543,7 @@ pub mod ssr {
         areas: Vec<Uuid>,
         no_area: bool,
         positions: Vec<String>,
+        locations: Vec<String>,
     }
 
     /// `text` as a literal inside an `ILIKE` pattern (`\` is the escape).
@@ -573,12 +596,24 @@ pub mod ssr {
             }
             positions.push(position.to_owned());
         }
+        if input.locations.len() > MAX_LOCATIONS {
+            return Err(TOO_MANY_LOCATIONS);
+        }
+        let mut locations = Vec::new();
+        for raw in &input.locations {
+            let location = raw.trim();
+            if location.chars().count() > MAX_LOCATION_CHARS {
+                return Err(LOCATION_TOO_LONG);
+            }
+            locations.push(location.to_owned());
+        }
         Ok(Filter {
             pattern: (!search.is_empty()).then(|| format!("%{}%", literal(search))),
             states,
             areas,
             no_area,
             positions,
+            locations,
         })
     }
 
@@ -590,7 +625,7 @@ pub mod ssr {
             "\
         WITH people AS ( \
             SELECT e.id, e.first_name, e.last_name, e.email, d.id AS department_id, \
-                   d.name AS area, e.position, e.hire_date, e.created_at, \
+                   d.name AS area, e.position, e.location, e.hire_date, e.created_at, \
                    (e.created_at AT TIME ZONE $2)::date AS created_on, \
                    CASE WHEN e.status = 'inactive' THEN 'desactivado' \
                         WHEN a.accounts > 0 AND a.first_sign_in IS NULL THEN 'sin-ingresar' \
@@ -619,8 +654,8 @@ pub mod ssr {
     }
 
     /// The legajos of `people` kept by the search `$3` and the filters
-    /// `$4` (states), `$5` and `$6` (áreas and "sin área") and `$7`
-    /// (puestos).
+    /// `$4` (states), `$5` and `$6` (áreas and "sin área"), `$7`
+    /// (puestos) and `$8` (sedes).
     const FILTERED: &str = concat!(
         people!(),
         "SELECT p.* FROM people p \
@@ -632,7 +667,8 @@ pub mod ssr {
           AND ((cardinality($5::uuid[]) = 0 AND NOT $6) \
                OR p.department_id = ANY($5::uuid[]) \
                OR ($6 AND p.department_id IS NULL)) \
-          AND (cardinality($7::text[]) = 0 OR p.position = ANY($7::text[]))"
+          AND (cardinality($7::text[]) = 0 OR p.position = ANY($7::text[])) \
+          AND (cardinality($8::text[]) = 0 OR p.location = ANY($8::text[]))"
     );
 
     /// Legajo `$3` of `people`, whatever the list's search and filters.
@@ -700,8 +736,8 @@ pub mod ssr {
     ) -> Result<Vec<UserRow>, ServerFnError> {
         let rows = sqlx::query_as::<_, Row>(&format!(
             "{FILTERED} \
-               AND ($8::timestamptz IS NULL OR (p.created_at, p.id) < ($8, $9::uuid)) \
-             ORDER BY p.created_at DESC, p.id DESC LIMIT $10"
+               AND ($9::timestamptz IS NULL OR (p.created_at, p.id) < ($9, $10::uuid)) \
+             ORDER BY p.created_at DESC, p.id DESC LIMIT $11"
         ))
         .bind(tenant_id)
         .bind(zone)
@@ -710,6 +746,7 @@ pub mod ssr {
         .bind(&filter.areas)
         .bind(filter.no_area)
         .bind(&filter.positions)
+        .bind(&filter.locations)
         .bind(after.map(|after| after.created_at))
         .bind(after.map(|after| after.id))
         .bind(limit)
@@ -733,6 +770,7 @@ pub mod ssr {
             .bind(&filter.areas)
             .bind(filter.no_area)
             .bind(&filter.positions)
+            .bind(&filter.locations)
             .fetch_one(pool)
             .await?;
         Ok(total.max(0) as u64)
@@ -785,8 +823,8 @@ pub mod ssr {
 
     /// The options of the filters, for `actor`: every área of the company
     /// by name, then "Sin área" when some legajo has none; every position
-    /// of the company's catalogue by name (S5), its name being the text the
-    /// legajos with it show, which the filter matches.
+    /// and every sede of the company's catalogues by name, that name being
+    /// the text the legajos with it show, which the filter matches.
     pub async fn filters(pool: &PgPool, actor: &AuthUser) -> Result<FilterOptions, ServerFnError> {
         allowed(actor, const { AdminOnly::new(Permission::UsersView) })?;
         let facets = |rows: Vec<(String, String, i64)>| {
@@ -832,7 +870,21 @@ pub mod ssr {
             .fetch_all(pool)
             .await?,
         );
-        Ok(FilterOptions { areas, positions })
+        let locations = facets(
+            sqlx::query_as(
+                "SELECT l.name, l.name, count(e.id) FROM locations l \
+                 LEFT JOIN employees e ON e.location_id = l.id AND e.tenant_id = l.tenant_id \
+                 WHERE l.tenant_id = $1 GROUP BY l.id, l.name ORDER BY l.name, l.id",
+            )
+            .bind(actor.tenant_id)
+            .fetch_all(pool)
+            .await?,
+        );
+        Ok(FilterOptions {
+            areas,
+            positions,
+            locations,
+        })
     }
 
     /// The CSV of `input` (every page), for `actor` at instant `now`;

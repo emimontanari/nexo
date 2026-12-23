@@ -131,7 +131,7 @@ async fn each_tab_is_in_the_url_and_only_for_rrhh(pool: sqlx::PgPool) {
     let session = login(app.clone(), admin).await;
     let tab = |body: &str, key: &str| {
         let tabs = open_tags(body, r#"role="tab""#);
-        assert_eq!(tabs.len(), 3, "{body}");
+        assert_eq!(tabs.len(), 4, "{body}");
         let found: Vec<&str> = tabs
             .into_iter()
             .filter(|tag| attr(tag, "id") == Some(&format!("tab-tab-{key}")))
@@ -158,7 +158,8 @@ async fn each_tab_is_in_the_url_and_only_for_rrhh(pool: sqlx::PgPool) {
         [
             "/admin/ajustes?tab=general",
             "/admin/ajustes?tab=areas",
-            "/admin/ajustes?tab=puestos"
+            "/admin/ajustes?tab=puestos",
+            "/admin/ajustes?tab=sedes"
         ]
     );
     for text in [

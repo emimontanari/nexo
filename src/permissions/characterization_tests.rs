@@ -290,7 +290,7 @@ fn console_rows() -> Vec<Row> {
         row("employees.rs:82 list_employees", P::UsersView, A, call!(|c| verdict(list_employees().await))),
         row("employees.rs:223+401 employee_form", P::UsersEdit, A, call!(|c| verdict(employee_form(None).await))),
         row("employees.rs:243 save_employee", P::UsersEdit, A, call!(|c| verdict(
-            save_employee(None, EmployeeInput::default(), SentField::default(), SentField::default()).await))),
+            save_employee(None, EmployeeInput::default(), SentField::default(), SentField::default(), SentField::default()).await))),
         row("employees.rs:265+817 deactivate_employee", P::UsersDeactivate, A, call!(|c| verdict(deactivate_employee(nobody()).await))),
         row("employees.rs:283+882 reactivate_employee", P::UsersDeactivate, A, call!(|c| verdict(reactivate_employee(nobody()).await))),
         row("employees.rs:301+719 future_leave_to_cancel", P::UsersDeactivate, A, call!(|c| verdict(future_leave_to_cancel(nobody()).await))),

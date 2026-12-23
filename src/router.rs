@@ -133,6 +133,9 @@ mod tests {
     // Áreas and Puestos of the settings (T5 of
     // `odd/tasks/usuarios-roles-ajustes.md`) through HTTP.
     mod catalog_http;
+    // Sedes of the settings and of the legajos (T2 of
+    // `odd/tasks/segmentacion.md`) through HTTP.
+    mod locations_http;
     // The roles screen (T8 of `odd/tasks/usuarios-roles-ajustes.md`)
     // through HTTP.
     mod roles_http;

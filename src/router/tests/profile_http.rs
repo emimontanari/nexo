@@ -217,13 +217,14 @@ async fn the_profile_renders_each_section_from_its_url(pool: sqlx::PgPool) {
 async fn each_card_saves_what_the_legajo_form_saved(pool: sqlx::PgPool) {
     let app = test_router(pool.clone());
     let (admin, _, _, leader) = people(&pool, app.clone()).await;
-    // Its position is one of the catalogue, as every legajo's is since
-    // 0041 (the seed writes only the text).
+    // Its position and its sede are of the catalogues, as every legajo's
+    // are since 0041 and 0046 (the seed writes only the text).
     sqlx::query(
-        "WITH p AS (INSERT INTO positions (tenant_id, name) VALUES ($2, 'Cargo') RETURNING id) \
+        "WITH p AS (INSERT INTO positions (tenant_id, name) VALUES ($2, 'Cargo') RETURNING id), \
+              l AS (INSERT INTO locations (tenant_id, name) VALUES ($2, 'Córdoba') RETURNING id) \
          UPDATE employees SET location = 'Córdoba', phone = '+54 351 555 0101', \
                 birth_date = '1990-07-20', opening_leave_days = 8, \
-                position_id = (SELECT id FROM p) WHERE id = $1",
+                position_id = (SELECT id FROM p), location_id = (SELECT id FROM l) WHERE id = $1",
     )
     .bind(leader)
     .bind(DEMO_ORG_ID)
@@ -242,12 +243,12 @@ async fn each_card_saves_what_the_legajo_form_saved(pool: sqlx::PgPool) {
             "input[email]",
             "input[department_id]",
             "input[manager_id]",
-            "input[location]",
             "input[phone]",
             "input[hire_date]",
             "input[birth_date]",
             "opening_leave_days",
             "position_id",
+            "location_id",
         ] {
             assert_eq!(
                 fields.iter().filter(|(seen, _)| seen == name).count(),
@@ -298,9 +299,16 @@ async fn each_card_saves_what_the_legajo_form_saved(pool: sqlx::PgPool) {
     let path = format!("/admin/usuarios?perfil={leader}&seccion=trabajo&editar=trabajo");
     let (_, _, body) = page_get(app.clone(), &path, Some(&admin)).await;
     let fields = card_fields(&body, "trabajo");
+    let rosario: Uuid = sqlx::query_scalar(
+        "INSERT INTO locations (tenant_id, name) VALUES ($1, 'Rosario') RETURNING id",
+    )
+    .bind(DEMO_ORG_ID)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let (status, text) = save(
         app.clone(),
-        &with(&fields, "input[location]", "Rosario"),
+        &with(&fields, "location_id", &rosario.to_string()),
         &admin,
     )
     .await;

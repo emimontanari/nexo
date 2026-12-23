@@ -1,7 +1,7 @@
 //! The list of `/admin/usuarios` (S1 and S2 of
 //! `odd/tasks/usuarios-roles-ajustes.md`, T2 and T3), after
 //! `design/usuarios-roles-ajustes/01-usuarios-lista.html` and built with
-//! [`crate::ui`]: "Filtrar por" Estado, Área and Puesto, the CSV of the
+//! [`crate::ui`]: "Filtrar por" Estado, Área, Puesto and Sede, the CSV of the
 //! padrón with those filters, the search, the total, the table (name and
 //! email, creation and hire dates, the state with its date and the help
 //! that explains the three, a menu per row) and "Cargar más".
@@ -51,6 +51,7 @@ pub enum Popup {
     States,
     Areas,
     Positions,
+    Locations,
     /// The help of the Estado column.
     Help,
 }
@@ -206,7 +207,7 @@ pub fn UsersDirectory(
         move || (input.get(), ui.refresh.get()),
         |(input, _)| list_users(input, None),
     );
-    // The options of Área and Puesto: asked from the browser once the page
+    // The options of Área, Puesto and Sede: asked from the browser once the page
     // is up (never on the server), read only when a filter opens.
     let options = LocalResource::new(user_filters);
     let options = Signal::derive(move || options.get().and_then(Result::ok));
@@ -292,12 +293,12 @@ fn total_noun(total: u64) -> &'static str {
 // Toolbar
 // ---------------------------------------------------------------------------
 
-/// "Filtrar por:" Estado, Área, Puesto and the CSV.
+/// "Filtrar por:" Estado, Área, Puesto, Sede and the CSV.
 #[component]
 pub fn Toolbar(
     url: Memo<UsersQuery>,
     ui: Ui,
-    /// The options of Área and Puesto (`None` while they load).
+    /// The options of Área, Puesto and Sede (`None` while they load).
     options: Signal<Option<FilterOptions>>,
     /// Called when the CSV link is pressed: `false` keeps the browser from
     /// following it (the list is over the CSV's cap).
@@ -373,6 +374,19 @@ pub fn Toolbar(
                 find="Buscar puesto"
                 ui
             />
+            <FilterMenu
+                popup=Popup::Locations
+                title="Sede"
+                id="usuarios-sede"
+                options=facets(|options| &options.locations)
+                chosen=Signal::derive(move || url.with(|url| url.locations.clone()))
+                apply=Callback::new(move |values: Vec<String>| UsersQuery {
+                    locations: values,
+                    ..url.get_untracked()
+                })
+                find="Buscar sede"
+                ui
+            />
             {move || {
                 let href = url.get().export_href();
                 view! {
@@ -401,7 +415,7 @@ pub fn Toolbar(
 pub struct Choice {
     pub value: String,
     pub label: String,
-    /// How many legajos have it (Área and Puesto).
+    /// How many legajos have it (Área, Puesto and Sede).
     pub count: Option<u64>,
 }
 

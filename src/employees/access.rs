@@ -119,7 +119,7 @@ pub mod ssr {
     use crate::auth::access::{IssuedLink, LinkPurpose};
     use crate::auth::AuthUser;
     use crate::employees::ssr::{
-        email_conflict, lock_deactivations, normalized_email, save_legajo_in, LegajoError,
+        email_conflict, lock_deactivations, normalized_email, save_legajo_in, Chosen, LegajoError,
         EMPLOYEE_NOT_FOUND,
     };
     use crate::employees::EmployeeInput;
@@ -218,7 +218,15 @@ pub mod ssr {
         now: DateTime<Utc>,
     ) -> Result<IssuedLink, LegajoError> {
         let mut tx = pool.begin().await?;
-        let employee = save_legajo_in(&mut tx, actor.tenant_id, None, input, None, None).await?;
+        let employee = save_legajo_in(
+            &mut tx,
+            actor.tenant_id,
+            None,
+            input,
+            None,
+            Chosen::default(),
+        )
+        .await?;
         let user = create_account(&mut tx, actor.tenant_id, employee, unknown_password).await?;
         let link = issue(
             &mut tx,

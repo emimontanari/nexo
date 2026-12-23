@@ -347,8 +347,8 @@ pub const CATALOGUE: &[Info] = &[
         "Editar los ajustes de la empresa",
         "Nombre, email de soporte, idioma, zona horaria y color de marca.").applied(),
     info(P::SettingsCatalog, "ajustes.areas_y_puestos", M::Ajustes, S::Consola, R::Company, ADMIN, NONE,
-        "Administrar áreas y puestos",
-        "Alta, cambios y baja de las áreas y del catálogo de puestos.").applied(),
+        "Administrar áreas, puestos y sedes",
+        "Alta, cambios y baja de las áreas y de los catálogos de puestos y de sedes.").applied(),
     // Vacaciones y licencias
     info(P::LeaveRequestOwn, "vacaciones.solicitar", M::Vacaciones, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Pedir vacaciones y licencias",

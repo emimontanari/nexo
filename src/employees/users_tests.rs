@@ -11,9 +11,9 @@ use uuid::Uuid;
 
 use super::users::{
     csv, filename, ssr, Facet, FilterOptions, Invitation, UserRow, UserState, UsersCursor,
-    UsersInput, UsersPage, UsersQuery, CSV_TOO_MANY, DENIED, EXPORT_PATH, NO_AREA,
-    POSITION_TOO_LONG, SEARCH_TOO_LONG, TOO_MANY_AREAS, TOO_MANY_POSITIONS, TOO_MANY_STATES,
-    UNKNOWN_AREA, UNKNOWN_STATE,
+    UsersInput, UsersPage, UsersQuery, CSV_TOO_MANY, DENIED, EXPORT_PATH, LOCATION_TOO_LONG,
+    NO_AREA, POSITION_TOO_LONG, SEARCH_TOO_LONG, TOO_MANY_AREAS, TOO_MANY_LOCATIONS,
+    TOO_MANY_POSITIONS, TOO_MANY_STATES, UNKNOWN_AREA, UNKNOWN_STATE,
 };
 use crate::auth::{AuthUser, Role};
 use crate::tenant::DEMO_ORG_ID;
@@ -646,6 +646,7 @@ async fn every_filter_alone_and_combined(pool: sqlx::PgPool) {
             areas: vec![deposito.to_string()],
             positions: vec!["Repositor".into()],
             search: "sosa".into(),
+            ..UsersInput::default()
         })
         .await,
         ["Ana"]
@@ -864,6 +865,20 @@ async fn bounds_are_refused_in_spanish(pool: sqlx::PgPool) {
             },
             POSITION_TOO_LONG,
         ),
+        (
+            UsersInput {
+                locations: many(51, &|n| format!("Sede {n}")),
+                ..UsersInput::default()
+            },
+            TOO_MANY_LOCATIONS,
+        ),
+        (
+            UsersInput {
+                locations: vec!["x".repeat(201)],
+                ..UsersInput::default()
+            },
+            LOCATION_TOO_LONG,
+        ),
     ];
     for (input, message) in cases {
         assert_eq!(
@@ -876,13 +891,14 @@ async fn bounds_are_refused_in_spanish(pool: sqlx::PgPool) {
             message
         );
     }
-    // The limits themselves pass: 100 characters (not bytes), 50 áreas and
-    // puestos, a puesto of 200 characters.
+    // The limits themselves pass: 100 characters (not bytes), 50 áreas,
+    // puestos and sedes, a puesto and a sede of 200 characters.
     let edge = UsersInput {
         search: "ñ".repeat(100),
         states: vec!["activo".into(), "sin-ingresar".into(), "desactivado".into()],
         areas: many(50, &|_| Uuid::new_v4().to_string()),
         positions: [vec!["é".repeat(200)], many(49, &|n| format!("Puesto {n}"))].concat(),
+        locations: [vec!["é".repeat(200)], many(49, &|n| format!("Sede {n}"))].concat(),
     };
     let page = ssr::page_at(&pool, &admin(), &edge, None, at(NOW))
         .await
@@ -891,7 +907,7 @@ async fn bounds_are_refused_in_spanish(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn the_filters_offer_every_area_and_puesto_with_their_counts(pool: sqlx::PgPool) {
+async fn the_filters_offer_every_area_puesto_and_sede_with_their_counts(pool: sqlx::PgPool) {
     let (deposito, atencion) = staffed(&pool).await;
     let vacia = area(&pool, DEMO_ORG_ID, "Vacía").await;
     // A position of the catalogue nobody has is offered too (S5); another
@@ -908,6 +924,19 @@ async fn the_filters_offer_every_area_and_puesto_with_their_counts(pool: sqlx::P
         .execute(&pool)
         .await
         .unwrap();
+    // The sedes too: one two people are in, one nobody has.
+    sqlx::query(
+        "WITH l AS (INSERT INTO locations (tenant_id, name) \
+                    VALUES ($1, 'Rosario'), ($1, 'Vacía'), ($2, 'Ajena') RETURNING id, name) \
+         UPDATE employees SET location = 'Rosario', \
+                location_id = (SELECT id FROM l WHERE name = 'Rosario') \
+         WHERE tenant_id = $1 AND position = 'Repositor'",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(other)
+    .execute(&pool)
+    .await
+    .unwrap();
     let filters = ssr::filters(&pool, &admin()).await.unwrap();
     let facet = |value: String, label: &str, count: u64| Facet {
         value,
@@ -929,6 +958,10 @@ async fn the_filters_offer_every_area_and_puesto_with_their_counts(pool: sqlx::P
                 facet("Repositor".into(), "Repositor", 2),
                 facet("Vacante".into(), "Vacante", 0),
             ],
+            locations: vec![
+                facet("Rosario".into(), "Rosario", 2),
+                facet("Vacía".into(), "Vacía", 0),
+            ],
         }
     );
 }
@@ -945,6 +978,7 @@ fn the_query_goes_to_the_url_and_comes_back_the_same() {
         states: vec![UserState::NotSignedIn, UserState::Inactive],
         areas: vec![area.to_string(), NO_AREA.into()],
         positions: vec!["Cajero, turno tarde".into(), "100% & más".into()],
+        locations: vec!["Córdoba, planta 2".into()],
     };
     let href = query.href();
     assert_eq!(
@@ -952,6 +986,7 @@ fn the_query_goes_to_the_url_and_comes_back_the_same() {
         format!(
             "/admin/usuarios?estado=sin-ingresar&estado=desactivado&area={area}&area=sin-area\
              &puesto=Cajero%2C%20turno%20tarde&puesto=100%25%20%26%20m%C3%A1s\
+             &sede=C%C3%B3rdoba%2C%20planta%202\
              &buscar=ana%20r%C3%ADos"
         )
     );

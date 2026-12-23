@@ -8,7 +8,7 @@
 
 use uuid::Uuid;
 
-use super::catalog::ssr::{self, resolve_position, PositionChoice};
+use super::catalog::ssr::{self, resolve_location, resolve_position, EntryChoice};
 use super::catalog::{
     check, check_description, check_name, in_use_text, normalize, Catalog, Entry, EntryInput, Kind,
     AREA_NAME_REQUIRED, AREA_NOT_FOUND, DENIED, DESCRIPTION_TOO_LONG, NAME_TOO_LONG,
@@ -197,6 +197,17 @@ fn what_uses_an_entry_is_named_before_it_can_go() {
     assert_eq!(
         in_use_text(Kind::Position, &entry(Uuid::nil(), "Cajero", None, 1)).as_deref(),
         Some("Lo tiene 1 persona. Cambiale el puesto desde su perfil y volvé a intentarlo.")
+    );
+    assert_eq!(
+        in_use_text(Kind::Location, &entry(Uuid::nil(), "Rosario", None, 7)).as_deref(),
+        Some(
+            "Tiene 7 personas asignadas. Pasalas a otra sede desde su perfil y volvé a \
+             intentarlo."
+        )
+    );
+    assert_eq!(
+        in_use_text(Kind::Location, &entry(Uuid::nil(), "Rosario", None, 0)),
+        None
     );
     assert_eq!(
         in_use_text(Kind::Position, &entry(Uuid::nil(), "Cajero", None, 0)),
@@ -676,7 +687,10 @@ async fn a_legajo_stores_the_chosen_position_and_shows_its_name(pool: sqlx::PgPo
                 Some(ana),
                 &base,
                 None,
-                Some(chosen),
+                crate::employees::ssr::Chosen {
+                    position_id: Some(chosen),
+                    ..Default::default()
+                },
             )
             .await
         }
@@ -712,14 +726,14 @@ async fn a_position_written_as_text_is_the_one_of_the_list(pool: sqlx::PgPool) {
     let mut tx = pool.begin().await.unwrap();
     // A name of the list, in any case and with any blanks: that one.
     assert_eq!(
-        resolve_position(&mut tx, DEMO_ORG_ID, PositionChoice::Named("  CAJERO "))
+        resolve_position(&mut tx, DEMO_ORG_ID, EntryChoice::Named("  CAJERO "))
             .await
             .unwrap(),
         (Some(cajero.id), "Cajero".to_owned())
     );
     // Blank: none.
     assert_eq!(
-        resolve_position(&mut tx, DEMO_ORG_ID, PositionChoice::Named(" "))
+        resolve_position(&mut tx, DEMO_ORG_ID, EntryChoice::Named(" "))
             .await
             .unwrap(),
         (None, String::new())
@@ -728,26 +742,20 @@ async fn a_position_written_as_text_is_the_one_of_the_list(pool: sqlx::PgPool) {
     let (new, name) = resolve_position(
         &mut tx,
         DEMO_ORG_ID,
-        PositionChoice::Named(" Jefa  de depósito "),
+        EntryChoice::Named(" Jefa  de depósito "),
     )
     .await
     .unwrap();
     assert_eq!(name, "Jefa de depósito");
     assert_eq!(
-        resolve_position(
-            &mut tx,
-            DEMO_ORG_ID,
-            PositionChoice::Named("jefa de depósito")
-        )
-        .await
-        .unwrap(),
+        resolve_position(&mut tx, DEMO_ORG_ID, EntryChoice::Named("jefa de depósito"))
+            .await
+            .unwrap(),
         (new, "Jefa de depósito".to_owned())
     );
     // Too long to join the list: refused.
     assert_eq!(
-        refusal(
-            resolve_position(&mut tx, DEMO_ORG_ID, PositionChoice::Named(&"x".repeat(61))).await
-        ),
+        refusal(resolve_position(&mut tx, DEMO_ORG_ID, EntryChoice::Named(&"x".repeat(61))).await),
         NAME_TOO_LONG
     );
     tx.commit().await.unwrap();
@@ -758,4 +766,45 @@ async fn a_position_written_as_text_is_the_one_of_the_list(pool: sqlx::PgPool) {
         .map(|entry| entry.name.as_str())
         .collect();
     assert_eq!(names, ["Cajero", "Jefa de depósito"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_sede_written_as_text_is_the_one_of_the_list(pool: sqlx::PgPool) {
+    let admin = admin(&pool).await;
+    let rosario = create(&pool, &admin, Kind::Location, "Rosario").await;
+    let mut tx = pool.begin().await.unwrap();
+    // A name of the list, in any case and with any blanks: that one.
+    assert_eq!(
+        resolve_location(&mut tx, DEMO_ORG_ID, EntryChoice::Named("  ROSARIO "))
+            .await
+            .unwrap(),
+        (Some(rosario.id), Some("Rosario".to_owned()))
+    );
+    // Blank: none, and no text either.
+    assert_eq!(
+        resolve_location(&mut tx, DEMO_ORG_ID, EntryChoice::Named(" "))
+            .await
+            .unwrap(),
+        (None, None)
+    );
+    // Any other joins the list, normalized.
+    let (new, name) =
+        resolve_location(&mut tx, DEMO_ORG_ID, EntryChoice::Named(" Casa   central "))
+            .await
+            .unwrap();
+    assert!(new.is_some());
+    assert_eq!(name.as_deref(), Some("Casa central"));
+    // Too long to join the list: refused.
+    assert_eq!(
+        refusal(resolve_location(&mut tx, DEMO_ORG_ID, EntryChoice::Named(&"x".repeat(61))).await),
+        NAME_TOO_LONG
+    );
+    tx.commit().await.unwrap();
+    let list = ssr::list(&pool, &admin, Kind::Location).await.unwrap();
+    let names: Vec<&str> = list
+        .entries
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect();
+    assert_eq!(names, ["Casa central", "Rosario"]);
 }

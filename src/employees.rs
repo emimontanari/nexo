@@ -32,6 +32,15 @@ pub struct Position {
     pub name: String,
 }
 
+/// A sede of the organization's catalogue (S3 of
+/// `odd/tasks/segmentacion.md`), as the legajo form offers it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
+pub struct Location {
+    pub id: Uuid,
+    pub name: String,
+}
+
 /// An employee record ("legajo digital").
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
@@ -51,7 +60,12 @@ pub struct Employee {
     pub department: Option<String>,
     pub manager_id: Option<Uuid>,
     pub manager_name: Option<String>,
+    /// The sede's name, as every screen shows it.
     pub location: Option<String>,
+    /// The sede of the catalogue (`None`: sin sede; like `position_id` for
+    /// a reader that selects only the display text).
+    #[cfg_attr(feature = "ssr", sqlx(default))]
+    pub location_id: Option<Uuid>,
     pub phone: Option<String>,
     pub hire_date: NaiveDate,
     pub birth_date: Option<NaiveDate>,
@@ -71,6 +85,9 @@ pub struct EmployeeInput {
     pub position: String,
     pub department_id: Option<String>,
     pub manager_id: Option<String>,
+    /// The sede as a name (blank: none), for clients that write it as text;
+    /// the admin form chooses one of the catalogue instead
+    /// ([`LOCATION_FIELD`] of [`save_employee`]), and then this is unused.
     pub location: Option<String>,
     pub phone: Option<String>,
     pub hire_date: String,
@@ -132,8 +149,8 @@ pub async fn list_departments() -> Result<Vec<Department>, ServerFnError> {
     db::list_departments_in_tenant(&pool, user.tenant_id).await
 }
 
-/// What the legajo form shows (admin only): the catalogs of its three
-/// selects, the legajo being edited (`None`: a new one), the server's
+/// What the legajo form shows (admin only): the catalogs of its selects,
+/// the legajo being edited (`None`: a new one), the server's
 /// date (the new legajo's default hire date) and the legajo's opening
 /// vacation balance (S7 of `odd/tasks/vacaciones-periodo-lct.md`; 0 for a
 /// new one).
@@ -143,6 +160,8 @@ pub struct EmployeeFormData {
     pub managers: Vec<Employee>,
     /// The positions of the catalogue, by name.
     pub positions: Vec<Position>,
+    /// The sedes of the catalogue, by name.
+    pub locations: Vec<Location>,
     pub employee: Option<Employee>,
     pub today: NaiveDate,
     pub opening_leave_days: i32,
@@ -157,6 +176,11 @@ pub const OPENING_FIELD: &str = "opening_leave_days";
 /// Outside [`EmployeeInput`], so only the admin form sends it; without it
 /// the position is `input[position]`, a name.
 pub const POSITION_FIELD: &str = "position_id";
+
+/// The field of the sede chosen from the catalogue (S3 of
+/// `odd/tasks/segmentacion.md`), like [`POSITION_FIELD`]; without it the
+/// sede is `input[location]`, a name.
+pub const LOCATION_FIELD: &str = "location_id";
 
 /// The refusal of an opening balance that is not a whole number of days
 /// from 0 to 365.
@@ -181,11 +205,12 @@ pub fn parse_opening(raw: Option<&str>) -> Result<Option<i32>, String> {
 }
 
 /// An optional argument of [`save_employee`] as sent ([`OPENING_FIELD`],
-/// [`POSITION_FIELD`]): `None` only when the request omits the field.
+/// [`POSITION_FIELD`], [`LOCATION_FIELD`]): `None` only when the request
+/// omits the field.
 /// Unlike `Option<String>`, which the form decoding turns into `None` for
 /// an empty value, a present but empty field stays `Some("")`: an empty
-/// opening balance is refused ([`parse_opening`]), an empty position is
-/// none.
+/// opening balance is refused ([`parse_opening`]), an empty position or
+/// sede is none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SentField(pub Option<String>);
 
@@ -256,13 +281,15 @@ pub async fn employee_form(id: Option<String>) -> Result<EmployeeFormData, Serve
 
 /// Creates (`id` empty) or updates (`id` set) an employee (admin only),
 /// with the opening vacation balance when sent ([`parse_opening`]) and the
-/// position of the catalogue when chosen ([`POSITION_FIELD`]).
+/// position and the sede of the catalogues when chosen ([`POSITION_FIELD`],
+/// [`LOCATION_FIELD`]).
 #[server]
 pub async fn save_employee(
     id: Option<String>,
     input: EmployeeInput,
     #[server(default)] opening_leave_days: SentField,
     #[server(default)] position_id: SentField,
+    #[server(default)] location_id: SentField,
 ) -> Result<Uuid, ServerFnError> {
     use crate::auth::ssr::pool;
     use crate::employees::ssr as db;
@@ -277,7 +304,10 @@ pub async fn save_employee(
         id,
         &input,
         opening_leave_days.0.as_deref(),
-        position_id.0.as_deref(),
+        db::Chosen {
+            position_id: position_id.0.as_deref(),
+            location_id: location_id.0.as_deref(),
+        },
     )
     .await
 }
@@ -357,10 +387,10 @@ fn parse_id(id: Option<String>) -> Result<Option<Uuid>, ServerFnError> {
 
 #[cfg(feature = "ssr")]
 pub mod ssr {
-    use super::{Department, Employee, EmployeeInput, Position};
+    use super::{Department, Employee, EmployeeInput, Location, Position};
     use crate::auth::{AuthUser, Role};
     use crate::permissions::{ssr::AdminOnly, Permission};
-    use crate::settings::catalog::ssr::{resolve_position, PositionChoice};
+    use crate::settings::catalog::ssr::{resolve_location, resolve_position, EntryChoice};
     use chrono::NaiveDate;
     use leptos::prelude::*;
     use sqlx::{PgConnection, PgPool};
@@ -371,7 +401,7 @@ pub mod ssr {
         SELECT e.id, e.first_name, e.last_name, e.email, e.position, e.position_id, \
                e.department_id, d.name AS department, \
                e.manager_id, (m.first_name || ' ' || m.last_name) AS manager_name, \
-               e.location, e.phone, e.hire_date, e.birth_date, e.status \
+               e.location, e.location_id, e.phone, e.hire_date, e.birth_date, e.status \
         FROM employees e \
         LEFT JOIN departments d ON d.id = e.department_id AND d.tenant_id = e.tenant_id \
         LEFT JOIN employees m ON m.id = e.manager_id AND m.tenant_id = e.tenant_id";
@@ -490,10 +520,17 @@ pub mod ssr {
         .bind(actor.tenant_id)
         .fetch_all(pool)
         .await?;
+        let locations = sqlx::query_as::<_, Location>(
+            "SELECT id, name FROM locations WHERE tenant_id = $1 ORDER BY name, id",
+        )
+        .bind(actor.tenant_id)
+        .fetch_all(pool)
+        .await?;
         Ok(super::EmployeeFormData {
             departments: list_departments_in_tenant(pool, actor.tenant_id).await?,
             managers: list(pool, actor.tenant_id).await?,
             positions,
+            locations,
             employee,
             today,
             opening_leave_days,
@@ -585,27 +622,42 @@ pub mod ssr {
         input: &EmployeeInput,
         opening: Option<&str>,
     ) -> Result<Uuid, ServerFnError> {
-        save_legajo(pool, tenant_id, id, input, opening, None).await
+        save_legajo(pool, tenant_id, id, input, opening, Chosen::default()).await
     }
 
-    /// [`save_with_opening`] with the position as the admin form chooses it
-    /// ([`super::POSITION_FIELD`]: an id of the catalogue, blank for none);
-    /// not sent, the position is `input.position`, a name. Either way the
-    /// legajo stores the position and shows its name
-    /// ([`resolve_position`]), in one transaction with the rest.
+    /// The entries of the catalogues the admin form chooses, as it sends
+    /// them: an id, or blank for none. Not sent, each one is the name in
+    /// the input (`input.position`, `input.location`).
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Chosen<'a> {
+        /// [`super::POSITION_FIELD`].
+        pub position_id: Option<&'a str>,
+        /// [`super::LOCATION_FIELD`].
+        pub location_id: Option<&'a str>,
+    }
+
+    /// `chosen` when the form sent it, else the name `typed`.
+    fn choice<'a>(chosen: Option<&'a str>, typed: &'a str) -> EntryChoice<'a> {
+        chosen.map_or(EntryChoice::Named(typed), EntryChoice::Chosen)
+    }
+
+    /// [`save_with_opening`] with the position and the sede as the admin
+    /// form chooses them ([`Chosen`]). Either way the legajo stores each
+    /// entry and shows its name ([`resolve_position`],
+    /// [`resolve_location`]), in one transaction with the rest.
     pub async fn save_legajo(
         pool: &PgPool,
         tenant_id: Uuid,
         id: Option<Uuid>,
         input: &EmployeeInput,
         opening: Option<&str>,
-        position_id: Option<&str>,
+        chosen: Chosen<'_>,
     ) -> Result<Uuid, ServerFnError> {
         // The legajo's own rules need no database: checked before the
         // transaction opens.
         let opening = own_rules(input, opening)?;
         let mut tx = pool.begin().await?;
-        let saved = save_checked_in(&mut tx, tenant_id, id, input, opening, position_id)
+        let saved = save_checked_in(&mut tx, tenant_id, id, input, opening, chosen)
             .await
             .map_err(LegajoError::into_server)?;
         tx.commit().await?;
@@ -614,7 +666,8 @@ pub mod ssr {
 
     /// [`save_legajo`] inside the caller's transaction, which commits it
     /// (an invitation creates the legajo and its account together,
-    /// [`super::access`]). A refusal returns before writing anything; a
+    /// [`super::access`]). On a refusal the caller drops the transaction (a
+    /// position or a sede written as a new name may be in it already); a
     /// taken e-mail is [`LegajoError::DuplicateEmail`].
     pub(crate) async fn save_legajo_in(
         conn: &mut PgConnection,
@@ -622,10 +675,10 @@ pub mod ssr {
         id: Option<Uuid>,
         input: &EmployeeInput,
         opening: Option<&str>,
-        position_id: Option<&str>,
+        chosen: Chosen<'_>,
     ) -> Result<Uuid, LegajoError> {
         let opening = own_rules(input, opening)?;
-        save_checked_in(conn, tenant_id, id, input, opening, position_id).await
+        save_checked_in(conn, tenant_id, id, input, opening, chosen).await
     }
 
     /// The opening balance as sent ([`super::parse_opening`]), then the
@@ -648,7 +701,7 @@ pub mod ssr {
         id: Option<Uuid>,
         input: &EmployeeInput,
         opening: Option<i32>,
-        position_id: Option<&str>,
+        chosen: Chosen<'_>,
     ) -> Result<Uuid, LegajoError> {
         if let Some(id) = id {
             if !employee_in_tenant(&mut *conn, tenant_id, id).await? {
@@ -668,7 +721,6 @@ pub mod ssr {
         };
         let department_id = parse_opt_uuid(input.department_id.as_deref())?;
         let manager_id = parse_opt_uuid(input.manager_id.as_deref())?;
-        let location = normalize_optional(&input.location);
         let phone = normalize_optional(&input.phone);
 
         if let Some(department_id) = department_id {
@@ -704,11 +756,13 @@ pub mod ssr {
             return Err(LegajoError::DuplicateEmail);
         }
 
-        let choice = match position_id {
-            Some(chosen) => PositionChoice::Chosen(chosen),
-            None => PositionChoice::Named(&input.position),
-        };
-        let (position_id, position) = resolve_position(&mut *conn, tenant_id, choice).await?;
+        let position = choice(chosen.position_id, &input.position);
+        let (position_id, position) = resolve_position(&mut *conn, tenant_id, position).await?;
+        let location = choice(
+            chosen.location_id,
+            input.location.as_deref().unwrap_or_default(),
+        );
+        let (location_id, location) = resolve_location(&mut *conn, tenant_id, location).await?;
         let saved = match id {
             Some(id) => {
                 // Scoped to the tenant: another tenant's id matches no row,
@@ -719,7 +773,7 @@ pub mod ssr {
                          department_id = $5, manager_id = $6, location = $7, phone = $8, \
                          hire_date = $9, birth_date = $10, \
                          opening_leave_days = COALESCE($13, opening_leave_days), \
-                         position_id = $14 \
+                         position_id = $14, location_id = $15 \
                      WHERE id = $11 AND tenant_id = $12",
                 )
                 .bind(input.first_name.trim())
@@ -736,6 +790,7 @@ pub mod ssr {
                 .bind(tenant_id)
                 .bind(opening)
                 .bind(position_id)
+                .bind(location_id)
                 .execute(&mut *conn)
                 .await
                 .map_err(email_conflict)?;
@@ -749,8 +804,9 @@ pub mod ssr {
                     "INSERT INTO employees \
                      (tenant_id, first_name, last_name, email, position, department_id, \
                       manager_id, location, phone, hire_date, birth_date, opening_leave_days, \
-                      position_id) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12, 0), $13) \
+                      position_id, location_id) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12, 0), \
+                             $13, $14) \
                      RETURNING id",
                 )
                 .bind(tenant_id)
@@ -766,6 +822,7 @@ pub mod ssr {
                 .bind(birth_date)
                 .bind(opening)
                 .bind(position_id)
+                .bind(location_id)
                 .fetch_one(&mut *conn)
                 .await
                 .map_err(email_conflict)?;
@@ -1294,7 +1351,7 @@ impl LegajoField {
             LegajoField::Position => POSITION_FIELD,
             LegajoField::Area => "input[department_id]",
             LegajoField::Manager => "input[manager_id]",
-            LegajoField::Location => "input[location]",
+            LegajoField::Location => LOCATION_FIELD,
             LegajoField::Opening => OPENING_FIELD,
         }
     }
@@ -1346,6 +1403,7 @@ pub fn LegajoForm(
         departments,
         managers,
         positions,
+        locations,
         ..
     } = data;
     let position_id = employee
@@ -1355,6 +1413,14 @@ pub fn LegajoForm(
     let positions: Vec<SelectOption> = positions
         .into_iter()
         .map(|position| SelectOption::new(position.id.to_string(), position.name))
+        .collect();
+    let location_id = employee
+        .location_id
+        .map(|id| id.to_string())
+        .unwrap_or_default();
+    let locations: Vec<SelectOption> = locations
+        .into_iter()
+        .map(|location| SelectOption::new(location.id.to_string(), location.name))
         .collect();
     let departments = choices(
         departments
@@ -1413,11 +1479,12 @@ pub fn LegajoForm(
         LegajoField::Position => position_id.clone(),
         LegajoField::Area => values.department_id.clone().unwrap_or_default(),
         LegajoField::Manager => values.manager_id.clone().unwrap_or_default(),
-        LegajoField::Location => values.location.clone().unwrap_or_default(),
+        LegajoField::Location => location_id.clone(),
         LegajoField::Opening => opening.clone(),
     };
     // The card's own fields, to change: each one once.
     let mut positions = Some(positions);
+    let mut locations = Some(locations);
     let mut departments = Some(departments);
     let mut managers = Some(managers);
     let visible = LegajoField::ALL
@@ -1474,7 +1541,17 @@ pub fn LegajoForm(
                     />
                 }
                 .into_any(),
-                LegajoField::Location => view! { <TextField label="Sede" name value/> }.into_any(),
+                LegajoField::Location => view! {
+                    <SelectField
+                        label="Sede"
+                        name
+                        value
+                        options=locations.take().unwrap_or_default()
+                        placeholder="Sin sede"
+                        help="Las sedes se cargan en Ajustes › Sedes."
+                    />
+                }
+                .into_any(),
                 LegajoField::Opening => view! {
                     <div class="sm:col-span-2">
                         <TextField
@@ -2292,10 +2369,12 @@ mod tests {
     }
 
     /// What submitting the form untouched sends, as the server fn reads it
-    /// (the position goes apart: [`chosen_position`]).
+    /// (the position and the sede go apart: [`chosen_position`],
+    /// [`chosen_location`]).
     fn submitted(html: &str) -> (String, EmployeeInput) {
         let text = |name: &str| input_value(html, &format!("input[{name}]"));
         assert!(!html.contains(r#"name="input[position]""#), "{html}");
+        assert!(!html.contains(r#"name="input[location]""#), "{html}");
         let input = EmployeeInput {
             first_name: text("first_name"),
             last_name: text("last_name"),
@@ -2303,7 +2382,7 @@ mod tests {
             position: String::new(),
             department_id: Some(selected(html, "input[department_id]")),
             manager_id: Some(selected(html, "input[manager_id]")),
-            location: Some(text("location")),
+            location: None,
             phone: Some(text("phone")),
             hire_date: text("hire_date"),
             birth_date: Some(text("birth_date")),
@@ -2316,6 +2395,11 @@ mod tests {
         selected(html, super::POSITION_FIELD)
     }
 
+    /// The sede the form sends untouched ([`super::LOCATION_FIELD`]).
+    fn chosen_location(html: &str) -> String {
+        selected(html, super::LOCATION_FIELD)
+    }
+
     /// Saves what the form `html` of legajo `id` sends untouched.
     async fn save_untouched(pool: &sqlx::PgPool, id: Uuid, html: &str) {
         let (_, sent) = submitted(html);
@@ -2326,7 +2410,10 @@ mod tests {
             Some(id),
             &sent,
             Some(&opening),
-            Some(&chosen_position(html)),
+            ssr::Chosen {
+                position_id: Some(&chosen_position(html)),
+                location_id: Some(&chosen_location(html)),
+            },
         )
         .await
         .unwrap();
@@ -2360,6 +2447,7 @@ mod tests {
             assert!(basic.contains(">Editar información básica</h3>"), "{basic}");
             assert_eq!(submitted(&basic), submitted(&html));
             assert_eq!(chosen_position(&basic), chosen_position(&html));
+            assert_eq!(chosen_location(&basic), chosen_location(&html));
             assert_eq!(
                 input_value(&basic, super::OPENING_FIELD),
                 input_value(&html, super::OPENING_FIELD)
@@ -2377,7 +2465,17 @@ mod tests {
                 assert!(html.contains(">Analista Sr</option>"), "{html}");
                 assert_eq!(input.department_id, Some(department.to_string()));
                 assert_eq!(input.manager_id, Some(manager.to_string()));
-                assert_eq!(input.location.as_deref(), Some("Córdoba"));
+                // Its sede too.
+                let cordoba: Uuid = sqlx::query_scalar(
+                    "SELECT id FROM locations WHERE tenant_id = $1 AND name = 'Córdoba'",
+                )
+                .bind(DEMO_ORG_ID)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(chosen_location(&html), cordoba.to_string());
+                assert!(html.contains(">Córdoba</option>"), "{html}");
+                assert!(html.contains(">Sin sede</option>"), "{html}");
                 assert_eq!(input.phone.as_deref(), Some("+54 351 555 0101"));
                 assert_eq!(input.hire_date, "2019-04-15");
                 assert_eq!(input.birth_date.as_deref(), Some("1990-07-20"));
@@ -2470,9 +2568,11 @@ mod tests {
         let (_, sent) = submitted(&html);
         save_untouched(&pool, ana, &html).await;
         assert_eq!(row_snapshot(&pool, ana).await, before);
-        // Any other caller names the position (and sends no opening).
+        // Any other caller names the position and the sede (and sends no
+        // opening).
         let named = EmployeeInput {
             position: "Analista".into(),
+            location: Some("Quito".into()),
             ..sent.clone()
         };
         ssr::save(&pool, DEMO_ORG_ID, Some(ana), &named)
@@ -2536,7 +2636,7 @@ mod tests {
                 super::POSITION_FIELD,
                 "input[department_id]",
                 "input[manager_id]",
-                "input[location]",
+                super::LOCATION_FIELD,
                 super::OPENING_FIELD,
             ]
         );
@@ -2815,7 +2915,7 @@ mod tests {
             (None, "Nombre y apellido son obligatorios."),
             (Some("x"), super::OPENING_INVALID),
         ] {
-            let refused = ssr::save_legajo(&pool, DEMO_ORG_ID, None, &blank, opening, None)
+            let refused = ssr::save_with_opening(&pool, DEMO_ORG_ID, None, &blank, opening)
                 .await
                 .unwrap_err()
                 .to_string();

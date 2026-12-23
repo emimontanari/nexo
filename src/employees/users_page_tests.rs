@@ -75,6 +75,7 @@ fn options() -> FilterOptions {
             facet("sin-area", "Sin área", 2),
         ],
         positions: vec![facet("Repositor", "Repositor", 4)],
+        locations: vec![facet("Sucursal Rosario", "Sucursal Rosario", 7)],
     }
 }
 
@@ -198,7 +199,12 @@ fn the_list_reads_as_the_artboard() {
     assert_eq!(attr(download, "download"), Some(""));
     assert!(!html.contains(r#"role="dialog""#), "{html}");
     assert!(!html.contains(r#"role="tooltip""#), "{html}");
-    for id in ["usuarios-estado", "usuarios-area", "usuarios-puesto"] {
+    for id in [
+        "usuarios-estado",
+        "usuarios-area",
+        "usuarios-puesto",
+        "usuarios-sede",
+    ] {
         let button = open_tags(&html, &format!(r#"data-usuarios="{id}""#))[0];
         assert_eq!(attr(button, "aria-expanded"), Some("false"), "{button}");
         assert_eq!(attr(button, "aria-haspopup"), Some("dialog"), "{button}");
@@ -326,6 +332,23 @@ fn the_area_filter_searches_its_options_with_their_counts() {
     assert!(html.contains(">Cargando…<"), "{html}");
     let dialog = open_tags(&html, r#"role="dialog""#);
     assert_eq!(attr(dialog[0], "aria-label"), Some("Filtrar por puesto"));
+    // The sedes of the catalogue, and how many the URL has on.
+    let html = render(
+        "/admin/usuarios?sede=Sucursal%20Rosario",
+        Setup {
+            options: Some(options()),
+            popup: Some(Popup::Locations),
+            ..Setup::default()
+        },
+    );
+    let dialog = open_tags(&html, r#"role="dialog""#);
+    assert_eq!(attr(dialog[0], "aria-label"), Some("Filtrar por sede"));
+    in_order(&html, &["Buscar sede", ">Sucursal Rosario<", ">7<"]);
+    assert_eq!(open_tags(&html, r#"type="checkbox""#).len(), 1, "{html}");
+    let button = html.find(r#"data-usuarios="usuarios-sede""#).unwrap();
+    let button = &html[button..button + html[button..].find("</button>").unwrap()];
+    assert!(button.contains(">1<"), "{button}");
+    assert!(button.contains(" elegido"), "{button}");
 }
 
 #[test]

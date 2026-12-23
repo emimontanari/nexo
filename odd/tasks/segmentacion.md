@@ -18,13 +18,21 @@ S5 — Dónde se usa (decisión del usuario, 23/12, verbatim): «El selector de 
 
 S6 — Relevamiento de la referencia (decisión del usuario, 23/12, verbatim): «Para replicar la pantalla de Segmentación y el selector necesito verlos en la referencia. ¿Las recorro con Browse como las veces anteriores?» — «Sí, recorrelas con Browse (recomendado)».
 
+S7 — Aprobación del diseño (decisión del usuario, 23/12, pregunta y opción elegida, verbatim): «Los cuatro tableros de Segmentación están abiertos en el canvas (pantalla de segmentación, personas de un valor, selector de audiencia y segmentos en el perfil). ¿Los aprobás para implementar?» — «OK, implementá».
+
+S8 — Borrar o archivar un valor (decisión del usuario, 23/12, verbatim): «Hoy en Nexo una publicación no se puede editar ni borrar. Si un valor (por ejemplo «Proyecto Norte») se usó como audiencia de una publicación, ¿se puede borrar después?» — «No se borra, pero se puede archivar (recomendado)». La opción (verbatim): «Un valor archivado deja de ofrecerse para personas y audiencias nuevas, y las publicaciones viejas lo siguen mostrando. Sin personas ni publicaciones, sí se borra.»
+
+S9 — Segmentaciones que puede usar un colaborador (decisión del usuario, 23/12, verbatim): «Cuando un colaborador publica en el Muro, ¿con qué segmentaciones puede armar la audiencia?» — «Solo las visibles para todos (recomendado)». La opción (verbatim): «Las segmentaciones privadas (solo administradores o la propia persona) no se le ofrecen, así no se filtra quién pertenece a cada una.»
+
+S10 — El autor y su publicación (decisión del usuario, 23/12, verbatim): «Si alguien publica para una audiencia en la que no está (por ejemplo RR.HH. publica para Depósito), ¿ve su propia publicación en el Muro?» — «Sí, el autor siempre ve lo suyo (recomendado)». La opción (verbatim): «Evita que parezca que la publicación se perdió.»
+
 ## Tasks
 
-- T1 | S1, S2, S6 | padre + worker | en curso — Relevamiento de la referencia y diseño, con OK del usuario.
-- T2 | S3 | worker | pendiente — Sedes como catálogo (hoy `employees.location` es texto libre), igual que se hizo con los puestos. Risk: item 1.
-- T3 | S1, S3, S4 | worker | pendiente — Modelo de ejes y valores, con Área, Puesto y Sede como ejes de sistema (#101). Risk: item 1 y 2.
-- T4 | S1 | worker | pendiente — Pantalla de Segmentación: tarjetas por eje, valores con conteo, personas de un valor (#101).
-- T5 | S2, S5 | worker | pendiente — Selector de audiencia y su adopción en Muro y Noticias (#102). Risk: item 1 y 3.
+- T1 | S1, S2, S6 | padre + worker | hecho (commit `c921078`; tableros aprobados por el usuario el 23/12) — Relevamiento de la referencia y diseño, con OK del usuario.
+- T2 | S3 | worker | en curso — Sedes como catálogo (hoy `employees.location` es texto libre), igual que se hizo con los puestos. Risk: item 1.
+- T3 | S1, S3, S4, S8 | worker | pendiente — Modelo de ejes y valores, con Área, Puesto y Sede como ejes de sistema (#101). Risk: item 1 y 2.
+- T4 | S1, S8 | worker | pendiente — Pantalla de Segmentación: tarjetas por eje, valores con conteo, personas de un valor (#101).
+- T5 | S2, S5, S9, S10 | worker | pendiente — Selector de audiencia y su adopción en Muro y Noticias (#102). Risk: item 1 y 3.
 
 ## Log
 
@@ -55,3 +63,14 @@ L4 — Valores por defecto del padre para lo que los issues dejan abierto, salvo
 - Navegación: Personas › Segmentación en la consola.
 
 L5 — Diseño (23/12): `design/segmentacion/` con cuatro tableros, pendientes del OK del usuario: `01-segmentacion.html`, `02-personas-de-un-valor.html`, `03-selector-de-audiencia.html` y `04-segmentos-en-el-perfil.html`.
+
+L6 — Aprobación y decisiones (23/12): el usuario aprobó los cuatro tableros (S7) y contestó tres preguntas (S8, S9 y S10). Valores por defecto del padre para las dos que no se preguntaron: la lista de personas alcanzadas es para administradores y un colaborador ve solo el número, como hoy; una publicación cuya audiencia usa una segmentación privada muestra «Audiencia segmentada» a quien no puede ver esa segmentación, nunca el nombre del valor. Desvío respecto de los tableros, a implementar en T4: el tablero 01 dibuja el borrado rechazado sin alternativa; con S8, el rechazo ofrece «Archivar».
+
+L7 — T2 (23/12): sedes como catálogo, igual que los puestos (L15 de `odd/tasks/usuarios-roles-ajustes.md`).
+- Migración `0046_locations.sql`: catálogo `locations` por empresa, `employees.location_id` con clave compuesta por empresa (sin cascada) y relleno desde `employees.location` con las reglas de la 0041 (sin distinguir mayúsculas ni espacios repetidos; gana la escritura que usan más legajos; empate: la primera en orden de bytes). `employees.location` queda sincronizado como texto para mostrar. A diferencia de los puestos, un texto en blanco pasa a NULL: es "sin sede".
+- Se generalizó el catálogo de Áreas y Puestos (`src/settings/catalog.rs`, `catalog_page.rs`) con una tercera lista, sin cambiar el comportamiento de las otras dos. Ajustes suma la pestaña Sedes (`?tab=sedes`, `&sede=nueva`, `&sede=<id>`) con los estados, los textos y el permiso de Puestos; el nombre visible de ese permiso pasa a "Administrar áreas, puestos y sedes" y su clave no cambia.
+- El formulario del legajo elige la sede de un select con "Sin sede" (campo `location_id`). Quien manda la sede como texto (`input[location]`) sigue funcionando: una sede del catálogo es esa y otra se suma. Una sede ajena, desconocida o inválida se rechaza con "La sede seleccionada no existe.".
+- Usuarios suma el filtro Sede (`?sede=`), que el tablero no dibuja: lo necesita el enlace a las personas de una sede, y vale también para el CSV.
+- El perfil público lee el mismo texto y no cambió. El directorio, el organigrama y las columnas del CSV no muestran la sede, y el alta de usuario no la pide: no se agregó en ninguno. La semilla de demo usa sedes del catálogo.
+- Abierto: archivar una sede en uso (S8) queda para T3 y T4; hoy el borrado se rechaza como en Puestos.
+- Para revisar en el navegador: crear, renombrar y eliminar una sede; el rechazo por estar en uso y su enlace a las personas; el select de sede en el perfil de usuario; el filtro Sede en Usuarios (abrir, buscar, Aplicar y Limpiar) y que la fila de filtros, con un botón más, entre bien en pantallas angostas.
