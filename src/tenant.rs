@@ -259,7 +259,8 @@ mod tests {
         // a publication is addressed to from its área (`department_id`) to
         // its audience (`audience_id`): checked below. 0049 adds whether it
         // announces a recognition (`automatic`), false for this one (below).
-        // 0050 adds when it was last edited (`edited_at`), empty (below).
+        // 0050 adds when it was last edited (`edited_at`), empty (below),
+        // and 0051 the same of a comment.
         let fingerprint = |table: &'static str| {
             let pool = pool.clone();
             let row = match table {
@@ -280,6 +281,7 @@ mod tests {
                 "posts" => {
                     "(to_jsonb(t) - 'department_id' - 'audience_id' - 'automatic' - 'edited_at')"
                 }
+                "post_comments" => "(to_jsonb(t) - 'edited_at')",
                 // 0033 adds the template's colour and archive trail, 0034
                 // its description; the seeded rows keep every other column.
                 "shifts" => "(to_jsonb(t) - 'color' - 'archived_at' - 'description')",
@@ -466,13 +468,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(automatic, 0);
-        // 0050: nothing could be edited before it.
-        let edited: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM posts WHERE edited_at IS NOT NULL")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(edited, 0);
+        // 0050 and 0051: nothing could be edited before them.
+        let edited: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM posts WHERE edited_at IS NOT NULL), \
+                    (SELECT COUNT(*) FROM post_comments WHERE edited_at IS NOT NULL)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(edited, (0, 0));
         let (openings, cancellations): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM employees WHERE opening_leave_days <> 0), \
                     (SELECT COUNT(*) FROM leave_requests \

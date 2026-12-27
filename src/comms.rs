@@ -10,14 +10,17 @@
 //!
 //! Wall posts come from any employee with an active legajo; news is
 //! admin-only and can be pinned. Its author edits and deletes either, and
-//! whoever holds «Moderar el muro» deletes it too (S8 of
-//! `odd/tasks/muro-interaccion.md`).
+//! their comments, and whoever holds «Moderar el muro» deletes them too (S8
+//! of `odd/tasks/muro-interaccion.md`). Editing asks for what publishing or
+//! commenting asks for today.
 //! Timestamps are rendered server-side (`to_char`): the wasm build has no
 //! clock.
 
 use crate::attendance::clock::refusal_text;
-use crate::muro::delete::{post_menu, DeletePostDialog, DeleteUi, TITLE_ID};
+use crate::muro::comment::CommentList;
+use crate::muro::delete::{actions_menu, DeleteDialog, DeleteUi, TITLE_ID};
 use crate::muro::edit::{EditUi, PostEditor};
+use crate::muro::target::{comments_button_id, Target};
 use crate::muro::PostAudience;
 use crate::segments::audience::{
     audience_options, audience_reach, Audience, AudienceAxis, AudienceLabel,
@@ -25,6 +28,7 @@ use crate::segments::audience::{
 use crate::segments::audience_picker::{AudiencePicker, Picker, ReachedDialog, Shown};
 use crate::ui::{Button, ButtonType, Skeleton, SkeletonKind, TextAreaField, TextField};
 use leptos::prelude::*;
+use leptos::web_sys;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -35,6 +39,10 @@ pub const OLD_FORM: &str =
 /// What anyone is told of a post they do not see, or that is not there.
 pub(crate) const NOT_FOUND: &str = "La publicación no existe.";
 
+/// What anyone is told of a comment on a post they do not see, or that is
+/// not there.
+pub(crate) const COMMENT_NOT_FOUND: &str = "El comentario no existe.";
+
 /// A comment as shown under a post.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
@@ -43,6 +51,21 @@ pub struct CommentView {
     pub author_name: String,
     pub body: String,
     pub created_label: String,
+    /// Whether its reader wrote it: they may edit and delete it.
+    pub own: bool,
+    /// Whether its author changed it after writing it.
+    pub edited: bool,
+}
+
+impl CommentView {
+    /// Its date, and that it was edited, as it says them.
+    pub(crate) fn dated(&self) -> String {
+        if self.edited {
+            format!("{} · editado", self.created_label)
+        } else {
+            self.created_label.clone()
+        }
+    }
 }
 
 /// A wall post or news item as shown in a feed, with its comments.
@@ -209,8 +232,8 @@ pub async fn add_comment(post_id: String, body: String) -> Result<(), ServerFnEr
 }
 
 /// Changes the text of a publication of the wall or of the news, and the
-/// `title` of a news item that has one: only its author (S8), and never one
-/// that announces a recognition (S12). Its audience, its place in the feed
+/// `title` of a news item that has one: only its author (S8), while they may
+/// publish one like it, and never one that announces a recognition (S12). Its audience, its place in the feed
 /// and the rest stay. The same text again is not an edit.
 #[server]
 pub async fn edit_post(
@@ -222,12 +245,12 @@ pub async fn edit_post(
     use crate::comms::ssr as db;
     use crate::permissions::ssr::signed_in;
 
-    let (user, _) = signed_in().await?;
+    let (user, grants) = signed_in().await?;
     let pool = pool().await?;
     let Some(post_id) = Uuid::parse_str(post_id.trim()).ok() else {
         return Err(ServerFnError::new("Id inválido."));
     };
-    let edited = db::edit_post_for(&pool, &user, post_id, &body, title.as_deref()).await;
+    let edited = db::edit_post_for(&pool, &user, &grants, post_id, &body, title.as_deref()).await;
     crate::leaves::failures::masked("edit_post", user.tenant_id, edited)
 }
 
@@ -249,13 +272,49 @@ pub async fn delete_post(post_id: String) -> Result<(), ServerFnError> {
     crate::leaves::failures::masked("delete_post", user.tenant_id, deleted)
 }
 
+/// Changes the text of a comment: only its author (S8), while they may
+/// comment. Its place among the others stays. The same text again is not an
+/// edit.
+#[server]
+pub async fn edit_comment(comment_id: String, body: String) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::pool;
+    use crate::comms::ssr as db;
+    use crate::permissions::ssr::signed_in;
+
+    let (user, grants) = signed_in().await?;
+    let pool = pool().await?;
+    let Some(comment_id) = Uuid::parse_str(comment_id.trim()).ok() else {
+        return Err(ServerFnError::new("Id inválido."));
+    };
+    let edited = db::edit_comment_for(&pool, &user, &grants, comment_id, &body).await;
+    crate::leaves::failures::masked("edit_comment", user.tenant_id, edited)
+}
+
+/// Deletes a comment: its author, or whoever holds «Moderar el muro» (S8).
+#[server]
+pub async fn delete_comment(comment_id: String) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::pool;
+    use crate::comms::ssr as db;
+    use crate::permissions::ssr::signed_in;
+
+    let (user, grants) = signed_in().await?;
+    let pool = pool().await?;
+    let Some(comment_id) = Uuid::parse_str(comment_id.trim()).ok() else {
+        return Err(ServerFnError::new("Id inválido."));
+    };
+    let deleted = db::delete_comment_for(&pool, &user, &grants, comment_id).await;
+    crate::leaves::failures::masked("delete_comment", user.tenant_id, deleted)
+}
+
 // ---------------------------------------------------------------------------
 // Server-only implementation
 // ---------------------------------------------------------------------------
 
 #[cfg(feature = "ssr")]
 pub mod ssr {
-    use super::{same_text, Audience, AudienceLabel, CommentView, PostView, NOT_FOUND};
+    use super::{
+        same_text, Audience, AudienceLabel, CommentView, PostView, COMMENT_NOT_FOUND, NOT_FOUND,
+    };
     use crate::auth::AuthUser;
     use crate::permissions::roles::DENIED;
     use crate::permissions::ssr::{over_company, AdminOnly, Grants};
@@ -328,6 +387,8 @@ pub mod ssr {
         author_name: String,
         body: String,
         created_label: String,
+        own: bool,
+        edited: bool,
     }
 
     /// The feed of one kind: `post` (muro) or `news` (noticias), pinned
@@ -358,7 +419,7 @@ pub mod ssr {
             .fetch_all(pool)
             .await?;
         attach_audiences(pool, user, &mut posts).await?;
-        attach_comments(pool, user.tenant_id, &mut posts).await?;
+        attach_comments(pool, user, &mut posts).await?;
         Ok(posts)
     }
 
@@ -381,11 +442,12 @@ pub mod ssr {
     }
 
     /// Attaches each post's comments, oldest first, in one extra query.
-    /// Only comments (and authors) of `tenant_id` are taken, so a row
-    /// linked across tenants never surfaces.
+    /// Only comments (and authors) of `user`'s tenant are taken, so a row
+    /// linked across tenants never surfaces. Those of the same instant go by
+    /// id: an edit, which rewrites the row, does not move it.
     async fn attach_comments(
         pool: &PgPool,
-        tenant_id: Uuid,
+        user: &AuthUser,
         posts: &mut [PostView],
     ) -> Result<(), ServerFnError> {
         if posts.is_empty() {
@@ -396,14 +458,17 @@ pub mod ssr {
             "SELECT c.post_id, c.id, \
                     (e.first_name || ' ' || e.last_name) AS author_name, \
                     c.body, \
-                    to_char(c.created_at, 'DD/MM HH24:MI') AS created_label \
+                    to_char(c.created_at, 'DD/MM HH24:MI') AS created_label, \
+                    COALESCE(c.author_id = $3, FALSE) AS own, \
+                    c.edited_at IS NOT NULL AS edited \
              FROM post_comments c \
              JOIN employees e ON e.id = c.author_id AND e.tenant_id = c.tenant_id \
              WHERE c.post_id = ANY($1) AND c.tenant_id = $2 \
-             ORDER BY c.post_id, c.created_at",
+             ORDER BY c.post_id, c.created_at, c.id",
         )
         .bind(&post_ids)
-        .bind(tenant_id)
+        .bind(user.tenant_id)
+        .bind(user.employee_id)
         .fetch_all(pool)
         .await?;
         let mut by_post: BTreeMap<Uuid, Vec<CommentView>> = BTreeMap::new();
@@ -413,6 +478,8 @@ pub mod ssr {
                 author_name: row.author_name,
                 body: row.body,
                 created_label: row.created_label,
+                own: row.own,
+                edited: row.edited,
             });
         }
         for post in posts.iter_mut() {
@@ -458,13 +525,15 @@ pub mod ssr {
         Ok(())
     }
 
-    /// [`super::edit_post`] for `actor`: one they do not see is refused like
-    /// one that does not exist, and one they did not write, with the
-    /// permission error, whoever they are. Refused, or with the same text,
-    /// nothing is written.
+    /// [`super::edit_post`] for `actor`, who holds `grants`: one they do not
+    /// see is refused like one that does not exist, and one they did not
+    /// write, with the permission error, whoever they are; theirs, as
+    /// publishing it today would be ([`super::create_post`]). Refused, or
+    /// with the same text, nothing is written.
     pub async fn edit_post_for(
         pool: &PgPool,
         actor: &AuthUser,
+        grants: &Grants,
         post_id: Uuid,
         body: &str,
         title: Option<&str>,
@@ -487,6 +556,12 @@ pub mod ssr {
         if !own {
             return Err(ServerFnError::new(DENIED));
         }
+        grants.check_own(if kind == "news" {
+            Permission::NewsPublish
+        } else {
+            Permission::WallPost
+        })?;
+        active_employee_id(&mut *tx, actor).await?;
         let body = validated_post_body(body)?;
         let title = match &old_title {
             Some(_) if kind == "news" => {
@@ -512,6 +587,89 @@ pub mod ssr {
         .bind(&body)
         .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Whether `actor` wrote the comment `id`, and its text; the row stays
+    /// locked. One on a post they do not see ([`reads`]) is refused like one
+    /// that does not exist.
+    async fn lock_comment(
+        conn: &mut PgConnection,
+        actor: &AuthUser,
+        id: Uuid,
+    ) -> Result<(bool, String), ServerFnError> {
+        let found: Option<(bool, String)> = sqlx::query_as(&format!(
+            "SELECT COALESCE(c.author_id = $4, FALSE), c.body \
+             FROM post_comments c \
+             JOIN posts p ON p.id = c.post_id AND p.tenant_id = c.tenant_id \
+             WHERE c.id = $1 AND c.tenant_id = $2 AND ($3 OR {}) \
+             FOR UPDATE OF c",
+            reads("$4")
+        ))
+        .bind(id)
+        .bind(actor.tenant_id)
+        .bind(over_company(actor, Permission::WallView))
+        .bind(actor.employee_id)
+        .fetch_optional(conn)
+        .await?;
+        found.ok_or_else(|| ServerFnError::new(COMMENT_NOT_FOUND))
+    }
+
+    /// [`super::edit_comment`] for `actor`, who holds `grants`: one they did
+    /// not write is refused with the permission error, whoever they are;
+    /// theirs, as commenting today would be. Refused, or with the same text,
+    /// nothing is written.
+    pub async fn edit_comment_for(
+        pool: &PgPool,
+        actor: &AuthUser,
+        grants: &Grants,
+        id: Uuid,
+        body: &str,
+    ) -> Result<(), ServerFnError> {
+        let mut tx = pool.begin().await?;
+        let (own, old_body) = lock_comment(&mut tx, actor, id).await?;
+        if !own {
+            return Err(ServerFnError::new(DENIED));
+        }
+        grants.check_own(Permission::WallReact)?;
+        active_employee_id(&mut *tx, actor).await?;
+        let body = validated_comment_body(body)?;
+        if same_text(&body, &old_body) {
+            return Ok(());
+        }
+        sqlx::query(
+            "UPDATE post_comments SET body = $3, edited_at = now() \
+             WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(actor.tenant_id)
+        .bind(id)
+        .bind(&body)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// [`super::delete_comment`] for `actor`, who holds `grants`: one they
+    /// see and may not delete is refused with the permission error, and
+    /// nothing is written.
+    pub async fn delete_comment_for(
+        pool: &PgPool,
+        actor: &AuthUser,
+        grants: &Grants,
+        id: Uuid,
+    ) -> Result<(), ServerFnError> {
+        let mut tx = pool.begin().await?;
+        let (own, _) = lock_comment(&mut tx, actor, id).await?;
+        if !own {
+            grants.check(Permission::WallModerate)?;
+        }
+        sqlx::query("DELETE FROM post_comments WHERE tenant_id = $1 AND id = $2")
+            .bind(actor.tenant_id)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -656,11 +814,7 @@ pub mod ssr {
         body: &str,
     ) -> Result<(), ServerFnError> {
         let author_id = active_employee_id(pool, actor).await?;
-        let body = validated_body(
-            body,
-            "El comentario no puede estar vacío.",
-            "El comentario no puede superar 2000 caracteres.",
-        )?;
+        let body = validated_comment_body(body)?;
         ensure_post_visible(pool, actor, post_id).await?;
         sqlx::query(
             "INSERT INTO post_comments (tenant_id, post_id, author_id, body) \
@@ -731,6 +885,15 @@ pub mod ssr {
             body,
             "La publicación no puede estar vacía.",
             "La publicación no puede superar 2000 caracteres.",
+        )
+    }
+
+    /// [`validated_body`] of a comment, new or edited.
+    fn validated_comment_body(body: &str) -> Result<String, ServerFnError> {
+        validated_body(
+            body,
+            "El comentario no puede estar vacío.",
+            "El comentario no puede superar 2000 caracteres.",
         )
     }
 
@@ -835,7 +998,7 @@ pub fn NoticiasPage() -> impl IntoView {
                 </Transition>
             </div>
         </div>
-        <DeletePostDialog ui=deleting/>
+        <DeleteDialog ui=deleting/>
     }
 }
 
@@ -1022,7 +1185,20 @@ fn PostCard(
 
     let open = editing.card(post.id);
     let shown = post.clone();
-    let menu_of = post.clone();
+    let menu_of = Target::from(post.clone());
+    // Whether the comments are open is the page's, so a re-fetch, which
+    // rebuilds the card, leaves them as they were.
+    let id = post.id;
+    let on_toggle = move |ev: leptos::ev::Event| {
+        let opened = event_target::<web_sys::Element>(&ev).has_attribute("open");
+        editing.open_comments.update(|open| {
+            if opened {
+                open.insert(id);
+            } else {
+                open.remove(&id);
+            }
+        });
+    };
     // Each form owns its post-id string (the view macro moves attribute
     // values into per-branch closures).
     let react_id = post.id.to_string();
@@ -1055,7 +1231,7 @@ fn PostCard(
                     </header>
                     <PostAudience text=post.audience.text()/>
                 </div>
-                {move || (!open.get()).then(|| post_menu(&menu_of, deleting, editing))}
+                {move || (!open.get()).then(|| actions_menu(&menu_of, deleting, editing))}
             </div>
             {move || if open.get() {
                 view! { <div class="mt-4"><PostEditor ui=editing/></div> }.into_any()
@@ -1086,22 +1262,19 @@ fn PostCard(
                     .into_any()
                 }}
             </div>
-            <details class="mt-2">
-                <summary class="text-sm text-slate-500 cursor-pointer select-none">
+            <details
+                class="mt-2"
+                open=move || editing.open_comments.with(|open| open.contains(&id))
+                on:toggle=on_toggle
+            >
+                <summary
+                    id=comments_button_id(id)
+                    class="text-sm text-slate-500 cursor-pointer select-none"
+                >
                     {format!("{} comentarios", comment_count)}
                 </summary>
-                <div class="mt-2 space-y-2">
-                    {post.comments.iter().map(|comment| view! {
-                        <div class="rounded-lg bg-white/70 px-3 py-2">
-                            <div class="text-xs text-slate-500">
-                                <span class="font-medium text-slate-700">
-                                    {comment.author_name.clone()}
-                                </span>
-                                " · " {comment.created_label.clone()}
-                            </div>
-                            <p class="text-sm text-slate-700">{comment.body.clone()}</p>
-                        </div>
-                    }).collect_view()}
+                <div class="mt-2">
+                    <CommentList comments=post.comments post=id pinned=post.pinned deleting editing/>
                 </div>
                 {reacts.then(|| view! {
                 <div class="mt-2">
@@ -1143,6 +1316,8 @@ fn PostCard(
 #[cfg(all(test, feature = "ssr"))]
 mod audience_tests;
 #[cfg(all(test, feature = "ssr"))]
+mod comment_tests;
+#[cfg(all(test, feature = "ssr"))]
 mod delete_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod edit_tests;
@@ -1150,6 +1325,8 @@ mod edit_tests;
 mod migration_0049_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod migration_0050_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod migration_0051_tests;
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {

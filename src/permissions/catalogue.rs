@@ -458,7 +458,7 @@ pub const CATALOGUE: &[Info] = &[
         "Noticias institucionales, fijadas o no.").applied(),
     info(P::WallModerate, "comunicacion.moderar", M::Comunicacion, S::App, R::Company, ANYONE, NONE,
         "Moderar el muro",
-        "Elimina publicaciones de otras personas, del muro y de las noticias, entre las que puede ver.").applied(),
+        "Elimina publicaciones y comentarios de otras personas, del muro y de las noticias, entre lo que puede ver.").applied(),
     // Reconocimientos y celebraciones
     info(P::RecognitionsView, "reconocimientos.ver", M::Reconocimientos, S::App, R::Company, COLLABORATOR, BY_COLLABORATOR,
         "Ver reconocimientos y valores",

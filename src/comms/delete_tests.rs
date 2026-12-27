@@ -119,15 +119,27 @@ impl Fixture {
     /// Gives `role` its defaults and «Moderar el muro», or only its
     /// defaults, as the roles screen does.
     pub(super) async fn moderation(&self, role: SystemRole, granted: bool) {
+        self.grant(role, MODERATE, granted).await;
+    }
+
+    /// Gives `role` its defaults, with the permission `key` or without it,
+    /// as the roles screen does.
+    pub(super) async fn grant(&self, role: SystemRole, key: &str, granted: bool) {
         let f = self;
         let mut keys: Vec<String> = Permission::all()
-            .filter(|p| p.default_for(role))
+            .filter(|p| p.default_for(role) && p.key() != key)
             .map(|p| p.key().to_owned())
             .collect();
         if granted {
-            keys.push(MODERATE.into());
+            keys.push(key.into());
         }
         as_user!(f, Admin, save_role_permissions(role, keys)).unwrap();
+    }
+
+    /// Takes `person` out of Norte.
+    pub(super) async fn leaves_norte(&self, person: Uuid) {
+        let f = self;
+        as_user!(f, Admin, remove_person(f.norte, person)).unwrap();
     }
 }
 

@@ -9,7 +9,7 @@ use leptos::prelude::*;
 use super::aside::{CelebrationsCard, QuickAccessCard};
 use super::composer::Composer;
 use super::data::muro_viewer;
-use super::delete::{DeletePostDialog, TITLE_ID};
+use super::delete::{DeleteDialog, TITLE_ID};
 use super::feed::{Feed, FeedUi};
 use crate::attendance::clock::refusal_text;
 use crate::comms::{news_feed, wall_feed, PostView};
@@ -163,7 +163,7 @@ pub fn MuroPage() -> impl IntoView {
                 </Suspense>
             </div>
         </div>
-        <DeletePostDialog ui=ui.deleting/>
+        <DeleteDialog ui=ui.deleting/>
     }
 }
 

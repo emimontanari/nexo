@@ -1,6 +1,6 @@
 //! The wall feed: the pinned-posts card and one card per post, with its
 //! menu ([`super::delete`]), its editor ([`super::edit`]), the reaction
-//! toggle and the comments.
+//! toggle and the comments ([`super::comment`]).
 //!
 //! No stats button: posts have no such action in Nexo today (S5 of
 //! `odd/tasks/muro-humand.md`).
@@ -10,8 +10,10 @@ use std::collections::HashSet;
 use leptos::prelude::*;
 use uuid::Uuid;
 
-use super::delete::{post_menu, DeleteUi};
+use super::comment::CommentList;
+use super::delete::{actions_menu, DeleteUi};
 use super::edit::{EditUi, PostEditor};
+use super::target::{comments_button_id, Target};
 use crate::comms::{AddComment, PostView, ToggleReaction};
 use crate::ui::{Avatar, AvatarSize, Button, ButtonSize, ButtonType, ButtonVariant, EmptyState};
 use crate::ui::{Icon, IconName};
@@ -23,7 +25,8 @@ const LONG_LINES: usize = 5;
 
 /// Page-level feed state: the refresh trigger, which posts have their
 /// comments open or their body expanded, and whether the pinned card
-/// shows every pinned post (all kept across re-fetches).
+/// shows every pinned post (all kept across re-fetches; the first and the
+/// last are those of the editor, which opens them to be seen).
 #[derive(Clone, Copy)]
 pub(super) struct FeedUi {
     pub refresh: RwSignal<i64>,
@@ -33,9 +36,9 @@ pub(super) struct FeedUi {
     /// Whether the viewer reacts and comments
     /// (`comunicacion.reaccionar_y_comentar`, as the shell brought it).
     pub reacts: bool,
-    /// The post being deleted.
+    /// The post or the comment being deleted.
     pub deleting: DeleteUi,
-    /// The post being edited, and what is written of it.
+    /// The post or the comment being edited, and what is written of it.
     pub editing: EditUi,
 }
 
@@ -43,14 +46,15 @@ impl FeedUi {
     /// Everything collapsed; `refresh` re-fetches the feed.
     pub fn new(refresh: RwSignal<i64>) -> Self {
         let deleting = DeleteUi::new(refresh);
+        let editing = EditUi::new(deleting);
         Self {
             refresh,
-            open_comments: RwSignal::new(HashSet::new()),
+            open_comments: editing.open_comments,
             expanded: RwSignal::new(HashSet::new()),
-            show_all_pinned: RwSignal::new(false),
+            show_all_pinned: editing.show_all_pinned,
             reacts: crate::permissions::held().has(crate::permissions::Permission::WallReact),
             deleting,
-            editing: EditUi::new(deleting),
+            editing,
         }
     }
 
@@ -219,7 +223,7 @@ fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl Int
 
     let open = ui.editing.card(id);
     let shown = post.clone();
-    let menu_of = post.clone();
+    let menu_of = Target::from(post.clone());
     let long = is_long(&post.body);
     let expanded = move || ui.expanded.with(|set| set.contains(&id));
     let comments_open = move || ui.open_comments.with(|set| set.contains(&id));
@@ -247,7 +251,7 @@ fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl Int
     view! {
         <article
             data-post=id.to_string()
-            class=format!("overflow-hidden rounded-card border border-line bg-surface {class}")
+            class=format!("rounded-card border border-line bg-surface {class}")
         >
             <div class="flex items-start gap-2 px-4 pt-4">
                 <Avatar name=post.author_name.clone() size=AvatarSize::Md decorative=true/>
@@ -256,7 +260,7 @@ fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl Int
                     <p class="mt-0.5 text-sm text-ink-muted">{post.dated()}</p>
                     <PostAudience text=audience/>
                 </div>
-                {move || (!open.get()).then(|| post_menu(&menu_of, ui.deleting, ui.editing))}
+                {move || (!open.get()).then(|| actions_menu(&menu_of, ui.deleting, ui.editing))}
             </div>
             {move || if open.get() {
                 view! { <div class="px-4 pt-4"><PostEditor ui=ui.editing/></div> }.into_any()
@@ -348,6 +352,7 @@ fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl Int
                     })}
                     <button
                         type="button"
+                        id=comments_button_id(id)
                         data-muro="comentarios"
                         aria-expanded=move || if comments_open() { "true" } else { "false" }
                         aria-controls=comments_controls_count
@@ -358,22 +363,13 @@ fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl Int
                     </button>
                 </div>
                 <div id=comments_id hidden=move || !comments_open() class="mt-2 flex flex-col gap-3">
-                    {post
-                        .comments
-                        .into_iter()
-                        .map(|comment| view! {
-                            <div class="flex gap-2">
-                                <Avatar name=comment.author_name.clone() size=AvatarSize::Sm decorative=true/>
-                                <div class="min-w-0 rounded-xl bg-surface-muted px-3 py-2 text-sm">
-                                    <p>
-                                        <span class="font-semibold text-ink">{comment.author_name}</span>
-                                        <span class="ml-1.5 text-xs text-ink-muted">{comment.created_label}</span>
-                                    </p>
-                                    <p class="whitespace-pre-line text-ink">{comment.body}</p>
-                                </div>
-                            </div>
-                        })
-                        .collect_view()}
+                    <CommentList
+                        comments=post.comments
+                        post=id
+                        pinned=post.pinned
+                        deleting=ui.deleting
+                        editing=ui.editing
+                    />
                     {ui.reacts.then(|| view! {
                     <ActionForm action=comment>
                         <input type="hidden" name="post_id" value=comment_post_id/>
@@ -412,6 +408,7 @@ fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl Int
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
+    use crate::comms::CommentView;
     use crate::test_support::{attr, open_tags};
 
     fn pinned_post(body: &str) -> PostView {
@@ -462,6 +459,61 @@ mod tests {
             assert_eq!(menus, usize::from(!open), "{html}");
             assert!(html.contains(">De otra persona<"), "{html}");
             assert_eq!(html.matches("0 comentarios").count(), 2, "{html}");
+        }
+    }
+
+    /// A comment while its author edits it: the editor takes the place of its
+    /// text and its menu; the others and the card stay.
+    #[test]
+    fn a_comment_is_edited_in_its_place() {
+        let comment = |body: &str, own: bool| CommentView {
+            id: Uuid::new_v4(),
+            author_name: if own { "Ana Ríos" } else { "Beto Soto" }.into(),
+            body: body.into(),
+            created_label: "hoy".into(),
+            own,
+            edited: own,
+        };
+        let mut post = pinned_post("Hola a todos");
+        post.comments = vec![comment("Muy bien", true), comment("Gracias", false)];
+        let render = |setup: &dyn Fn(FeedUi)| {
+            let html = Owner::new().with(|| {
+                let ui = FeedUi::new(RwSignal::new(0));
+                setup(ui);
+                view! { <PinnedCard posts=vec![post.clone()] ui/> }.to_html()
+            });
+            let violations = crate::test_support::nesting_violations(&html);
+            assert_eq!(violations, Vec::<String>::new());
+            assert!(html.contains(">Hola a todos<"), "{html}");
+            assert!(html.contains(">Gracias<"), "{html}");
+            assert!(html.contains("2 comentarios"), "{html}");
+            html
+        };
+        let html = render(&|_| {});
+        assert!(html.contains(">Muy bien<"), "{html}");
+        assert!(html.contains(">hoy · editado<"), "{html}");
+        assert_eq!(html.matches(">hoy<").count(), 2, "{html}");
+        assert_eq!(open_tags(&html, r#"aria-haspopup="menu""#).len(), 1);
+        assert!(!html.contains("<textarea"), "{html}");
+
+        let edited = Target::Comment {
+            comment: post.comments[0].clone(),
+            post: post.id,
+            pinned: true,
+        };
+        let html = render(&|ui| ui.editing.open(edited.clone()));
+        assert!(html.contains("Muy bien</textarea>"), "{html}");
+        assert!(!html.contains("hoy · editado"), "{html}");
+        assert_eq!(open_tags(&html, r#"aria-haspopup="menu""#).len(), 0);
+        assert!(html.contains("Editar tu comentario"), "{html}");
+        let text = open_tags(&html, "<textarea")[0];
+        assert_eq!(attr(text, "maxlength"), Some("2000"), "{text}");
+        let (save, cancel) = (">Guardar</button>", ">Cancelar</button>");
+        let (save, cancel) = (html.find(save).unwrap(), html.find(cancel).unwrap());
+        assert!(save < cancel, "{html}");
+        // Its own words, not those of a publication.
+        for other in ["Guardar cambios", "audiencia no se puede", "/ 2000"] {
+            assert!(!html.contains(other), "{other}: {html}");
         }
     }
 

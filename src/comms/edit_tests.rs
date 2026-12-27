@@ -10,13 +10,29 @@ use super::*;
 use crate::muro::delete::DeleteUi;
 use crate::permissions::roles::DENIED;
 use crate::permissions::tests::{account, in_session, refusal, Situation};
-use crate::permissions::SystemRole;
+use crate::permissions::{Permission, SystemRole};
 use crate::test_support::{nesting_violations, open_tags};
 
 const GONE: &str = "La publicación no existe.";
 const SIGNED_OUT: &str = "Necesitás iniciar sesión.";
 
 impl Fixture {
+    /// Makes ana somebody who publishes `kind` today: the news, only
+    /// Administrador.
+    async fn ana_publishes(&self, kind: &str) {
+        let role = if kind == "news" { "admin" } else { "employee" };
+        self.ana_is(role).await;
+    }
+
+    async fn ana_is(&self, role: &str) {
+        sqlx::query("UPDATE users SET role = $2 WHERE id = $1")
+            .bind(self.w.get(Situation::Plain).user.id)
+            .bind(role)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+    }
+
     async fn edit(
         &self,
         who: Situation,
@@ -30,7 +46,7 @@ impl Fixture {
     }
 
     /// The feed of `kind` as `who` reads it.
-    async fn feed(&self, who: Situation, kind: &str) -> Vec<PostView> {
+    pub(super) async fn feed(&self, who: Situation, kind: &str) -> Vec<PostView> {
         let token = &self.w.get(who).token;
         let feed = if kind == "news" {
             in_session(&self.pool, token, news_feed).await
@@ -41,7 +57,7 @@ impl Fixture {
     }
 
     /// The publication `id`, as `who` reads it.
-    async fn read(&self, who: Situation, id: Uuid) -> PostView {
+    pub(super) async fn read(&self, who: Situation, id: Uuid) -> PostView {
         let mut posts = self.feed(who, "post").await;
         posts.extend(self.feed(who, "news").await);
         posts.into_iter().find(|post| post.id == id).unwrap()
@@ -93,6 +109,7 @@ impl Fixture {
 /// refused one leaves every row.
 async fn its_author_edits_it_and_nobody_else(pool: sqlx::PgPool, kind: &str) {
     let f = Fixture::new(&pool).await;
+    f.ana_publishes(kind).await;
     let (_, no_legajo) = account(&pool, f.w.a, "sin-legajo@a.dev", "employee", None).await;
     let other = f.publication(kind, true).await;
     let id = f.publication(kind, true).await;
@@ -159,11 +176,65 @@ async fn the_author_of_a_news_item_edits_it_and_nobody_else(pool: sqlx::PgPool) 
     its_author_edits_it_and_nobody_else(pool, "news").await;
 }
 
+/// Editing asks for what publishing asks for today: an author who may no
+/// longer publish of that kind keeps theirs as it is.
+#[sqlx::test]
+async fn an_author_who_may_no_longer_publish_does_not_edit(pool: sqlx::PgPool) {
+    let f = Fixture::new(&pool).await;
+    let ids = [
+        f.publication("post", false).await,
+        f.publication("news", false).await,
+    ];
+    let [post, news] = ids;
+    let whole = f.stored().await;
+    let publishes = Permission::WallPost.key();
+
+    // The news, only while Administrador; the wall, with its permission.
+    let answer = f.edit(Situation::Plain, news, "Chau", None).await;
+    assert_eq!(refusal(answer), DENIED);
+    f.grant(SystemRole::Collaborator, publishes, false).await;
+    for id in ids {
+        let answer = f.edit(Situation::Plain, id, "Chau", None).await;
+        assert_eq!(refusal(answer), DENIED);
+        assert_eq!(f.stored().await, whole);
+    }
+    // Neither with an inactive legajo: its session is closed, and one that
+    // was closed halfway is refused too.
+    f.grant(SystemRole::Collaborator, publishes, true).await;
+    f.ana_is("admin").await;
+    let ana = crate::auth::ssr::session_user_by_token(&pool, &f.w.get(Situation::Plain).token)
+        .await
+        .unwrap()
+        .unwrap();
+    let grants = crate::permissions::ssr::resolve(&pool, &ana).await.unwrap();
+    let status = "UPDATE employees SET status = $2 WHERE id = $1";
+    let set = |status_now: &'static str| {
+        sqlx::query(status)
+            .bind(f.w.r1)
+            .bind(status_now)
+            .execute(&pool)
+    };
+    set("inactive").await.unwrap();
+    for id in ids {
+        let answer = f.edit(Situation::Plain, id, "Chau", None).await;
+        assert_eq!(refusal(answer), SIGNED_OUT);
+        let answer = ssr::edit_post_for(&pool, &ana, &grants, id, "Chau", None).await;
+        assert_eq!(refusal(answer), "Tu legajo no está activo.");
+        assert_eq!(f.stored().await, whole);
+    }
+    set("active").await.unwrap();
+    for id in [post, news] {
+        f.edit(Situation::Plain, id, "Chau", None).await.unwrap();
+        assert_eq!(f.words(id).await, (None, "Chau".into(), true));
+    }
+}
+
 /// The text follows the rules of a new one.
 #[sqlx::test]
 async fn an_edited_text_is_required_and_has_a_limit(pool: sqlx::PgPool) {
     let f = Fixture::new(&pool).await;
     for kind in ["post", "news"] {
+        f.ana_publishes(kind).await;
         let id = f.publication(kind, false).await;
         let whole = f.stored().await;
         for (body, why) in [
@@ -191,6 +262,7 @@ async fn an_edited_text_is_required_and_has_a_limit(pool: sqlx::PgPool) {
 #[sqlx::test]
 async fn the_title_of_a_news_item_is_edited_too(pool: sqlx::PgPool) {
     let f = Fixture::new(&pool).await;
+    f.ana_publishes("news").await;
     const TITLED: &str = "UPDATE posts SET title = 'Horarios' WHERE id = $1";
     let id = f.publication("news", false).await;
     f.sql(TITLED, id).await;
@@ -228,6 +300,7 @@ async fn the_title_of_a_news_item_is_edited_too(pool: sqlx::PgPool) {
 async fn saving_the_same_text_writes_nothing(pool: sqlx::PgPool) {
     let f = Fixture::new(&pool).await;
     for (kind, title) in [("post", None), ("news", Some("Horarios"))] {
+        f.ana_publishes(kind).await;
         let id = f.publication(kind, false).await;
         sqlx::query("UPDATE posts SET title = $2, body = E'Hola\r\na todos' WHERE id = $1")
             .bind(id)
@@ -299,6 +372,7 @@ async fn the_post_of_a_recognition_is_not_edited(pool: sqlx::PgPool) {
 async fn an_edited_publication_keeps_its_place(pool: sqlx::PgPool) {
     let f = Fixture::new(&pool).await;
     for kind in ["post", "news"] {
+        f.ana_publishes(kind).await;
         let mut ids = Vec::new();
         for (pinned, day) in [(true, "02"), (false, "04"), (false, "03"), (false, "01")] {
             let id = f.publication(kind, day == "03").await;
@@ -327,11 +401,9 @@ async fn an_edited_publication_keeps_its_place(pool: sqlx::PgPool) {
     }
 }
 
-/// The card of Noticias while its author edits it: the editor takes the
-/// place of the text, the title and the menu; the rest stays.
-#[test]
-fn the_card_of_a_news_item_is_edited_in_place() {
-    let post = PostView {
+/// A news item of its reader, without comments.
+fn news_item() -> PostView {
+    PostView {
         id: Uuid::from_u128(7),
         kind: "news".into(),
         title: Some("Horarios".into()),
@@ -347,17 +419,68 @@ fn the_card_of_a_news_item_is_edited_in_place() {
         reaction_count: 0,
         reacted_by_me: false,
         comments: Vec::new(),
+    }
+}
+
+/// The card of `post` in Noticias, after `setup`.
+fn news_card(post: PostView, setup: impl FnOnce(EditUi)) -> String {
+    Owner::new().with(|| {
+        let refresh = RwSignal::new(0);
+        let deleting = DeleteUi::new(refresh);
+        let editing = EditUi::new(deleting);
+        setup(editing);
+        view! { <PostCard post refresh deleting editing news=true/> }.to_html()
+    })
+}
+
+/// The comments of a news item, one of them being edited; open or not, they
+/// are as the page has them.
+#[test]
+fn a_comment_of_a_news_item_is_edited_in_its_place() {
+    let mut post = news_item();
+    post.comments = vec![CommentView {
+        id: Uuid::from_u128(70),
+        author_name: "Ana Ríos".into(),
+        body: "Muy bien".into(),
+        created_label: "05/12 10:00".into(),
+        own: true,
+        edited: false,
+    }];
+    let item = Target::Comment {
+        comment: post.comments[0].clone(),
+        post: post.id,
+        pinned: false,
     };
-    let card = |open: bool| {
-        Owner::new().with(|| {
-            let refresh = RwSignal::new(0);
-            let deleting = DeleteUi::new(refresh);
-            let editing = EditUi::new(deleting);
+    for open in [false, true] {
+        let html = news_card(post.clone(), |editing| {
             if open {
-                editing.open(post.clone());
+                editing.open(item.clone());
+                editing.open_comments.update(|open| {
+                    open.insert(Uuid::from_u128(7));
+                });
             }
-            let post = post.clone();
-            view! { <PostCard post refresh deleting editing news=true/> }.to_html()
+        });
+        assert_eq!(nesting_violations(&html), Vec::<String>::new());
+        assert_eq!(html.contains(">Muy bien</p>"), !open, "{html}");
+        assert_eq!(html.contains("Muy bien</textarea>"), open, "{html}");
+        assert!(html.contains(">Hola a todos</p>"), "{html}");
+        let details = open_tags(&html, "<details")[0];
+        assert_eq!(details.contains(" open"), open, "{details}");
+        // The menu of the publication, and that of the comment.
+        let menus = open_tags(&html, r#"aria-haspopup="menu""#).len();
+        assert_eq!(menus, if open { 1 } else { 2 }, "{html}");
+    }
+}
+
+/// The card of Noticias while its author edits it: the editor takes the
+/// place of the text, the title and the menu; the rest stays.
+#[test]
+fn the_card_of_a_news_item_is_edited_in_place() {
+    let card = |open: bool| {
+        news_card(news_item(), |editing| {
+            if open {
+                editing.open(news_item());
+            }
         })
     };
     for (html, open) in [(card(false), false), (card(true), true)] {

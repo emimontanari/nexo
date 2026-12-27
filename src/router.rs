@@ -147,6 +147,8 @@ mod tests {
     mod wall_delete_http;
     // Editing a publication in its card (T3 of the same).
     mod wall_edit_http;
+    // Editing and deleting a comment (T4 of the same).
+    mod wall_comment_http;
     // The roles screen (T8 of `odd/tasks/usuarios-roles-ajustes.md`)
     // through HTTP.
     mod roles_http;

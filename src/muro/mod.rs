@@ -7,10 +7,12 @@
 //! - [`composer`]: avatar, audience, reach, text and Publicar.
 //! - [`feed`]: pinned posts and the wall posts, with reactions and
 //!   comments.
-//! - [`delete`]: the menu of a card and the dialog that deletes it, for
+//! - [`comment`]: the comments of a card, for Noticias too.
+//! - [`delete`]: the menu of a card or of a comment and the dialog that
+//!   deletes it, for Noticias too.
+//! - [`edit`]: the editor that takes the place of the text of either, for
 //!   Noticias too.
-//! - [`edit`]: the editor that takes the place of the text of a card, for
-//!   Noticias too.
+//! - [`target`]: the publication or the comment those two act on.
 //! - [`aside`]: Celebraciones and Accesos rápidos.
 //! - [`data`]: the read-only server fn only the Muro uses (the viewer).
 //!
@@ -20,12 +22,14 @@
 //! settings gear) are not rendered (S5 of `odd/tasks/muro-humand.md`).
 
 mod aside;
+pub(crate) mod comment;
 mod composer;
 mod data;
 pub(crate) mod delete;
 pub(crate) mod edit;
 mod feed;
 mod page;
+pub(crate) mod target;
 
 pub use data::*;
 pub(crate) use feed::PostAudience;

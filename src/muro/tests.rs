@@ -647,12 +647,14 @@ async fn posts_render_reactions_comments_and_ver_mas(pool: sqlx::PgPool) {
     let more = open_tags(long_card, r#"data-muro="ver-mas""#)[0];
     assert_eq!(attr(more, "aria-expanded"), Some("false"), "{more}");
     assert!(long_card.contains("line-clamp-5"), "clamped body");
-    // Its author's menu, closed, on each card (who else finds it is in
-    // `crate::router`'s tests).
-    for card in [short_card, long_card] {
-        let menu = open_tags(card, r#"aria-haspopup="menu""#);
-        assert_eq!(menu.len(), 1, "{card}");
-        assert_eq!(attr(menu[0], "aria-expanded"), Some("false"));
+    // Its author's menu, closed, on each card, and on the comment of the
+    // short one (who else finds them is in `crate::router`'s tests).
+    for (card, count) in [(short_card, 2), (long_card, 1)] {
+        let menus = open_tags(card, r#"aria-haspopup="menu""#);
+        assert_eq!(menus.len(), count, "{card}");
+        for menu in menus {
+            assert_eq!(attr(menu, "aria-expanded"), Some("false"));
+        }
     }
     assert_eq!(nesting_violations(&body), Vec::<String>::new());
 }

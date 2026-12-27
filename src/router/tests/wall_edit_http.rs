@@ -21,6 +21,14 @@ async fn an_edited_publication_says_so_to_whoever_reads_it(pool: sqlx::PgPool) {
     const EDITED: &str = ">04/12 11:05 · editada<";
 
     for (kind, path) in [("post", "/panel/muro"), ("news", "/panel/noticias")] {
+        if kind == "news" {
+            // Only Administrador publishes news, and edits theirs.
+            sqlx::query("UPDATE users SET role = 'admin' WHERE employee_id = $1")
+                .bind(ana)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
         let id: Uuid = sqlx::query_scalar(
             "INSERT INTO posts (tenant_id, author_id, kind, body, created_at) \
              VALUES ($1, $2, $3, 'Son 412 casos', '2026-12-04 11:05') RETURNING id",

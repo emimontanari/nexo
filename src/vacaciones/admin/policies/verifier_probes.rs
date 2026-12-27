@@ -1461,7 +1461,10 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 || x.as_str() == "posts|automatic|boolean"
                 // 0050 (editing a publication, T3 of the same) too: when it
                 // was last edited.
-                || x.as_str() == "posts|edited_at|timestamp with time zone"),
+                || x.as_str() == "posts|edited_at|timestamp with time zone"
+                // 0051 (editing a comment, T4 of the same) too: when it was
+                // last edited.
+                || x.as_str() == "post_comments|edited_at|timestamp with time zone"),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

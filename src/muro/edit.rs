@@ -1,33 +1,38 @@
-//! Editing a publication, in the Muro and in Noticias (T3 of
-//! `odd/tasks/muro-interaccion.md`; after
+//! Editing a publication or a comment, in the Muro and in Noticias (T3 and
+//! T4 of `odd/tasks/muro-interaccion.md`; after
 //! `design/muro-interaccion/01-tarjeta-y-menu.html`): «Editar», in the menu
-//! of the card ([`super::delete::post_menu`]), puts the editor
-//! ([`PostEditor`]) in the place of its text.
+//! of either ([`super::delete::actions_menu`]), puts the editor
+//! ([`PostEditor`], [`CommentEditor`]) in the place of its text.
 //!
 //! The page holds [`EditUi`], what is being written, outside the feed: a
-//! re-fetch rebuilds the cards and loses none of it. Who may edit what is
-//! the server's answer ([`crate::comms::edit_post`]).
+//! re-fetch rebuilds the cards and loses none of it. There is one editor at
+//! a time, and one with something not saved stays until it is saved or
+//! cancelled. Who may edit what is the server's answer
+//! ([`crate::comms::edit_post`] and [`crate::comms::edit_comment`]).
+
+use std::collections::HashSet;
 
 use leptos::prelude::*;
 use leptos::web_sys;
 use uuid::Uuid;
 
-use super::delete::{focus, is_gone, menu_button_id, DeleteUi, ALREADY_GONE, TITLE_ID};
+use super::delete::{focus, DeleteUi};
+use super::target::Target;
 use crate::attendance::clock::refusal_text;
-use crate::comms::{edit_post, same_text, PostView};
-use crate::ui::{Button, ButtonType, ButtonVariant, TextField};
+use crate::comms::{edit_comment, edit_post, same_text};
+use crate::ui::{Button, ButtonSize, ButtonType, ButtonVariant, TextField};
 
 /// Id of the text of the editor (there is one at a time).
 const TEXT_ID: &str = "publicacion-editar-texto";
 
-/// The longest text of a publication, as the composers have it.
+/// The longest text of a publication or a comment, as the composers have it.
 const MAX_BODY: usize = 2000;
 
-/// The publication being edited and how it goes.
+/// The publication or the comment being edited and how it goes.
 #[derive(Clone, Copy)]
 pub(crate) struct EditUi {
     /// As it was when its editor opened.
-    editing: RwSignal<Option<PostView>>,
+    editing: RwSignal<Option<Target>>,
     title: RwSignal<String>,
     body: RwSignal<String>,
     busy: RwSignal<bool>,
@@ -36,6 +41,10 @@ pub(crate) struct EditUi {
     saved: RwSignal<bool>,
     /// Why the last attempt did not go through.
     failed: RwSignal<Option<String>>,
+    /// The publications whose comments are open, and whether every pinned
+    /// one is shown: what may hide the editor ([`Self::reveal`]).
+    pub open_comments: RwSignal<HashSet<Uuid>>,
+    pub show_all_pinned: RwSignal<bool>,
     /// Re-reads the feed and says what happened.
     page: DeleteUi,
 }
@@ -50,16 +59,19 @@ impl EditUi {
             busy: RwSignal::new(false),
             saved: RwSignal::new(false),
             failed: RwSignal::new(None),
+            open_comments: RwSignal::new(HashSet::new()),
+            show_all_pinned: RwSignal::new(false),
             page,
         }
     }
 
-    /// For the card of `id`, as it is built: whether it shows the editor.
+    /// For the card of the publication or the comment `id`, as it is built:
+    /// whether it shows the editor.
     pub fn card(self, id: Uuid) -> Memo<bool> {
         // Runs once the card is on the page.
         Effect::new(move |_| {
-            if self.settled(id) {
-                request_animation_frame(move || focus(&menu_button_id(id)));
+            if let Some(button) = self.settled(id).or_else(|| self.page.back(id)) {
+                request_animation_frame(move || focus(&button));
             }
         });
         Memo::new(move |_| self.is(id))
@@ -67,27 +79,54 @@ impl EditUi {
 
     fn is(self, id: Uuid) -> bool {
         self.editing
-            .with(|post| post.as_ref().is_some_and(|post| post.id == id))
+            .with(|item| item.as_ref().is_some_and(|item| item.id() == id))
     }
 
-    /// Opens the editor of `post` with the focus in its text.
-    pub fn start(self, post: PostView) {
-        self.open(post);
+    /// Opens the editor of `item` with the focus in its text; that of the
+    /// open one, if it stays ([`Self::open`]).
+    pub fn start(self, item: Target) {
+        // One whose card left the page, deleted meanwhile, holds nothing.
+        let on_page = document().get_element_by_id(TEXT_ID).is_some();
+        if !on_page && !self.busy.get_untracked() {
+            self.close();
+        }
+        let id = item.id();
+        self.open(item);
+        if !untrack(move || self.is(id)) {
+            self.reveal();
+        }
         // Once it is in the card.
         request_animation_frame(|| focus(TEXT_ID));
     }
 
-    /// Opens the editor of `post`, unless another one is being saved.
-    pub(crate) fn open(self, post: PostView) {
-        if self.busy.get_untracked() {
+    /// Opens the editor of `item`, unless the open one is being saved or has
+    /// something not saved: nothing written is discarded without «Cancelar».
+    pub(crate) fn open(self, item: impl Into<Target>) {
+        let unsaved = untrack(move || !self.saved.get() && self.changed());
+        if self.busy.get_untracked() || unsaved {
             return;
         }
-        self.title
-            .set(post.news_title().unwrap_or_default().to_owned());
-        self.body.set(post.body.clone());
+        let item = item.into();
+        self.title.set(item.title().unwrap_or_default().to_owned());
+        self.body.set(item.body().to_owned());
         self.saved.set(false);
         self.failed.set(None);
-        self.editing.set(Some(post));
+        self.editing.set(Some(item));
+    }
+
+    /// Opens whatever hides the editor that stays.
+    fn reveal(self) {
+        let Some(item) = self.editing.get_untracked() else {
+            return;
+        };
+        if let Target::Comment { post, .. } = item {
+            self.open_comments.update(|open| {
+                open.insert(post);
+            });
+        }
+        if item.pinned() {
+            self.show_all_pinned.set(true);
+        }
     }
 
     fn close(self) {
@@ -101,11 +140,11 @@ impl EditUi {
         if untrack(move || self.waiting()) {
             return;
         }
-        let Some(id) = self.editing.with_untracked(|p| p.as_ref().map(|p| p.id)) else {
+        let Some(item) = self.editing.get_untracked() else {
             return;
         };
         self.close();
-        request_animation_frame(move || focus(&menu_button_id(id)));
+        request_animation_frame(move || focus(&item.menu_button_id()));
     }
 
     /// Whether what is written is being saved, or already is.
@@ -113,35 +152,45 @@ impl EditUi {
         self.busy.get() || self.saved.get()
     }
 
+    /// Whether what is written is not what it said.
+    fn changed(self) -> bool {
+        let (title, body) = (self.title.read(), self.body.read());
+        self.editing.with(|item| {
+            item.as_ref().is_some_and(|item| {
+                !same_text(&body, item.body())
+                    || !same_text(&title, item.title().unwrap_or_default())
+            })
+        })
+    }
+
     /// Whether there is something to save: a change, and nothing required
     /// left blank.
     fn ready(self) -> bool {
-        let (title, body) = (self.title.read(), self.body.read());
-        self.editing.with(|post| {
-            post.as_ref().is_some_and(|post| {
-                let old_title = post.news_title();
-                let blank =
-                    body.trim().is_empty() || (old_title.is_some() && title.trim().is_empty());
-                let same = same_text(&body, &post.body)
-                    && same_text(&title, old_title.unwrap_or_default());
-                !blank && !same
-            })
-        })
+        let titled = self
+            .editing
+            .with(|item| item.as_ref().is_some_and(|item| item.title().is_some()));
+        let blank =
+            self.body.read().trim().is_empty() || (titled && self.title.read().trim().is_empty());
+        !blank && self.changed()
     }
 
     fn save(self) {
         if untrack(move || self.waiting() || !self.ready()) {
             return;
         }
-        let Some(post) = self.editing.get_untracked() else {
+        let Some(item) = self.editing.get_untracked() else {
             return;
         };
-        let title = post.news_title().map(|_| self.title.get_untracked());
+        let title = item.title().map(|_| self.title.get_untracked());
         let body = self.body.get_untracked();
         self.busy.set(true);
         self.failed.set(None);
         leptos::task::spawn_local(async move {
-            let result = edit_post(post.id.to_string(), body, title).await;
+            let id = item.id().to_string();
+            let result = match item {
+                Target::Post(_) => edit_post(id, body, title).await,
+                Target::Comment { .. } => edit_comment(id, body).await,
+            };
             // The page may be gone when the answer arrives.
             if self.busy.try_set(false).is_some() {
                 return;
@@ -152,19 +201,23 @@ impl EditUi {
         });
     }
 
-    /// Takes the answer to `edit_post`; the id of what gets the focus, unless
+    /// Takes the answer to the edit; the id of what gets the focus, unless
     /// the card itself does when it is back.
     fn answered(self, result: Result<(), ServerFnError>) -> Option<&'static str> {
+        let item = self.editing.get_untracked()?;
         match result {
             Ok(()) => {
                 self.saved.set(true);
-                self.page.tell("Cambios guardados.");
+                self.page.reload();
+                // A comment says so by itself, where it is («editado»).
+                if let Target::Post(_) = item {
+                    self.page.say("Cambios guardados.");
+                }
                 None
             }
-            Err(err) if is_gone(&err) => {
+            Err(err) if item.is_gone(&err) => {
                 self.close();
-                self.page.tell(ALREADY_GONE);
-                Some(TITLE_ID)
+                self.page.gone(&item, true)
             }
             Err(err) => {
                 self.failed.set(Some(refusal_text(&err)));
@@ -174,26 +227,20 @@ impl EditUi {
     }
 
     /// Closes the editor when the card of `id`, just built, is the one that
-    /// was saved; whether it was.
-    fn settled(self, id: Uuid) -> bool {
-        let saved = self.saved.get_untracked() && untrack(move || self.is(id));
-        if saved {
-            self.close();
+    /// was saved: the id of the button of its menu.
+    fn settled(self, id: Uuid) -> Option<String> {
+        if !self.saved.get_untracked() || !untrack(move || self.is(id)) {
+            return None;
         }
-        saved
+        let button = self.editing.get_untracked()?.menu_button_id();
+        self.close();
+        Some(button)
     }
 }
 
-/// The text of the publication being edited, in the place it has in its
-/// card, and the title of a news item that has one. Escape cancels.
+/// The form of an editor: sending it saves, and Escape cancels.
 #[component]
-pub(crate) fn PostEditor(ui: EditUi) -> impl IntoView {
-    let titled = ui
-        .editing
-        .with_untracked(|post| post.as_ref().is_some_and(|p| p.news_title().is_some()));
-    let waiting = Signal::derive(move || ui.waiting());
-    let blocked = Signal::derive(move || waiting.get() || !ui.ready());
-    let count_id = format!("{TEXT_ID}-cuenta");
+fn EditorForm(ui: EditUi, children: Children) -> impl IntoView {
     let on_keydown = move |ev: web_sys::KeyboardEvent| {
         if ev.key() == "Escape" {
             ev.prevent_default();
@@ -211,6 +258,57 @@ pub(crate) fn PostEditor(ui: EditUi) -> impl IntoView {
             }
             on:keydown=on_keydown
         >
+            {children()}
+        </form>
+    }
+}
+
+/// The text of an editor, which grows with what is written.
+#[component]
+fn EditorText(
+    ui: EditUi,
+    rows: &'static str,
+    /// Id of what says how long it is.
+    #[prop(optional, into)]
+    describedby: Option<String>,
+) -> impl IntoView {
+    view! {
+        <textarea
+            id=TEXT_ID
+            rows=rows
+            maxlength=MAX_BODY
+            bind:value=ui.body
+            disabled=move || ui.waiting()
+            aria-describedby=describedby
+            class="block min-h-11.5 w-full resize-none rounded-control border border-line-strong bg-surface px-3 py-2.5 text-base leading-6 text-ink field-sizing-content focus-visible:border-brand-600 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-brand-600"
+        >
+            {ui.body.get_untracked()}
+        </textarea>
+    }
+}
+
+/// Why the last attempt did not go through.
+#[component]
+fn EditorFailure(ui: EditUi) -> impl IntoView {
+    move || {
+        ui.failed.get().map(|message| {
+            view! { <p role="alert" class="text-sm text-danger-fg">{message}</p> }
+        })
+    }
+}
+
+/// The text of the publication being edited, in the place it has in its
+/// card, and the title of a news item that has one. Escape cancels.
+#[component]
+pub(crate) fn PostEditor(ui: EditUi) -> impl IntoView {
+    let titled = ui
+        .editing
+        .with_untracked(|item| item.as_ref().is_some_and(|item| item.title().is_some()));
+    let waiting = Signal::derive(move || ui.waiting());
+    let blocked = Signal::derive(move || waiting.get() || !ui.ready());
+    let count_id = format!("{TEXT_ID}-cuenta");
+    view! {
+        <EditorForm ui>
             {titled.then(|| view! {
                 <TextField
                     label="Título"
@@ -223,17 +321,7 @@ pub(crate) fn PostEditor(ui: EditUi) -> impl IntoView {
                 <label for=TEXT_ID class="text-sm font-medium text-ink">
                     "Texto de la publicación"
                 </label>
-                <textarea
-                    id=TEXT_ID
-                    rows="2"
-                    maxlength=MAX_BODY
-                    bind:value=ui.body
-                    disabled=move || waiting.get()
-                    aria-describedby=count_id.clone()
-                    class="block min-h-11.5 w-full resize-none rounded-control border border-line-strong bg-surface px-3 py-2.5 text-base leading-6 text-ink field-sizing-content focus-visible:border-brand-600 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-brand-600"
-                >
-                    {ui.body.get_untracked()}
-                </textarea>
+                <EditorText ui rows="2" describedby=count_id.clone()/>
                 // As the browser counts for `maxlength`.
                 <p id=count_id class="self-end text-xs tabular-nums text-ink-muted">
                     {move || {
@@ -242,9 +330,7 @@ pub(crate) fn PostEditor(ui: EditUi) -> impl IntoView {
                     }}
                 </p>
             </div>
-            {move || ui.failed.get().map(|message| view! {
-                <p role="alert" class="text-sm text-danger-fg">{message}</p>
-            })}
+            <EditorFailure ui/>
             <div class="flex flex-wrap items-center gap-2">
                 <p class="flex-1 basis-full text-sm text-ink-muted sm:basis-48">
                     "La audiencia no se puede cambiar después de publicar."
@@ -261,14 +347,51 @@ pub(crate) fn PostEditor(ui: EditUi) -> impl IntoView {
                     "Guardar cambios"
                 </Button>
             </div>
-        </form>
+        </EditorForm>
+    }
+}
+
+/// The text of the comment being edited, in the place it has in its card.
+/// Escape cancels.
+#[component]
+pub(crate) fn CommentEditor(ui: EditUi) -> impl IntoView {
+    let waiting = Signal::derive(move || ui.waiting());
+    let blocked = Signal::derive(move || waiting.get() || !ui.ready());
+    view! {
+        <EditorForm ui>
+            <label for=TEXT_ID class="sr-only">"Editar tu comentario"</label>
+            <EditorText ui rows="1"/>
+            <EditorFailure ui/>
+            // As big as a finger on a phone.
+            <div class="flex flex-wrap items-center gap-2">
+                <Button
+                    kind=ButtonType::Submit
+                    size=ButtonSize::Sm
+                    disabled=blocked
+                    class="flex-1 max-sm:h-11 sm:flex-none"
+                >
+                    "Guardar"
+                </Button>
+                <Button
+                    variant=ButtonVariant::Text
+                    size=ButtonSize::Sm
+                    disabled=waiting
+                    class="flex-1 max-sm:h-11 sm:flex-none"
+                    on:click=move |_| ui.cancel()
+                >
+                    "Cancelar"
+                </Button>
+            </div>
+        </EditorForm>
     }
 }
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
-    use crate::muro::delete::{DeletePostDialog, ALREADY_GONE};
+    use crate::comms::{CommentView, PostView};
+    use crate::muro::delete::{DeleteDialog, TITLE_ID};
+    use crate::muro::target::comments_button_id;
     use crate::test_support::{nesting_violations, open_tags};
 
     fn post(kind: &str, title: Option<&str>) -> PostView {
@@ -399,23 +522,62 @@ mod tests {
         });
     }
 
+    /// «Editar» of another card leaves what is written and not saved where it
+    /// is; with nothing to lose, its editor takes the place of the open one.
+    #[test]
+    fn another_card_does_not_discard_what_is_not_saved() {
+        page(|ui, _| {
+            let (first, second) = (Uuid::from_u128(7), Uuid::from_u128(8));
+            let mut other = post("news", Some("Otra"));
+            other.id = second;
+            for draft in ["Son 418 casos", ""] {
+                ui.open(post("post", None));
+                ui.body.set(draft.into());
+                ui.failed.set(Some("Probá de nuevo.".into()));
+                ui.open(other.clone());
+                assert!(ui.is(first) && !ui.is(second), "{draft:?}");
+                assert_eq!(ui.body.get_untracked(), draft);
+                assert!(editor(ui).contains("Probá de nuevo."), "{draft:?}");
+                ui.close();
+            }
+            // As it was, or already saved: nothing is lost.
+            for draft in ["Son 412\ncasos", " Son 412\r\ncasos "] {
+                ui.open(post("post", None));
+                ui.body.set(draft.into());
+                ui.open(other.clone());
+                assert!(ui.is(second), "{draft:?}");
+                ui.close();
+            }
+            ui.open(post("post", None));
+            ui.body.set("Son 418 casos".into());
+            ui.answered(Ok(()));
+            ui.open(other.clone());
+            assert!(ui.is(second) && ui.body.get_untracked() == "Son 412\ncasos");
+            // The title is a draft too.
+            ui.title.set("Otra más".into());
+            ui.open(post("post", None));
+            assert!(ui.is(second));
+        });
+    }
+
     #[test]
     fn once_saved_it_waits_for_the_card_with_the_new_text() {
         page(|ui, refresh| {
             let id = Uuid::from_u128(7);
             ui.open(post("post", None));
             ui.body.set("Son 418 casos".into());
-            assert!(!ui.settled(id), "not saved yet");
+            assert_eq!(ui.settled(id), None, "not saved yet");
             assert_eq!(ui.answered(Ok(())), None);
             assert_eq!(refresh.get_untracked(), 1);
             let html = editor(ui);
             assert!(disabled(&html, "Guardar cambios"), "{html}");
-            assert!(!ui.settled(Uuid::from_u128(8)), "another card");
+            assert_eq!(ui.settled(Uuid::from_u128(8)), None, "another card");
             assert!(ui.is(id), "the text of before is not shown again");
-            assert!(ui.settled(id));
+            let button = Target::from(post("post", None)).menu_button_id();
+            assert_eq!(ui.settled(id), Some(button));
             assert!(!ui.is(id));
-            assert!(!ui.settled(id), "only once");
-            let said = view! { <DeletePostDialog ui=ui.page/> }.to_html();
+            assert_eq!(ui.settled(id), None, "only once");
+            let said = view! { <DeleteDialog ui=ui.page/> }.to_html();
             assert!(said.contains("Cambios guardados."), "{said}");
         });
     }
@@ -429,8 +591,135 @@ mod tests {
             assert_eq!(ui.answered(gone), Some(TITLE_ID));
             assert!(!ui.is(Uuid::from_u128(7)));
             assert_eq!(refresh.get_untracked(), 1);
-            let said = view! { <DeletePostDialog ui=ui.page/> }.to_html();
-            assert!(said.contains(ALREADY_GONE), "{said}");
+            let said = view! { <DeleteDialog ui=ui.page/> }.to_html();
+            assert!(
+                said.contains("La publicación ya había sido eliminada."),
+                "{said}"
+            );
+        });
+    }
+
+    /// A comment of the publication 7, pinned or not.
+    fn comment(id: u128, pinned: bool) -> Target {
+        Target::Comment {
+            comment: CommentView {
+                id: Uuid::from_u128(id),
+                author_name: "Ana Ríos".into(),
+                body: "Muy\nbien".into(),
+                created_label: "hoy".into(),
+                own: true,
+                edited: false,
+            },
+            post: Uuid::from_u128(7),
+            pinned,
+        }
+    }
+
+    /// Between comments, and between one and a publication, as between
+    /// publications: what is not saved stays, and it is brought into view.
+    #[test]
+    fn what_is_not_saved_stays_whatever_is_chosen() {
+        for (open, chosen) in [
+            (comment(70, true), comment(71, false)),
+            (comment(70, true), post("post", None).into()),
+            (post("post", None).into(), comment(70, true)),
+        ] {
+            page(|ui, _| {
+                ui.open(open.clone());
+                ui.open(chosen.clone());
+                assert!(ui.is(chosen.id()), "nothing to lose");
+                ui.close();
+
+                ui.open(open.clone());
+                ui.body.set("Otra cosa".into());
+                ui.open(chosen.clone());
+                assert!(ui.is(open.id()));
+                assert_eq!(ui.body.get_untracked(), "Otra cosa");
+                ui.reveal();
+                let (of_comment, pinned) = match &open {
+                    Target::Post(post) => (false, post.pinned),
+                    Target::Comment { pinned, .. } => (true, *pinned),
+                };
+                let post = Uuid::from_u128(7);
+                assert_eq!(
+                    ui.open_comments.with_untracked(|set| set.contains(&post)),
+                    of_comment
+                );
+                assert_eq!(ui.show_all_pinned.get_untracked(), pinned);
+            });
+        }
+    }
+
+    #[test]
+    fn a_comment_saves_only_a_change_and_says_why_it_could_not() {
+        page(|ui, refresh| {
+            let render = || {
+                let html = view! { <CommentEditor ui/> }.to_html();
+                assert_eq!(nesting_violations(&html), Vec::<String>::new());
+                html
+            };
+            ui.open(comment(70, false));
+            for (draft, blocked) in [
+                ("Muy\nbien", true),
+                (" Muy\r\nbien\n", true),
+                (" \n ", true),
+                ("Excelente", false),
+            ] {
+                ui.body.set(draft.into());
+                assert_eq!(disabled(&render(), "Guardar"), blocked, "{draft:?}");
+            }
+            ui.busy.set(true);
+            let html = render();
+            assert!(disabled(&html, "Guardar") && disabled(&html, "Cancelar"));
+            ui.busy.set(false);
+            // Any answer but that it is not there stays here.
+            for why in [
+                "No tenés permisos para esta acción.",
+                "La publicación no existe.",
+            ] {
+                let answer = Err(ServerFnError::new(why));
+                assert_eq!(ui.answered(answer), Some(TEXT_ID));
+                let html = render();
+                let alert = html.find(r#"role="alert""#).expect("the failure");
+                assert!(html[alert..].contains(why), "{html}");
+                assert!(html.contains("Excelente</textarea>"), "{html}");
+                assert!(!disabled(&html, "Guardar"), "{html}");
+            }
+            assert_eq!(refresh.get_untracked(), 0);
+        });
+    }
+
+    #[test]
+    fn a_saved_comment_waits_for_its_card() {
+        page(|ui, refresh| {
+            let item = comment(70, false);
+            ui.open(item.clone());
+            ui.body.set("Excelente".into());
+            assert_eq!(ui.answered(Ok(())), None);
+            assert_eq!(refresh.get_untracked(), 1);
+            assert_eq!(ui.settled(Uuid::from_u128(7)), None, "its publication");
+            assert!(ui.is(item.id()));
+            assert_eq!(ui.settled(item.id()), Some(item.menu_button_id()));
+            assert!(!ui.is(item.id()));
+        });
+    }
+
+    #[test]
+    fn a_comment_already_deleted_closes_reads_the_feed_again_and_says_so() {
+        page(|ui, refresh| {
+            ui.open(comment(70, false));
+            ui.body.set("Excelente".into());
+            let gone = Err(ServerFnError::new("El comentario no existe."));
+            assert_eq!(ui.answered(gone), None);
+            assert!(!ui.is(Uuid::from_u128(70)));
+            assert_eq!(refresh.get_untracked(), 1);
+            let post = Uuid::from_u128(7);
+            assert_eq!(ui.page.back(post), Some(comments_button_id(post)));
+            let said = view! { <DeleteDialog ui=ui.page/> }.to_html();
+            assert!(
+                said.contains("El comentario ya había sido eliminado."),
+                "{said}"
+            );
         });
     }
 }
