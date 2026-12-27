@@ -66,7 +66,19 @@ impl Fixture {
 
     async fn assign(&self, value: ValueKey, person: Uuid) {
         let f = self;
-        as_user!(f, Admin, assign_person(value, person)).unwrap();
+        let AxisKey::Custom(axis) = value.axis else {
+            panic!("a value of the system");
+        };
+        let expected: Option<Uuid> = sqlx::query_scalar(
+            "SELECT value_id FROM employee_segments WHERE employee_id = $1 AND axis_id = $2",
+        )
+        .bind(person)
+        .bind(axis)
+        .fetch_optional(&self.pool)
+        .await
+        .unwrap();
+        let answer = as_user!(f, Admin, assign_person(value, person, expected)).unwrap();
+        assert_eq!(answer, Assignment::Done);
     }
 
     async fn axes(&self) -> Vec<Axis> {
@@ -104,6 +116,11 @@ impl Fixture {
         .await
         .unwrap()
     }
+}
+
+/// Used by `people` persons and no publication.
+fn held(people: u64) -> ValueUse {
+    ValueUse { people, posts: 0 }
 }
 
 fn names(axis: &Axis) -> Vec<(&str, bool)> {
@@ -400,14 +417,14 @@ async fn an_axis_is_created_renamed_and_deleted(pool: sqlx::PgPool) {
         f,
         Admin,
         delete_axis(proyecto),
-        axis_in_use_text("Proyecto", 2)
+        axis_in_use_text("Proyecto", held(2))
     );
     as_user!(f, Admin, remove_person(norte, f.w.r1)).unwrap();
     refused!(
         f,
         Admin,
         delete_axis(proyecto),
-        axis_in_use_text("Proyecto", 1)
+        axis_in_use_text("Proyecto", held(1))
     );
     as_user!(f, Admin, remove_person(sur, f.w.r1x)).unwrap();
     as_user!(f, Admin, delete_axis(proyecto)).unwrap();
@@ -458,7 +475,7 @@ async fn a_value_is_created_renamed_archived_and_deleted(pool: sqlx::PgPool) {
     refused!(
         f,
         OtherAdmin,
-        assign_person(norte, f.w.b_report),
+        assign_person(norte, f.w.b_report, None),
         VALUE_NOT_FOUND
     );
     refused!(f, OtherAdmin, remove_person(norte, person), VALUE_NOT_FOUND);
@@ -480,7 +497,7 @@ async fn a_value_is_created_renamed_archived_and_deleted(pool: sqlx::PgPool) {
         refused!(f, Admin, rename_value(bad, "X".into()), VALUE_NOT_FOUND);
         refused!(f, Admin, archive_value(bad, true), VALUE_NOT_FOUND);
         refused!(f, Admin, delete_value(bad), VALUE_NOT_FOUND);
-        refused!(f, Admin, assign_person(bad, person), VALUE_NOT_FOUND);
+        refused!(f, Admin, assign_person(bad, person, None), VALUE_NOT_FOUND);
         refused!(f, Admin, remove_person(bad, person), VALUE_NOT_FOUND);
         refused!(
             f,
@@ -500,13 +517,23 @@ async fn a_value_is_created_renamed_archived_and_deleted(pool: sqlx::PgPool) {
          archivalo: deja de ofrecerse y quien lo tiene lo conserva."
     );
     f.assign(norte, f.w.r1x).await;
-    refused!(f, Admin, delete_value(norte), value_in_use_text(2));
+    refused!(
+        f,
+        Admin,
+        delete_value(norte),
+        value_in_use_text(held(2), false)
+    );
 
     // Archived: who has it keeps it, nobody else gets it, it is renamed.
     let archived = as_user!(f, Admin, archive_value(norte, true)).unwrap();
     assert!(archived.archived);
     assert_eq!((archived.people_total, archived.people_active), (2, 1));
-    refused!(f, Admin, assign_person(norte, f.w.boss), VALUE_ARCHIVED);
+    refused!(
+        f,
+        Admin,
+        assign_person(norte, f.w.boss, None),
+        VALUE_ARCHIVED
+    );
     let before = f.stored().await;
     as_user!(f, Admin, archive_value(norte, true)).unwrap();
     assert_eq!(f.stored().await, before, "archiving again changes nothing");
@@ -549,7 +576,7 @@ async fn the_axes_of_the_system_are_read_never_written(pool: sqlx::PgPool) {
     refused!(f, Admin, rename_value(ventas, "X".into()), SYSTEM_AXIS);
     refused!(f, Admin, archive_value(ventas, true), SYSTEM_AXIS);
     refused!(f, Admin, delete_value(ventas), SYSTEM_AXIS);
-    refused!(f, Admin, assign_person(ventas, person), SYSTEM_AXIS);
+    refused!(f, Admin, assign_person(ventas, person, None), SYSTEM_AXIS);
     refused!(f, Admin, remove_person(ventas, person), SYSTEM_AXIS);
     // Its people are listed like any other's.
     let page = as_user!(f, Admin, value_people(ventas, String::new(), None)).unwrap();
@@ -610,7 +637,12 @@ async fn a_person_has_one_value_per_axis(pool: sqlx::PgPool) {
     assert_eq!(f.values_of(ana).await, ["Noche"]);
     // Another company's person, or nobody.
     for person in [f.w.b_report, Uuid::new_v4()] {
-        refused!(f, Admin, assign_person(norte, person), EMPLOYEE_NOT_FOUND);
+        refused!(
+            f,
+            Admin,
+            assign_person(norte, person, None),
+            EMPLOYEE_NOT_FOUND
+        );
         refused!(f, Admin, remove_person(norte, person), EMPLOYEE_NOT_FOUND);
     }
 }
@@ -741,31 +773,81 @@ async fn two_assignments_at_once_leave_one_value(pool: sqlx::PgPool) {
     let proyecto = f.axis("Proyecto", Visibility::Everyone).await;
     let norte = f.value(proyecto, "Norte").await;
     let sur = f.value(proyecto, "Sur").await;
+    let viejo = f.value(proyecto, "Viejo").await;
     let person = f.w.r1;
-    for (first, second, kept) in [(norte, sur, "Sur"), (sur, norte, "Norte")] {
-        // Somebody without a value: both insert.
-        sqlx::query("DELETE FROM employee_segments")
-            .execute(&pool)
-            .await
-            .unwrap();
-        // Then somebody who has one: both move them.
-        for _ in 0..2 {
+    for (first, second, kept) in [(norte, sur, "Norte"), (sur, norte, "Sur")] {
+        // Both saw the same: nobody has a value yet, then the old one. The
+        // first to write wins; the second moves nobody and is told what the
+        // person has now.
+        for seen in [None, Some(viejo)] {
+            sqlx::query("DELETE FROM employee_segments")
+                .execute(&pool)
+                .await
+                .unwrap();
+            if let Some(seen) = seen {
+                f.assign(seen, person).await;
+            }
+            let expected = seen.map(|value| value.id);
             let mut tx = pool.begin().await.unwrap();
-            ssr::assign_in(&mut tx, f.w.a, first, person).await.unwrap();
+            let answer = ssr::assign_in(&mut tx, f.w.a, first, person, expected).await;
+            assert_eq!(answer.unwrap(), Assignment::Done);
             let (other, admin) = (pool.clone(), f.admin().user.clone());
-            let task =
-                tokio::spawn(
-                    async move { ssr::assign_person(&other, &admin, second, person).await },
-                );
+            let task = tokio::spawn(async move {
+                ssr::assign_person(&other, &admin, second, person, expected).await
+            });
             assert!(
                 row_waiters(&pool, 1).await,
                 "the second waits for the first"
             );
             tx.commit().await.unwrap();
-            task.await.unwrap().unwrap();
+            assert_eq!(
+                task.await.unwrap().unwrap(),
+                Assignment::Changed {
+                    current: Some(NamedValue {
+                        key: first,
+                        name: kept.to_owned(),
+                    })
+                }
+            );
             assert_eq!(f.values_of(person).await, [kept]);
         }
     }
+}
+
+#[sqlx::test]
+async fn a_person_is_moved_only_from_the_value_they_were_seen_with(pool: sqlx::PgPool) {
+    let f = Fixture::new(&pool).await;
+    let proyecto = f.axis("Proyecto", Visibility::Everyone).await;
+    let norte = f.value(proyecto, "Norte").await;
+    let sur = f.value(proyecto, "Sur").await;
+    let este = f.value(proyecto, "Este").await;
+    let ana = f.w.r1;
+    let has = |key: ValueKey, name: &str| Assignment::Changed {
+        current: Some(NamedValue {
+            key,
+            name: name.to_owned(),
+        }),
+    };
+    // Seen with a value, but she has none.
+    let before = f.stored().await;
+    let answer = as_user!(f, Admin, assign_person(norte, ana, Some(sur.id))).unwrap();
+    assert_eq!(answer, Assignment::Changed { current: None });
+    assert_eq!(f.stored().await, before);
+    f.assign(norte, ana).await;
+    // Seen without one, or with another one.
+    let before = f.stored().await;
+    for expected in [None, Some(este.id), Some(Uuid::new_v4())] {
+        let answer = as_user!(f, Admin, assign_person(sur, ana, expected)).unwrap();
+        assert_eq!(answer, has(norte, "Norte"), "{expected:?}");
+        // She has what was asked for: there is nothing to ask again.
+        let answer = as_user!(f, Admin, assign_person(norte, ana, expected)).unwrap();
+        assert_eq!(answer, Assignment::Done, "{expected:?}");
+        assert_eq!(f.stored().await, before);
+    }
+    // Seen with the one she has: moved.
+    let answer = as_user!(f, Admin, assign_person(sur, ana, Some(norte.id))).unwrap();
+    assert_eq!(answer, Assignment::Done);
+    assert_eq!(f.values_of(ana).await, ["Sur"]);
 }
 
 #[sqlx::test]
@@ -774,7 +856,9 @@ async fn an_assignment_in_progress_keeps_its_value_from_going(pool: sqlx::PgPool
     let proyecto = f.axis("Proyecto", Visibility::Everyone).await;
     let norte = f.value(proyecto, "Norte").await;
     let mut tx = pool.begin().await.unwrap();
-    ssr::assign_in(&mut tx, f.w.a, norte, f.w.r1).await.unwrap();
+    ssr::assign_in(&mut tx, f.w.a, norte, f.w.r1, None)
+        .await
+        .unwrap();
     let (other, admin) = (pool.clone(), f.admin().user.clone());
     let value = tokio::spawn(async move { ssr::delete_value(&other, &admin, norte).await });
     assert!(row_waiters(&pool, 1).await, "the value waits");
@@ -782,10 +866,13 @@ async fn an_assignment_in_progress_keeps_its_value_from_going(pool: sqlx::PgPool
     let axis = tokio::spawn(async move { ssr::delete_axis(&other, &admin, proyecto).await });
     assert!(row_waiters(&pool, 2).await, "the axis waits too");
     tx.commit().await.unwrap();
-    assert_eq!(refusal(value.await.unwrap()), value_in_use_text(1));
+    assert_eq!(
+        refusal(value.await.unwrap()),
+        value_in_use_text(held(1), false)
+    );
     assert_eq!(
         refusal(axis.await.unwrap()),
-        axis_in_use_text("Proyecto", 1)
+        axis_in_use_text("Proyecto", held(1))
     );
     assert_eq!(f.values_of(f.w.r1).await, ["Norte"]);
 }
@@ -812,7 +899,9 @@ async fn an_assignment_waits_for_its_value_being_archived_or_deleted(pool: sqlx:
             .unwrap();
         let (other, admin, person) = (pool.clone(), f.admin().user.clone(), f.w.r1);
         let task =
-            tokio::spawn(async move { ssr::assign_person(&other, &admin, norte, person).await });
+            tokio::spawn(
+                async move { ssr::assign_person(&other, &admin, norte, person, None).await },
+            );
         assert!(row_waiters(&pool, 1).await, "the assignment waits");
         tx.commit().await.unwrap();
         assert_eq!(refusal(task.await.unwrap()), message);
@@ -858,7 +947,7 @@ async fn only_administrador_manages(pool: sqlx::PgPool) {
         denied!(rename_value(sur, "X".into()));
         denied!(archive_value(sur, true));
         denied!(delete_value(sur));
-        denied!(assign_person(sur, ana));
+        denied!(assign_person(sur, ana, None));
         denied!(remove_person(norte, ana));
         denied!(value_people(norte, String::new(), None));
         denied!(value_candidates(norte, "ana".into()));
@@ -1086,13 +1175,18 @@ async fn the_dialogs_of_the_page_write_and_say_what_they_did(pool: sqlx::PgPool)
         value: noche.clone(),
     };
     let blank = String::new;
-    refused!(f, Admin, send(&ask, blank(), all), value_in_use_text(1));
+    refused!(
+        f,
+        Admin,
+        send(&ask, blank(), all),
+        value_in_use_text(held(1), false)
+    );
     let whole = Ask::DeleteAxis(turno.clone());
     refused!(
         f,
         Admin,
         send(&whole, blank(), all),
-        axis_in_use_text("Horario", 1)
+        axis_in_use_text("Horario", held(1))
     );
     as_user!(f, Admin, remove_person(noche.key, f.w.r1)).unwrap();
     let said = as_user!(f, Admin, send(&ask, blank(), all));
@@ -1107,7 +1201,7 @@ async fn the_dialogs_of_the_page_write_and_say_what_they_did(pool: sqlx::PgPool)
 
 #[sqlx::test]
 async fn the_people_dialog_gives_moves_and_takes_a_value(pool: sqlx::PgPool) {
-    use super::people_dialog::{give, take};
+    use super::people_dialog::{give, take, Given};
     let f = Fixture::new(&pool).await;
     let proyecto = f.axis("Proyecto", Visibility::Everyone).await;
     let norte = f.value(proyecto, "Norte").await;
@@ -1123,11 +1217,16 @@ async fn the_people_dialog_gives_moves_and_takes_a_value(pool: sqlx::PgPool) {
     let person = found(norte).await;
     let name = format!("{} {}", person.first_name, person.last_name);
     let said = as_user!(f, Admin, give(norte, "Norte", &person)).unwrap();
-    assert_eq!(said, format!("Agregaste a {name} a Norte."));
+    assert_eq!(said, Given::Done(format!("Agregaste a {name} a Norte.")));
+    // Asked again from the same search, now stale: nobody is moved, and the
+    // person comes back with what they have, to ask first (S4).
+    let said = as_user!(f, Admin, give(sur, "Sur", &person)).unwrap();
     let person = found(sur).await;
     assert_eq!(person.current.as_ref().unwrap().key, norte);
+    assert_eq!(said, Given::Changed(person.clone()));
+    assert_eq!(f.values_of(ana).await, ["Norte"]);
     let said = as_user!(f, Admin, give(sur, "Sur", &person)).unwrap();
-    assert_eq!(said, format!("{name} pasó a Sur."));
+    assert_eq!(said, Given::Done(format!("{name} pasó a Sur.")));
     assert_eq!(f.values_of(ana).await, ["Sur"]);
     refused!(f, Admin, take(norte, "Norte", ana, "Ana"), NOT_HELD);
     let said = as_user!(f, Admin, take(sur, "Sur", ana, "Ana Prueba")).unwrap();
@@ -1170,9 +1269,13 @@ async fn the_card_of_the_profile_writes_one_change_per_axis(pool: sqlx::PgPool) 
     // Moved, given, taken away.
     let wanted = choose(&[(sur, true), (noche, true), (uno, false)]);
     let todo = changes(&axes, &wanted);
+    let give = |value: ValueKey, from: Option<ValueKey>| Change::Give {
+        value,
+        from: from.map(|from| from.id),
+    };
     assert_eq!(
         todo,
-        [Change::Give(sur), Change::Give(noche), Change::Take(uno)]
+        [give(sur, Some(norte)), give(noche, None), Change::Take(uno)]
     );
     let sent = in_session(&pool, &f.admin().token, || send(ana, todo)).await;
     assert_eq!(sent, Vec::new());
@@ -1180,10 +1283,33 @@ async fn the_card_of_the_profile_writes_one_change_per_axis(pool: sqlx::PgPool) 
     // One refused does not stop the others, and says so on its axis.
     as_user!(f, Admin, archive_value(norte, true)).unwrap();
     let sent = in_session(&pool, &f.admin().token, || {
-        send(ana, vec![Change::Give(norte), Change::Take(noche)])
+        send(ana, vec![give(norte, Some(sur)), Change::Take(noche)])
     })
     .await;
     assert_eq!(sent, [(proyecto, VALUE_ARCHIVED.to_owned())]);
+    assert_eq!(f.values_of(ana).await, ["Sur"]);
+    // Changed since the profile was read: not moved, and it says what they
+    // have now.
+    as_user!(f, Admin, archive_value(norte, false)).unwrap();
+    let sent = in_session(&pool, &f.admin().token, || {
+        send(ana, vec![give(norte, None), give(noche, Some(noche))])
+    })
+    .await;
+    assert_eq!(
+        sent,
+        [
+            (
+                proyecto,
+                "Cambió mientras lo editabas: hoy tiene Sur. Revisalo y volvé a guardar."
+                    .to_owned()
+            ),
+            (
+                turno,
+                "Cambió mientras lo editabas: hoy no tiene ninguno. Revisalo y volvé a guardar."
+                    .to_owned()
+            )
+        ]
+    );
     assert_eq!(f.values_of(ana).await, ["Sur"]);
     // Nobody else writes through it.
     let sent = in_session(&pool, &f.w.get(Situation::Plain).token, || {

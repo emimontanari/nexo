@@ -31,8 +31,8 @@ S10 — El autor y su publicación (decisión del usuario, 23/12, verbatim): «S
 - T1 | S1, S2, S6 | padre + worker | hecho (commit `c921078`; tableros aprobados por el usuario el 23/12) — Relevamiento de la referencia y diseño, con OK del usuario.
 - T2 | S3 | worker | hecho (commit `cd2951f`) — Sedes como catálogo (hoy `employees.location` es texto libre), igual que se hizo con los puestos. Risk: item 1.
 - T3 | S1, S3, S4, S8 | worker | hecho (commit `553542b`) — Modelo de ejes y valores, con Área, Puesto y Sede como ejes de sistema (#101). Risk: item 1 y 2.
-- T4 | S1, S8 | worker | en curso — Pantalla de Segmentación: tarjetas por eje, valores con conteo, personas de un valor (#101).
-- T5 | S2, S5, S9, S10 | worker | pendiente — Selector de audiencia y su adopción en Muro y Noticias (#102). Risk: item 1 y 3.
+- T4 | S1, S8 | worker | hecho (commit `b3add5c`) — Pantalla de Segmentación: tarjetas por eje, valores con conteo, personas de un valor (#101).
+- T5 | S2, S5, S9, S10 | worker | hecho (commit `344a3d9`; correcciones `9a25c2f` y `8332483`) — Selector de audiencia y su adopción en Muro y Noticias (#102). Risk: item 1 y 3.
 
 ## Log
 
@@ -117,3 +117,86 @@ L9 — T4 (23/12): la pantalla de Segmentación, las personas de un valor y los 
   - «Ver las N personas» desde el borrado rechazado;
   - la tarjeta del perfil: guardar varios ejes, un rechazo parcial, dejar «Sin asignar», conservar un valor archivado;
   - el perfil público como compañero, propio y administrador.
+
+L10 — Seguimientos de T4 (23/12), antes de T5. La revisión `review-949174eb443ffbd5` aprobó T3 (`553542b`) sin observaciones.
+- `assign_person` recibe el valor con el que quien llama vio a la persona en ese eje (o ninguno). Si cambió cuando se escribe, no mueve a nadie y responde qué tiene ahora: el diálogo de personas vuelve a mostrar el aviso de S4 con ese valor, y la tarjeta del perfil lo dice bajo su select. Con dos asignaciones a la vez queda la primera (antes, la última). Cierra el punto abierto de L9.
+- Perfil de la consola: sus dos recursos se crean en la página de Usuarios antes de la lista (`ProfileData`), por el defecto 7 de L16 de `odd/tasks/personas.md`. Una prueba compara los números de los recursos en la página servida; que hidrate solo lo muestra un navegador. El alta de usuario (`?alta=usuario`, `src/employees/new_user_page.rs`) todavía crea el suyo después de la lista: no se tocó.
+- `Paging` («Cargar más») pasó a `src/ui/paging.rs` y lo usan el directorio, las personas de un valor y las personas alcanzadas; las pruebas de los dos primeros no cambiaron.
+- `src/employees.rs`, `src/settings/catalog.rs` y `src/settings/catalog_tests.rs` se sumaron a lo permitido, con OK del padre: el primero crea los recursos del perfil; los otros dos leían o escribían `posts.department_id`.
+
+L11 — T5 (23/12): audiencias por segmento en Muro y Noticias. Falta la revisión en un navegador.
+- Migración `0048_audiences.sql`: `audiences` y `audience_values` (un valor por fila: área, puesto, sede, o un valor propio con su eje; todo con la clave de la empresa) y `posts.audience_id`; NULL es toda la empresa. Cada publicación para un área pasó a una audiencia con ese único valor. Una para un área de otra empresa, que ninguna escritura guardaba, queda en una audiencia sin valores, que no alcanza a nadie. `posts.department_id` se eliminó: la audiencia es la única fuente.
+- Un solo predicado (`in_audience`, en `src/segments/audience/ssr.rs`) decide el alcance, la lista de personas y los feeds: alguno de los valores marcados en cada eje con algo marcado; quien no tiene valor en uno de esos ejes queda afuera; solo personas activas.
+- Quién lee, reacciona y comenta: las personas de la audiencia, el autor siempre (S10) y el Administrador, que sigue viendo todas las de su empresa, como antes. Una cuenta sin legajo sigue leyendo solo lo que es para toda la empresa.
+- Quién elige (S9): el Administrador, cualquier eje; los demás, solo los visibles para todos. Un valor ajeno, desconocido o de un eje privado se rechaza igual («El valor no existe.»); uno archivado, con su motivo; una combinación que no alcanza a nadie no se publica. Un rechazo no escribe nada.
+- Qué dice cada publicación: «Toda la empresa», los valores por eje, o «Audiencia segmentada» si usa un eje que no es para todos y quien lee no es Administrador, aunque sea el autor o esté en ella. Los nombres no vienen en la respuesta.
+- Un valor o un eje que usa una publicación no se borra y el rechazo dice cuántas son; en Ajustes, lo mismo para áreas, puestos y sedes. El texto de un valor ya archivado no ofrece archivarlo otra vez.
+- Selector (`src/segments/audience_picker.rs`): en Noticias, dentro del editor; en el Muro, en un diálogo que se abre desde el botón de la audiencia. El alcance se pide 300 ms después del último cambio y una respuesta de una selección anterior se descarta. La lista de personas es solo del Administrador, de a 50.
+- Funciones de servidor: `audience_options` (reemplaza a `community_departments`), `audience_reach` (antes en `src/muro/data.rs`) y `reached_people`.
+- Expectativas de pruebas anteriores que cambiaron:
+  - Muro: el select de área es un botón con diálogo; «Toda la comunidad» es «Toda la empresa»; el alcance de un área de otra empresa se rechaza (antes, 0); la prueba de `reach_for` por área la reemplaza la tabla de `src/segments/audience_tests.rs`.
+  - Publicar a un área ajena o desconocida: «El valor no existe.» (antes, «Esa área no existe.»).
+  - Asignaciones a la vez: queda la primera (L10).
+  - Permisos: las filas de las funciones que cambiaron de lugar, más `reached_people`.
+  - Migraciones: `verifier_probes` acepta que se vaya exactamente `posts.department_id`; `tenant` compara el resto de `posts` y aparte que lo que era para todos siga siéndolo.
+- Desvíos del tablero 03: las personas alcanzadas van con «Cargar más». Si el alcance no se puede leer, lo dice y ofrece «Reintentar» (el tablero no lo dibuja). Mientras se calcula, «Alcance: …» y no se puede publicar.
+- Decisiones: después de publicar en el Muro queda elegida la misma audiencia, como antes, dicha en su botón; el editor de Noticias vuelve a empezar. Reaccionar en Noticias ya no borra lo que se estaba escribiendo.
+- Abierto: una publicación sigue sin poder editarse ni borrarse, así que un valor usado en una no se borra nunca, solo se archiva (S8).
+- Para revisar en el navegador, a 1440 × 900 y a 390 × 844 (T2 a T5). De T4, la lista de L9 completa. Además:
+  - T2: crear, renombrar y eliminar una sede en Ajustes, el rechazo por personas y por publicaciones, el select de sede del perfil y el filtro Sede de Usuarios;
+  - carga completa sin errores en la consola de `/admin/usuarios?perfil=<id>&seccion=trabajo`, con y sin `&editar=segmentacion`, `/panel/muro` y `/panel/noticias`, como administrador y como colaborador;
+  - pasar a una persona que cambió de valor en otra pestaña: el aviso vuelve a aparecer con el valor nuevo;
+  - Muro: abrir el diálogo, elegir en uno y en dos ejes, el alcance al marcar rápido, nada elegido, nadie, «Usar esta audiencia», Cancelar, Escape y volver a abrir con lo elegido; publicar y leerlo como miembro, como autor de afuera, como otro colaborador y como administrador;
+  - Noticias: lo mismo dentro del editor, el motivo junto al botón, y que reaccionar no borre lo escrito;
+  - «Ver quiénes»: la lista por inicial, «Cargar más», cerrar y que el foco vuelva; sobre el diálogo del Muro, que Escape cierre solo la lista;
+  - un colaborador: sin ejes privados, el alcance como texto y «Audiencia segmentada» en una publicación con un eje privado;
+  - radios y casillas con el teclado, secciones que abren y cierran, y el selector a pantalla completa en el teléfono;
+  - borrar un valor que solo usa una publicación: el rechazo y «Archivar».
+
+L12 — Suite y revisión nativa de T4 y T5 (23/12).
+- Suite completa corrida por el padre sobre `344a3d9`: 1822 + 5 + 6 pruebas pasaron (1 ignorada), 0 fallaron.
+- T4 (`b3add5c`) y T5 (`344a3d9`) superaban, cada uno, el presupuesto de contexto del revisor. Se revisaron en partes, con árboles finales idénticos, en un worktree aparte:
+  - T4, código: `review-c0124d4c684944ce`, aprobada (3 lentes y 1 validador).
+  - T4, pruebas: `review-9b67d61bcb52258e`, aprobada (1 lente).
+  - T5, interfaz: `review-443f5be8ad06e6ca`, aprobada (2 lentes).
+  - T5, pruebas nuevas: `review-801236d199a2692b`, aprobada (1 lente).
+  - T5, servidor: `review-44fe290012d1185b`, queda abierta en `correction_required` (3 lentes y 1 refutador). Su único bloqueo es que la parte del servidor no compila sin la de la interfaz: es un efecto del corte, no del código. Sus otras observaciones no bloqueaban y se corrigieron en `9a25c2f`.
+
+L13 — Primera revisión en un navegador (23/12): Chrome sin ventana, por DevTools, a 1440 × 900 y a 390 × 844, con la imagen de `344a3d9`.
+- Las reglas de audiencia, privacidad y permisos se cumplieron.
+- Defectos encontrados:
+  - `/admin/usuarios?alta=usuario` no responde después de una carga completa (panic al hidratar);
+  - el error de nombre repetido no se borra;
+  - a 390, `/admin/usuarios` mide 646 px de ancho, los menús de los filtros quedan fuera de la pantalla y la barra superior de la consola mide 420 px;
+  - el foco se pierde después de renombrar, eliminar o quitar.
+
+L14 — Correcciones de Segmentación (23/12), commit `9a25c2f`. Revisión `review-acbd15e87145e1d1`, aprobada (2 lentes).
+- Una publicación enviada desde una página vieja que nombra un área se rechaza; con el área en blanco, se publica para toda la empresa.
+- El editor de Noticias se puede seguir usando cuando no se pueden leer los segmentos.
+- Los valores de una audiencia van sin repetidos y con un tope de 200.
+- Los pedidos de alcance van numerados, y cada respuesta queda atada al diálogo que la pidió.
+- El rechazo por estar en uso se distingue de las demás fallas.
+- El error de nombre repetido se borra. Un cambio que no se hizo se avisa después de cerrar el diálogo. El foco vuelve después de renombrar, eliminar y quitar.
+
+L15 — Correcciones de Usuarios (23/12), commit `8332483`. Revisión `review-7f8bdc5205f619a1`, aprobada (2 lentes).
+- El recurso del alta se crea antes de la lista (`WizardData` en `LegajosPage`). Cierra lo que L10 dejó sin tocar.
+- A 390: los textos ocultos de la tabla de usuarios quedan dentro de su área de desplazamiento, los menús de los filtros, dentro de la pantalla, y la barra superior es más compacta por debajo de `sm`.
+- El editor del Muro se puede seguir usando cuando no se pueden leer los segmentos.
+- Suite completa corrida por el padre sobre `8332483`: 1839 + 5 + 6 pruebas pasaron (1 ignorada), 0 fallaron.
+
+L16 — Segunda revisión en un navegador (23/12), con la imagen de `8332483`, en los dos tamaños.
+- El alta de usuario carga y funciona después de una carga completa, y el error de nombre repetido se borra.
+- A 390, Usuarios no desborda (lista, perfil y alta), los menús de los filtros quedan entre x = 49 y x = 353, y la barra superior entra en reposo y con el reloj en marcha. El diálogo de audiencia ocupa los 390 × 844.
+- Publicar desde una página vieja se rechaza y no escribe nada.
+- La pasada de regresión sobre audiencias y permisos salió limpia. S1 a S5 y S8 a S10 se cumplen.
+
+L17 — Seguimientos abiertos (23/12), sin hacer:
+- El foco cae en el cuerpo de la página después de «Desarchivar» (`src/segments/page.rs`) y después de cerrar el alta de usuario con su X.
+- Escape no hace nada en un menú de filtro recién abierto con el mouse.
+- Después de un rechazo del servidor por estar en uso, un intento fallido de archivar pierde la opción de archivar.
+- El Muro descarta la causa cuando no se pueden leer los segmentos (no queda en el log).
+- Dos pruebas por reforzar: que quien solo puede publicar noticias publique de verdad, y el paso de `unavailable` desde el editor del Muro al diálogo de audiencia.
+- `HoldersPaging` duplica la paginación genérica.
+- `posts.department_id` se elimina sin una ventana de compatibilidad: es aceptable porque Nexo nunca estuvo en producción.
+- Los rechazos responden HTTP 500.
+- Nunca se revisó: «Cargar más» y «Reintentar» en un navegador, Safari, Firefox ni un lector de pantalla.

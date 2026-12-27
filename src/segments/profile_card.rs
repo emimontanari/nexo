@@ -16,7 +16,8 @@ use uuid::Uuid;
 
 use super::page::PAGE_HREF;
 use super::{
-    assign_person, remove_person, AxisKey, PersonAxis, PersonSegment, ValueKey, Visibility,
+    assign_person, remove_person, Assignment, AxisKey, NamedValue, PersonAxis, PersonSegment,
+    ValueKey, Visibility,
 };
 use crate::attendance::clock::refusal_text;
 use crate::ui::{
@@ -33,8 +34,9 @@ const LINK: &str = "font-semibold text-brand-700 underline underline-offset-2";
 /// What saving sends for one axis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
-    /// The person gets this value, instead of the one they had.
-    Give(ValueKey),
+    /// The person gets `value`, instead of the one the card read (`from`,
+    /// its id; none, when they had none).
+    Give { value: ValueKey, from: Option<Uuid> },
     /// The person loses this value and gets none.
     Take(ValueKey),
 }
@@ -51,7 +53,10 @@ pub fn changes(axes: &[PersonAxis], chosen: &[(AxisKey, String)]) -> Vec<Change>
                 .ok()
                 .map(|id| ValueKey { axis: *key, id });
             match (current, wanted) {
-                (current, Some(wanted)) if current != Some(wanted) => Some(Change::Give(wanted)),
+                (current, Some(wanted)) if current != Some(wanted) => Some(Change::Give {
+                    value: wanted,
+                    from: current.map(|current| current.id),
+                }),
                 (Some(current), None) => Some(Change::Take(current)),
                 _ => None,
             }
@@ -60,19 +65,36 @@ pub fn changes(axes: &[PersonAxis], chosen: &[(AxisKey, String)]) -> Vec<Change>
 }
 
 /// Sends `changes` of `person`, one after the other, and answers the ones
-/// refused: the axis and why.
+/// not made: the axis and why (the server refused, or the person had
+/// another value by then).
 pub async fn send(person: Uuid, changes: Vec<Change>) -> Vec<(AxisKey, String)> {
     let mut refused = Vec::new();
     for change in changes {
         let (axis, answer) = match change {
-            Change::Give(value) => (value.axis, assign_person(value, person).await),
-            Change::Take(value) => (value.axis, remove_person(value, person).await),
+            Change::Give { value, from } => (value.axis, assign_person(value, person, from).await),
+            Change::Take(value) => (
+                value.axis,
+                remove_person(value, person)
+                    .await
+                    .map(|()| Assignment::Done),
+            ),
         };
-        if let Err(err) = answer {
-            refused.push((axis, refusal_text(&err)));
+        match answer {
+            Ok(Assignment::Done) => {}
+            Ok(Assignment::Changed { current }) => refused.push((axis, changed_text(current))),
+            Err(err) => refused.push((axis, refusal_text(&err))),
         }
     }
     refused
+}
+
+/// Why a value was not given to somebody who has `current` by now.
+fn changed_text(current: Option<NamedValue>) -> String {
+    let now = match current {
+        Some(value) => format!("hoy tiene {}", value.name),
+        None => "hoy no tiene ninguno".to_owned(),
+    };
+    format!("Cambió mientras lo editabas: {now}. Revisalo y volvé a guardar.")
 }
 
 /// What the card remembers above the profile a save reads again.
@@ -106,13 +128,21 @@ impl Default for SegmentsUi {
     }
 }
 
-/// Who sees an axis, under its value on the console's profile.
-fn seen_by(visibility: Visibility) -> AnyView {
-    let (icon, text) = match visibility {
-        Visibility::Everyone => (IconName::Users, "Visible para todos"),
-        narrower => (IconName::Lock, narrower.label()),
+/// Who sees an axis, as the console's profile says it, read or edited.
+fn seen_by(visibility: Visibility) -> &'static str {
+    match visibility {
+        Visibility::Everyone => "Visible para todos",
+        narrower => narrower.label(),
+    }
+}
+
+/// [`seen_by`], under the value of the axis.
+fn seen_by_line(visibility: Visibility) -> AnyView {
+    let icon = match visibility {
+        Visibility::Everyone => IconName::Users,
+        _ => IconName::Lock,
     };
-    lock_line(icon, text.to_owned())
+    lock_line(icon, seen_by(visibility).to_owned())
 }
 
 fn lock_line(icon: IconName, text: String) -> AnyView {
@@ -154,7 +184,7 @@ fn axis_line(axis: &PersonAxis) -> AnyView {
             <dt class="text-sm text-ink-muted [overflow-wrap:anywhere]">{axis.name.clone()}</dt>
             <dd>
                 {value}
-                {own.then(|| seen_by(axis.visibility))}
+                {own.then(|| seen_by_line(axis.visibility))}
             </dd>
         </div>
     }
@@ -290,10 +320,6 @@ fn SegmentsForm(
                 .chain(offered)
                 .map(|(value, label)| SelectOption::new(value.key.id.to_string(), label))
                 .collect();
-            let help = match axis.visibility {
-                Visibility::Everyone => "Visible para todos",
-                narrower => narrower.label(),
-            };
             let error = Signal::derive(move || {
                 ui.errors.with(|errors| {
                     errors
@@ -309,7 +335,7 @@ fn SegmentsForm(
                     options
                     placeholder="Sin asignar"
                     id=format!("perfil-segmento-{}", key.slug())
-                    help
+                    help=seen_by(axis.visibility)
                     error
                     disabled=ui.busy
                 />
