@@ -9,13 +9,15 @@
 //! account without a legajo reads what is addressed to the whole company.
 //!
 //! Wall posts come from any employee with an active legajo; news is
-//! admin-only and can be pinned. Its author deletes either, and so does
-//! whoever holds «Moderar el muro» (S8 of `odd/tasks/muro-interaccion.md`).
+//! admin-only and can be pinned. Its author edits and deletes either, and
+//! whoever holds «Moderar el muro» deletes it too (S8 of
+//! `odd/tasks/muro-interaccion.md`).
 //! Timestamps are rendered server-side (`to_char`): the wasm build has no
 //! clock.
 
 use crate::attendance::clock::refusal_text;
 use crate::muro::delete::{post_menu, DeletePostDialog, DeleteUi, TITLE_ID};
+use crate::muro::edit::{EditUi, PostEditor};
 use crate::muro::PostAudience;
 use crate::segments::audience::{
     audience_options, audience_reach, Audience, AudienceAxis, AudienceLabel,
@@ -29,6 +31,9 @@ use uuid::Uuid;
 /// The refusal of a form from before audiences by segment.
 pub const OLD_FORM: &str =
     "La página que tenés abierta quedó vieja y no publicamos nada. Recargala y volvé a publicar.";
+
+/// What anyone is told of a post they do not see, or that is not there.
+pub(crate) const NOT_FOUND: &str = "La publicación no existe.";
 
 /// A comment as shown under a post.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -58,16 +63,41 @@ pub struct PostView {
     /// Whom it is addressed to, as its reader may see it.
     #[cfg_attr(feature = "ssr", sqlx(skip))]
     pub audience: AudienceLabel,
-    /// Whether its reader wrote it: they may delete it. Never one that
-    /// announces a recognition, whoever gave it (S12).
+    /// Whether its reader wrote it: they may edit and delete it. Never one
+    /// that announces a recognition, whoever gave it (S12).
     pub own: bool,
     pub pinned: bool,
     pub created_label: String,
+    /// Whether its author changed it after publishing it.
+    pub edited: bool,
     pub reaction_count: i64,
     pub reacted_by_me: bool,
     // Fetched in a second server-side pass; skipped by the row derive.
     #[cfg_attr(feature = "ssr", sqlx(skip))]
     pub comments: Vec<CommentView>,
+}
+
+impl PostView {
+    /// Its date, and that it was edited, as its card says them.
+    pub(crate) fn dated(&self) -> String {
+        if self.edited {
+            format!("{} · editada", self.created_label)
+        } else {
+            self.created_label.clone()
+        }
+    }
+
+    /// The title an edit may change: a news item's, when it has one.
+    pub(crate) fn news_title(&self) -> Option<&str> {
+        self.title.as_deref().filter(|_| self.kind == "news")
+    }
+}
+
+/// Whether `a` and `b` say the same, whatever the spaces around them and
+/// the end of their lines (a form sent before the page is ready ends them
+/// with `\r\n`).
+pub(crate) fn same_text(a: &str, b: &str) -> bool {
+    a.trim().lines().eq(b.trim().lines())
 }
 
 /// The wall feed: kind='post', newest first, for every authenticated
@@ -178,6 +208,29 @@ pub async fn add_comment(post_id: String, body: String) -> Result<(), ServerFnEr
     db::add_comment_for(&pool, &user, post_id, &body).await
 }
 
+/// Changes the text of a publication of the wall or of the news, and the
+/// `title` of a news item that has one: only its author (S8), and never one
+/// that announces a recognition (S12). Its audience, its place in the feed
+/// and the rest stay. The same text again is not an edit.
+#[server]
+pub async fn edit_post(
+    post_id: String,
+    body: String,
+    title: Option<String>,
+) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::pool;
+    use crate::comms::ssr as db;
+    use crate::permissions::ssr::signed_in;
+
+    let (user, _) = signed_in().await?;
+    let pool = pool().await?;
+    let Some(post_id) = Uuid::parse_str(post_id.trim()).ok() else {
+        return Err(ServerFnError::new("Id inválido."));
+    };
+    let edited = db::edit_post_for(&pool, &user, post_id, &body, title.as_deref()).await;
+    crate::leaves::failures::masked("edit_post", user.tenant_id, edited)
+}
+
 /// Deletes a publication of the wall or of the news, with its comments, its
 /// reactions and its audience: its author, or whoever holds «Moderar el
 /// muro» (S8). One that announces a recognition, only the latter (S12).
@@ -202,8 +255,9 @@ pub async fn delete_post(post_id: String) -> Result<(), ServerFnError> {
 
 #[cfg(feature = "ssr")]
 pub mod ssr {
-    use super::{Audience, AudienceLabel, CommentView, PostView};
+    use super::{same_text, Audience, AudienceLabel, CommentView, PostView, NOT_FOUND};
     use crate::auth::AuthUser;
+    use crate::permissions::roles::DENIED;
     use crate::permissions::ssr::{over_company, AdminOnly, Grants};
     use crate::permissions::Permission;
     use crate::segments::audience::ssr as audiences;
@@ -211,9 +265,6 @@ pub mod ssr {
     use sqlx::{PgConnection, PgExecutor, PgPool};
     use std::collections::BTreeMap;
     use uuid::Uuid;
-
-    /// What anyone is told of a post they do not see, or that is not there.
-    const NOT_FOUND: &str = "La publicación no existe.";
 
     /// The shared feed SELECT: a post joined with its author (name + the
     /// author's department). Timestamps are rendered server-side (the wasm
@@ -230,6 +281,7 @@ pub mod ssr {
                COALESCE(p.author_id = $2 AND NOT p.automatic, FALSE) AS own, \
                p.pinned, \
                to_char(p.created_at, 'DD/MM HH24:MI') AS created_label, \
+               p.edited_at IS NOT NULL AS edited, \
                (SELECT COUNT(*) FROM post_reactions pr \
                 WHERE pr.post_id = p.id \
                   AND pr.tenant_id = p.tenant_id)::bigint AS reaction_count, \
@@ -262,6 +314,10 @@ pub mod ssr {
             reads("$4")
         )
     }
+
+    /// Whether the legajo `$4` of [`visible_post`] wrote it: never one that
+    /// announces a recognition (S12).
+    const OWN: &str = "COALESCE(p.author_id = $4 AND NOT p.automatic, FALSE)";
 
     /// A comment row with its post id, for grouping (the shared
     /// `CommentView` deliberately omits the post id).
@@ -402,6 +458,64 @@ pub mod ssr {
         Ok(())
     }
 
+    /// [`super::edit_post`] for `actor`: one they do not see is refused like
+    /// one that does not exist, and one they did not write, with the
+    /// permission error, whoever they are. Refused, or with the same text,
+    /// nothing is written.
+    pub async fn edit_post_for(
+        pool: &PgPool,
+        actor: &AuthUser,
+        post_id: Uuid,
+        body: &str,
+        title: Option<&str>,
+    ) -> Result<(), ServerFnError> {
+        let mut tx = pool.begin().await?;
+        // Locked: what is compared is what is written over.
+        let found: Option<(bool, String, Option<String>, String)> = sqlx::query_as(&format!(
+            "SELECT {OWN}, p.kind, p.title, p.body FROM {} FOR UPDATE OF p",
+            visible_post()
+        ))
+        .bind(post_id)
+        .bind(actor.tenant_id)
+        .bind(over_company(actor, Permission::WallView))
+        .bind(actor.employee_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((own, kind, old_title, old_body)) = found else {
+            return Err(ServerFnError::new(NOT_FOUND));
+        };
+        if !own {
+            return Err(ServerFnError::new(DENIED));
+        }
+        let body = validated_post_body(body)?;
+        let title = match &old_title {
+            Some(_) if kind == "news" => {
+                let title = title.unwrap_or_default().trim();
+                if title.is_empty() {
+                    return Err(ServerFnError::new("El título no puede estar vacío."));
+                }
+                Some(title.to_owned())
+            }
+            _ => old_title.clone(),
+        };
+        let words = |title: &Option<String>| title.clone().unwrap_or_default();
+        if same_text(&body, &old_body) && same_text(&words(&title), &words(&old_title)) {
+            return Ok(());
+        }
+        sqlx::query(
+            "UPDATE posts SET title = $3, body = $4, edited_at = now() \
+             WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(actor.tenant_id)
+        .bind(post_id)
+        .bind(&title)
+        .bind(&body)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// [`super::delete_post`] for `actor`, who holds `grants`: one they do
     /// not see is refused like one that does not exist, and one they see and
     /// may not delete, with the permission error. Everything goes in one
@@ -415,8 +529,7 @@ pub mod ssr {
         let mut tx = pool.begin().await?;
         // Locked: no comment nor reaction arrives while it is deleted.
         let found: Option<(bool, Option<Uuid>)> = sqlx::query_as(&format!(
-            "SELECT COALESCE(p.author_id = $4 AND NOT p.automatic, FALSE), p.audience_id \
-             FROM {} FOR UPDATE OF p",
+            "SELECT {OWN}, p.audience_id FROM {} FOR UPDATE OF p",
             visible_post()
         ))
         .bind(post_id)
@@ -467,11 +580,7 @@ pub mod ssr {
             const { AdminOnly::new(Permission::NewsPublish) }.check(actor)?;
         }
         let author_id = active_employee_id(&mut *conn, actor).await?;
-        let body = validated_body(
-            body,
-            "La publicación no puede estar vacía.",
-            "La publicación no puede superar 2000 caracteres.",
-        )?;
+        let body = validated_post_body(body)?;
         let title = title
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
@@ -616,6 +725,15 @@ pub mod ssr {
         Ok(())
     }
 
+    /// [`validated_body`] of a publication, new or edited.
+    fn validated_post_body(body: &str) -> Result<String, ServerFnError> {
+        validated_body(
+            body,
+            "La publicación no puede estar vacía.",
+            "La publicación no puede superar 2000 caracteres.",
+        )
+    }
+
     /// Trims a body and enforces the module-wide rule: non-empty and at
     /// most 2000 characters (the DB CHECK backs both; character count
     /// matches the database's `length` semantics).
@@ -678,6 +796,7 @@ pub fn NoticiasPage() -> impl IntoView {
     );
     let feed = Resource::new(move || refresh.get(), |_| news_feed());
     let deleting = DeleteUi::new(refresh);
+    let editing = EditUi::new(deleting);
     let failure = |err: ServerFnError| {
         view! {
             <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">{refusal_text(&err)}</p>
@@ -706,7 +825,10 @@ pub fn NoticiasPage() -> impl IntoView {
                 }>
                     {move || Suspend::new(async move {
                         match feed.await {
-                            Ok(posts) => view! { <PostFeed posts refresh deleting news=true/> }.into_any(),
+                            Ok(posts) => view! {
+                                <PostFeed posts refresh deleting editing news=true/>
+                            }
+                            .into_any(),
                             Err(err) => failure(err),
                         }
                     })}
@@ -836,6 +958,7 @@ fn PostFeed(
     posts: Vec<PostView>,
     refresh: RwSignal<i64>,
     deleting: DeleteUi,
+    editing: EditUi,
     news: bool,
 ) -> impl IntoView {
     let empty = posts.is_empty();
@@ -851,7 +974,7 @@ fn PostFeed(
             view! {
                 <ul class="space-y-4">
                     <For each=move || posts.clone() key=|post| post.id let:post>
-                        <li><PostCard post refresh deleting news/></li>
+                        <li><PostCard post refresh deleting editing news/></li>
                     </For>
                 </ul>
             }
@@ -860,13 +983,15 @@ fn PostFeed(
     }
 }
 
-/// One post: author + timestamp and its menu, its audience, the body, the
-/// reaction toggle, and expandable comments with their own form.
+/// One post: author + timestamp and its menu, its audience, the body (or
+/// its editor), the reaction toggle, and expandable comments with their own
+/// form.
 #[component]
 fn PostCard(
     post: PostView,
     refresh: RwSignal<i64>,
     deleting: DeleteUi,
+    editing: EditUi,
     news: bool,
 ) -> impl IntoView {
     // Reacting and commenting, for who holds
@@ -895,6 +1020,9 @@ fn PostCard(
         }
     });
 
+    let open = editing.card(post.id);
+    let shown = post.clone();
+    let menu_of = post.clone();
     // Each form owns its post-id string (the view macro moves attribute
     // values into per-branch closures).
     let react_id = post.id.to_string();
@@ -923,16 +1051,23 @@ fn PostCard(
                         } else {
                             ().into_any()
                         }}
-                        <span class="text-xs text-slate-400">{post.created_label.clone()}</span>
+                        <span class="text-xs text-slate-400">{post.dated()}</span>
                     </header>
                     <PostAudience text=post.audience.text()/>
                 </div>
-                {post_menu(&post, deleting)}
+                {move || (!open.get()).then(|| post_menu(&menu_of, deleting, editing))}
             </div>
-            {post.title.clone().map(|title| view! {
-                <h3 class="mt-1 font-semibold text-slate-900">{title}</h3>
-            })}
-            <p class="mt-2 text-sm text-slate-700 whitespace-pre-line">{post.body.clone()}</p>
+            {move || if open.get() {
+                view! { <div class="mt-4"><PostEditor ui=editing/></div> }.into_any()
+            } else {
+                view! {
+                    {shown.title.clone().map(|title| view! {
+                        <h3 class="mt-1 font-semibold text-slate-900">{title}</h3>
+                    })}
+                    <p class="mt-2 text-sm text-slate-700 whitespace-pre-line">{shown.body.clone()}</p>
+                }
+                .into_any()
+            }}
             <div class="mt-3 flex items-center gap-3">
                 {if reacts {
                     view! {
@@ -1010,7 +1145,11 @@ mod audience_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod delete_tests;
 #[cfg(all(test, feature = "ssr"))]
+mod edit_tests;
+#[cfg(all(test, feature = "ssr"))]
 mod migration_0049_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod migration_0050_tests;
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {

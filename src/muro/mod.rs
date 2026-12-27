@@ -9,10 +9,12 @@
 //!   comments.
 //! - [`delete`]: the menu of a card and the dialog that deletes it, for
 //!   Noticias too.
+//! - [`edit`]: the editor that takes the place of the text of a card, for
+//!   Noticias too.
 //! - [`aside`]: Celebraciones and Accesos rápidos.
 //! - [`data`]: the read-only server fn only the Muro uses (the viewer).
 //!
-//! Posting, reacting, commenting and deleting use the server fns of
+//! Posting, reacting, commenting, editing and deleting use the server fns of
 //! [`crate::comms`]. Controls the artboard shows without a Nexo feature
 //! behind them (attachments, GIF, poll, scheduling, post stats, the
 //! settings gear) are not rendered (S5 of `odd/tasks/muro-humand.md`).
@@ -21,6 +23,7 @@ mod aside;
 mod composer;
 mod data;
 pub(crate) mod delete;
+pub(crate) mod edit;
 mod feed;
 mod page;
 

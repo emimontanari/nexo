@@ -1458,7 +1458,10 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 || x.as_str() == "posts|audience_id|uuid"
                 // 0049 (moderating the wall, T2 of `muro-interaccion`) too:
                 // whether a publication announces a recognition.
-                || x.as_str() == "posts|automatic|boolean"),
+                || x.as_str() == "posts|automatic|boolean"
+                // 0050 (editing a publication, T3 of the same) too: when it
+                // was last edited.
+                || x.as_str() == "posts|edited_at|timestamp with time zone"),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

@@ -1,5 +1,6 @@
 //! The wall feed: the pinned-posts card and one card per post, with its
-//! menu ([`super::delete`]), the reaction toggle and the comments.
+//! menu ([`super::delete`]), its editor ([`super::edit`]), the reaction
+//! toggle and the comments.
 //!
 //! No stats button: posts have no such action in Nexo today (S5 of
 //! `odd/tasks/muro-humand.md`).
@@ -10,6 +11,7 @@ use leptos::prelude::*;
 use uuid::Uuid;
 
 use super::delete::{post_menu, DeleteUi};
+use super::edit::{EditUi, PostEditor};
 use crate::comms::{AddComment, PostView, ToggleReaction};
 use crate::ui::{Avatar, AvatarSize, Button, ButtonSize, ButtonType, ButtonVariant, EmptyState};
 use crate::ui::{Icon, IconName};
@@ -33,18 +35,22 @@ pub(super) struct FeedUi {
     pub reacts: bool,
     /// The post being deleted.
     pub deleting: DeleteUi,
+    /// The post being edited, and what is written of it.
+    pub editing: EditUi,
 }
 
 impl FeedUi {
     /// Everything collapsed; `refresh` re-fetches the feed.
     pub fn new(refresh: RwSignal<i64>) -> Self {
+        let deleting = DeleteUi::new(refresh);
         Self {
             refresh,
             open_comments: RwSignal::new(HashSet::new()),
             expanded: RwSignal::new(HashSet::new()),
             show_all_pinned: RwSignal::new(false),
             reacts: crate::permissions::held().has(crate::permissions::Permission::WallReact),
-            deleting: DeleteUi::new(refresh),
+            deleting,
+            editing: EditUi::new(deleting),
         }
     }
 
@@ -187,7 +193,8 @@ pub(crate) fn PostAudience(text: String) -> impl IntoView {
 }
 
 /// One post: author, date, audience and its menu; the body (clamped when
-/// long); the reaction toggle; the collapsible comments with their form.
+/// long) or its editor; the reaction toggle; the collapsible comments with
+/// their form.
 #[component]
 fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl IntoView {
     let id = post.id;
@@ -210,6 +217,9 @@ fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl Int
         }
     });
 
+    let open = ui.editing.card(id);
+    let shown = post.clone();
+    let menu_of = post.clone();
     let long = is_long(&post.body);
     let expanded = move || ui.expanded.with(|set| set.contains(&id));
     let comments_open = move || ui.open_comments.with(|set| set.contains(&id));
@@ -243,40 +253,47 @@ fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl Int
                 <Avatar name=post.author_name.clone() size=AvatarSize::Md decorative=true/>
                 <div class="min-w-0 flex-1">
                     <p class="text-base leading-5 font-semibold text-ink">{post.author_name.clone()}</p>
-                    <p class="mt-0.5 text-sm text-ink-muted">{post.created_label.clone()}</p>
+                    <p class="mt-0.5 text-sm text-ink-muted">{post.dated()}</p>
                     <PostAudience text=audience/>
                 </div>
-                {post_menu(&post, ui.deleting)}
+                {move || (!open.get()).then(|| post_menu(&menu_of, ui.deleting, ui.editing))}
             </div>
-            {post.title.clone().map(|title| view! {
-                <h3 class="px-4 pt-4 text-base font-semibold text-ink">{title}</h3>
-            })}
-            <p
-                id=body_id.clone()
-                class=move || {
-                    if long && !expanded() {
-                        "line-clamp-5 whitespace-pre-line px-4 pt-4 text-base text-ink"
-                    } else {
-                        "whitespace-pre-line px-4 pt-4 text-base text-ink"
-                    }
-                }
-            >
-                {post.body.clone()}
-            </p>
-            {long.then(|| view! {
-                <div class="flex justify-end px-2 pt-1">
-                    <Button
-                        variant=ButtonVariant::Text
-                        size=ButtonSize::Sm
-                        attr:data-muro="ver-mas"
-                        attr:aria-expanded=move || if expanded() { "true" } else { "false" }
-                        attr:aria-controls=body_id.clone()
-                        on:click=move |_| toggle(ui.expanded, id)
+            {move || if open.get() {
+                view! { <div class="px-4 pt-4"><PostEditor ui=ui.editing/></div> }.into_any()
+            } else {
+                view! {
+                    {shown.title.clone().map(|title| view! {
+                        <h3 class="px-4 pt-4 text-base font-semibold text-ink">{title}</h3>
+                    })}
+                    <p
+                        id=body_id.clone()
+                        class=move || {
+                            if long && !expanded() {
+                                "line-clamp-5 whitespace-pre-line px-4 pt-4 text-base text-ink"
+                            } else {
+                                "whitespace-pre-line px-4 pt-4 text-base text-ink"
+                            }
+                        }
                     >
-                        {move || if expanded() { "Ver menos" } else { "Ver más" }}
-                    </Button>
-                </div>
-            })}
+                        {shown.body.clone()}
+                    </p>
+                    {long.then(|| view! {
+                        <div class="flex justify-end px-2 pt-1">
+                            <Button
+                                variant=ButtonVariant::Text
+                                size=ButtonSize::Sm
+                                attr:data-muro="ver-mas"
+                                attr:aria-expanded=move || if expanded() { "true" } else { "false" }
+                                attr:aria-controls=body_id.clone()
+                                on:click=move |_| toggle(ui.expanded, id)
+                            >
+                                {move || if expanded() { "Ver menos" } else { "Ver más" }}
+                            </Button>
+                        </div>
+                    })}
+                }
+                .into_any()
+            }}
             <div class="px-4 pt-3 pb-4">
                 <div class="flex items-center gap-2">
                     {if ui.reacts {
@@ -410,9 +427,41 @@ mod tests {
             own: false,
             pinned: true,
             created_label: "hoy".into(),
+            edited: false,
             reaction_count: 0,
             reacted_by_me: false,
             comments: Vec::new(),
+        }
+    }
+
+    /// The card while its author edits it: the editor takes the place of the
+    /// text, «Ver más» and the menu; the rest stays. The other cards, too.
+    #[test]
+    fn a_post_is_edited_in_its_card() {
+        let mut post = pinned_post(&"Hola a todos. ".repeat(30));
+        post.own = true;
+        post.edited = true;
+        let other = pinned_post("De otra persona");
+        for open in [false, true] {
+            let html = Owner::new().with(|| {
+                let ui = FeedUi::new(RwSignal::new(0));
+                if open {
+                    ui.editing.open(post.clone());
+                }
+                view! { <PinnedCard posts=vec![post.clone(), other.clone()] ui/> }.to_html()
+            });
+            assert_eq!(
+                crate::test_support::nesting_violations(&html),
+                Vec::<String>::new()
+            );
+            assert_eq!(html.matches(">hoy · editada<").count(), 1, "{html}");
+            assert_eq!(html.matches(">hoy<").count(), 1, "{html}");
+            assert_eq!(html.contains("<textarea"), open, "{html}");
+            assert_eq!(html.contains(r#"data-muro="ver-mas""#), !open, "{html}");
+            let menus = open_tags(&html, r#"aria-haspopup="menu""#).len();
+            assert_eq!(menus, usize::from(!open), "{html}");
+            assert!(html.contains(">De otra persona<"), "{html}");
+            assert_eq!(html.matches("0 comentarios").count(), 2, "{html}");
         }
     }
 

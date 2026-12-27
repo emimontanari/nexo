@@ -1,8 +1,9 @@
 //! Deleting a publication, in the Muro and in Noticias (T2 of
 //! `odd/tasks/muro-interaccion.md`; after
 //! `design/muro-interaccion/01-tarjeta-y-menu.html`): the menu of three
-//! dots of a card ([`post_menu`]), only for who may delete it, and the
-//! dialog that asks first ([`DeletePostDialog`]).
+//! dots of a card ([`post_menu`]), only for who may do something with it,
+//! and the dialog that asks first ([`DeletePostDialog`]). «Editar», of the
+//! same menu, is in [`super::edit`].
 //!
 //! The page holds [`DeleteUi`], the dialog and the message, outside the
 //! feed: a re-fetch rebuilds the cards and leaves them alone. Who may
@@ -13,16 +14,22 @@ use leptos::prelude::*;
 use leptos::wasm_bindgen::JsCast;
 use leptos::web_sys;
 
+use super::edit::EditUi;
 use crate::attendance::clock::refusal_text;
-use crate::comms::{delete_post, PostView};
+use crate::comms::{delete_post, PostView, NOT_FOUND};
 use crate::permissions::{held, Permission};
 use crate::ui::{
     Button, ButtonVariant, Dialog, DialogFooter, IconName, KebabMenu, MenuItem, ToastRegion, Toasts,
 };
+use uuid::Uuid;
 
 /// Id of the title of the page (its `<h1>`, with `tabindex="-1"`): it takes
 /// the focus once the card that had it is gone.
 pub(crate) const TITLE_ID: &str = "publicaciones-titulo";
+
+/// What is said when it was no longer there: somebody else, or another tab,
+/// deleted it while its card was still on the page.
+pub(super) const ALREADY_GONE: &str = "La publicación ya había sido eliminada.";
 
 /// The publication being deleted and how it goes.
 #[derive(Clone, Copy)]
@@ -79,42 +86,95 @@ impl DeleteUi {
             if self.busy.try_set(false).is_some() {
                 return;
             }
-            match result {
-                Ok(()) => {
-                    self.asking.set(None);
-                    self.refresh.update(|n| *n += 1);
-                    self.toasts.push("Publicación eliminada.", None);
-                    // After the dialog gave the focus back to the card.
-                    request_animation_frame(focus_title);
-                }
-                Err(err) => self.failed.set(Some(refusal_text(&err))),
+            if self.answered(result) {
+                // After the dialog gave the focus back to the card.
+                request_animation_frame(|| focus(TITLE_ID));
             }
         });
     }
+
+    /// Takes the answer to `delete_post`; whether its card goes: it was
+    /// deleted, now or before.
+    fn answered(self, result: Result<(), ServerFnError>) -> bool {
+        let said = match result {
+            Ok(()) => "Publicación eliminada.",
+            Err(err) if is_gone(&err) => ALREADY_GONE,
+            Err(err) => {
+                self.failed.set(Some(refusal_text(&err)));
+                return false;
+            }
+        };
+        self.asking.set(None);
+        self.tell(said);
+        true
+    }
+
+    /// Reads the feed again and says `message`.
+    pub(super) fn tell(self, message: &str) {
+        self.refresh.update(|n| *n += 1);
+        self.toasts.push(message, None);
+    }
 }
 
-fn focus_title() {
-    let title = document()
-        .get_element_by_id(TITLE_ID)
-        .and_then(|title| title.dyn_into::<web_sys::HtmlElement>().ok());
-    if let Some(title) = title {
-        let _ = title.focus();
+/// Whether `err` says that the publication is not there.
+pub(super) fn is_gone(err: &ServerFnError) -> bool {
+    refusal_text(err) == NOT_FOUND
+}
+
+/// Gives the focus to the element `id`, if it is there.
+pub(super) fn focus(id: &str) {
+    let element = document()
+        .get_element_by_id(id)
+        .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok());
+    if let Some(element) = element {
+        let _ = element.focus();
     }
+}
+
+/// Base of the ids of the menu of the card of `post` ([`KebabMenu`]).
+fn menu_id(post: Uuid) -> String {
+    format!("post-{post}-acciones")
+}
+
+/// Id of the button that opens it.
+pub(super) fn menu_button_id(post: Uuid) -> String {
+    format!("{}-trigger", menu_id(post))
+}
+
+/// What the viewer may do with a publication, theirs (`own`) or not.
+fn actions(own: bool, moderates: bool) -> Vec<MenuItem> {
+    let mut items = Vec::new();
+    if own {
+        items.push(MenuItem::new("editar", "Editar").with_icon(IconName::Pencil));
+    }
+    if own || moderates {
+        items.push(
+            MenuItem::new("eliminar", "Eliminar")
+                .with_icon(IconName::Trash)
+                .danger(),
+        );
+    }
+    items
 }
 
 /// The menu of three dots of the card of `post`; none when the viewer can
 /// do nothing with it.
-pub(crate) fn post_menu(post: &PostView, ui: DeleteUi) -> Option<impl IntoView> {
-    (post.own || ui.moderates).then(|| {
-        let asked = post.clone();
+pub(crate) fn post_menu(post: &PostView, ui: DeleteUi, editing: EditUi) -> Option<impl IntoView> {
+    let items = actions(post.own, ui.moderates);
+    (!items.is_empty()).then(|| {
+        let chosen = post.clone();
         view! {
             <KebabMenu
-                items=vec![
-                    MenuItem::new("eliminar", "Eliminar").with_icon(IconName::Trash).danger(),
-                ]
-                on_select=move |_: String| ui.ask(asked.clone())
+                items
+                on_select=move |key: String| {
+                    if key == "editar" {
+                        editing.start(chosen.clone());
+                    } else {
+                        ui.ask(chosen.clone());
+                    }
+                }
                 label=format!("Más acciones de la publicación de {}", post.author_name)
-                id=format!("post-{}-acciones", post.id)
+                id=menu_id(post.id)
             />
         }
     })
@@ -214,7 +274,6 @@ mod tests {
     use super::*;
     use crate::comms::CommentView;
     use crate::test_support::{attr, nesting_violations, open_tags};
-    use uuid::Uuid;
 
     fn post(kind: &str, own: bool, comments: usize, reactions: i64) -> PostView {
         PostView {
@@ -229,6 +288,7 @@ mod tests {
             own,
             pinned: false,
             created_label: "hoy".into(),
+            edited: false,
             reaction_count: reactions,
             reacted_by_me: false,
             comments: (0..comments)
@@ -315,6 +375,49 @@ mod tests {
         let at = html.find(r#"role="alert""#).expect("the failure");
         assert!(at > html.find(r#"role="alertdialog""#).unwrap(), "{html}");
         assert!(text(&html[at..]).contains("La publicación no existe."));
+    }
+
+    #[test]
+    fn the_menu_offers_editar_only_to_the_author() {
+        for (own, moderates, expected) in [
+            (true, false, vec!["Editar", "Eliminar"]),
+            (true, true, vec!["Editar", "Eliminar"]),
+            // Also the post of a recognition, which is nobody's own.
+            (false, true, vec!["Eliminar"]),
+            (false, false, vec![]),
+        ] {
+            let items = actions(own, moderates);
+            let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+            assert_eq!(labels, expected, "own {own}, moderates {moderates}");
+        }
+    }
+
+    #[test]
+    fn one_already_deleted_leaves_the_page_and_the_dialog_says_it() {
+        for (answer, goes, said) in [
+            (Ok(()), true, "Publicación eliminada."),
+            (
+                Err(ServerFnError::new("La publicación no existe.")),
+                true,
+                "La publicación ya había sido eliminada.",
+            ),
+            (
+                Err(ServerFnError::new("No tenés permisos para esta acción.")),
+                false,
+                "No tenés permisos para esta acción.",
+            ),
+        ] {
+            Owner::new().with(|| {
+                let refresh = RwSignal::new(0);
+                let ui = DeleteUi::new(refresh);
+                ui.ask(post("post", true, 0, 0));
+                assert_eq!(ui.answered(answer), goes, "{said}");
+                assert_eq!(refresh.get_untracked(), i64::from(goes), "{said}");
+                let html = view! { <DeletePostDialog ui/> }.to_html();
+                assert_eq!(html.contains(r#"role="alertdialog""#), !goes, "{html}");
+                assert!(text(&html).contains(said), "{said}: {html}");
+            });
+        }
     }
 
     #[test]

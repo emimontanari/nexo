@@ -29,14 +29,14 @@ macro_rules! as_user {
 /// Company A of [`World`], where Norte (of an axis everybody sees) has ana
 /// ("Plain") and beto ("EmployeeWithReports"): lucas, the leader, does not
 /// read what is addressed to it.
-struct Fixture {
-    pool: sqlx::PgPool,
-    w: World,
+pub(super) struct Fixture {
+    pub(super) pool: sqlx::PgPool,
+    pub(super) w: World,
     norte: ValueKey,
 }
 
 impl Fixture {
-    async fn new(pool: &sqlx::PgPool) -> Self {
+    pub(super) async fn new(pool: &sqlx::PgPool) -> Self {
         let w = World::build(pool).await;
         let token = &w.get(Situation::Admin).token;
         let axis = in_session(pool, token, || {
@@ -62,7 +62,7 @@ impl Fixture {
 
     /// A publication of `kind` by ana, to Norte or to the whole company,
     /// with a comment of beto and the reactions of ana and beto.
-    async fn publication(&self, kind: &str, to_norte: bool) -> Uuid {
+    pub(super) async fn publication(&self, kind: &str, to_norte: bool) -> Uuid {
         let f = self;
         let audience = to_norte.then(|| Audience::of(vec![f.norte]).to_field());
         let id = as_user!(
@@ -91,7 +91,7 @@ impl Fixture {
     }
 
     /// Every row a publication is made of, as stored.
-    async fn stored(&self) -> Vec<String> {
+    pub(super) async fn stored(&self) -> Vec<String> {
         sqlx::query_scalar(
             "SELECT 'post ' || to_jsonb(p)::text FROM posts p \
              UNION ALL SELECT 'comment ' || to_jsonb(c)::text FROM post_comments c \
@@ -118,7 +118,7 @@ impl Fixture {
 
     /// Gives `role` its defaults and «Moderar el muro», or only its
     /// defaults, as the roles screen does.
-    async fn moderation(&self, role: SystemRole, granted: bool) {
+    pub(super) async fn moderation(&self, role: SystemRole, granted: bool) {
         let f = self;
         let mut keys: Vec<String> = Permission::all()
             .filter(|p| p.default_for(role))

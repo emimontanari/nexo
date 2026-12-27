@@ -1,0 +1,373 @@
+//! Editing a publication (T3 of `odd/tasks/muro-interaccion.md`; S1, S11
+//! and S12), through the server function as the signed-in account runs it:
+//! only its author, never the one of a recognition; what changes and what
+//! does not; and that a refusal, or the same text, writes nothing.
+
+use uuid::Uuid;
+
+use super::delete_tests::Fixture;
+use super::*;
+use crate::muro::delete::DeleteUi;
+use crate::permissions::roles::DENIED;
+use crate::permissions::tests::{account, in_session, refusal, Situation};
+use crate::permissions::SystemRole;
+use crate::test_support::{nesting_violations, open_tags};
+
+const GONE: &str = "La publicación no existe.";
+const SIGNED_OUT: &str = "Necesitás iniciar sesión.";
+
+impl Fixture {
+    async fn edit(
+        &self,
+        who: Situation,
+        id: Uuid,
+        body: &str,
+        title: Option<&str>,
+    ) -> Result<(), ServerFnError> {
+        let token = &self.w.get(who).token;
+        let (body, title) = (body.to_owned(), title.map(str::to_owned));
+        in_session(&self.pool, token, || edit_post(id.to_string(), body, title)).await
+    }
+
+    /// The feed of `kind` as `who` reads it.
+    async fn feed(&self, who: Situation, kind: &str) -> Vec<PostView> {
+        let token = &self.w.get(who).token;
+        let feed = if kind == "news" {
+            in_session(&self.pool, token, news_feed).await
+        } else {
+            in_session(&self.pool, token, wall_feed).await
+        };
+        feed.unwrap()
+    }
+
+    /// The publication `id`, as `who` reads it.
+    async fn read(&self, who: Situation, id: Uuid) -> PostView {
+        let mut posts = self.feed(who, "post").await;
+        posts.extend(self.feed(who, "news").await);
+        posts.into_iter().find(|post| post.id == id).unwrap()
+    }
+
+    /// (title, text, whether it was edited) of `id`, as stored.
+    async fn words(&self, id: Uuid) -> (Option<String>, String, bool) {
+        sqlx::query_as("SELECT title, body, edited_at IS NOT NULL FROM posts WHERE id = $1")
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    /// The version of the row `id`: every write of it gives it another.
+    async fn version(&self, id: Uuid) -> String {
+        sqlx::query_scalar("SELECT xmin::text FROM posts WHERE id = $1")
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    /// What no edit changes: every other row, and the rest of its own.
+    async fn untouched(&self, id: Uuid) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT 'edited ' || (to_jsonb(p) - 'title' - 'body' - 'edited_at')::text \
+             FROM posts p WHERE id = $1 \
+             UNION ALL SELECT 'post ' || to_jsonb(p)::text FROM posts p WHERE id <> $1 \
+             UNION ALL SELECT 'comment ' || to_jsonb(c)::text FROM post_comments c \
+             UNION ALL SELECT 'reaction ' || to_jsonb(r)::text FROM post_reactions r \
+             UNION ALL SELECT 'audience ' || to_jsonb(a)::text FROM audiences a \
+             UNION ALL SELECT 'value ' || to_jsonb(v)::text FROM audience_values v \
+             ORDER BY 1",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn sql(&self, sql: &str, id: Uuid) {
+        sqlx::query(sql).bind(id).execute(&self.pool).await.unwrap();
+    }
+}
+
+/// Of a publication of `kind`: its author edits it, and it says so to
+/// whoever reads it; nobody else does, whoever moderates included, and a
+/// refused one leaves every row.
+async fn its_author_edits_it_and_nobody_else(pool: sqlx::PgPool, kind: &str) {
+    let f = Fixture::new(&pool).await;
+    let (_, no_legajo) = account(&pool, f.w.a, "sin-legajo@a.dev", "employee", None).await;
+    let other = f.publication(kind, true).await;
+    let id = f.publication(kind, true).await;
+    // Beto moderates, as Administrador does.
+    f.moderation(SystemRole::Collaborator, true).await;
+    let whole = f.stored().await;
+
+    let session = |who: Situation| f.w.get(who).token.clone();
+    for (who, token, why) in [
+        ("admin", session(Situation::Admin), DENIED),
+        ("beto", session(Situation::EmployeeWithReports), DENIED),
+        ("lucas", session(Situation::Leader), GONE),
+        ("sin legajo", no_legajo, GONE),
+        ("other admin", session(Situation::OtherAdmin), GONE),
+        ("other leader", session(Situation::OtherLeader), GONE),
+        ("signed out", "no-session".into(), SIGNED_OUT),
+    ] {
+        let answer = in_session(&pool, &token, || {
+            edit_post(id.to_string(), "Otra cosa".into(), None)
+        })
+        .await;
+        assert_eq!(refusal(answer), why, "{who}");
+        assert_eq!(f.stored().await, whole, "{who}");
+    }
+    let answer = f.edit(Situation::Plain, Uuid::new_v4(), "Chau", None).await;
+    assert_eq!(refusal(answer), GONE);
+    let token = session(Situation::Plain);
+    let answer = in_session(&pool, &token, || {
+        edit_post("no-es-un-id".into(), "Chau".into(), None)
+    })
+    .await;
+    assert_eq!(refusal(answer), "Id inválido.");
+    assert_eq!(f.stored().await, whole);
+
+    let (before, untouched) = (f.read(Situation::Plain, id).await, f.untouched(id).await);
+    assert!(!before.edited);
+    f.edit(Situation::Plain, id, "  Hola a\ntodos \n", None)
+        .await
+        .unwrap();
+    assert_eq!(f.words(id).await, (None, "Hola a\ntodos".into(), true));
+    assert_eq!(f.untouched(id).await, untouched);
+    for who in [
+        Situation::Plain,
+        Situation::EmployeeWithReports,
+        Situation::Admin,
+    ] {
+        let read = f.read(who, id).await;
+        assert_eq!((read.body.as_str(), read.edited), ("Hola a\ntodos", true));
+        assert_eq!(read.own, who == Situation::Plain, "{who:?}");
+        assert_eq!(read.audience, f.read(who, other).await.audience, "{who:?}");
+        assert_eq!((read.comments.len(), read.reaction_count), (1, 2));
+        assert_eq!(read.created_label, before.created_label);
+        assert!(!f.read(who, other).await.edited, "only the edited one");
+    }
+}
+
+#[sqlx::test]
+async fn the_author_of_a_wall_post_edits_it_and_nobody_else(pool: sqlx::PgPool) {
+    its_author_edits_it_and_nobody_else(pool, "post").await;
+}
+
+#[sqlx::test]
+async fn the_author_of_a_news_item_edits_it_and_nobody_else(pool: sqlx::PgPool) {
+    its_author_edits_it_and_nobody_else(pool, "news").await;
+}
+
+/// The text follows the rules of a new one.
+#[sqlx::test]
+async fn an_edited_text_is_required_and_has_a_limit(pool: sqlx::PgPool) {
+    let f = Fixture::new(&pool).await;
+    for kind in ["post", "news"] {
+        let id = f.publication(kind, false).await;
+        let whole = f.stored().await;
+        for (body, why) in [
+            (String::new(), "La publicación no puede estar vacía."),
+            (" \n\t ".into(), "La publicación no puede estar vacía."),
+            (
+                "ñ".repeat(2001),
+                "La publicación no puede superar 2000 caracteres.",
+            ),
+        ] {
+            let answer = f.edit(Situation::Plain, id, &body, None).await;
+            assert_eq!(refusal(answer), why, "{kind}");
+            assert_eq!(f.stored().await, whole, "{kind}");
+        }
+        let longest = "ñ".repeat(2000);
+        f.edit(Situation::Plain, id, &format!(" {longest} "), None)
+            .await
+            .unwrap();
+        assert_eq!(f.words(id).await, (None, longest, true), "{kind}");
+    }
+}
+
+/// The title of a news item that has one: it changes, and it cannot go. A
+/// publication without one does not get it, nor does a wall post change it.
+#[sqlx::test]
+async fn the_title_of_a_news_item_is_edited_too(pool: sqlx::PgPool) {
+    let f = Fixture::new(&pool).await;
+    const TITLED: &str = "UPDATE posts SET title = 'Horarios' WHERE id = $1";
+    let id = f.publication("news", false).await;
+    f.sql(TITLED, id).await;
+    let whole = f.stored().await;
+    for title in [None, Some(""), Some("  ")] {
+        let answer = f.edit(Situation::Plain, id, "Chau", title).await;
+        assert_eq!(refusal(answer), "El título no puede estar vacío.");
+        assert_eq!(f.stored().await, whole, "{title:?}");
+    }
+    f.edit(Situation::Plain, id, "Hola", Some(" Horarios de enero "))
+        .await
+        .unwrap();
+    let title = Some("Horarios de enero".to_owned());
+    assert_eq!(f.words(id).await, (title.clone(), "Hola".into(), true));
+    assert_eq!(f.read(Situation::Admin, id).await.title, title);
+
+    let untitled = f.publication("news", false).await;
+    f.edit(Situation::Plain, untitled, "Chau", Some("Nuevo"))
+        .await
+        .unwrap();
+    assert_eq!(f.words(untitled).await, (None, "Chau".into(), true));
+    let wall = f.publication("post", false).await;
+    f.sql(TITLED, wall).await;
+    f.edit(Situation::Plain, wall, "Chau", Some("Nuevo"))
+        .await
+        .unwrap();
+    let kept = Some("Horarios".to_owned());
+    assert_eq!(f.words(wall).await, (kept, "Chau".into(), true));
+}
+
+/// Saving what it already says is not an edit: nothing is written, and it
+/// is not marked. Neither is the end of its lines, which a browser sends
+/// its own way.
+#[sqlx::test]
+async fn saving_the_same_text_writes_nothing(pool: sqlx::PgPool) {
+    let f = Fixture::new(&pool).await;
+    for (kind, title) in [("post", None), ("news", Some("Horarios"))] {
+        let id = f.publication(kind, false).await;
+        sqlx::query("UPDATE posts SET title = $2, body = E'Hola\r\na todos' WHERE id = $1")
+            .bind(id)
+            .bind(title)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (whole, version) = (f.stored().await, f.version(id).await);
+        let spaced = title.map(|title| format!(" {title} "));
+        for body in ["Hola\r\na todos", "Hola\na todos", "  Hola\na todos\n"] {
+            f.edit(Situation::Plain, id, body, spaced.as_deref())
+                .await
+                .unwrap();
+            assert_eq!(f.stored().await, whole, "{kind}: {body:?}");
+            assert_eq!(f.version(id).await, version, "{kind}: {body:?}");
+        }
+        assert!(!f.read(Situation::Plain, id).await.edited, "{kind}");
+
+        // Once edited, too: the mark stays as it was.
+        f.edit(Situation::Plain, id, "Chau", title).await.unwrap();
+        let (edited, version) = (f.stored().await, f.version(id).await);
+        assert_ne!(edited, whole);
+        f.edit(Situation::Plain, id, "Chau", title).await.unwrap();
+        assert_eq!(f.stored().await, edited, "{kind}");
+        assert_eq!(f.version(id).await, version, "{kind}");
+    }
+}
+
+/// Nobody edits the post that announces a recognition: neither who gave
+/// it, nor who received it, nor who moderates.
+#[sqlx::test]
+async fn the_post_of_a_recognition_is_not_edited(pool: sqlx::PgPool) {
+    let f = Fixture::new(&pool).await;
+    let value: Uuid =
+        sqlx::query_scalar("SELECT id FROM company_values WHERE tenant_id = $1 ORDER BY name")
+            .bind(f.w.a)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    in_session(&pool, &f.w.get(Situation::Plain).token, || {
+        crate::culture::create_recognition(
+            f.w.boss.to_string(),
+            value.to_string(),
+            "Gran idea".into(),
+            "25".into(),
+        )
+    })
+    .await
+    .unwrap();
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM posts WHERE automatic")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let whole = f.stored().await;
+    for who in [
+        Situation::Plain,
+        Situation::EmployeeWithReports,
+        Situation::Admin,
+    ] {
+        let answer = f.edit(who, id, "Otra cosa", None).await;
+        assert_eq!(refusal(answer), DENIED, "{who:?}");
+        assert_eq!(f.stored().await, whole, "{who:?}");
+        assert!(!f.read(who, id).await.own, "{who:?}: nothing to edit");
+    }
+}
+
+/// An edit moves nothing in the feed and pins or unpins nothing.
+#[sqlx::test]
+async fn an_edited_publication_keeps_its_place(pool: sqlx::PgPool) {
+    let f = Fixture::new(&pool).await;
+    for kind in ["post", "news"] {
+        let mut ids = Vec::new();
+        for (pinned, day) in [(true, "02"), (false, "04"), (false, "03"), (false, "01")] {
+            let id = f.publication(kind, day == "03").await;
+            f.sql(
+                &format!(
+                    "UPDATE posts SET pinned = {pinned}, created_at = '2026-01-{day} 10:00' \
+                     WHERE id = $1"
+                ),
+                id,
+            )
+            .await;
+            ids.push(id);
+        }
+        let order = |feed: Vec<PostView>| -> Vec<(Uuid, bool)> {
+            feed.into_iter()
+                .map(|post| (post.id, post.pinned))
+                .collect()
+        };
+        let expected: Vec<(Uuid, bool)> = ids.iter().map(|&id| (id, id == ids[0])).collect();
+        assert_eq!(order(f.feed(Situation::Admin, kind).await), expected);
+        for &id in ids.iter().rev() {
+            f.edit(Situation::Plain, id, "Chau", None).await.unwrap();
+            let feed = f.feed(Situation::Admin, kind).await;
+            assert_eq!(order(feed), expected, "{kind}");
+        }
+    }
+}
+
+/// The card of Noticias while its author edits it: the editor takes the
+/// place of the text, the title and the menu; the rest stays.
+#[test]
+fn the_card_of_a_news_item_is_edited_in_place() {
+    let post = PostView {
+        id: Uuid::from_u128(7),
+        kind: "news".into(),
+        title: Some("Horarios".into()),
+        body: "Hola a todos".into(),
+        author_name: "Paula Prueba".into(),
+        author_department: None,
+        audience_id: None,
+        audience: AudienceLabel::Everyone,
+        own: true,
+        pinned: false,
+        created_label: "04/12 11:05".into(),
+        edited: true,
+        reaction_count: 0,
+        reacted_by_me: false,
+        comments: Vec::new(),
+    };
+    let card = |open: bool| {
+        Owner::new().with(|| {
+            let refresh = RwSignal::new(0);
+            let deleting = DeleteUi::new(refresh);
+            let editing = EditUi::new(deleting);
+            if open {
+                editing.open(post.clone());
+            }
+            let post = post.clone();
+            view! { <PostCard post refresh deleting editing news=true/> }.to_html()
+        })
+    };
+    for (html, open) in [(card(false), false), (card(true), true)] {
+        assert_eq!(nesting_violations(&html), Vec::<String>::new());
+        assert!(html.contains(">04/12 11:05 · editada<"), "{html}");
+        assert_eq!(html.contains("<textarea"), open, "{html}");
+        assert_eq!(html.contains(">Horarios</h3>"), !open, "{html}");
+        assert_eq!(html.contains(">Hola a todos</p>"), !open, "{html}");
+        let menus = open_tags(&html, r#"aria-haspopup="menu""#).len();
+        assert_eq!(menus, usize::from(!open), "{html}");
+        assert!(html.contains("0 comentarios"), "{html}");
+    }
+}

@@ -145,6 +145,8 @@ mod tests {
     // Deleting a publication from its card (T2 of
     // `odd/tasks/muro-interaccion.md`).
     mod wall_delete_http;
+    // Editing a publication in its card (T3 of the same).
+    mod wall_edit_http;
     // The roles screen (T8 of `odd/tasks/usuarios-roles-ajustes.md`)
     // through HTTP.
     mod roles_http;
