@@ -124,6 +124,7 @@ async fn its_author_edits_it_and_nobody_else(pool: sqlx::PgPool, kind: &str) {
         assert_eq!(read[0].body, "Bien\nhecho", "{who:?}");
         assert!(read[0].edited, "{who:?}");
         assert_eq!(read[0].own, who == BETO, "{who:?}");
+        assert_eq!(read[0].editable, who == BETO, "{who:?}");
         assert_eq!(read[0].created_label, before[0].created_label, "{who:?}");
         let others = f.comments(who, other).await;
         assert_eq!((others[0].body.as_str(), others[0].edited), ("Bien", false));
@@ -256,8 +257,16 @@ async fn an_author_who_may_no_longer_comment_deletes_and_does_not_edit(pool: sql
     assert_eq!(refusal(answer), "Tu legajo no está activo.");
     set("active").await.unwrap();
 
+    // Their card offers «Editar» only while it would not be refused; the
+    // comment is theirs, to delete, either way.
+    let offered = || async {
+        let read = f.comments(BETO, post).await;
+        (read[0].own, read[0].editable)
+    };
+    assert_eq!(offered().await, (true, true));
     let comments = Permission::WallReact.key();
     f.grant(SystemRole::Collaborator, comments, false).await;
+    assert_eq!(offered().await, (true, false));
     let answer = f.edit_comment(BETO, id, "Chau").await;
     assert_eq!(refusal(answer), DENIED);
     assert_eq!(f.stored().await, whole);

@@ -8,16 +8,16 @@
 //! - [`feed`]: pinned posts and the wall posts, with reactions and
 //!   comments.
 //! - [`comment`]: the comments of a card, for Noticias too.
-//! - [`delete`]: the menu of a card or of a comment and the dialog that
-//!   deletes it, for Noticias too.
+//! - [`delete`]: the menu of a card or of a comment, which pins the first,
+//!   and the dialog that deletes either, for Noticias too.
 //! - [`edit`]: the editor that takes the place of the text of either, for
 //!   Noticias too.
 //! - [`target`]: the publication or the comment those two act on.
 //! - [`aside`]: Celebraciones and Accesos rápidos.
 //! - [`data`]: the read-only server fn only the Muro uses (the viewer).
 //!
-//! Posting, reacting, commenting, editing and deleting use the server fns of
-//! [`crate::comms`]. Controls the artboard shows without a Nexo feature
+//! Posting, reacting, commenting, editing, pinning and deleting use the
+//! server fns of [`crate::comms`]. Controls the artboard shows without a Nexo feature
 //! behind them (attachments, GIF, poll, scheduling, post stats, the
 //! settings gear) are not rendered (S5 of `odd/tasks/muro-humand.md`).
 

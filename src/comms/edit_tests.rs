@@ -73,7 +73,7 @@ impl Fixture {
     }
 
     /// The version of the row `id`: every write of it gives it another.
-    async fn version(&self, id: Uuid) -> String {
+    pub(super) async fn version(&self, id: Uuid) -> String {
         sqlx::query_scalar("SELECT xmin::text FROM posts WHERE id = $1")
             .bind(id)
             .fetch_one(&self.pool)
@@ -159,6 +159,7 @@ async fn its_author_edits_it_and_nobody_else(pool: sqlx::PgPool, kind: &str) {
         let read = f.read(who, id).await;
         assert_eq!((read.body.as_str(), read.edited), ("Hola a\ntodos", true));
         assert_eq!(read.own, who == Situation::Plain, "{who:?}");
+        assert_eq!(read.editable, read.own, "{who:?}");
         assert_eq!(read.audience, f.read(who, other).await.audience, "{who:?}");
         assert_eq!((read.comments.len(), read.reaction_count), (1, 2));
         assert_eq!(read.created_label, before.created_label);
@@ -188,6 +189,18 @@ async fn an_author_who_may_no_longer_publish_does_not_edit(pool: sqlx::PgPool) {
     let [post, news] = ids;
     let whole = f.stored().await;
     let publishes = Permission::WallPost.key();
+    // What their cards offer: «Editar», only what would not be refused; they
+    // are always theirs, to delete.
+    let offered = || async {
+        let mut offered = Vec::new();
+        for id in ids {
+            let read = f.read(Situation::Plain, id).await;
+            assert!(read.own);
+            offered.push(read.editable);
+        }
+        offered
+    };
+    assert_eq!(offered().await, [true, false]);
 
     // The news, only while Administrador; the wall, with its permission.
     let answer = f.edit(Situation::Plain, news, "Chau", None).await;
@@ -198,6 +211,7 @@ async fn an_author_who_may_no_longer_publish_does_not_edit(pool: sqlx::PgPool) {
         assert_eq!(refusal(answer), DENIED);
         assert_eq!(f.stored().await, whole);
     }
+    assert_eq!(offered().await, [false, false]);
     // Neither with an inactive legajo: its session is closed, and one that
     // was closed halfway is refused too.
     f.grant(SystemRole::Collaborator, publishes, true).await;
@@ -223,6 +237,7 @@ async fn an_author_who_may_no_longer_publish_does_not_edit(pool: sqlx::PgPool) {
         assert_eq!(f.stored().await, whole);
     }
     set("active").await.unwrap();
+    assert_eq!(offered().await, [true, true]);
     for id in [post, news] {
         f.edit(Situation::Plain, id, "Chau", None).await.unwrap();
         assert_eq!(f.words(id).await, (None, "Chau".into(), true));
@@ -363,7 +378,8 @@ async fn the_post_of_a_recognition_is_not_edited(pool: sqlx::PgPool) {
         let answer = f.edit(who, id, "Otra cosa", None).await;
         assert_eq!(refusal(answer), DENIED, "{who:?}");
         assert_eq!(f.stored().await, whole, "{who:?}");
-        assert!(!f.read(who, id).await.own, "{who:?}: nothing to edit");
+        let read = f.read(who, id).await;
+        assert!(!read.own && !read.editable, "{who:?}: nothing to edit");
     }
 }
 
@@ -378,7 +394,9 @@ async fn an_edited_publication_keeps_its_place(pool: sqlx::PgPool) {
             let id = f.publication(kind, day == "03").await;
             f.sql(
                 &format!(
-                    "UPDATE posts SET pinned = {pinned}, created_at = '2026-01-{day} 10:00' \
+                    "UPDATE posts SET pinned = {pinned}, \
+                         pin_seq = CASE WHEN {pinned} THEN nextval('posts_pin_seq') END, \
+                         created_at = '2026-01-{day} 10:00' \
                      WHERE id = $1"
                 ),
                 id,
@@ -413,6 +431,7 @@ fn news_item() -> PostView {
         audience_id: None,
         audience: AudienceLabel::Everyone,
         own: true,
+        editable: true,
         pinned: false,
         created_label: "04/12 11:05".into(),
         edited: true,
@@ -444,6 +463,7 @@ fn a_comment_of_a_news_item_is_edited_in_its_place() {
         body: "Muy bien".into(),
         created_label: "05/12 10:00".into(),
         own: true,
+        editable: true,
         edited: false,
     }];
     let item = Target::Comment {

@@ -1,4 +1,4 @@
-//! What the menu of three dots of a card acts on, to delete it
+//! What the menu of three dots of a card acts on, to pin or delete it
 //! ([`super::delete`]) or to edit it ([`super::edit`]): a publication, or a
 //! comment of one.
 
@@ -61,6 +61,14 @@ impl Target {
         match self {
             Target::Post(post) => post.own,
             Target::Comment { comment, .. } => comment.own,
+        }
+    }
+
+    /// Whether the viewer may edit it, as the server said.
+    pub fn editable(&self) -> bool {
+        match self {
+            Target::Post(post) => post.editable,
+            Target::Comment { comment, .. } => comment.editable,
         }
     }
 

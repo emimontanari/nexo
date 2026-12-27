@@ -9,10 +9,11 @@
 //! account without a legajo reads what is addressed to the whole company.
 //!
 //! Wall posts come from any employee with an active legajo; news is
-//! admin-only and can be pinned. Its author edits and deletes either, and
-//! their comments, and whoever holds «Moderar el muro» deletes them too (S8
-//! of `odd/tasks/muro-interaccion.md`). Editing asks for what publishing or
-//! commenting asks for today.
+//! admin-only and can be published pinned. Its author edits and deletes
+//! either, and their comments; whoever holds «Moderar el muro» deletes them
+//! too, and pins and unpins either (S8 of `odd/tasks/muro-interaccion.md`).
+//! Editing asks for what publishing or commenting asks for today. The pinned
+//! ones lead, the last one pinned first (`posts.pin_seq`).
 //! Timestamps are rendered server-side (`to_char`): the wasm build has no
 //! clock.
 
@@ -26,7 +27,8 @@ use crate::segments::audience::{
     audience_options, audience_reach, Audience, AudienceAxis, AudienceLabel,
 };
 use crate::segments::audience_picker::{AudiencePicker, Picker, ReachedDialog, Shown};
-use crate::ui::{Button, ButtonType, Skeleton, SkeletonKind, TextAreaField, TextField};
+use crate::ui::{Button, ButtonType, Icon, IconName, Skeleton, SkeletonKind};
+use crate::ui::{TextAreaField, TextField};
 use leptos::prelude::*;
 use leptos::web_sys;
 use serde::{Deserialize, Serialize};
@@ -51,8 +53,10 @@ pub struct CommentView {
     pub author_name: String,
     pub body: String,
     pub created_label: String,
-    /// Whether its reader wrote it: they may edit and delete it.
+    /// Whether its reader wrote it: they may delete it.
     pub own: bool,
+    /// Whether its reader may edit it: theirs, while they may comment.
+    pub editable: bool,
     /// Whether its author changed it after writing it.
     pub edited: bool,
 }
@@ -86,9 +90,13 @@ pub struct PostView {
     /// Whom it is addressed to, as its reader may see it.
     #[cfg_attr(feature = "ssr", sqlx(skip))]
     pub audience: AudienceLabel,
-    /// Whether its reader wrote it: they may edit and delete it. Never one
-    /// that announces a recognition, whoever gave it (S12).
+    /// Whether its reader wrote it: they may delete it. Never one that
+    /// announces a recognition, whoever gave it (S12).
     pub own: bool,
+    /// Whether its reader may edit it: theirs, while they may publish one
+    /// like it.
+    #[cfg_attr(feature = "ssr", sqlx(skip))]
+    pub editable: bool,
     pub pinned: bool,
     pub created_label: String,
     /// Whether its author changed it after publishing it.
@@ -123,8 +131,8 @@ pub(crate) fn same_text(a: &str, b: &str) -> bool {
     a.trim().lines().eq(b.trim().lines())
 }
 
-/// The wall feed: kind='post', newest first, for every authenticated
-/// user: the posts they may read (see the module).
+/// The wall feed: kind='post', pinned first then newest, for every
+/// authenticated user: the posts they may read (see the module).
 #[server]
 pub async fn wall_feed() -> Result<Vec<PostView>, ServerFnError> {
     use crate::auth::ssr::pool;
@@ -134,7 +142,9 @@ pub async fn wall_feed() -> Result<Vec<PostView>, ServerFnError> {
     let (user, grants) = signed_in().await?;
     grants.check(Permission::WallView)?;
     let pool = pool().await?;
-    db::feed_for(&pool, &user, "post").await
+    let mut posts = db::feed_for(&pool, &user, "post").await?;
+    db::mark_editable(&grants, &mut posts);
+    Ok(posts)
 }
 
 /// The news feed: kind='news', pinned first then newest, for every
@@ -148,7 +158,9 @@ pub async fn news_feed() -> Result<Vec<PostView>, ServerFnError> {
     let (user, grants) = signed_in().await?;
     grants.check(Permission::NewsView)?;
     let pool = pool().await?;
-    db::feed_for(&pool, &user, "news").await
+    let mut posts = db::feed_for(&pool, &user, "news").await?;
+    db::mark_editable(&grants, &mut posts);
+    Ok(posts)
 }
 
 /// Creates a wall post or a news item. News is admin-only; posts come
@@ -252,6 +264,25 @@ pub async fn edit_post(
     };
     let edited = db::edit_post_for(&pool, &user, &grants, post_id, &body, title.as_deref()).await;
     crate::leaves::failures::masked("edit_post", user.tenant_id, edited)
+}
+
+/// Pins a publication of the wall or of the news, or unpins it when `pinned`
+/// is false: whoever holds «Moderar el muro» (S8), theirs, somebody else's or
+/// one that announces a recognition. The last one pinned goes first (S12);
+/// one that already is as asked stays as it was.
+#[server]
+pub async fn pin_post(post_id: String, pinned: bool) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::pool;
+    use crate::comms::ssr as db;
+    use crate::permissions::ssr::signed_in;
+
+    let (user, grants) = signed_in().await?;
+    let pool = pool().await?;
+    let Some(post_id) = Uuid::parse_str(post_id.trim()).ok() else {
+        return Err(ServerFnError::new("Id inválido."));
+    };
+    let done = db::pin_post_for(&pool, &user, &grants, post_id, pinned).await;
+    crate::leaves::failures::masked("pin_post", user.tenant_id, done)
 }
 
 /// Deletes a publication of the wall or of the news, with its comments, its
@@ -391,10 +422,32 @@ pub mod ssr {
         edited: bool,
     }
 
+    /// What publishing one of `kind` asks for, and so editing it.
+    fn publishing(kind: &str) -> Permission {
+        if kind == "news" {
+            Permission::NewsPublish
+        } else {
+            Permission::WallPost
+        }
+    }
+
+    /// Marks what the reader of `posts`, who holds `grants`, may edit, as
+    /// [`edit_post_for`] and [`edit_comment_for`] answer: theirs, while they
+    /// may publish or comment.
+    pub fn mark_editable(grants: &Grants, posts: &mut [PostView]) {
+        for post in posts {
+            post.editable = post.own && grants.holds(publishing(&post.kind));
+            for comment in &mut post.comments {
+                comment.editable = comment.own && grants.holds(Permission::WallReact);
+            }
+        }
+    }
+
     /// The feed of one kind: `post` (muro) or `news` (noticias), pinned
-    /// first then newest, of the caller's tenant only: every one for
-    /// Administrador, those they read ([`reads`]) for anyone else. Comments
-    /// ride along: they are visible to everyone who can see the post.
+    /// first (the last one pinned leads) then newest, of the caller's tenant
+    /// only: every one for Administrador, those they read ([`reads`]) for
+    /// anyone else. Comments ride along: they are visible to everyone who
+    /// can see the post. What may be edited is [`mark_editable`]'s.
     pub async fn feed_for(
         pool: &PgPool,
         user: &AuthUser,
@@ -408,7 +461,7 @@ pub mod ssr {
         let sql = format!(
             "{POST_SELECT} \
              WHERE p.kind = $1 AND p.tenant_id = $3 AND ($4 OR {}) \
-             ORDER BY p.pinned DESC, p.created_at DESC",
+             ORDER BY p.pin_seq DESC NULLS LAST, p.created_at DESC",
             reads("$2")
         );
         let mut posts = sqlx::query_as::<_, PostView>(&sql)
@@ -479,6 +532,7 @@ pub mod ssr {
                 body: row.body,
                 created_label: row.created_label,
                 own: row.own,
+                editable: false,
                 edited: row.edited,
             });
         }
@@ -492,7 +546,7 @@ pub mod ssr {
     /// channel is admin-only; every author needs an active legajo;
     /// bodies are non-empty and at most 2000 characters; the audience
     /// (none: the whole company) is one the author may choose and reaches
-    /// somebody. Pinning only applies to news. Refused, nothing is written.
+    /// somebody. Only news are published pinned. Refused, nothing is written.
     pub async fn create_post_for(
         pool: &PgPool,
         actor: &AuthUser,
@@ -556,11 +610,7 @@ pub mod ssr {
         if !own {
             return Err(ServerFnError::new(DENIED));
         }
-        grants.check_own(if kind == "news" {
-            Permission::NewsPublish
-        } else {
-            Permission::WallPost
-        })?;
+        grants.check_own(publishing(&kind))?;
         active_employee_id(&mut *tx, actor).await?;
         let body = validated_post_body(body)?;
         let title = match &old_title {
@@ -674,6 +724,61 @@ pub mod ssr {
         Ok(())
     }
 
+    /// [`super::pin_post`] for `actor`, who holds `grants`: one they do not
+    /// see is refused like one that does not exist, and one they see, without
+    /// the permission, with its error. Refused, or already as asked, nothing
+    /// is written.
+    pub async fn pin_post_for(
+        pool: &PgPool,
+        actor: &AuthUser,
+        grants: &Grants,
+        post_id: Uuid,
+        pinned: bool,
+    ) -> Result<(), ServerFnError> {
+        let mut tx = pool.begin().await?;
+        // Locked: pinned twice at once, it takes one place.
+        let found: Option<bool> = sqlx::query_scalar(&format!(
+            "SELECT p.pinned FROM {} FOR UPDATE OF p",
+            visible_post()
+        ))
+        .bind(post_id)
+        .bind(actor.tenant_id)
+        .bind(over_company(actor, Permission::WallView))
+        .bind(actor.employee_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(is_pinned) = found else {
+            return Err(ServerFnError::new(NOT_FOUND));
+        };
+        grants.check(Permission::WallModerate)?;
+        if is_pinned != pinned {
+            set_pin(&mut tx, actor.tenant_id, post_id, pinned).await?;
+            tx.commit().await?;
+        }
+        Ok(())
+    }
+
+    /// Pins the publication `id` of `tenant_id` above every other pinned one,
+    /// or unpins it.
+    async fn set_pin(
+        conn: &mut PgConnection,
+        tenant_id: Uuid,
+        id: Uuid,
+        pinned: bool,
+    ) -> Result<(), ServerFnError> {
+        sqlx::query(
+            "UPDATE posts SET pinned = $3, \
+                 pin_seq = CASE WHEN $3 THEN nextval('posts_pin_seq') END \
+             WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(tenant_id)
+        .bind(id)
+        .bind(pinned)
+        .execute(conn)
+        .await?;
+        Ok(())
+    }
+
     /// [`super::delete_post`] for `actor`, who holds `grants`: one they do
     /// not see is refused like one that does not exist, and one they see and
     /// may not delete, with the permission error. Everything goes in one
@@ -746,12 +851,10 @@ pub mod ssr {
             None => None,
             Some(audience) => audiences::publish_to(&mut *conn, actor, audience).await?,
         };
-        // Pinning is a news-channel feature; wall posts ignore it.
-        let pinned = kind == "news" && pinned;
         let (id,): (Uuid,) = sqlx::query_as(
             "INSERT INTO posts \
-                 (tenant_id, author_id, kind, title, body, audience_id, pinned) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+                 (tenant_id, author_id, kind, title, body, audience_id) \
+             VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
         )
         .bind(actor.tenant_id)
         .bind(author_id)
@@ -759,9 +862,13 @@ pub mod ssr {
         .bind(&title)
         .bind(&body)
         .bind(audience_id)
-        .bind(pinned)
         .fetch_one(&mut *conn)
         .await?;
+        // Only the news are published pinned; a wall post is pinned later,
+        // from its menu.
+        if kind == "news" && pinned {
+            set_pin(conn, actor.tenant_id, id, true).await?;
+        }
         Ok(id)
     }
 
@@ -1222,12 +1329,13 @@ fn PostCard(
                 <div class="min-w-0 flex-1">
                     <header class="flex flex-wrap items-center gap-2">
                         <span class="font-medium text-slate-900">{post.author_name.clone()}</span>
-                        {if news && post.pinned {
-                            view! { <span title="Fijada">"📌"</span> }.into_any()
-                        } else {
-                            ().into_any()
-                        }}
                         <span class="text-xs text-slate-400">{post.dated()}</span>
+                        {(news && post.pinned).then(|| view! {
+                            <span class="inline-flex items-center gap-1 whitespace-nowrap rounded-pill bg-brand-50 px-2.5 py-0.5 text-xs font-semibold text-brand-700">
+                                <Icon name=IconName::Pin size=14 class="shrink-0"/>
+                                <span>"Fijada"</span>
+                            </span>
+                        })}
                     </header>
                     <PostAudience text=post.audience.text()/>
                 </div>
@@ -1327,6 +1435,10 @@ mod migration_0049_tests;
 mod migration_0050_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod migration_0051_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod migration_0052_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod pin_tests;
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
@@ -1774,9 +1886,10 @@ mod tests {
 
         // The pinned news is one hour OLDER: pinning must beat recency.
         let (pinned_id,): (Uuid,) = sqlx::query_as(
-            "INSERT INTO posts (tenant_id, author_id, kind, title, body, pinned, created_at) \
+            "INSERT INTO posts \
+                 (tenant_id, author_id, kind, title, body, pinned, pin_seq, created_at) \
              VALUES ($1, $2, 'news', 'Comunicado fijado', 'Leé esto primero', true, \
-                     now() - interval '1 hour') \
+                     nextval('posts_pin_seq'), now() - interval '1 hour') \
              RETURNING id",
         )
         .bind(DEMO_ORG_ID)

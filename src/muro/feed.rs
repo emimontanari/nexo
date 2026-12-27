@@ -422,6 +422,7 @@ mod tests {
             audience_id: None,
             audience: crate::segments::audience::AudienceLabel::Everyone,
             own: false,
+            editable: false,
             pinned: true,
             created_label: "hoy".into(),
             edited: false,
@@ -472,6 +473,7 @@ mod tests {
             body: body.into(),
             created_label: "hoy".into(),
             own,
+            editable: own,
             edited: own,
         };
         let mut post = pinned_post("Hola a todos");

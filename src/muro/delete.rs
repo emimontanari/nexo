@@ -1,14 +1,15 @@
-//! Deleting a publication or a comment, in the Muro and in Noticias (T2 and
-//! T4 of `odd/tasks/muro-interaccion.md`; after
-//! `design/muro-interaccion/01-tarjeta-y-menu.html`): the menu of three
+//! Deleting a publication or a comment, and pinning a publication, in the
+//! Muro and in Noticias (T2, T4 and T5 of `odd/tasks/muro-interaccion.md`;
+//! after `design/muro-interaccion/01-tarjeta-y-menu.html`): the menu of three
 //! dots of either ([`actions_menu`]), only for who may do something with it,
-//! and the dialog that asks first ([`DeleteDialog`]). «Editar», of the same
-//! menu, is in [`super::edit`].
+//! and the dialog that asks before deleting ([`DeleteDialog`]). «Editar», of
+//! the same menu, is in [`super::edit`].
 //!
 //! The page holds [`DeleteUi`], the dialog and the message, outside the
 //! feed: a re-fetch rebuilds the cards and leaves them alone. Who may
-//! delete what is the server's answer ([`crate::comms::delete_post`] and
-//! [`crate::comms::delete_comment`]); here, only what is offered.
+//! delete or pin what is the server's answer ([`crate::comms::delete_post`],
+//! [`crate::comms::delete_comment`] and [`crate::comms::pin_post`]); here,
+//! only what is offered.
 
 use leptos::prelude::*;
 use leptos::wasm_bindgen::JsCast;
@@ -17,7 +18,7 @@ use leptos::web_sys;
 use super::edit::EditUi;
 use super::target::{comments_button_id, Target};
 use crate::attendance::clock::refusal_text;
-use crate::comms::{delete_comment, delete_post};
+use crate::comms::{delete_comment, delete_post, pin_post};
 use crate::permissions::{held, Permission};
 use crate::ui::{
     Button, ButtonSize, ButtonVariant, Dialog, DialogFooter, IconName, KebabMenu, MenuItem,
@@ -29,7 +30,8 @@ use uuid::Uuid;
 /// the focus once the card that had it is gone.
 pub(crate) const TITLE_ID: &str = "publicaciones-titulo";
 
-/// The publication or the comment being deleted and how it goes.
+/// The publication or the comment being deleted and how it goes, and what
+/// the page says of it or of one being pinned.
 #[derive(Clone, Copy)]
 pub(crate) struct DeleteUi {
     /// The one the open dialog asks about.
@@ -37,11 +39,12 @@ pub(crate) struct DeleteUi {
     pub busy: RwSignal<bool>,
     /// Why the last attempt did not go through.
     pub failed: RwSignal<Option<String>>,
-    /// Bumped once deleted: the feed is read again.
+    /// Bumped once deleted or pinned: the feed is read again.
     refresh: RwSignal<i64>,
-    /// The publication a comment is gone from: once its card is back, the
-    /// button of its comments takes the focus ([`Self::back`]).
-    comment_gone: RwSignal<Option<Uuid>>,
+    /// A publication, and the id of what takes the focus once its card is
+    /// back ([`Self::back`]): the button of its comments when one of them is
+    /// gone, that of its menu when it was pinned or unpinned.
+    awaited: RwSignal<Option<(Uuid, String)>>,
     toasts: Toasts,
     /// Whether the viewer holds «Moderar el muro» (what the shell brought).
     moderates: bool,
@@ -55,7 +58,7 @@ impl DeleteUi {
             busy: RwSignal::new(false),
             failed: RwSignal::new(None),
             refresh,
-            comment_gone: RwSignal::new(None),
+            awaited: RwSignal::new(None),
             toasts: Toasts::new(),
             moderates: held().has(Permission::WallModerate),
         }
@@ -121,7 +124,7 @@ impl DeleteUi {
         let focus = match item {
             Target::Post(_) => Some(TITLE_ID),
             Target::Comment { post, .. } => {
-                self.comment_gone.set(Some(*post));
+                self.awaited.set(Some((*post, comments_button_id(*post))));
                 None
             }
         };
@@ -134,6 +137,48 @@ impl DeleteUi {
         focus
     }
 
+    /// Pins `item`, a publication, or unpins the one that is.
+    fn pin(self, item: Target) {
+        let pinned = !item.pinned();
+        leptos::task::spawn_local(async move {
+            let result = pin_post(item.id().to_string(), pinned).await;
+            // The page may be gone when the answer arrives.
+            if self.refresh.try_get_untracked().is_none() {
+                return;
+            }
+            if let Some(id) = self.pin_answered(&item, pinned, result) {
+                request_animation_frame(move || focus(id));
+            }
+        });
+    }
+
+    /// Takes the answer to pinning `item`, or to unpinning it; the id of what
+    /// gets the focus, unless its card does when it is back, or never lost it.
+    fn pin_answered(
+        self,
+        item: &Target,
+        pinned: bool,
+        result: Result<(), ServerFnError>,
+    ) -> Option<&'static str> {
+        match result {
+            Ok(()) => {
+                self.awaited.set(Some((item.id(), item.menu_button_id())));
+                self.reload();
+                self.say(if pinned {
+                    "Publicación fijada."
+                } else {
+                    "Publicación desfijada."
+                });
+                None
+            }
+            Err(err) if item.is_gone(&err) => self.gone(item, true),
+            Err(err) => {
+                self.say(&refusal_text(&err));
+                None
+            }
+        }
+    }
+
     /// Reads the feed again.
     pub(super) fn reload(self) {
         self.refresh.update(|n| *n += 1);
@@ -143,13 +188,12 @@ impl DeleteUi {
         self.toasts.push(message, None);
     }
 
-    /// For the card of `post`, just built: the id of the button of its
-    /// comments when one of them is gone, once.
+    /// For the card of `post`, just built: the id of what takes the focus
+    /// in it, once ([`Self::awaited`]).
     pub(super) fn back(self, post: Uuid) -> Option<String> {
-        (self.comment_gone.get_untracked() == Some(post)).then(|| {
-            self.comment_gone.set(None);
-            comments_button_id(post)
-        })
+        let (_, id) = self.awaited.get_untracked().filter(|(of, _)| *of == post)?;
+        self.awaited.set(None);
+        Some(id)
     }
 }
 
@@ -163,14 +207,23 @@ pub(super) fn focus(id: &str) {
     }
 }
 
-/// What the viewer may do with a publication or a comment, theirs (`own`) or
-/// not.
-fn actions(own: bool, moderates: bool) -> Vec<MenuItem> {
+/// What the viewer may do with `item`: whoever moderates pins a publication,
+/// never a comment.
+fn actions(item: &Target, moderates: bool) -> Vec<MenuItem> {
     let mut items = Vec::new();
-    if own {
+    if let (true, Target::Post(post)) = (moderates, item) {
+        let (label, icon) = match (post.kind == "news", post.pinned) {
+            (false, false) => ("Fijar en el Muro", IconName::Pin),
+            (false, true) => ("Desfijar del Muro", IconName::PinOff),
+            (true, false) => ("Fijar en Noticias", IconName::Pin),
+            (true, true) => ("Desfijar de Noticias", IconName::PinOff),
+        };
+        items.push(MenuItem::new("fijar", label).with_icon(icon));
+    }
+    if item.editable() {
         items.push(MenuItem::new("editar", "Editar").with_icon(IconName::Pencil));
     }
-    if own || moderates {
+    if item.own() || moderates {
         items.push(
             MenuItem::new("eliminar", "Eliminar")
                 .with_icon(IconName::Trash)
@@ -183,7 +236,7 @@ fn actions(own: bool, moderates: bool) -> Vec<MenuItem> {
 /// The menu of three dots of `item`; none when the viewer can do nothing
 /// with it.
 pub(crate) fn actions_menu(item: &Target, ui: DeleteUi, editing: EditUi) -> Option<impl IntoView> {
-    let items = actions(item.own(), ui.moderates);
+    let items = actions(item, ui.moderates);
     (!items.is_empty()).then(|| {
         let chosen = item.clone();
         let (what, size) = match item {
@@ -194,10 +247,11 @@ pub(crate) fn actions_menu(item: &Target, ui: DeleteUi, editing: EditUi) -> Opti
             <KebabMenu
                 items
                 on_select=move |key: String| {
-                    if key == "editar" {
-                        editing.start(chosen.clone());
-                    } else {
-                        ui.ask(chosen.clone());
+                    let chosen = chosen.clone();
+                    match key.as_str() {
+                        "fijar" => ui.pin(chosen),
+                        "editar" => editing.start(chosen),
+                        _ => ui.ask(chosen),
                     }
                 }
                 label=format!("Más acciones {what} de {}", item.author_name())
@@ -327,6 +381,7 @@ mod tests {
             audience_id: None,
             audience: crate::segments::audience::AudienceLabel::Everyone,
             own,
+            editable: own,
             pinned: false,
             created_label: "hoy".into(),
             edited: false,
@@ -339,6 +394,7 @@ mod tests {
                     body: "Bien".into(),
                     created_label: "hoy".into(),
                     own: false,
+                    editable: false,
                     edited: false,
                 })
                 .collect(),
@@ -359,6 +415,7 @@ mod tests {
     fn comment(own: bool) -> Target {
         let mut comment = post("post", false, 1, 0).comments.remove(0);
         comment.own = own;
+        comment.editable = own;
         Target::Comment {
             comment,
             post: Uuid::from_u128(7),
@@ -518,18 +575,117 @@ mod tests {
         assert!(text(&html[at..]).contains("La publicación no existe."));
     }
 
+    /// The labels of the menu of `item`, in order.
+    fn labels(item: &Target, moderates: bool) -> Vec<String> {
+        let items = actions(item, moderates).into_iter();
+        items.map(|item| item.label).collect()
+    }
+
     #[test]
-    fn the_menu_offers_editar_only_to_the_author() {
-        for (own, moderates, expected) in [
-            (true, false, vec!["Editar", "Eliminar"]),
-            (true, true, vec!["Editar", "Eliminar"]),
-            // Also the post of a recognition, which is nobody's own.
-            (false, true, vec!["Eliminar"]),
-            (false, false, vec![]),
+    fn the_menu_offers_only_what_the_viewer_may_do() {
+        for (kind, pinned, pin, icon) in [
+            ("post", false, "Fijar en el Muro", "pin"),
+            ("post", true, "Desfijar del Muro", "pin-off"),
+            ("news", false, "Fijar en Noticias", "pin"),
+            ("news", true, "Desfijar de Noticias", "pin-off"),
         ] {
-            let items = actions(own, moderates);
-            let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
-            assert_eq!(labels, expected, "own {own}, moderates {moderates}");
+            // `editable`: theirs, while they may publish or comment.
+            for (own, editable, moderates, expected) in [
+                (true, true, false, vec!["Editar", "Eliminar"]),
+                (true, false, false, vec!["Eliminar"]),
+                (true, true, true, vec![pin, "Editar", "Eliminar"]),
+                (true, false, true, vec![pin, "Eliminar"]),
+                // Also the post of a recognition, which is nobody's own.
+                (false, false, true, vec![pin, "Eliminar"]),
+                (false, false, false, vec![]),
+            ] {
+                let mut post = post(kind, own, 0, 0);
+                (post.editable, post.pinned) = (editable, pinned);
+                let item = Target::from(post);
+                assert_eq!(
+                    labels(&item, moderates),
+                    expected,
+                    "{pin}: own {own}, {editable}, moderates {moderates}"
+                );
+                if moderates {
+                    let first = actions(&item, moderates).remove(0);
+                    assert_eq!(first.icon.map(IconName::slug), Some(icon), "{pin}");
+                }
+            }
+        }
+    }
+
+    /// A comment is not pinned, whoever moderates.
+    #[test]
+    fn the_menu_of_a_comment_offers_only_what_the_viewer_may_do() {
+        for (own, editable, moderates, expected) in [
+            (true, true, false, vec!["Editar", "Eliminar"]),
+            (true, false, false, vec!["Eliminar"]),
+            (true, true, true, vec!["Editar", "Eliminar"]),
+            (false, false, true, vec!["Eliminar"]),
+            (false, false, false, vec![]),
+        ] {
+            let mut item = comment(own);
+            if let Target::Comment { comment, .. } = &mut item {
+                comment.editable = editable;
+            }
+            assert_eq!(
+                labels(&item, moderates),
+                expected,
+                "own {own}, {editable}, moderates {moderates}"
+            );
+        }
+    }
+
+    /// Pinned or unpinned, the feed is read again, it is said, and the button
+    /// of the menu takes the focus once the card is back, wherever it is.
+    #[test]
+    fn a_pinned_publication_moves_and_keeps_the_focus() {
+        for (pinned, said) in [
+            (true, "Publicación fijada."),
+            (false, "Publicación desfijada."),
+        ] {
+            Owner::new().with(|| {
+                let refresh = RwSignal::new(0);
+                let ui = DeleteUi::new(refresh);
+                let item = Target::from(post("post", false, 0, 0));
+                assert_eq!(ui.pin_answered(&item, pinned, Ok(())), None);
+                assert_eq!(refresh.get_untracked(), 1, "{said}");
+                let html = view! { <DeleteDialog ui/> }.to_html();
+                assert!(text(&html).contains(said), "{said}: {html}");
+                assert_eq!(ui.back(Uuid::from_u128(8)), None, "another card");
+                assert_eq!(ui.back(item.id()), Some(item.menu_button_id()));
+                assert_eq!(ui.back(item.id()), None, "only once");
+            });
+        }
+    }
+
+    #[test]
+    fn a_publication_that_was_not_pinned_says_why() {
+        for (answer, goes, said) in [
+            (
+                "La publicación no existe.",
+                true,
+                "La publicación ya había sido eliminada.",
+            ),
+            (
+                "No tenés permisos para esta acción.",
+                false,
+                "No tenés permisos para esta acción.",
+            ),
+        ] {
+            Owner::new().with(|| {
+                let refresh = RwSignal::new(0);
+                let ui = DeleteUi::new(refresh);
+                let item = Target::from(post("post", false, 0, 0));
+                let answer = Err(ServerFnError::new(answer));
+                let focus = ui.pin_answered(&item, true, answer);
+                assert_eq!(focus, goes.then_some(TITLE_ID), "{said}");
+                assert_eq!(refresh.get_untracked(), i64::from(goes), "{said}");
+                assert_eq!(ui.back(item.id()), None, "{said}");
+                let html = view! { <DeleteDialog ui/> }.to_html();
+                assert!(text(&html).contains(said), "{said}: {html}");
+            });
         }
     }
 

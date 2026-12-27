@@ -44,8 +44,8 @@ S12 — Valores por defecto del padre (aprobados por el usuario el 27/12, junto 
 - T1 | S1–S12 | padre + worker | hecho (commit ca2c026) — Documento del módulo y diseño, con OK del usuario. Risk: ninguno (solo documentos).
 - T2 | S1, S8, S11, S12 | worker | hecho (commits 34fd7e7, afc6387) — Permiso «Moderar el muro» y eliminar una publicación desde el menú, con limpieza de su audiencia, en Muro y Noticias (#72). Risk: item 1, 2 y 3.
 - T3 | S1 | worker | hecho (commit 3092eb4) — Editar una publicación, en Muro y Noticias (#72). Risk: item 1 y 2.
-- T4 | S11 | worker | en curso — Editar y eliminar comentarios, en Muro y Noticias. Risk: item 1 y 2.
-- T5 | S2, S8 | worker | pendiente — Fijar y desfijar desde el menú, en Muro y Noticias (#73). Risk: item 1, 2 y 4.
+- T4 | S11 | worker | hecho (commit 4940452) — Editar y eliminar comentarios, en Muro y Noticias. Risk: item 1 y 2.
+- T5 | S2, S8 | worker | en curso — Fijar y desfijar desde el menú, en Muro y Noticias (#73). Risk: item 1, 2 y 4.
 - T6 | S11 | worker | pendiente — Paginado del feed con «Cargar más», en Muro y Noticias. Risk: item 3.
 - T7 | S5, S10, S11 | worker | pendiente — Las seis reacciones y su selector, con migración de los «me gusta», en Muro y Noticias (#76). Risk: item 1, 3 y 4.
 - T8 | S3, S11 | worker | pendiente — Un nivel de respuestas con «Responder» y «Mostrar más», en Muro y Noticias (#74). Risk: item 1 y 3.
@@ -94,3 +94,5 @@ L7 — T2 como quedó (27/12; commits 34fd7e7, afc6387). El permiso es `comunica
 L8 — Pedido del usuario desde el lienzo de diseño (27/12, verbatim): «Implement the design artboard design/muro-interaccion/01-tarjeta-y-menu.html». Se entrega con T2 a T5 y quedó marcado en curso en `design/muro-interaccion/handoffs.json`.
 
 L9 — T3 como quedó (27/12; commit 3092eb4). `edit_post` deja que solo el autor cambie el texto de su publicación, y el título de una noticia que tiene uno, en Muro y en Noticias; la publicación automática de un reconocimiento no se edita, y guardar el mismo texto no escribe nada. La migración 0050 agrega `posts.edited_at`, que solo sirve para mostrar «editada»: el feed conserva su orden. El editor ocupa el lugar del texto en la tarjeta, y editar o eliminar una publicación que ya no está refresca el feed y lo dice (cierra la sugerencia de L7). La suite completa de la biblioteca pasó, con 1872 pruebas. Review `review-ac3dd1ad240404f9` aprobada, con dos lentes y dos advertencias que se cierran en T4: editar no volvía a controlar el permiso de publicar, y elegir «Editar» en otra tarjeta descartaba sin aviso un borrador sin guardar.
+
+L10 — T4 como quedó (27/12; commit 4940452). `edit_comment` deja que solo el autor cambie su comentario y `delete_comment` lo elimina: su autor o quien tiene «Moderar el muro», en Muro y en Noticias; a quien no lee la publicación le responde que el comentario no existe, y guardar el mismo texto no escribe nada. La migración 0051 agrega `post_comments.edited_at`, que solo sirve para mostrar «editado»: los comentarios conservan su orden. Cierra las dos advertencias de L9: editar pide hoy lo mismo que publicar o comentar, y un editor con cambios sin guardar se conserva cuando se elige «Editar» en otro lado. La suite completa de la biblioteca pasó, con 1895 pruebas.

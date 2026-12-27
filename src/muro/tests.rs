@@ -117,7 +117,8 @@ async fn user_with_legajo(
     employee_id
 }
 
-/// Inserts a post straight into the table (the wall composer never pins).
+/// Inserts a post straight into the table (the wall composer never pins);
+/// pinned, above the ones that already are.
 async fn insert_post(
     pool: &sqlx::PgPool,
     author_id: Uuid,
@@ -127,8 +128,9 @@ async fn insert_post(
     pinned: bool,
 ) -> Uuid {
     sqlx::query_scalar(
-        "INSERT INTO posts (tenant_id, author_id, kind, title, body, pinned) \
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+        "INSERT INTO posts (tenant_id, author_id, kind, title, body, pinned, pin_seq) \
+         VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6 THEN nextval('posts_pin_seq') END) \
+         RETURNING id",
     )
     .bind(DEMO_ORG_ID)
     .bind(author_id)
