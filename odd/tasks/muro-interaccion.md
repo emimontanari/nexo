@@ -1,0 +1,85 @@
+# Muro — interacción
+
+Módulo "Muro — interacción" (issues #72 a #78), abierto el 27/12. Misma regla que los módulos anteriores: replicar la referencia pantalla por pantalla con identidad Nexo, diseño primero y con OK del usuario.
+
+## Specs
+
+S1 a S7 citan, verbatim, la línea "Alcance" de cada issue (`research/humand/README.md`, líneas 396–402).
+
+S1 — Tarjeta de publicación (issue #72, F1-31): "Menú editar/eliminar, "ver más" y contadores de reacciones y comentarios".
+
+S2 — Publicaciones fijadas en el muro (issue #73, F1-32): "Fijar desde el menú; bloque de fijadas con contador".
+
+S3 — Respuestas a comentarios (issue #74, F1-33): "Un nivel de respuestas con "responder" y "mostrar más"".
+
+S4 — Confirmación de lectura (issue #75, F1-34): "Registrar vistas y mostrar "visto por N"".
+
+S5 — Reacciones con emoji (issue #76, F1-35): "Set acotado de reacciones y selector".
+
+S6 — Encuestas en publicaciones (issue #77, F1-36): "Publicación con opciones de voto y resultados".
+
+S7 — Publicación programada (issue #78, F1-37): "Fecha y hora futura de publicación".
+
+S8 — Quién modera (decisión del usuario, 27/12, pregunta y opción elegida, verbatim): «¿Quién puede eliminar publicaciones ajenas y fijar publicaciones en el Muro?» — «Permiso nuevo «Moderar el muro» (recomendado)». El autor edita y elimina lo suyo; quien tiene el permiso elimina lo de otros y fija; de entrada solo lo tiene Administrador.
+
+S9 — Quién ve las lecturas (decisión del usuario, 27/12, verbatim): «¿Quién ve el «Visto por N» y la lista de quiénes lo vieron?» — «Número: todos; nombres: autor y moderadores (recomendado)».
+
+S10 — Reacciones (decisión del usuario, 27/12, verbatim): «¿Qué reacciones ofrecemos?» — «Seis fijas con emoji, una por persona (recomendado)». Son 👍 ❤️ 👏 🎉 😂 😮; los «me gusta» que ya existen pasan a ser 👍.
+
+S11 — Qué más entra (decisión del usuario, 27/12, verbatim): «¿Qué entra en este módulo además de los siete issues?» — «Lo mismo en Noticias», «Paginado del feed («Cargar más»)» y «Editar y eliminar comentarios». Las notificaciones no fueron elegidas: quedan fuera de alcance.
+
+S12 — Valores por defecto del padre (**propuesta, pendiente de OK**: el usuario los confirma junto con el diseño):
+- Editar: una publicación o un comentario editado muestra «editada» o «editado». La audiencia no se puede cambiar después de publicar.
+- Eliminar: la publicación desaparece con sus comentarios y reacciones, y se limpia su audiencia.
+- Fijar: sin límite de fijadas, ordenadas por el orden en que se fijaron (con una secuencia, nunca comparando la hora del reloj).
+- Vistas: una vista cuenta cuando la publicación estuvo en pantalla, una sola vez por persona; el autor no cuenta.
+- Encuestas: una sola opción por persona, de 2 a 6 opciones y fecha de cierre opcional. El voto se puede cambiar hasta el cierre. Los resultados se ven después de votar o después del cierre, y para todos son cantidades: no se muestran nombres. Con votos, las opciones no se pueden editar.
+- Programar: quien puede publicar puede programar, en la zona horaria de la empresa. Las pendientes están en una vista «Programadas» de su autor, donde se editan o se cancelan; nadie más las ve hasta su hora (se filtra al leer, sin tareas en segundo plano).
+- Reconocimientos: las publicaciones automáticas de un reconocimiento las puede eliminar un moderador, pero no se editan.
+- Fuera de alcance: «Copiar enlace», «Silenciar» y «Reportar». No se dibujan ni se agregan controles muertos.
+
+## Tasks
+
+- T1 | S1–S12 | padre + worker | en curso — Documento del módulo y diseño, con OK del usuario. Risk: ninguno (solo documentos).
+- T2 | S1, S8 | worker | pendiente — Permiso «Moderar el muro» y eliminar una publicación desde el menú, con limpieza de su audiencia (#72). Risk: item 1, 2 y 3.
+- T3 | S1 | worker | pendiente — Editar una publicación (#72). Risk: item 1 y 2.
+- T4 | S11 | worker | pendiente — Editar y eliminar comentarios. Risk: item 1 y 2.
+- T5 | S2, S8 | worker | pendiente — Fijar y desfijar desde el menú (#73). Risk: item 1, 2 y 4.
+- T6 | S11 | worker | pendiente — Paginado del feed con «Cargar más». Risk: item 3.
+- T7 | S5, S10, S11 | worker | pendiente — Las seis reacciones y su selector, con migración de los «me gusta», en Muro y Noticias (#76). Risk: item 1, 3 y 4.
+- T8 | S3, S11 | worker | pendiente — Un nivel de respuestas con «Responder» y «Mostrar más», en Muro y Noticias (#74). Risk: item 1 y 3.
+- T9 | S4, S9 | worker | pendiente — Registrar vistas, «Visto por N» y la lista de quiénes la vieron (#75). Risk: item 1, 2 y 4.
+- T10 | S6 | worker | pendiente — Encuestas: crear y votar (#77). Risk: item 1, 3 y 4.
+- T11 | S6 | worker | pendiente — Resultados y cierre de una encuesta (#77). Risk: item 2.
+- T12 | S7 | worker | pendiente — Programar una publicación y la vista «Programadas» (#78). Risk: item 1, 2 y 3.
+
+Ítems de `Risk:` 1 datos, 2 seguridad, 3 contratos, 4 concurrencia, 5 entrega, 6 sin cobertura de tests.
+
+## Log
+
+L1 — Pedido del usuario (27/12, verbatim): el padre propuso «Yo seguiría con Muro, que ya tiene el selector de audiencia y le falta editar y borrar publicaciones» y el usuario respondió «si sigamos».
+
+L2 — Relevamiento de solo lectura (27/12), estado de cada issue hoy:
+- #72, en parte: «Ver más» y los contadores de reacciones y comentarios existen; no hay menú, ni editar, ni eliminar.
+- #73, en parte: el bloque «Publicaciones fijadas» con contador existe, pero solo una noticia se puede fijar, y solo al crearla.
+- #74 a #78, faltan. La reacción de hoy es una sola («me gusta»), una por persona y por publicación (`post_reactions`).
+- Hay dos componentes `PostCard`: el del Muro en `src/muro/feed.rs` y el de Noticias en `src/comms.rs`.
+- Eliminar una publicación borra en cascada sus comentarios y reacciones, pero no su fila en `audiences` (`posts` apunta a ella, migración 0048): hay que limpiarla.
+- El feed trae todas las publicaciones de una vez, sin paginado, ordenadas por fijadas y después por fecha (`feed_for` en `src/comms.rs`).
+- No hay ejecutor de tareas en segundo plano.
+- Los reconocimientos crean publicaciones del Muro desde `src/culture.rs`, a nombre de quien reconoce.
+- Diferencias de la referencia (`design/muro-humand/`, `research/humand/colaborador.md` §1) con las specs; valen las specs: la referencia tiene «Copiar enlace», «Silenciar notificaciones» y «Reportar» en el menú, un botón de estadísticas, «Me gusta» en los comentarios y «Visto por N» como botón para todos.
+
+L3 — Decisiones del usuario (27/12, preguntas y opciones elegidas, verbatim):
+- «¿Quién puede eliminar publicaciones ajenas y fijar publicaciones en el Muro?» — «Permiso nuevo «Moderar el muro» (recomendado)».
+- «¿Quién ve el «Visto por N» y la lista de quiénes lo vieron?» — «Número: todos; nombres: autor y moderadores (recomendado)».
+- «¿Qué reacciones ofrecemos?» — «Seis fijas con emoji, una por persona (recomendado)».
+- «¿Qué entra en este módulo además de los siete issues?» — «Lo mismo en Noticias», «Paginado del feed («Cargar más»)», «Editar y eliminar comentarios».
+
+L4 — Diseño (27/12), en `design/muro-interaccion/`, pendiente de OK del usuario: `01-tarjeta-y-menu.html` (S1, S2, S8, S11), `02-reacciones-y-respuestas.html` (S3, S5, S10, S11), `03-visto-por.html` (S4, S9), `04-encuesta.html` (S6) y `05-programar.html` (S7); los valores de S12 están repartidos en los cinco. Detalles que el diseño fija y ninguna spec dice, para confirmar junto con S12:
+- La última fijada va primero.
+- Se muestran tres comentarios y dos respuestas antes de «Mostrar N … más», y no se responde a una respuesta. El contador de comentarios incluye las respuestas.
+- Eliminar un comentario elimina también sus respuestas; quien modera puede eliminar comentarios ajenos.
+- Con encuesta, el texto de la publicación es opcional: alcanza con la pregunta y dos opciones. Antes de votar se ve el total de votos, y el autor también tiene que votar para ver los resultados.
+- Mientras está programada, una publicación también puede cambiar de audiencia.
+- La lista de «Visto por» no dice cuándo la vio cada persona.
