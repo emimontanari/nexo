@@ -87,6 +87,9 @@ fn section_description(route: &str) -> &'static str {
     match route {
         ADMIN_USERS_ROUTE => "Legajos del personal: altas, ediciones y desactivaciones.",
         ADMIN_ROLES_ROUTE => "Qué puede hacer cada rol y quiénes son administradores.",
+        crate::shell::nav::ADMIN_SEGMENTATION_ROUTE => {
+            "Cómo agrupás a las personas: área, puesto, sede y las segmentaciones que crees."
+        }
         ADMIN_LEAVE_ROUTE => "Tipos de licencia: cuáles se piden, su ícono y si descuentan saldo.",
         ADMIN_SHIFTS_ROUTE => {
             "Repositorio de turnos: cada turno con su color, horarios y descripción."

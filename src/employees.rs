@@ -1216,6 +1216,10 @@ pub fn LegajosPage() -> impl IntoView {
     });
     // The profile of the legajo the URL names (only for who reads users).
     let profile = Memo::new(move |_| query.with(profile_page::profile_of).filter(|_| viewer));
+    // Its data, before the list ([`profile_page::ProfileData`]).
+    let profile_data = profile_page::ProfileData::new(profile);
+    // What the wizard needs, before the list too ([`new_user_page::WizardData`]).
+    let wizard_data = new_user_page::WizardData::new(wizard);
 
     view! {
         <div class="mx-auto max-w-content">
@@ -1229,8 +1233,10 @@ pub fn LegajosPage() -> impl IntoView {
             </PageHeader>
             // The list has its own boundary: it streams its rows.
             <users_page::UsersDirectory access/>
-            {move || wizard.get().then(|| view! { <new_user_page::NewUserWizard access/> })}
-            {move || profile.get().map(|id| view! { <profile_page::UserProfilePage id access/> })}
+            {move || wizard.get().then(|| view! { <new_user_page::NewUserWizard access data=wizard_data/> })}
+            {move || profile.get().map(|id| view! {
+                <profile_page::UserProfilePage id access data=profile_data/>
+            })}
             <access_page::AccessDialogs access/>
         </div>
     }

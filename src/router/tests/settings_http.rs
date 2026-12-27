@@ -316,6 +316,13 @@ async fn both_shells_and_their_pages_render_in_place(pool: sqlx::PgPool) {
         "/admin/roles?editar=lider&tab=permisos",
         "/admin/roles?editar=lider&tab=permisos&elegir=turnos",
         "/admin/roles?editar=colaborador&tab=permisos",
+        // The people of a value of the segmentation (T4 of
+        // `odd/tasks/segmentacion.md`): of the system, and a value that is
+        // not there, listed and with somebody to add. The states with data
+        // are in `segmentation_page_http`.
+        "/admin/segmentacion?ver=area.00000000-0000-0000-0000-000000000001",
+        "/admin/segmentacion?ver=00000000-0000-0000-0000-000000000001.00000000-0000-0000-0000-000000000002",
+        "/admin/segmentacion?ver=00000000-0000-0000-0000-000000000001.00000000-0000-0000-0000-000000000002&agregar=si",
     ];
     let pages = PANEL_URLS
         .iter()

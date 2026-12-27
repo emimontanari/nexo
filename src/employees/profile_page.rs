@@ -10,7 +10,9 @@
 //!   path ([`super::SaveEmployee`]).
 //! - "Trabajo" shows the current position only (S15: no history), the
 //!   área, the direct manager, the sede and the vacation days brought from
-//!   before.
+//!   before; and the segmentation
+//!   ([`crate::segments::profile_card::SegmentsCard`]), whose own changes
+//!   go through its server functions.
 //! - "Roles y permisos": the person's roles as the resolver gives them
 //!   (Colaborador and Líder are derived; Administrador is assigned, through
 //!   the roles screen's own server functions and rules).
@@ -45,6 +47,8 @@ use crate::attendance::clock::refusal_text;
 use crate::leaves::offboarding::{confirmation_text, FutureLeave};
 use crate::permissions::roles::{add_administrator, remove_administrator};
 use crate::permissions::{held, Permission, SystemRole};
+use crate::segments::profile_card::{SegmentsCard, SegmentsUi};
+use crate::segments::{person_axes, PersonAxis};
 use crate::ui::{
     button_class, Avatar, AvatarSize, Button, ButtonSize, ButtonVariant, Dialog, DialogFooter,
     FullScreenLayer, Icon, IconButton, IconName, MenuButton, MenuItem, Skeleton, SkeletonKind,
@@ -55,6 +59,8 @@ use crate::ui::{
 pub const PROFILE_KEY: &str = "perfil";
 pub const SECTION_KEY: &str = "seccion";
 pub const EDIT_KEY: &str = "editar";
+/// The segmentation card being edited (the others are [`LegajoCard`]s).
+const EDIT_SEGMENTS: &str = "segmentacion";
 
 /// The sections of the profile, in the menu's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -141,6 +147,28 @@ pub fn profile_href(
         href.push_str(&format!("&{EDIT_KEY}={}", card.slug()));
     }
     href
+}
+
+/// Whether the URL `params` edits the segmentation card.
+pub fn editing_segments(params: &ParamsMap) -> bool {
+    params.get_str(EDIT_KEY) == Some(EDIT_SEGMENTS)
+}
+
+/// The segmentation of the profile of `id`, being edited or not.
+pub fn segments_href(params: &ParamsMap, id: Uuid, editing: bool) -> String {
+    let mut href = profile_href(params, id, Section::Work, None);
+    if editing {
+        href.push_str(&format!("&{EDIT_KEY}={EDIT_SEGMENTS}"));
+    }
+    href
+}
+
+/// The person's segmentation as the profile read it (`None` for who may not
+/// manage it), and what its card remembers.
+#[derive(Clone)]
+pub struct ProfileSegments {
+    pub axes: Option<Result<Vec<PersonAxis>, String>>,
+    pub ui: SegmentsUi,
 }
 
 /// "Acciones sobre el usuario": the row menu's entries for the same state
@@ -256,24 +284,74 @@ pub fn admin_switch(profile: &UserProfile, console: bool) -> AdminSwitch {
     }
 }
 
+/// An answer about the person whose profile is open, with who that was.
+type AnswerOf<T> = Option<(Uuid, Result<T, ServerFnError>)>;
+
+/// What the page of the users reads for the profile the URL opens, each
+/// answer with the person it is of (`None` while none is open). The page
+/// creates it before the users list: a resource created after the list's
+/// transition gets another id in the browser than on the server, and a full
+/// load of the profile would hydrate without its data (defect 7 of L16 in
+/// `odd/tasks/personas.md`).
+#[derive(Clone, Copy)]
+pub struct ProfileData {
+    /// Bumped after every write: the profile is read again.
+    refresh: RwSignal<u64>,
+    profile: Resource<AnswerOf<UserProfile>>,
+    /// The person's segmentation (`None` too for who may not manage it, who
+    /// is not asked about it).
+    axes: Resource<AnswerOf<Vec<PersonAxis>>>,
+}
+
+impl ProfileData {
+    /// The data of the legajo `open`.
+    pub fn new(open: Memo<Option<Uuid>>) -> Self {
+        let refresh = RwSignal::new(0u64);
+        let managed = held().has(Permission::Segmentation);
+        Self {
+            refresh,
+            profile: Resource::new(
+                move || (open.get(), refresh.get()),
+                |(id, _)| async move {
+                    let id = id?;
+                    Some((id, load_profile(id.to_string()).await))
+                },
+            ),
+            axes: Resource::new(
+                move || (open.get().filter(|_| managed), refresh.get()),
+                |(id, _)| async move {
+                    let id = id?;
+                    Some((id, person_axes(id).await))
+                },
+            ),
+        }
+    }
+}
+
 /// The profile of legajo `id`, over the list.
 #[component]
-pub fn UserProfilePage(id: Uuid, access: AccessUi) -> impl IntoView {
+pub fn UserProfilePage(id: Uuid, access: AccessUi, data: ProfileData) -> impl IntoView {
     let query = use_query_map();
-    // Bumped after every write: the profile is read again.
-    let refresh = RwSignal::new(0u64);
-    let data = Resource::new(move || refresh.get(), move |_| load_profile(id.to_string()));
+    let refresh = data.refresh;
+    let segments_ui = SegmentsUi::new();
+    let loading = || view! { <Skeleton kind=SkeletonKind::Card label="Cargando el perfil…"/> };
     view! {
         <FullScreenLayer labelledby="perfil-titulo" attr:data-usuarios="perfil" class="overflow-y-auto">
-            <Transition fallback=move || view! {
-                <div class="p-6">
-                    <Skeleton kind=SkeletonKind::Card label="Cargando el perfil…"/>
-                </div>
-            }>
+            <Transition fallback=move || view! { <div class="p-6">{loading()}</div> }>
                 {move || Suspend::new(async move {
-                    match data.await {
-                        Ok(profile) => Either::Left(view! { <ProfileView profile access refresh/> }),
-                        Err(err) => Either::Right(view! {
+                    let axes = data.axes.await.filter(|(of, _)| *of == id);
+                    let answer = match data.profile.await {
+                        Some((of, answer)) if of == id => answer,
+                        // Still the answer of whoever was open before.
+                        _ => return EitherOf3::C(view! { <div class="p-6">{loading()}</div> }),
+                    };
+                    match answer {
+                        Ok(profile) => {
+                            let axes = axes.map(|(_, axes)| axes.map_err(|err| refusal_text(&err)));
+                            let segments = ProfileSegments { axes, ui: segments_ui };
+                            EitherOf3::A(view! { <ProfileView profile segments access refresh/> })
+                        }
+                        Err(err) => EitherOf3::B(view! {
                             <header class="flex h-topbar shrink-0 items-center gap-3 border-b border-line bg-surface px-6">
                                 <IconButton
                                     icon=IconName::ArrowLeft
@@ -290,6 +368,9 @@ pub fn UserProfilePage(id: Uuid, access: AccessUi) -> impl IntoView {
                     }
                 })}
             </Transition>
+            // A save of the segmentation reads the profile again: what it
+            // did is announced from here, which stays, and shown in its card.
+            <p role="status" aria-live="polite" class="sr-only">{move || segments_ui.saved.get()}</p>
         </FullScreenLayer>
     }
 }
@@ -298,6 +379,7 @@ pub fn UserProfilePage(id: Uuid, access: AccessUi) -> impl IntoView {
 #[component]
 pub fn ProfileView(
     profile: UserProfile,
+    segments: ProfileSegments,
     access: AccessUi,
     refresh: RwSignal<u64>,
 ) -> impl IntoView {
@@ -323,6 +405,46 @@ pub fn ProfileView(
         access.refresh.update(|n| *n += 1);
         go.run((section.get_untracked(), None));
     });
+    let navigate = use_navigate();
+    let edit_segments = Callback::new(move |editing: bool| {
+        navigate(
+            &segments_href(&query.get_untracked(), id, editing),
+            NavigateOptions {
+                scroll: false,
+                ..Default::default()
+            },
+        );
+    });
+    let segments = StoredValue::new(segments);
+    let first_name = StoredValue::new(profile.row.first_name.clone());
+    let segments_card = move || {
+        let ProfileSegments { axes, ui } = segments.get_value();
+        axes.map(|axes| match axes {
+            Ok(axes) => view! {
+                <SegmentsCard
+                    person=id
+                    first_name=first_name.get_value()
+                    axes
+                    editing=Signal::derive(move || query.with(editing_segments))
+                    on_edit=edit_segments
+                    on_saved=Callback::new(move |whole: bool| {
+                        refresh.update(|n| *n += 1);
+                        if whole {
+                            edit_segments.run(false);
+                        }
+                    })
+                    ui
+                />
+            }
+            .into_any(),
+            Err(message) => view! {
+                <p role="alert" class="rounded-card bg-danger-subtle px-4 py-3 text-sm text-danger-fg">
+                    {message}
+                </p>
+            }
+            .into_any(),
+        })
+    };
     let deactivate = DeactivateFlow::new();
     let admin = AdminFlow::new();
     let row = StoredValue::new(profile.row.clone());
@@ -374,6 +496,7 @@ pub fn ProfileView(
             }),
             Section::Work => EitherOf3::B(view! {
                 <WorkSection profile editing=editing.into() go saved/>
+                {segments_card()}
             }),
             Section::Roles => EitherOf3::C(view! {
                 <RolesSection profile console admin_change=admin.change/>

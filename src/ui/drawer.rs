@@ -27,7 +27,7 @@
 //!
 //! Styling only uses the design tokens in `style/tailwind.css`.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use leptos::either::Either;
@@ -335,17 +335,32 @@ pub(super) fn trap_tab(panel: &web_sys::Element, ev: &web_sys::KeyboardEvent) {
 
 /// Last element of `root` (in document order) that takes the focus.
 fn last_focusable(root: &web_sys::Element) -> Option<web_sys::Element> {
+    last_matching(root, FOCUSABLE)
+}
+
+/// Last element inside `root` (in document order) that matches `selector`.
+fn last_matching(root: &web_sys::Element, selector: &str) -> Option<web_sys::Element> {
     let mut child = root.last_element_child();
     while let Some(element) = child {
-        if let Some(found) = last_focusable(&element) {
+        if let Some(found) = last_matching(&element, selector) {
             return Some(found);
         }
-        if element.matches(FOCUSABLE).unwrap_or(false) {
+        if element.matches(selector).unwrap_or(false) {
             return Some(element);
         }
         child = element.previous_element_sibling();
     }
     None
+}
+
+/// Whether no other modal is over `panel`: they share one `z-index`, so the
+/// last one of the document is on top (a dialog that asks before an action
+/// of another dialog).
+fn on_top(panel: &web_sys::Element) -> bool {
+    document()
+        .body()
+        .and_then(|body| last_matching(&body, "[aria-modal='true']"))
+        .is_none_or(|last| last.is_same_node(Some(panel)))
 }
 
 fn focus(element: &web_sys::Element) {
@@ -404,7 +419,8 @@ pub(super) fn manage_focus_and_scroll(open: Signal<bool>, panel: NodeRef<html::D
 /// dropped the focus to `<body>`): while open, a window listener still
 /// closes on Escape and brings the focus back in on Tab. Registered from an
 /// effect, so it only exists in the browser (nothing is created during the
-/// server render), and removed with the drawer.
+/// server render), and removed with the drawer. With one dialog over
+/// another, only the one on top answers.
 pub(super) fn keys_from_outside(
     open: Signal<bool>,
     panel: NodeRef<html::Div>,
@@ -420,7 +436,8 @@ pub(super) fn keys_from_outside(
                 .and_then(|target| target.dyn_into::<web_sys::Node>().ok())
                 .is_some_and(|node| panel.contains(Some(&node)));
             let pressed = web_sys::KeyboardEvent::key(&ev);
-            match outside_key(&pressed, open.get_untracked(), inside) {
+            let key = outside_key(&pressed, open.get_untracked(), inside);
+            match key.filter(|_| on_top(&panel)) {
                 Some(OutsideKey::Close) => {
                     ev.prevent_default();
                     on_close.run(());
@@ -434,9 +451,20 @@ pub(super) fn keys_from_outside(
 }
 
 fn focus_initial(panel: &web_sys::Element) {
-    // The element the panel marks (a dialog's safe answer), else the first
-    // control of the body, else the first one at all.
-    let marked = panel.query_selector("[data-autofocus]").ok().flatten();
+    // The element the panel marks (a dialog's safe answer) or the first
+    // control inside it (a field), else the first control of the body, else
+    // the first one at all.
+    let marked = panel
+        .query_selector("[data-autofocus]")
+        .ok()
+        .flatten()
+        .map(|marked| {
+            if marked.matches(FOCUSABLE).unwrap_or(false) {
+                return marked;
+            }
+            let inner = marked.query_selector(FOCUSABLE).ok().flatten();
+            inner.unwrap_or(marked)
+        });
     let in_body = || {
         panel
             .query_selector("[data-drawer-body]")
@@ -452,7 +480,20 @@ fn focus_initial(panel: &web_sys::Element) {
     }
 }
 
+/// The open modals that keep the page from scrolling.
+static SCROLL_LOCKS: AtomicUsize = AtomicUsize::new(0);
+
+/// Keeps the page behind from scrolling while any modal is open: closing
+/// the one on top leaves it locked for the one under it.
 fn lock_scroll(lock: bool) {
+    let others = if lock {
+        SCROLL_LOCKS.fetch_add(1, Ordering::Relaxed)
+    } else {
+        SCROLL_LOCKS.fetch_sub(1, Ordering::Relaxed) - 1
+    };
+    if others > 0 {
+        return;
+    }
     if let Some(body) = document().body() {
         let style = body.style();
         let _ = if lock {
