@@ -1326,7 +1326,10 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
     let after = dump().await;
     let added: Vec<&String> = after.iter().filter(|x| !before.contains(x)).collect();
     let removed: Vec<&String> = before.iter().filter(|x| !after.contains(x)).collect();
-    assert!(removed.is_empty(), "{removed:?}");
+    // 0048 (T5 of `segmentacion`) drops one: whom a publication is addressed
+    // to moves from its área to its audience, which keeps every one of them
+    // (`crate::segments::migration_0048_tests`). Nothing else goes.
+    assert_eq!(removed, ["posts|department_id|uuid"]);
     assert!(
         added
             .iter()
@@ -1439,7 +1442,20 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 // sedes and the legajo's sede; its keys, index and CHECKs
                 // add no other column.
                 || x.starts_with("locations|")
-                || x.as_str() == "employees|location_id|uuid"),
+                || x.as_str() == "employees|location_id|uuid"
+                // 0047 (the segmentation, T3 of `segmentacion`) too: its
+                // axes, their values and each person's; its keys, indexes
+                // and CHECKs add no other column.
+                || x.starts_with("segment_axes|")
+                || x.starts_with("segment_values|")
+                || x.starts_with("employee_segments|")
+                // 0048 (audiences by segment, T5 of `segmentacion`) too: an
+                // audience, its values and the one a publication points at,
+                // instead of its área (above); its keys, indexes and CHECKs
+                // add no other column.
+                || x.starts_with("audiences|")
+                || x.starts_with("audience_values|")
+                || x.as_str() == "posts|audience_id|uuid"),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

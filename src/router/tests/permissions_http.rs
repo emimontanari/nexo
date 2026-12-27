@@ -8,13 +8,14 @@
 
 use super::*;
 use crate::attendance::clock::{AttendanceMonth, ClockState};
-use crate::comms::{CommunityDepartments, NewsFeed, ToggleReaction, WallFeed};
+use crate::comms::{NewsFeed, ToggleReaction, WallFeed};
 use crate::control_horario::requests::MyRequests;
 use crate::culture::{CompanyValues, MyPoints, RecognizableEmployees, UpcomingCelebrations};
 use crate::leaves::MyLeaveRequests;
 use crate::orgchart::OrgChart;
 use crate::permissions::roles::{SaveRolePermissions, DENIED};
 use crate::permissions::{Permission, SystemRole};
+use crate::segments::audience::AudienceOptions;
 use crate::test_support::sidebar;
 use crate::turnos::assignment::ScheduleWeek;
 use crate::vacaciones::absences::AreaAbsences;
@@ -114,7 +115,7 @@ async fn a_revoked_permission_leaves_the_collaborators_screens_until_granted_bac
             Permission::WallPost,
             "/panel/muro",
             r#"data-muro="composer""#,
-            CommunityDepartments::PATH,
+            AudienceOptions::PATH,
             "",
         ),
         (

@@ -277,6 +277,7 @@ fn console_rows() -> Vec<Row> {
         reactivate_employee, save_employee, EmployeeInput, SentField,
     };
     use crate::settings::catalog::{delete_catalog_entry, list_catalog, save_catalog_entry, EntryInput, Kind};
+    use crate::segments::{self, AxisKey, ValueKey, Visibility};
     use crate::settings::{load_settings, save_settings, SettingsInput};
     use crate::turnos::server as shifts;
     use crate::vacaciones::admin::policies::server as policies;
@@ -285,6 +286,9 @@ fn console_rows() -> Vec<Row> {
     use Expect::AdminOnly as A;
 
     let now = Utc.with_ymd_and_hms(2026, 3, 4, 15, 0, 0).unwrap();
+    // An axis and a value of nobody.
+    let axis = || AxisKey::Custom(Uuid::new_v4());
+    let value = move || ValueKey { axis: axis(), id: Uuid::new_v4() };
     let mut rows = vec![
         // Usuarios
         row("employees.rs:82 list_employees", P::UsersView, A, call!(|c| verdict(list_employees().await))),
@@ -298,6 +302,22 @@ fn console_rows() -> Vec<Row> {
         row("employees/users.rs:459 user_filters", P::UsersView, A, call!(|c| verdict(crate::employees::users::user_filters().await))),
         row("employees/users.rs:826+685 users CSV (role == Admin)", P::UsersExport, A, call!(|c| verdict(
             export_at(&c.pool, &c.user, &UsersInput::default(), now).await))),
+        // Segmentación (T3 of `odd/tasks/segmentacion.md`)
+        row("segments.rs list_axes", P::Segmentation, A, call!(|c| verdict(segments::list_axes().await))),
+        row("segments.rs create_axis", P::Segmentation, A, call!(|c| verdict(segments::create_axis(String::new(), Visibility::Everyone).await))),
+        row("segments.rs update_axis", P::Segmentation, A, call!(|c| verdict(segments::update_axis(axis(), "X".into(), Visibility::Everyone).await))),
+        row("segments.rs delete_axis", P::Segmentation, A, call!(|c| verdict(segments::delete_axis(axis()).await))),
+        row("segments.rs create_value", P::Segmentation, A, call!(|c| verdict(segments::create_value(axis(), "X".into()).await))),
+        row("segments.rs rename_value", P::Segmentation, A, call!(|c| verdict(segments::rename_value(value(), "X".into()).await))),
+        row("segments.rs archive_value", P::Segmentation, A, call!(|c| verdict(segments::archive_value(value(), true).await))),
+        row("segments.rs delete_value", P::Segmentation, A, call!(|c| verdict(segments::delete_value(value()).await))),
+        row("segments.rs assign_person", P::Segmentation, A, call!(|c| verdict(segments::assign_person(value(), Uuid::new_v4(), None).await))),
+        row("segments.rs remove_person", P::Segmentation, A, call!(|c| verdict(segments::remove_person(value(), Uuid::new_v4()).await))),
+        row("segments.rs value_candidates", P::Segmentation, A, call!(|c| verdict(segments::value_candidates(value(), "x".into()).await))),
+        row("segments/audience.rs reached_people", P::Segmentation, A, call!(|c| verdict(
+            segments::audience::reached_people(Default::default(), None).await))),
+        row("segments.rs person_axes", P::Segmentation, A, call!(|c| verdict(segments::person_axes(Uuid::new_v4()).await))),
+        row("segments.rs value_people", P::Segmentation, A, call!(|c| verdict(segments::value_people(value(), String::new(), None).await))),
         // Ajustes
         row("settings.rs:233 load_settings", P::SettingsGeneral, A, call!(|c| verdict(load_settings().await))),
         row("settings.rs:249 save_settings", P::SettingsGeneral, A, call!(|c| verdict(save_settings(SettingsInput::default()).await))),
@@ -328,6 +348,8 @@ fn console_rows() -> Vec<Row> {
         row("comms.rs:335 create_post (news)", P::NewsPublish, A, call!(|c| verdict(
             crate::comms::ssr::create_post_for(&c.pool, &c.user, "news", "Hola", Some("Título".into()), None, false).await))),
         row("comms.rs:537 news composer (role == Admin)", P::NewsPublish, A, call!(|c| offered(c.held.has(P::NewsPublish)))),
+        row("shell/nav.rs ADMIN_NAV Segmentación", P::Segmentation, A, call!(|c| offered(
+            ShellKind::Admin.items_for(c.user.role, &c.held).iter().any(|item| item.label == "Segmentación")))),
         // Consola and navigation
         row("shell/admin.rs:47 console gate", P::Console, A, call!(|c| match crate::shell::check_admin_access().await {
             Ok(crate::shell::AdminAccess::Admin(_)) => Verdict::Passed,
@@ -437,8 +459,12 @@ impl Posts {
             let mut ids = Vec::new();
             for kind in ["post", "news"] {
                 let id: Uuid = sqlx::query_scalar(
-                    "INSERT INTO posts (tenant_id, author_id, kind, title, body, department_id) \
-                     VALUES ($1, $2, $3, 'Título', 'Hola', $4) RETURNING id",
+                    "WITH a AS (INSERT INTO audiences (tenant_id) VALUES ($1) RETURNING id), \
+                          v AS (INSERT INTO audience_values \
+                                    (tenant_id, audience_id, department_id) \
+                                SELECT $1, id, $4 FROM a) \
+                     INSERT INTO posts (tenant_id, author_id, kind, title, body, audience_id) \
+                     SELECT $1, $2, $3, 'Título', 'Hola', id FROM a RETURNING id",
                 )
                 .bind(tenant)
                 .bind(author)
@@ -480,7 +506,7 @@ fn nav(c: &Ctx, label: &str, permission: P) -> Verdict {
 #[rustfmt::skip]
 pub(super) fn collaborator_rows(posts: &Posts) -> Vec<Row> {
     use crate::attendance::clock as clock;
-    use crate::comms::{add_comment, community_departments, create_post, news_feed, toggle_reaction, wall_feed};
+    use crate::comms::{add_comment, create_post, news_feed, toggle_reaction, wall_feed};
     use crate::control_horario::requests as corrections;
     use crate::culture as culture;
     use crate::employees::{list_departments, my_employee};
@@ -505,6 +531,7 @@ pub(super) fn collaborator_rows(posts: &Posts) -> Vec<Row> {
         row("orgchart.rs:32 org_chart", P::OrgChart, C(Pass), call!(|c| verdict(crate::orgchart::org_chart().await))),
         row("people.rs list_people", P::Directory, C(Pass), call!(|c| verdict(crate::people::list_people(
             crate::people::PeopleInput { search: String::new(), sort_slug: "nombre".into() }, None).await))),
+        row("segments.rs public_segments", P::Directory, C(Pass), call!(|c| verdict(crate::segments::public_segments(nobody()).await))),
         // T4 of `odd/tasks/personas.md` (S5): the reach is the company for
         // every holder; before, Administrador only (`A`).
         row("orgchart.rs:120 org_chart beyond one's área", P::OrgChart, C(Pass), call!(|c| {
@@ -605,10 +632,12 @@ pub(super) fn collaborator_rows(posts: &Posts) -> Vec<Row> {
                 }
             }) as Pin<Box<dyn Future<Output = Verdict>>>
         })),
-        row("comms.rs:77 community_departments", P::WallPost, C(Pass), call!(|c| verdict(community_departments().await))),
-        row("muro/data.rs:47 audience_reach", P::WallPost, C(Pass), call!(|c| verdict(crate::muro::data::audience_reach(None).await))),
+        row("segments/audience.rs audience_options", P::WallPost, C(Pass), call!(|c| verdict(
+            crate::segments::audience::audience_options().await))),
+        row("segments/audience.rs audience_reach", P::WallPost, C(Pass), call!(|c| verdict(
+            crate::segments::audience::audience_reach(Default::default()).await))),
         row("comms.rs:96 create_post (post)", P::WallPost, C(NoL), call!(|c| verdict(
-            create_post("post".into(), String::new(), None, None, None).await))),
+            create_post("post".into(), String::new(), None, None, None, None).await))),
         row("comms.rs:125 toggle_reaction", P::WallReact, C(NoL), call!(|c| verdict(toggle_reaction(nobody()).await))),
         row("comms.rs:140 add_comment", P::WallReact, C(NoL), call!(|c| verdict(add_comment(nobody(), String::new()).await))),
         row("comms.rs:490 reacting beyond one's área", P::WallReact, A, Box::new(move |c: Ctx| {
@@ -1521,8 +1550,8 @@ fn every_inventory_row_is_characterized_or_excluded() {
     let sites: BTreeSet<&str> = rows.iter().map(|row| row.site).collect();
     assert_eq!(sites.len(), rows.len(), "a row is characterized twice");
     assert_eq!(rows.len(), CHARACTERIZED, "the reconciliation changed");
-    assert_eq!(CHARACTERIZED, 115 + 56 + 2);
-    assert_eq!(CHARACTERIZED, 173);
+    assert_eq!(CHARACTERIZED, 115 + 56 + 2 + 16);
+    assert_eq!(CHARACTERIZED, 189);
     let pinned: BTreeSet<P> = rows.iter().map(|row| row.permission).collect();
     let missing: Vec<P> = P::all().filter(|p| !pinned.contains(p)).collect();
     assert!(missing.is_empty(), "permissions without a row: {missing:?}");
@@ -1566,5 +1595,9 @@ fn every_inventory_row_is_characterized_or_excluded() {
 /// The rows characterized here: 64 of step 1, 51 of step 2, 24 of step 3
 /// (Turnos), 11 of step 4 (Control horario) and 21 of step 5 (Vacaciones),
 /// and 2 of the directory (T2 of `odd/tasks/personas.md`: its server
-/// function and its entry of the navigation).
-const CHARACTERIZED: usize = 173;
+/// function and its entry of the navigation), and 16 of the segmentation
+/// (T3, T4 and T5 of `odd/tasks/segmentacion.md`: its 14 server functions,
+/// its entry of the navigation and the people an audience reaches; what the
+/// composers ask, `audience_options` and `audience_reach`, takes the place
+/// of the two rows of step 2 that chose an área).
+const CHARACTERIZED: usize = 189;

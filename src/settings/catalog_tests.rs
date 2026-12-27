@@ -186,6 +186,22 @@ fn what_uses_an_entry_is_named_before_it_can_go() {
         in_use_text(Kind::Area, &posts).as_deref(),
         Some("Hay 1 publicación del Muro o de Noticias dirigida a Calidad.")
     );
+    // A position and a sede say theirs too (T5 of
+    // `odd/tasks/segmentacion.md`), after their people.
+    posts.people = 2;
+    assert_eq!(
+        in_use_text(Kind::Position, &posts).as_deref(),
+        Some(
+            "Lo tienen 2 personas. Cambiales el puesto desde su perfil y volvé a intentarlo. \
+             Hay 1 publicación del Muro o de Noticias dirigida a Calidad."
+        )
+    );
+    posts.people = 0;
+    posts.posts = 2;
+    assert_eq!(
+        in_use_text(Kind::Location, &posts).as_deref(),
+        Some("Hay 2 publicaciones del Muro o de Noticias dirigidas a Calidad.")
+    );
     assert_eq!(
         in_use_text(Kind::Area, &entry(Uuid::nil(), "Calidad", None, 0)),
         None
@@ -561,18 +577,37 @@ async fn nothing_in_use_is_deleted_and_nothing_cascades(pool: sqlx::PgPool) {
         .await
         .unwrap();
     }
-    sqlx::query(
-        "INSERT INTO posts (tenant_id, author_id, kind, title, body, department_id) \
-         VALUES ($1, $2, 'news', 'Aviso', 'Texto', $3)",
-    )
-    .bind(DEMO_ORG_ID)
-    .bind(ana)
-    .bind(noticias.id)
-    .execute(&pool)
-    .await
-    .unwrap();
     let cajero = position_of(&pool, ana).await.0.unwrap();
     let vacante = create(&pool, &admin, Kind::Position, "Vacante").await;
+    // To a position and to a sede too, alone or among others.
+    let gerente = create(&pool, &admin, Kind::Position, "Gerente").await;
+    let rosario = create(&pool, &admin, Kind::Location, "Rosario").await;
+    for (department, position, location) in [
+        (Some(noticias.id), None, None),
+        (None, Some(gerente.id), None),
+        (None, Some(gerente.id), Some(rosario.id)),
+    ] {
+        sqlx::query(
+            "WITH a AS (INSERT INTO audiences (tenant_id) VALUES ($1) RETURNING id), \
+                  v AS (INSERT INTO audience_values \
+                            (tenant_id, audience_id, department_id, position_id, location_id) \
+                        SELECT $1, a.id, c.d, c.p, c.l FROM a, \
+                               (VALUES ($3::uuid, NULL::uuid, NULL::uuid), \
+                                       (NULL, $4::uuid, NULL), \
+                                       (NULL, NULL, $5::uuid)) c (d, p, l) \
+                        WHERE num_nonnulls(c.d, c.p, c.l) = 1) \
+             INSERT INTO posts (tenant_id, author_id, kind, title, body, audience_id) \
+             SELECT $1, $2, 'news', 'Aviso', 'Texto', id FROM a",
+        )
+        .bind(DEMO_ORG_ID)
+        .bind(ana)
+        .bind(department)
+        .bind(position)
+        .bind(location)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
 
     let rules = || async {
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM leave_approver_rules")
@@ -605,6 +640,16 @@ async fn nothing_in_use_is_deleted_and_nothing_cascades(pool: sqlx::PgPool) {
             Kind::Position,
             cajero,
             "Lo tienen 2 personas. Cambiales el puesto desde su perfil y volvé a intentarlo.",
+        ),
+        (
+            Kind::Position,
+            gerente.id,
+            "Hay 2 publicaciones del Muro o de Noticias dirigidas a Gerente.",
+        ),
+        (
+            Kind::Location,
+            rosario.id,
+            "Hay 1 publicación del Muro o de Noticias dirigida a Rosario.",
         ),
     ];
     for (kind, id, message) in cases {

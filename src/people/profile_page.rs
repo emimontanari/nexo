@@ -3,10 +3,12 @@
 //! and built with [`crate::ui`]: the way back to the directory, the header
 //! (the brand band, the avatar, the name, the position and área, the
 //! seniority and the birthday, the organigrama and the e-mail), and the
-//! cards "Trabajo" and "Datos". One's own profile says that this is how
-//! the colleagues see it and leads to "Mi legajo" instead of an e-mail to
-//! oneself; nothing here edits anything. Whoever the reader may not see
-//! gets "No encontramos a esta persona".
+//! cards "Trabajo", "Datos" and, when there is any, "Segmentación" with the
+//! axes of the company's own the reader may see (T4 of
+//! `odd/tasks/segmentacion.md`). One's own profile says that this is how
+//! the colleagues see it (but for what a lock marks) and leads to "Mi
+//! legajo" instead of an e-mail to oneself; nothing here edits anything.
+//! Whoever the reader may not see gets "No encontramos a esta persona".
 
 use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
@@ -16,6 +18,8 @@ use super::{NO_POSITION, PAGE_HREF};
 use crate::attendance::clock::refusal_text;
 use crate::permissions::roles::DENIED;
 use crate::permissions::{held, Permission};
+use crate::segments::profile_card::PublicSegments;
+use crate::segments::{public_segments, PersonSegment, Visibility};
 use crate::shell::nav::{ORG_CHART_ROUTE, OWN_LEGAJO_ROUTE};
 use crate::ui::{
     Avatar, AvatarSize, Button, ButtonVariant, Icon, IconButton, IconName, PageHeader, Skeleton,
@@ -71,6 +75,16 @@ pub fn PersonProfilePage() -> impl IntoView {
             }
         },
     );
+    let segments = Resource::new(
+        move || id.get(),
+        move |id| async move {
+            if allowed {
+                public_segments(id).await
+            } else {
+                Err(ServerFnError::new(DENIED))
+            }
+        },
+    );
     let body = move || {
         if !allowed {
             return view! {
@@ -91,8 +105,9 @@ pub fn PersonProfilePage() -> impl IntoView {
                 <Skeleton kind=SkeletonKind::Card class="mt-3"/>
             }>
                 {move || Suspend::new(async move {
+                    let segments = segments.await;
                     match data.await {
-                        Ok(Some(profile)) => view! { <Profile profile org_chart/> }.into_any(),
+                        Ok(Some(profile)) => view! { <Profile profile segments org_chart/> }.into_any(),
                         Ok(None) => view! { <NotFound/> }.into_any(),
                         Err(err) => view! {
                             <p role="alert" class=ALERT>{refusal_text(&err)}</p>
@@ -130,10 +145,24 @@ fn NotFound() -> impl IntoView {
 
 /// The profile of one person.
 #[component]
-fn Profile(profile: PublicProfile, org_chart: bool) -> impl IntoView {
+fn Profile(
+    profile: PublicProfile,
+    segments: Result<Option<Vec<PersonSegment>>, ServerFnError>,
+    org_chart: bool,
+) -> impl IntoView {
     let name = profile.full_name();
     let first = profile.first_name.clone();
     let own = profile.own;
+    let locked = matches!(&segments, Ok(Some(segments)) if segments
+        .iter()
+        .any(|segment| segment.visibility != Visibility::Everyone));
+    let segments = match segments {
+        Ok(segments) => view! {
+            <PublicSegments segments=segments.unwrap_or_default() own first_name=first.clone()/>
+        }
+        .into_any(),
+        Err(err) => view! { <p role="alert" class=ALERT>{refusal_text(&err)}</p> }.into_any(),
+    };
     let position = Some(profile.position.trim().to_owned()).filter(|p| !p.is_empty());
     let area = profile.area.clone();
     let job = match (position.as_deref(), area.as_deref()) {
@@ -152,7 +181,11 @@ fn Profile(profile: PublicProfile, org_chart: bool) -> impl IntoView {
             <p class="mt-4 flex items-start gap-3 rounded-control bg-info-subtle px-4 py-3 text-sm text-info-fg">
                 <Icon name=IconName::Info size=20 class="shrink-0"/>
                 <span>
-                    "Así te ven tus compañeros. Si algún dato no es correcto, pedile a RR.HH. que lo actualice desde tu legajo. "
+                    {if locked {
+                        "Así te ven tus compañeros, salvo lo que tiene candado. Si algún dato no es correcto, pedile a RR.HH. que lo actualice desde tu legajo. "
+                    } else {
+                        "Así te ven tus compañeros. Si algún dato no es correcto, pedile a RR.HH. que lo actualice desde tu legajo. "
+                    }}
                     <a href=OWN_LEGAJO_ROUTE class="font-semibold underline">"Ver mi legajo"</a>
                 </span>
             </p>
@@ -262,6 +295,7 @@ fn Profile(profile: PublicProfile, org_chart: bool) -> impl IntoView {
                     <dd class=DD>{match birthday { Some(birthday) => birthday.into_any(), None => missing("Sin cargar") }}</dd>
                 </dl>
             </section>
+            {segments}
         </div>
     }
 }

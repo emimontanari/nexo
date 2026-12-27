@@ -11,9 +11,9 @@ use uuid::Uuid;
 
 use super::users::{
     csv, filename, ssr, Facet, FilterOptions, Invitation, UserRow, UserState, UsersCursor,
-    UsersInput, UsersPage, UsersQuery, CSV_TOO_MANY, DENIED, EXPORT_PATH, LOCATION_TOO_LONG,
-    NO_AREA, POSITION_TOO_LONG, SEARCH_TOO_LONG, TOO_MANY_AREAS, TOO_MANY_LOCATIONS,
-    TOO_MANY_POSITIONS, TOO_MANY_STATES, UNKNOWN_AREA, UNKNOWN_STATE,
+    UsersInput, UsersPage, UsersQuery, CSV_TOO_MANY, DENIED, EXPORT_PATH, NO_AREA, SEARCH_TOO_LONG,
+    TOO_MANY_AREAS, TOO_MANY_LOCATIONS, TOO_MANY_POSITIONS, TOO_MANY_STATES, UNKNOWN_AREA,
+    UNKNOWN_STATE,
 };
 use crate::auth::{AuthUser, Role};
 use crate::tenant::DEMO_ORG_ID;
@@ -860,24 +860,10 @@ async fn bounds_are_refused_in_spanish(pool: sqlx::PgPool) {
         ),
         (
             UsersInput {
-                positions: vec!["x".repeat(201)],
-                ..UsersInput::default()
-            },
-            POSITION_TOO_LONG,
-        ),
-        (
-            UsersInput {
                 locations: many(51, &|n| format!("Sede {n}")),
                 ..UsersInput::default()
             },
             TOO_MANY_LOCATIONS,
-        ),
-        (
-            UsersInput {
-                locations: vec!["x".repeat(201)],
-                ..UsersInput::default()
-            },
-            LOCATION_TOO_LONG,
         ),
     ];
     for (input, message) in cases {
@@ -892,18 +878,66 @@ async fn bounds_are_refused_in_spanish(pool: sqlx::PgPool) {
         );
     }
     // The limits themselves pass: 100 characters (not bytes), 50 áreas,
-    // puestos and sedes, a puesto and a sede of 200 characters.
+    // puestos and sedes.
     let edge = UsersInput {
         search: "ñ".repeat(100),
         states: vec!["activo".into(), "sin-ingresar".into(), "desactivado".into()],
         areas: many(50, &|_| Uuid::new_v4().to_string()),
-        positions: [vec!["é".repeat(200)], many(49, &|n| format!("Puesto {n}"))].concat(),
-        locations: [vec!["é".repeat(200)], many(49, &|n| format!("Sede {n}"))].concat(),
+        positions: many(50, &|n| format!("Puesto {n}")),
+        locations: many(50, &|n| format!("Sede {n}")),
     };
     let page = ssr::page_at(&pool, &admin(), &edge, None, at(NOW))
         .await
         .unwrap();
     assert_eq!((page.rows.len(), page.total), (0, 0));
+}
+
+/// A puesto or a sede written before the catalogue's limit of 60 characters
+/// (0041 and 0046 brought them as they were) filters like any other.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_migrated_name_of_any_length_filters(pool: sqlx::PgPool) {
+    staffed(&pool).await;
+    let puesto = ["Repositor nocturno"; 150].join(" ");
+    let sede = ["Depósito de la ruta 8"; 150].join(" ");
+    sqlx::query(
+        "WITH p AS (INSERT INTO positions (tenant_id, name) VALUES ($1, $2) RETURNING id), \
+              l AS (INSERT INTO locations (tenant_id, name) VALUES ($1, $3) RETURNING id) \
+         UPDATE employees SET position = $2, position_id = (SELECT id FROM p), \
+                location = $3, location_id = (SELECT id FROM l) \
+         WHERE tenant_id = $1 AND first_name = 'Ana'",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(&puesto)
+    .bind(&sede)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let options = ssr::filters(&pool, &admin()).await.unwrap();
+    let offered = |facets: &[Facet], name: &str| {
+        let facet = facets.iter().find(|facet| facet.label == name).unwrap();
+        assert_eq!(facet.count, 1);
+        vec![facet.value.clone()]
+    };
+    for input in [
+        UsersInput {
+            positions: offered(&options.positions, &puesto),
+            ..UsersInput::default()
+        },
+        UsersInput {
+            locations: offered(&options.locations, &sede),
+            ..UsersInput::default()
+        },
+    ] {
+        let page = ssr::page_at(&pool, &admin(), &input, None, at(NOW))
+            .await
+            .unwrap();
+        let names: Vec<&str> = page.rows.iter().map(|r| r.first_name.as_str()).collect();
+        assert_eq!((names, page.total), (vec!["Ana"], 1));
+        let export = ssr::export_at(&pool, &admin(), &input, at(NOW))
+            .await
+            .unwrap();
+        assert_eq!(export.body.matches("\r\n").count(), 1 + 1);
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]
