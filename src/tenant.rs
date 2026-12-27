@@ -257,7 +257,8 @@ mod tests {
         // its text (`position_id`, below); its text stays as it was. 0046
         // does the same with the sede (`location_id`, below). 0048 moves whom
         // a publication is addressed to from its área (`department_id`) to
-        // its audience (`audience_id`): checked below.
+        // its audience (`audience_id`): checked below. 0049 adds whether it
+        // announces a recognition (`automatic`), false for this one (below).
         let fingerprint = |table: &'static str| {
             let pool = pool.clone();
             let row = match table {
@@ -275,7 +276,7 @@ mod tests {
                 }
                 "departments" => "(to_jsonb(t) - 'max_absent' - 'description')",
                 "attendance_events" => "(to_jsonb(t) - 'workplace' - 'voided_at')",
-                "posts" => "(to_jsonb(t) - 'department_id' - 'audience_id')",
+                "posts" => "(to_jsonb(t) - 'department_id' - 'audience_id' - 'automatic')",
                 // 0033 adds the template's colour and archive trail, 0034
                 // its description; the seeded rows keep every other column.
                 "shifts" => "(to_jsonb(t) - 'color' - 'archived_at' - 'description')",
@@ -455,6 +456,13 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(to_an_audience, 0);
+        // 0049: its author wrote it, though they gave a recognition too
+        // (those that announce one, in `crate::comms::migration_0049_tests`).
+        let automatic: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM posts WHERE automatic")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(automatic, 0);
         let (openings, cancellations): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM employees WHERE opening_leave_days <> 0), \
                     (SELECT COUNT(*) FROM leave_requests \

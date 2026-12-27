@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "chosen": "01-tarjeta-y-menu.html",
+  "handoffs": {
+    "01-tarjeta-y-menu.html": {
+      "status": "in_progress",
+      "queued": true,
+      "sentAt": "2026-12-27T17:07:39.745Z",
+      "startedAt": "2026-12-27T17:08:47.739Z",
+      "implementedAt": null,
+      "feature": "odd/tasks/muro-interaccion.md",
+      "note": "T2 (menú y eliminar) commiteado en 34fd7e7; siguen T3 editar, T4 comentarios y T5 fijar."
+    }
+  }
+}
