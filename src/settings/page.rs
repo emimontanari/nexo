@@ -2,10 +2,10 @@
 //! `odd/tasks/usuarios-roles-ajustes.md`, T4, T5 and T6), after
 //! `design/usuarios-roles-ajustes/05-ajustes-generales.html` and
 //! `06-areas-y-puestos.html`, built with [`crate::ui`]: the title and the
-//! tabs General, Áreas and Puestos, each in the URL (`?tab=`). General has
+//! tabs General, Áreas, Puestos and Sedes, each in the URL (`?tab=`). General has
 //! "Información general", "Configuración predeterminada" and "Apariencia"
 //! with the recommended colours, a custom one and the live preview, and the
-//! save bar fixed at the bottom; Áreas and Puestos are
+//! save bar fixed at the bottom; Áreas, Puestos and Sedes are
 //! [`super::catalog_page`], whose full-screen form replaces the whole page
 //! while the URL opens it.
 //!
@@ -184,18 +184,19 @@ impl Form {
 /// Classes of a section title (`<h2>`, 18/600 as in the design).
 const SECTION_TITLE: &str = "text-lg font-semibold text-ink";
 
-/// The tabs of the page, in the design's order.
+/// The tabs of the page, in the design's order, then Sedes.
 pub fn tabs() -> Vec<Tab> {
     vec![
         Tab::new("general", "General"),
         Tab::new(Kind::Area.tab(), "Áreas"),
         Tab::new(Kind::Position.tab(), "Puestos"),
+        Tab::new(Kind::Location.tab(), "Sedes"),
     ]
 }
 
 /// `/admin/ajustes`: the title, the tabs and the panel of the tab in the
-/// URL; or, while the URL opens one, the full-screen form of an área or a
-/// position instead (it is the page's title then).
+/// URL; or, while the URL opens one, the full-screen form of an área, a
+/// position or a sede instead (it is the page's title then).
 #[component]
 pub fn SettingsPage() -> impl IntoView {
     let query = use_query_map();
@@ -213,6 +214,7 @@ fn SettingsTabs(active: Memo<String>) -> impl IntoView {
     let panel = move || match active.get().as_str() {
         "areas" => view! { <CatalogPanel kind=Kind::Area/> }.into_any(),
         "puestos" => view! { <CatalogPanel kind=Kind::Position/> }.into_any(),
+        "sedes" => view! { <CatalogPanel kind=Kind::Location/> }.into_any(),
         _ => view! { <GeneralPanel/> }.into_any(),
     };
     view! {

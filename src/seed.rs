@@ -269,19 +269,25 @@ pub async fn seed(pool: &sqlx::PgPool, demo_password: &str) -> Result<(), Server
                 continue;
             };
             let manager_id = manager_email.and_then(|m| emp_id.get(m)).copied();
-            // The position of the catalogue (S5 of `usuarios-roles-ajustes`),
-            // added the first time it is named.
+            // The position and the sede of the catalogues, each added the
+            // first time it is named.
             let (position_id, position) = crate::settings::catalog::ssr::resolve_position(
                 &mut tx,
                 DEMO_ORG_ID,
-                crate::settings::catalog::ssr::PositionChoice::Named(position),
+                crate::settings::catalog::ssr::EntryChoice::Named(position),
+            )
+            .await?;
+            let (location_id, location) = crate::settings::catalog::ssr::resolve_location(
+                &mut tx,
+                DEMO_ORG_ID,
+                crate::settings::catalog::ssr::EntryChoice::Named(location),
             )
             .await?;
             let (id,): (Uuid,) = sqlx::query_as(
                 "INSERT INTO employees \
                  (tenant_id, first_name, last_name, email, position, position_id, \
-                  department_id, manager_id, location, hire_date) \
-                 VALUES ($1, $2, $3, $4, $5, $10, $6, $7, $8, $9) RETURNING id",
+                  department_id, manager_id, location, hire_date, location_id) \
+                 VALUES ($1, $2, $3, $4, $5, $10, $6, $7, $8, $9, $11) RETURNING id",
             )
             .bind(DEMO_ORG_ID)
             .bind(first)
@@ -290,12 +296,13 @@ pub async fn seed(pool: &sqlx::PgPool, demo_password: &str) -> Result<(), Server
             .bind(&position)
             .bind(department_id)
             .bind(manager_id)
-            .bind(*location)
+            .bind(&location)
             .bind(
                 NaiveDate::parse_from_str(hire_date, "%Y-%m-%d")
                     .expect("hardcoded seed dates are valid"),
             )
             .bind(position_id)
+            .bind(location_id)
             .fetch_one(&mut *tx)
             .await?;
             emp_id.insert(email, id);
@@ -473,6 +480,22 @@ mod tests {
         .unwrap();
         assert_eq!((unlinked, mismatched), (0, 0));
         assert!(positions > 0);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn every_demo_legajo_has_a_sede_of_the_catalogue(pool: sqlx::PgPool) {
+        super::seed(&pool, DEFAULT_DEMO_PASSWORD).await.unwrap();
+        let (unlinked, mismatched, locations): (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM employees WHERE location_id IS NULL), \
+                    (SELECT COUNT(*) FROM employees e JOIN locations l ON l.id = e.location_id \
+                     WHERE l.name IS DISTINCT FROM e.location OR l.tenant_id <> e.tenant_id), \
+                    (SELECT COUNT(*) FROM locations)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((unlinked, mismatched), (0, 0));
+        assert!(locations > 0);
     }
 
     #[sqlx::test(migrations = "./migrations")]

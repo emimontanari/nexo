@@ -138,8 +138,9 @@
 //! | `control_horario/requests.rs:302` + `:847` | `decide_request` | Admin, Líder | company / direct reports, never own | `control_horario.decidir_correcciones` · **migrated** |
 //! | `comms.rs:54` + `:216`, `:230` | `wall_feed` | require_user | community + own área; Admin every área | `comunicacion.ver_muro` · **migrated** |
 //! | `comms.rs:66` | `news_feed` | require_user | as above | `comunicacion.ver_noticias` · **migrated** |
-//! | `comms.rs:77` | `community_departments` | require_user | company | `comunicacion.publicar` · **migrated** |
-//! | `muro/data.rs:47` | `audience_reach` | require_user | company | `comunicacion.publicar` · **migrated** |
+//! | `segments/audience.rs` (T5 of `odd/tasks/segmentacion.md`) | `audience_options` (before, `community_departments`) | require_user | company; an axis not everybody sees, Administrador | `comunicacion.publicar` · **migrated** |
+//! | `segments/audience.rs` (T5 of `odd/tasks/segmentacion.md`) | `audience_reach` | require_user | company; an axis not everybody sees, Administrador | `comunicacion.publicar` · **migrated** |
+//! | `segments/audience.rs` (T5 of `odd/tasks/segmentacion.md`) | `reached_people` | — (new) | company | `usuarios.segmentacion` · **migrated** |
 //! | `comms.rs:96` | `create_post` (post) | require_user + active legajo | self | `comunicacion.publicar` · **migrated** |
 //! | `comms.rs:335` | `create_post` (news) | Admin | company | `comunicacion.publicar_noticias` · **migrated** |
 //! | `comms.rs:537` | news composer (UI) | Admin | — | `comunicacion.publicar_noticias` · **migrated** |
@@ -151,6 +152,8 @@
 //! | `culture.rs:810` | redemption queue (UI) | Admin | — | `reconocimientos.decidir_canjes` · **migrated** |
 //! | `culture.rs:214` | `upcoming_celebrations` | require_user | company | `reconocimientos.ver_celebraciones` · **migrated** |
 //! | `people.rs` (T2 of `odd/tasks/personas.md`) | `list_people` (the directory) | — (new) | company, active legajos | `usuarios.ver_directorio` · **migrated** |
+//! | `segments.rs` (T3 and T4 of `odd/tasks/segmentacion.md`: every server function but `public_segments`; its page and its entry of the navigation) | the segmentation: its axes, their values and each person's | — (new) | company | `usuarios.segmentacion` · **migrated** |
+//! | `segments.rs` (T4 of `odd/tasks/segmentacion.md`) | `public_segments` (a person's own axes, those the reader may see) | — (new) | company, active legajos | `usuarios.ver_directorio` · **migrated** |
 //! | `orgchart.rs:32` + `:120` | `org_chart` | require_user | own área; Admin company (T4 of `odd/tasks/personas.md`: company for every holder; each person's e-mail only for a holder of the directory, R1-001 of its review) | `organigrama.ver` · **migrated** |
 //! | `shell/admin.rs:47` (+ `shell/session.rs` `admin_session`) | the console gate | Admin | — | `consola.ingresar` · **migrated** |
 //! | `showcase.rs:42` | `components_access` (internal component page) | Admin | — | `consola.ingresar` · **migrated** |
@@ -192,4 +195,4 @@ mod page_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod screen_tests;
 #[cfg(all(test, feature = "ssr"))]
-mod tests;
+pub(crate) mod tests;

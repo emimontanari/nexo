@@ -872,8 +872,9 @@ async fn t4_probes_migration_0014_on_a_database_at_0013(pool: sqlx::PgPool) {
     // every existing row, checked below), so that column is left out.
     // 0041 (S5 of `usuarios-roles-ajustes`) too: it links each legajo to
     // the position of its text (`position_id`, checked below; the text is
-    // in the fingerprint), so that column is left out.
-    let emp_after = q("SELECT md5(string_agg((to_jsonb(e) - 'opening_leave_days' - 'status_changed_at' - 'position_id')::text, '|' ORDER BY id)) FROM employees e").await;
+    // in the fingerprint), so that column is left out. 0046 (S3 of
+    // `segmentacion`) does the same with the sede (`location_id`).
+    let emp_after = q("SELECT md5(string_agg((to_jsonb(e) - 'opening_leave_days' - 'status_changed_at' - 'position_id' - 'location_id')::text, '|' ORDER BY id)) FROM employees e").await;
     let dated = q("SELECT bool_and(status_changed_at = created_at)::text FROM employees").await;
     assert_eq!(
         dated, "true",
@@ -883,6 +884,11 @@ async fn t4_probes_migration_0014_on_a_database_at_0013(pool: sqlx::PgPool) {
     assert_eq!(
         linked, "true",
         "0041 links each legajo to the position named as its text"
+    );
+    let linked = q("SELECT bool_and(l.name IS NOT DISTINCT FROM e.location AND (e.location IS NULL OR l.tenant_id = e.tenant_id))::text FROM employees e LEFT JOIN locations l ON l.id = e.location_id").await;
+    assert_eq!(
+        linked, "true",
+        "0046 links each legajo to the sede named as its text"
     );
     let openings =
         q("SELECT string_agg(opening_leave_days::text, ',' ORDER BY id) FROM employees").await;

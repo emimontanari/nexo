@@ -28,7 +28,7 @@ use crate::turnos::assignment::ssr::{people, View};
 // ---------------------------------------------------------------------------
 
 /// A company.
-pub(super) async fn company(pool: &sqlx::PgPool, slug: &str) -> Uuid {
+pub(crate) async fn company(pool: &sqlx::PgPool, slug: &str) -> Uuid {
     sqlx::query_scalar("INSERT INTO organizations (name, slug) VALUES ($1, $1) RETURNING id")
         .bind(slug)
         .fetch_one(pool)
@@ -37,7 +37,7 @@ pub(super) async fn company(pool: &sqlx::PgPool, slug: &str) -> Uuid {
 }
 
 /// An área of `tenant`.
-pub(super) async fn area(pool: &sqlx::PgPool, tenant: Uuid, name: &str) -> Uuid {
+pub(crate) async fn area(pool: &sqlx::PgPool, tenant: Uuid, name: &str) -> Uuid {
     sqlx::query_scalar("INSERT INTO departments (tenant_id, name) VALUES ($1, $2) RETURNING id")
         .bind(tenant)
         .bind(name)
@@ -47,7 +47,7 @@ pub(super) async fn area(pool: &sqlx::PgPool, tenant: Uuid, name: &str) -> Uuid 
 }
 
 /// A legajo of `tenant`.
-pub(super) async fn legajo(
+pub(crate) async fn legajo(
     pool: &sqlx::PgPool,
     tenant: Uuid,
     email: &str,
@@ -73,7 +73,7 @@ pub(super) async fn legajo(
 
 /// An account of `tenant` stored with `role`, linked to `legajo`, with an
 /// open session: the user as the session lookup resolves it, and the token.
-pub(super) async fn account(
+pub(crate) async fn account(
     pool: &sqlx::PgPool,
     tenant: Uuid,
     email: &str,
@@ -105,7 +105,7 @@ pub(super) async fn account(
 /// Runs `f` as a request of the session `token`: the pool and the cookie
 /// in its context, as the Leptos integration provides them, so the real
 /// guards and server functions run.
-pub(super) async fn in_session<T, F: Future<Output = T>>(
+pub(crate) async fn in_session<T, F: Future<Output = T>>(
     pool: &sqlx::PgPool,
     token: &str,
     f: impl FnOnce() -> F,
@@ -131,13 +131,13 @@ pub(super) async fn in_session<T, F: Future<Output = T>>(
 }
 
 /// The text of a refusal.
-pub(super) fn refusal<T: std::fmt::Debug>(result: Result<T, ServerFnError>) -> String {
+pub(crate) fn refusal<T: std::fmt::Debug>(result: Result<T, ServerFnError>) -> String {
     crate::attendance::clock::refusal_text(&result.expect_err("refused"))
 }
 
 /// The situations every rule is checked in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Situation {
+pub(crate) enum Situation {
     /// Stored `'admin'`, with a legajo and no reports.
     Admin,
     /// Stored `'leader'`, with an active and an inactive direct report.
@@ -155,7 +155,7 @@ pub(super) enum Situation {
 }
 
 impl Situation {
-    pub(super) const ALL: [Situation; 7] = [
+    pub(crate) const ALL: [Situation; 7] = [
         Situation::Admin,
         Situation::Leader,
         Situation::StoredLeaderWithoutReports,
@@ -168,14 +168,14 @@ impl Situation {
 
 /// One signed-in user of the world.
 #[derive(Clone)]
-pub(super) struct Someone {
+pub(crate) struct Someone {
     pub user: AuthUser,
     pub token: String,
 }
 
 /// Company A (the demo company, which has the seeded catalogues: leave
 /// types, shifts) and company B, with every situation.
-pub(super) struct World {
+pub(crate) struct World {
     pub a: Uuid,
     pub b: Uuid,
     /// The admin's legajo (Tecnología).
@@ -200,7 +200,7 @@ pub(super) struct World {
 }
 
 impl World {
-    pub(super) fn get(&self, situation: Situation) -> &Someone {
+    pub(crate) fn get(&self, situation: Situation) -> &Someone {
         &self
             .people
             .iter()
@@ -209,7 +209,7 @@ impl World {
             .1
     }
 
-    pub(super) async fn build(pool: &sqlx::PgPool) -> World {
+    pub(crate) async fn build(pool: &sqlx::PgPool) -> World {
         let a = DEMO_ORG_ID;
         let b = company(pool, "otra").await;
         let sales = area(pool, a, "Ventas").await;

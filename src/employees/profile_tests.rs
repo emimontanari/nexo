@@ -15,11 +15,11 @@ use super::profile::{ProfileAccount, UserProfile};
 use super::profile_page::{
     admin_switch, age_text, birthday_text, editing_of, leader_text, profile_actions, profile_href,
     profile_of, reports_warning, seniority_text, AdminFlow, AdminSwitch, DeactivateDialog,
-    DeactivateFlow, ProfileView, Section,
+    DeactivateFlow, ProfileSegments, ProfileView, Section,
 };
 use super::users::{params, Invitation, UserRow, UserState};
 use super::users_page::{ROW_DEACTIVATE, ROW_LINK, ROW_RESET};
-use super::{Department, Employee, EmployeeFormData, LegajoCard, Position};
+use super::{Department, Employee, EmployeeFormData, LegajoCard, Location, Position};
 use crate::permissions::roles::{LAST_ADMIN, OWN_ADMIN};
 use crate::permissions::{Held, Permission, SystemRole};
 use crate::test_support::{attr, nesting_violations, open_tags};
@@ -43,6 +43,7 @@ fn employee(status: &str) -> Employee {
         manager_id: Some(Uuid::from_u128(0x41)),
         manager_name: Some("Sergio Acosta".into()),
         location: Some("Córdoba".into()),
+        location_id: Some(Uuid::from_u128(0x61)),
         phone: Some("+54 9 11 4417-2290".into()),
         hire_date: day("2021-03-12"),
         birth_date: Some(day("1990-04-25")),
@@ -87,6 +88,10 @@ fn profile(state: UserState, account: bool) -> UserProfile {
                 id: Uuid::from_u128(0x21),
                 name: "Jefa de depósito".into(),
             }],
+            locations: vec![Location {
+                id: Uuid::from_u128(0x61),
+                name: "Córdoba".into(),
+            }],
             employee: Some(employee(status)),
             today: day("2026-12-14"),
             opening_leave_days: 8,
@@ -114,7 +119,12 @@ fn render(path: &str, held: Held, profile: UserProfile) -> String {
         provide_context(held);
         view! {
             <Router>
-                <ProfileView profile access=AccessUi::new() refresh=RwSignal::new(0)/>
+                <ProfileView
+                    profile
+                    segments=ProfileSegments { axes: None, ui: Default::default() }
+                    access=AccessUi::new()
+                    refresh=RwSignal::new(0)
+                />
             </Router>
         }
         .to_html()

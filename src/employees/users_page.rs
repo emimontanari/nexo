@@ -1,7 +1,7 @@
 //! The list of `/admin/usuarios` (S1 and S2 of
 //! `odd/tasks/usuarios-roles-ajustes.md`, T2 and T3), after
 //! `design/usuarios-roles-ajustes/01-usuarios-lista.html` and built with
-//! [`crate::ui`]: "Filtrar por" Estado, Área and Puesto, the CSV of the
+//! [`crate::ui`]: "Filtrar por" Estado, Área, Puesto and Sede, the CSV of the
 //! padrón with those filters, the search, the total, the table (name and
 //! email, creation and hire dates, the state with its date and the help
 //! that explains the three, a menu per row) and "Cargar más".
@@ -51,6 +51,7 @@ pub enum Popup {
     States,
     Areas,
     Positions,
+    Locations,
     /// The help of the Estado column.
     Help,
 }
@@ -206,7 +207,7 @@ pub fn UsersDirectory(
         move || (input.get(), ui.refresh.get()),
         |(input, _)| list_users(input, None),
     );
-    // The options of Área and Puesto: asked from the browser once the page
+    // The options of Área, Puesto and Sede: asked from the browser once the page
     // is up (never on the server), read only when a filter opens.
     let options = LocalResource::new(user_filters);
     let options = Signal::derive(move || options.get().and_then(Result::ok));
@@ -292,12 +293,12 @@ fn total_noun(total: u64) -> &'static str {
 // Toolbar
 // ---------------------------------------------------------------------------
 
-/// "Filtrar por:" Estado, Área, Puesto and the CSV.
+/// "Filtrar por:" Estado, Área, Puesto, Sede and the CSV.
 #[component]
 pub fn Toolbar(
     url: Memo<UsersQuery>,
     ui: Ui,
-    /// The options of Área and Puesto (`None` while they load).
+    /// The options of Área, Puesto and Sede (`None` while they load).
     options: Signal<Option<FilterOptions>>,
     /// Called when the CSV link is pressed: `false` keeps the browser from
     /// following it (the list is over the CSV's cap).
@@ -332,7 +333,7 @@ pub fn Toolbar(
         })
     };
     view! {
-        <div role="group" aria-label="Filtros" class="mb-4 flex flex-wrap items-center gap-3">
+        <div role="group" aria-label="Filtros" class="relative mb-4 flex flex-wrap items-center gap-3">
             <span class="text-sm font-medium text-ink-muted">"Filtrar por:"</span>
             <span class="flex-1"></span>
             <FilterMenu
@@ -371,6 +372,21 @@ pub fn Toolbar(
                     ..url.get_untracked()
                 })
                 find="Buscar puesto"
+                at_end=true
+                ui
+            />
+            <FilterMenu
+                popup=Popup::Locations
+                title="Sede"
+                id="usuarios-sede"
+                options=facets(|options| &options.locations)
+                chosen=Signal::derive(move || url.with(|url| url.locations.clone()))
+                apply=Callback::new(move |values: Vec<String>| UsersQuery {
+                    locations: values,
+                    ..url.get_untracked()
+                })
+                find="Buscar sede"
+                at_end=true
                 ui
             />
             {move || {
@@ -401,7 +417,7 @@ pub fn Toolbar(
 pub struct Choice {
     pub value: String,
     pub label: String,
-    /// How many legajos have it (Área and Puesto).
+    /// How many legajos have it (Área, Puesto and Sede).
     pub count: Option<u64>,
 }
 
@@ -420,6 +436,9 @@ fn FilterMenu(
     /// The label of the search inside the list (none when absent).
     #[prop(optional)]
     find: Option<&'static str>,
+    /// Its list ends where the button ends ([`Floating`]).
+    #[prop(optional)]
+    at_end: bool,
     ui: Ui,
 ) -> AnyView {
     let picked = RwSignal::new(chosen.get_untracked());
@@ -494,7 +513,7 @@ fn FilterMenu(
         }
     };
     view! {
-        <div class="relative inline-flex">
+        <div class="inline-flex lg:relative">
             <Button
                 variant=ButtonVariant::Outline
                 attr:id=format!("{id}-boton")
@@ -515,7 +534,7 @@ fn FilterMenu(
                 {badge}
                 <Icon name=IconName::ChevronDown size=16/>
             </Button>
-            <Floating open ui label=label.clone()>
+            <Floating open ui at_end label=label.clone()>
                 {find.map(|find| view! {
                     <div class="px-3 pt-3 pb-1">
                         <SearchInput value=typed label=find placeholder=find/>
@@ -552,9 +571,28 @@ fn FilterMenu(
     .into_any()
 }
 
-/// A floating panel under its trigger: a press outside or Escape closes it.
+/// A floating panel: a press outside or Escape closes it. From `lg` it is
+/// under its trigger, starting where it starts or, `at_end`, ending where it
+/// ends (the last filters are too near the edge of the screen). Below, the
+/// filters may wrap to any place of the row, so it is under the toolbar, at
+/// its right edge and never wider than it.
 #[component]
-fn Floating(open: Signal<bool>, ui: Ui, label: String, children: ChildrenFn) -> impl IntoView {
+fn Floating(
+    open: Signal<bool>,
+    ui: Ui,
+    at_end: bool,
+    label: String,
+    children: ChildrenFn,
+) -> impl IntoView {
+    let from_lg = if at_end {
+        "lg:w-76"
+    } else {
+        "lg:right-auto lg:left-0 lg:w-76"
+    };
+    let class = format!(
+        "absolute top-full right-0 z-40 mt-2 w-full max-w-76 rounded-control border \
+         border-line bg-surface shadow-overlay {from_lg}"
+    );
     move || {
         open.get().then(|| {
             view! {
@@ -562,7 +600,7 @@ fn Floating(open: Signal<bool>, ui: Ui, label: String, children: ChildrenFn) -> 
                 <div
                     role="dialog"
                     aria-label=label.clone()
-                    class="absolute top-full left-0 z-40 mt-2 w-76 rounded-control border border-line bg-surface shadow-overlay"
+                    class=class.clone()
                     on:keydown=move |ev: leptos::ev::KeyboardEvent| {
                         if ev.key() == "Escape" {
                             ev.prevent_default();
@@ -700,7 +738,8 @@ fn columns(ui: Ui) -> Vec<Column<UserRow>> {
         .sortable("creacion")
         .header_view(|| {
             view! {
-                <span class="inline-flex items-center gap-1.5 text-ink">
+                // `relative` keeps its hidden text inside the table's scroll.
+                <span class="relative inline-flex items-center gap-1.5 text-ink">
                     "Fecha de creación"
                     <Icon name=IconName::ChevronDown size=14 class="shrink-0"/>
                     <span class="sr-only">", de la más nueva a la más vieja"</span>
@@ -717,7 +756,8 @@ fn columns(ui: Ui) -> Vec<Column<UserRow>> {
             view! {
                 <span class="flex flex-col items-start gap-1">
                     <StatusPill tone=state.tone()>{state.label()}</StatusPill>
-                    <small class="text-sm tabular-nums text-ink-muted">
+                    // `relative`, as in the header of "Fecha de creación".
+                    <small class="relative text-sm tabular-nums text-ink-muted">
                         <span class="sr-only">"desde el "</span>
                         {date(row.state_since)}
                     </small>

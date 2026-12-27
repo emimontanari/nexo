@@ -445,3 +445,80 @@ fn puestos_lists_each_with_its_people() {
     let html = form(Kind::Position, Some(held), |_| {});
     assert!(html.contains("1 persona tiene este puesto."), "{html}");
 }
+
+#[test]
+fn sedes_lists_each_with_its_people() {
+    let sedes = Catalog {
+        entries: vec![
+            entry(1, "Casa central", Some("Av. Caseros 3039"), 20),
+            entry(2, "Sucursal Rosario", None, 7),
+            entry(3, "Vacía", None, 0),
+        ],
+        without: 2,
+    };
+    let html = list(Kind::Location, sedes.clone(), |_| {});
+    in_order(
+        &html,
+        &[
+            r#"aria-label="Buscar sede""#,
+            ">3</b>",
+            " sedes · 2 personas sin sede",
+            ">Casa central</b>",
+            ">Av. Caseros 3039</small>",
+            ">Sucursal Rosario</b>",
+            ">Vacía</b>",
+        ],
+    );
+    // A sede's people: the users list filtered by its name.
+    let link = open_tags(
+        &html,
+        r#"aria-label="Ver las personas de Sucursal Rosario""#,
+    )[0];
+    assert_eq!(
+        attr(link, "href"),
+        Some("/admin/usuarios?sede=Sucursal%20Rosario")
+    );
+    assert_eq!(
+        open_tags(&html, r#"aria-label="Acciones de la sede "#).len(),
+        3,
+        "{html}"
+    );
+    // In use: refused, with the link to its people.
+    let rosario = sedes.entries[1].clone();
+    let html = list(Kind::Location, sedes.clone(), move |ui| ui.ask(rosario));
+    let dialog = &html[html.find(r#"role="alertdialog""#).unwrap()..];
+    in_order(
+        dialog,
+        &[
+            ">No podés eliminar Sucursal Rosario</h2>",
+            "Tiene 7 personas asignadas. Pasalas a otra sede desde su perfil y volvé a \
+             intentarlo.",
+            ">Ver las 7 personas<",
+            ">Entendido<",
+        ],
+    );
+    let people = open_tags(dialog, r#"href="/admin/usuarios?sede=Sucursal%20Rosario""#);
+    assert_eq!(people.len(), 1, "{dialog}");
+    // Not in use: asked first.
+    assert_eq!(
+        delete_text(Kind::Location, &sedes.entries[2]),
+        (
+            "¿Eliminar la sede Vacía?".to_owned(),
+            "No tiene personas asignadas. Se borra de la lista y no se puede deshacer.".to_owned(),
+            false
+        )
+    );
+    // No sedes yet, and none that match.
+    let html = list(Kind::Location, Catalog::default(), |_| {});
+    assert!(html.contains("Todavía no hay sedes"), "{html}");
+    let html = list(Kind::Location, sedes, |ui| ui.search.set("zzz".into()));
+    assert!(
+        html.contains("No hay sedes que coincidan con «zzz»"),
+        "{html}"
+    );
+    // Its form says "sede".
+    let held = entry(2, "Sucursal Rosario", None, 7);
+    let html = form(Kind::Location, Some(held), |_| {});
+    assert!(html.contains("Nombre de la sede"), "{html}");
+    assert!(html.contains("7 personas están en esta sede."), "{html}");
+}

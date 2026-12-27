@@ -1,10 +1,11 @@
-//! Áreas and Puestos of the organization (S5 of
-//! `odd/tasks/usuarios-roles-ajustes.md`, T5, issue #104): the two lists of
-//! `/admin/ajustes` (`?tab=areas`, `?tab=puestos`), with the people in each,
+//! Áreas, Puestos and Sedes of the organization (S5 of
+//! `odd/tasks/usuarios-roles-ajustes.md`, T5, issue #104; the sedes, S3 of
+//! `odd/tasks/segmentacion.md`, T2): the lists of `/admin/ajustes`
+//! (`?tab=areas`, `?tab=puestos`, `?tab=sedes`), with the people in each,
 //! their create, rename, description and delete. A position is the
 //! catalogue entry a legajo points at (`employees.position_id`, migration
 //! 0041); by the user's decision of 14/12 only the current one is kept, no
-//! history.
+//! history. A sede is the same (`employees.location_id`, migration 0046).
 //!
 //! - Only RR.HH. (the admin role) reads or writes them, always those of its
 //!   own company: an id of another company is refused like one that does
@@ -12,15 +13,17 @@
 //! - A name is trimmed, its inner blanks collapsed ([`normalize`]), 1 to
 //!   [`MAX_NAME_CHARS`] characters, unique in its list ignoring case; a
 //!   description is optional, up to [`MAX_DESCRIPTION_CHARS`].
-//! - Renaming a position rewrites the text every legajo with it shows
-//!   (`employees.position`, which the existing screens, filters and CSV
-//!   read), in the same transaction ([`ssr::save`]).
+//! - Renaming a position or a sede rewrites the text every legajo with it
+//!   shows (`employees.position`, `employees.location`, which the existing
+//!   screens, filters and CSV read), in the same transaction
+//!   ([`ssr::save`]).
 //! - Nothing in use is deleted and nothing cascades: an área with people,
 //!   approval rules of vacations or publications of the Muro or Noticias
-//!   addressed to it, or a position somebody has, is refused with what uses
-//!   it ([`in_use_text`]).
-//! - The legajo form chooses a position of the list
-//!   ([`ssr::resolve_position`]); the same function writes the text.
+//!   addressed to it, or a position or a sede somebody has, is refused with
+//!   what uses it ([`in_use_text`]).
+//! - The legajo form chooses a position and a sede of the lists
+//!   ([`ssr::resolve_position`], [`ssr::resolve_location`]); the same
+//!   functions give the text it shows.
 //!
 //! The maximum absence per área and its approvers stay where they are
 //! edited today (Vacaciones › Políticas).
@@ -45,16 +48,24 @@ pub const DESCRIPTION_TOO_LONG: &str = "La descripción puede tener hasta 100 ca
 pub const AREA_NAME_REQUIRED: &str = "Escribí el nombre del área.";
 /// A blank position name.
 pub const POSITION_NAME_REQUIRED: &str = "Escribí el nombre del puesto.";
+/// A blank sede name.
+pub const LOCATION_NAME_REQUIRED: &str = "Escribí el nombre de la sede.";
 /// An área that is not one of the company.
 pub const AREA_NOT_FOUND: &str = "El área no existe.";
 /// A position that is not one of the company.
 pub const POSITION_NOT_FOUND: &str = "El puesto no existe.";
+/// A sede that is not one of the company.
+pub const LOCATION_NOT_FOUND: &str = "La sede no existe.";
 /// The legajo form's position that is not one of the company.
 pub const POSITION_NOT_CHOSEN: &str = "El puesto seleccionado no existe.";
+/// The legajo form's sede that is not one of the company.
+pub const LOCATION_NOT_CHOSEN: &str = "La sede seleccionada no existe.";
 /// The start of the refusal of an área name already taken.
 pub const AREA_TAKEN_PREFIX: &str = "Ya existe un área llamada «";
 /// The start of the refusal of a position name already taken.
 pub const POSITION_TAKEN_PREFIX: &str = "Ya existe un puesto llamado «";
+/// The start of the refusal of a sede name already taken.
+pub const LOCATION_TAKEN_PREFIX: &str = "Ya existe una sede llamada «";
 
 /// Which list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -63,17 +74,20 @@ pub enum Kind {
     Area,
     /// Puestos (`positions`).
     Position,
+    /// Sedes (`locations`).
+    Location,
 }
 
 impl Kind {
-    /// Both, in the tabs' order.
-    pub const ALL: [Kind; 2] = [Kind::Area, Kind::Position];
+    /// Every list, in the tabs' order.
+    pub const ALL: [Kind; 3] = [Kind::Area, Kind::Position, Kind::Location];
 
     /// Its tab of `/admin/ajustes` (`?tab=`).
     pub const fn tab(self) -> &'static str {
         match self {
             Kind::Area => "areas",
             Kind::Position => "puestos",
+            Kind::Location => "sedes",
         }
     }
 
@@ -82,13 +96,14 @@ impl Kind {
         match self {
             Kind::Area => "area",
             Kind::Position => "puesto",
+            Kind::Location => "sede",
         }
     }
 
     /// The value of [`Kind::form_key`] that opens a new one.
     pub const fn new_value(self) -> &'static str {
         match self {
-            Kind::Area => "nueva",
+            Kind::Area | Kind::Location => "nueva",
             Kind::Position => "nuevo",
         }
     }
@@ -98,6 +113,7 @@ impl Kind {
         match self {
             Kind::Area => AREA_NAME_REQUIRED,
             Kind::Position => POSITION_NAME_REQUIRED,
+            Kind::Location => LOCATION_NAME_REQUIRED,
         }
     }
 
@@ -106,6 +122,7 @@ impl Kind {
         match self {
             Kind::Area => AREA_NOT_FOUND,
             Kind::Position => POSITION_NOT_FOUND,
+            Kind::Location => LOCATION_NOT_FOUND,
         }
     }
 
@@ -114,6 +131,7 @@ impl Kind {
         match self {
             Kind::Area => AREA_TAKEN_PREFIX,
             Kind::Position => POSITION_TAKEN_PREFIX,
+            Kind::Location => LOCATION_TAKEN_PREFIX,
         }
     }
 
@@ -124,21 +142,22 @@ impl Kind {
     }
 }
 
-/// One área or position, with what uses it.
+/// One área, position or sede, with what uses it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     pub id: Uuid,
     pub name: String,
     pub description: Option<String>,
-    /// The legajos (active or not) in the área, or with the position.
+    /// The legajos (active or not) in the área, or with the position or
+    /// the sede.
     pub people: u64,
     /// Áreas: the approval rules of vacations that name it.
     pub rules: u64,
-    /// Áreas: the publications of the Muro or Noticias addressed to it.
+    /// The publications of the Muro or Noticias addressed to it.
     pub posts: u64,
 }
 
-/// A list and the legajos without an área (or a position).
+/// A list and the legajos without an área (or a position, or a sede).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Catalog {
     /// By name.
@@ -236,15 +255,6 @@ pub fn in_use_text(kind: Kind, entry: &Entry) -> Option<String> {
                     )
                 });
             }
-            match entry.posts {
-                0 => {}
-                1 => parts.push(format!(
-                    "Hay 1 publicación del Muro o de Noticias dirigida a {name}."
-                )),
-                n => parts.push(format!(
-                    "Hay {n} publicaciones del Muro o de Noticias dirigidas a {name}."
-                )),
-            }
         }
         Kind::Position => match entry.people {
             0 => {}
@@ -257,6 +267,27 @@ pub fn in_use_text(kind: Kind, entry: &Entry) -> Option<String> {
                  intentarlo."
             )),
         },
+        Kind::Location => match entry.people {
+            0 => {}
+            1 => parts.push(
+                "Tiene 1 persona asignada. Pasala a otra sede desde su perfil y volvé a \
+                 intentarlo."
+                    .to_owned(),
+            ),
+            n => parts.push(format!(
+                "Tiene {n} personas asignadas. Pasalas a otra sede desde su perfil y volvé a \
+                 intentarlo."
+            )),
+        },
+    }
+    match entry.posts {
+        0 => {}
+        1 => parts.push(format!(
+            "Hay 1 publicación del Muro o de Noticias dirigida a {name}."
+        )),
+        n => parts.push(format!(
+            "Hay {n} publicaciones del Muro o de Noticias dirigidas a {name}."
+        )),
     }
     (!parts.is_empty()).then(|| parts.join(" "))
 }
@@ -276,7 +307,7 @@ pub async fn list_catalog(kind: Kind) -> Result<Catalog, ServerFnError> {
     )
 }
 
-/// Creates (`id` empty) or updates one área or position of the caller's
+/// Creates (`id` empty) or updates one área, position or sede of the caller's
 /// company (RR.HH. only) and answers it as stored.
 #[server(input = Json)]
 pub async fn save_catalog_entry(
@@ -296,7 +327,7 @@ pub async fn save_catalog_entry(
     )
 }
 
-/// Deletes one área or position nothing uses (RR.HH. only).
+/// Deletes one área, position or sede nothing uses (RR.HH. only).
 #[server(input = Json)]
 pub async fn delete_catalog_entry(kind: Kind, id: Uuid) -> Result<(), ServerFnError> {
     use crate::auth::ssr::pool;
@@ -320,6 +351,7 @@ pub mod ssr {
     use super::*;
     use crate::auth::AuthUser;
     use crate::permissions::{ssr::AdminOnly, Permission};
+    use crate::segments::audience::ssr::posts_addressed;
 
     /// RR.HH. only: `permission`, which only Administrador holds.
     fn allowed(actor: &AuthUser, permission: AdminOnly) -> Result<(), ServerFnError> {
@@ -331,33 +363,53 @@ pub mod ssr {
         match kind {
             Kind::Area => "departments",
             Kind::Position => "positions",
+            Kind::Location => "locations",
         }
     }
 
     /// The entries of company `$1` (only `$2` when it is not NULL), by name,
     /// with what uses each. Every row that points at an entry counts, as
     /// its key does.
-    fn entries_sql(kind: Kind) -> &'static str {
+    fn entries_sql(kind: Kind) -> String {
+        // The audiences that name the entry, as `crate::segments` reads them.
+        let posts = |entry: &str, column: &str| {
+            posts_addressed(
+                &format!("{entry}.tenant_id"),
+                &format!("av.{column} = {entry}.id"),
+            )
+        };
         match kind {
-            Kind::Area => {
+            Kind::Area => format!(
                 "SELECT d.id, d.name, d.description, \
                     (SELECT count(*) FROM employees e WHERE e.department_id = d.id) AS people, \
                     (SELECT count(*) FROM leave_approver_rules r \
                      WHERE r.tenant_id = d.tenant_id AND r.department_id = d.id) AS rules, \
-                    (SELECT count(*) FROM posts p WHERE p.department_id = d.id) AS posts \
+                    {} AS posts \
                  FROM departments d \
                  WHERE d.tenant_id = $1 AND ($2::uuid IS NULL OR d.id = $2) \
-                 ORDER BY d.name, d.id"
-            }
-            Kind::Position => {
-                "SELECT p.id, p.name, p.description, \
+                 ORDER BY d.name, d.id",
+                posts("d", "department_id")
+            ),
+            Kind::Position => format!(
+                "SELECT x.id, x.name, x.description, \
                     (SELECT count(*) FROM employees e \
-                     WHERE e.tenant_id = p.tenant_id AND e.position_id = p.id) AS people, \
-                    0::bigint AS rules, 0::bigint AS posts \
-                 FROM positions p \
-                 WHERE p.tenant_id = $1 AND ($2::uuid IS NULL OR p.id = $2) \
-                 ORDER BY p.name, p.id"
-            }
+                     WHERE e.tenant_id = x.tenant_id AND e.position_id = x.id) AS people, \
+                    0::bigint AS rules, {} AS posts \
+                 FROM positions x \
+                 WHERE x.tenant_id = $1 AND ($2::uuid IS NULL OR x.id = $2) \
+                 ORDER BY x.name, x.id",
+                posts("x", "position_id")
+            ),
+            Kind::Location => format!(
+                "SELECT l.id, l.name, l.description, \
+                    (SELECT count(*) FROM employees e \
+                     WHERE e.tenant_id = l.tenant_id AND e.location_id = l.id) AS people, \
+                    0::bigint AS rules, {} AS posts \
+                 FROM locations l \
+                 WHERE l.tenant_id = $1 AND ($2::uuid IS NULL OR l.id = $2) \
+                 ORDER BY l.name, l.id",
+                posts("l", "location_id")
+            ),
         }
     }
 
@@ -391,7 +443,7 @@ pub mod ssr {
         tenant_id: Uuid,
         id: Option<Uuid>,
     ) -> Result<Vec<Entry>, ServerFnError> {
-        let rows = sqlx::query_as::<_, Row>(entries_sql(kind))
+        let rows = sqlx::query_as::<_, Row>(&entries_sql(kind))
             .bind(tenant_id)
             .bind(id)
             .fetch_all(conn)
@@ -411,6 +463,7 @@ pub mod ssr {
         let column = match kind {
             Kind::Area => "department_id",
             Kind::Position => "position_id",
+            Kind::Location => "location_id",
         };
         let without: i64 = sqlx::query_scalar(&format!(
             "SELECT count(*) FROM employees WHERE tenant_id = $1 AND {column} IS NULL"
@@ -464,7 +517,11 @@ pub mod ssr {
             sqlx::Error::Database(db)
                 if matches!(
                     db.constraint(),
-                    Some("departments_tenant_name_key" | "positions_tenant_name_ci_key")
+                    Some(
+                        "departments_tenant_name_key"
+                            | "positions_tenant_name_ci_key"
+                            | "locations_tenant_name_ci_key"
+                    )
                 ) =>
             {
                 ServerFnError::new(kind.taken(name))
@@ -475,8 +532,8 @@ pub mod ssr {
 
     /// Creates (`id` `None`) or updates an entry of `actor`'s company and
     /// answers it. Every rule is checked before anything is written; a
-    /// renamed position's text is rewritten in every legajo with it, in the
-    /// same transaction.
+    /// renamed position's or sede's text is rewritten in every legajo with
+    /// it, in the same transaction.
     pub async fn save(
         pool: &PgPool,
         actor: &AuthUser,
@@ -531,17 +588,27 @@ pub mod ssr {
                 .execute(&mut *tx)
                 .await
                 .map_err(|err| name_conflict(kind, &checked.name, err))?;
-                if kind == Kind::Position {
-                    // The text every existing screen reads.
-                    sqlx::query(
+                // The text every existing screen reads (an área's name is
+                // read from its own table).
+                let shown = match kind {
+                    Kind::Area => None,
+                    Kind::Position => Some(
                         "UPDATE employees SET position = $3 \
                          WHERE tenant_id = $1 AND position_id = $2 AND position <> $3",
-                    )
-                    .bind(tenant_id)
-                    .bind(id)
-                    .bind(&checked.name)
-                    .execute(&mut *tx)
-                    .await?;
+                    ),
+                    Kind::Location => Some(
+                        "UPDATE employees SET location = $3 \
+                         WHERE tenant_id = $1 AND location_id = $2 \
+                           AND location IS DISTINCT FROM $3",
+                    ),
+                };
+                if let Some(rewrite) = shown {
+                    sqlx::query(rewrite)
+                        .bind(tenant_id)
+                        .bind(id)
+                        .bind(&checked.name)
+                        .execute(&mut *tx)
+                        .await?;
                 }
                 id
             }
@@ -588,82 +655,134 @@ pub mod ssr {
         Ok(())
     }
 
-    /// The legajo's position as its form sends it.
+    /// The legajo's position or sede as a client sends it.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum PositionChoice<'a> {
+    pub enum EntryChoice<'a> {
         /// The form's select: an id of the list, or blank for none.
         Chosen(&'a str),
-        /// A name, as clients that write the position as text send it
-        /// (`input[position]`): blank is none, a name of the list (ignoring
-        /// case and blanks) is that position, any other joins the list.
+        /// A name, as clients that write it as text send it
+        /// (`input[position]`, `input[location]`): blank is none, a name of
+        /// the list (ignoring case and blanks) is that entry, any other
+        /// joins the list.
         Named(&'a str),
     }
 
+    /// The lists whose entry a legajo write resolves ([`resolve`]). Not the
+    /// áreas: they are never written as text, and their names may differ
+    /// only in case.
+    #[derive(Clone, Copy)]
+    enum LegajoList {
+        Position,
+        Location,
+    }
+
+    impl LegajoList {
+        const fn kind(self) -> Kind {
+            match self {
+                LegajoList::Position => Kind::Position,
+                LegajoList::Location => Kind::Location,
+            }
+        }
+
+        /// The refusal of a choice that is not one of the company.
+        const fn not_chosen(self) -> &'static str {
+            match self {
+                LegajoList::Position => POSITION_NOT_CHOSEN,
+                LegajoList::Location => LOCATION_NOT_CHOSEN,
+            }
+        }
+    }
+
     /// The position a legajo write of `tenant_id` stores for `choice`: its
-    /// id and the text the legajo shows (its name; blank without one). The
-    /// position stays locked until the transaction ends, so a rename
-    /// rewrites this legajo too and a delete sees it.
+    /// id and the text the legajo shows (its name; blank without one)
+    /// ([`resolve`]).
     pub async fn resolve_position(
         conn: &mut PgConnection,
         tenant_id: Uuid,
-        choice: PositionChoice<'_>,
+        choice: EntryChoice<'_>,
     ) -> Result<(Option<Uuid>, String), ServerFnError> {
-        let found = match choice {
-            PositionChoice::Chosen(raw) => {
+        let found = resolve(conn, tenant_id, LegajoList::Position, choice).await?;
+        Ok(found.map_or((None, String::new()), |(id, name)| (Some(id), name)))
+    }
+
+    /// The sede a legajo write of `tenant_id` stores for `choice`: its id
+    /// and the text the legajo shows (its name; NULL without one)
+    /// ([`resolve`]).
+    pub async fn resolve_location(
+        conn: &mut PgConnection,
+        tenant_id: Uuid,
+        choice: EntryChoice<'_>,
+    ) -> Result<(Option<Uuid>, Option<String>), ServerFnError> {
+        let found = resolve(conn, tenant_id, LegajoList::Location, choice).await?;
+        Ok(found.unzip())
+    }
+
+    /// The entry of `list` for `choice`, or [`LegajoList::not_chosen`] when
+    /// it is not one of `tenant_id`. The entry stays locked until the
+    /// transaction ends, so a rename rewrites this legajo too and a delete
+    /// sees it.
+    async fn resolve(
+        conn: &mut PgConnection,
+        tenant_id: Uuid,
+        list: LegajoList,
+        choice: EntryChoice<'_>,
+    ) -> Result<Option<(Uuid, String)>, ServerFnError> {
+        let (kind, not_chosen) = (list.kind(), list.not_chosen());
+        let table = table(kind);
+        match choice {
+            EntryChoice::Chosen(raw) => {
                 let raw = raw.trim();
                 if raw.is_empty() {
-                    return Ok((None, String::new()));
+                    return Ok(None);
                 }
-                let id =
-                    Uuid::parse_str(raw).map_err(|_| ServerFnError::new(POSITION_NOT_CHOSEN))?;
-                sqlx::query_as::<_, (Uuid, String)>(
-                    "SELECT id, name FROM positions WHERE id = $1 AND tenant_id = $2 FOR SHARE",
-                )
+                let id = Uuid::parse_str(raw).map_err(|_| ServerFnError::new(not_chosen))?;
+                sqlx::query_as::<_, (Uuid, String)>(&format!(
+                    "SELECT id, name FROM {table} WHERE id = $1 AND tenant_id = $2 FOR SHARE"
+                ))
                 .bind(id)
                 .bind(tenant_id)
                 .fetch_optional(&mut *conn)
                 .await?
-                .ok_or_else(|| ServerFnError::new(POSITION_NOT_CHOSEN))?
+                .ok_or_else(|| ServerFnError::new(not_chosen))
+                .map(Some)
             }
-            PositionChoice::Named(raw) => {
+            EntryChoice::Named(raw) => {
                 let name = normalize(raw);
                 if name.is_empty() {
-                    return Ok((None, String::new()));
+                    return Ok(None);
                 }
-                match position_named(&mut *conn, tenant_id, &name).await? {
-                    Some(found) => found,
-                    None => {
-                        let name = check_name(Kind::Position, &name).map_err(ServerFnError::new)?;
-                        sqlx::query(
-                            "INSERT INTO positions (tenant_id, name) VALUES ($1, $2) \
-                             ON CONFLICT (tenant_id, lower(name)) DO NOTHING",
-                        )
-                        .bind(tenant_id)
-                        .bind(&name)
-                        .execute(&mut *conn)
-                        .await?;
-                        position_named(&mut *conn, tenant_id, &name)
-                            .await?
-                            .ok_or_else(|| ServerFnError::new(POSITION_NOT_CHOSEN))?
-                    }
+                if let Some(found) = entry_named(&mut *conn, table, tenant_id, &name).await? {
+                    return Ok(Some(found));
                 }
+                let name = check_name(kind, &name).map_err(ServerFnError::new)?;
+                sqlx::query(&format!(
+                    "INSERT INTO {table} (tenant_id, name) VALUES ($1, $2) \
+                     ON CONFLICT (tenant_id, lower(name)) DO NOTHING"
+                ))
+                .bind(tenant_id)
+                .bind(&name)
+                .execute(&mut *conn)
+                .await?;
+                entry_named(&mut *conn, table, tenant_id, &name)
+                    .await?
+                    .ok_or_else(|| ServerFnError::new(not_chosen))
+                    .map(Some)
             }
-        };
-        let (id, name) = found;
-        Ok((Some(id), name))
+        }
     }
 
-    /// The position of `tenant_id` named `name` ignoring case, locked until
-    /// the transaction ends.
-    async fn position_named(
+    /// The entry of `table` of `tenant_id` named `name` ignoring case,
+    /// locked until the transaction ends.
+    async fn entry_named(
         conn: &mut PgConnection,
+        table: &'static str,
         tenant_id: Uuid,
         name: &str,
     ) -> Result<Option<(Uuid, String)>, ServerFnError> {
-        Ok(sqlx::query_as::<_, (Uuid, String)>(
-            "SELECT id, name FROM positions \
-             WHERE tenant_id = $1 AND lower(name) = lower($2) FOR SHARE",
-        )
+        Ok(sqlx::query_as::<_, (Uuid, String)>(&format!(
+            "SELECT id, name FROM {table} \
+             WHERE tenant_id = $1 AND lower(name) = lower($2) FOR SHARE"
+        ))
         .bind(tenant_id)
         .bind(name)
         .fetch_optional(conn)

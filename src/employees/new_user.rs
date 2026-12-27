@@ -104,7 +104,7 @@ pub mod ssr {
     use crate::auth::access::ssr::hash_off_runtime;
     use crate::auth::AuthUser;
     use crate::employees::access::ssr::{create_account, naming_the_holder};
-    use crate::employees::ssr::{own_rules, save_legajo_in, LegajoError};
+    use crate::employees::ssr::{own_rules, save_legajo_in, Chosen, LegajoError};
     use crate::employees::EmployeeInput;
     use crate::permissions::{ssr::AdminOnly, Permission};
 
@@ -178,7 +178,10 @@ pub mod ssr {
             None,
             input,
             None,
-            Some(position_id),
+            Chosen {
+                position_id: Some(position_id),
+                ..Chosen::default()
+            },
         )
         .await?;
         create_account(&mut tx, actor.tenant_id, employee, password_hash).await?;

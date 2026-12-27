@@ -22,7 +22,8 @@
 //!   once: the last save wins, for the whole form (no version check).
 //!
 //! [`brand`] derives and applies the colour; [`page`] is the screen;
-//! [`catalog`] and [`catalog_page`] are the Áreas and Puestos tabs.
+//! [`catalog`] and [`catalog_page`] are the Áreas, Puestos and
+//! Sedes tabs.
 
 use leptos::prelude::*;
 use leptos::server_fn::codec::Json;
@@ -39,6 +40,8 @@ mod catalog_page_tests;
 mod catalog_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod migration_0041_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod migration_0046_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod page_tests;
 #[cfg(all(test, feature = "ssr"))]
