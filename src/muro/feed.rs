@@ -167,7 +167,7 @@ fn PinnedCard(posts: Vec<PostView>, ui: FeedUi) -> impl IntoView {
 
 /// Whom a post is addressed to, under its author (Noticias too).
 #[component]
-pub(crate) fn AudienceLine(text: String) -> impl IntoView {
+pub(crate) fn PostAudience(text: String) -> impl IntoView {
     view! {
         <p
             data-audience=""
@@ -240,7 +240,7 @@ fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl Int
                 <div class="min-w-0 flex-1">
                     <p class="text-base leading-5 font-semibold text-ink">{post.author_name.clone()}</p>
                     <p class="mt-0.5 text-sm text-ink-muted">{post.created_label.clone()}</p>
-                    <AudienceLine text=audience/>
+                    <PostAudience text=audience/>
                 </div>
             </div>
             {post.title.clone().map(|title| view! {

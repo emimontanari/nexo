@@ -19,11 +19,14 @@ use std::future::Future;
 use leptos::prelude::*;
 use leptos_router::hooks::use_query_map;
 
-use super::people_dialog::{focus_first, follow_search, PeopleAnswers, PeopleDialog, PeopleView};
+use super::people_dialog::{
+    focus_first, focus_if_lost, follow_search, PeopleAnswers, PeopleDialog, PeopleView,
+};
 use super::{
     archive_value, axis_in_use_text, create_axis, create_value, delete_axis, delete_value,
-    list_axes, rename_value, update_axis, value_candidates, value_in_use_text, value_people, Axis,
-    AxisKey, AxisValue, Candidates, ValueKey, ValueUse, Visibility, VALUE_NOT_FOUND,
+    is_in_use, is_name_taken, list_axes, rename_value, update_axis, value_candidates,
+    value_in_use_text, value_people, Axis, AxisKey, AxisValue, Candidates, ValueKey, ValueUse,
+    Visibility,
 };
 use crate::attendance::clock::refusal_text;
 use crate::permissions::roles::DENIED;
@@ -46,10 +49,9 @@ pub const COUNTING: &str = "El número de cada valor cuenta a todas las personas
 
 /// The values a card shows before "Ver N más".
 const FIRST_VALUES: usize = 6;
-/// How the refusal of a taken name starts ([`super::axis_taken`],
-/// [`super::value_taken`]).
-const TAKEN: &str = "Ya existe un";
 const FORM_ID: &str = "seg-form";
+/// The dashed card that creates an axis.
+const NEW_AXIS_ID: &str = "seg-nueva";
 /// A refusal over the page or a card.
 const ALERT: &str = "rounded-control bg-danger-subtle px-4 py-3 text-sm text-danger-fg";
 
@@ -86,6 +88,18 @@ impl Ask {
         }
     }
 
+    /// The controls, by id, for the focus once its change is made and the
+    /// cards are rebuilt: the one that opened it, or else one of its card.
+    fn back(&self) -> Vec<String> {
+        match self {
+            Ask::NewAxis | Ask::DeleteAxis(_) => vec![NEW_AXIS_ID.to_owned()],
+            Ask::EditAxis(axis) => vec![format!("{}-trigger", menu_id(axis.key))],
+            Ask::NewValue { axis, .. } => vec![add_id(*axis)],
+            Ask::EditValue { value, .. } => vec![edit_id(value.key), add_id(value.key.axis)],
+            Ask::DeleteValue { value, .. } => vec![delete_id(value.key), add_id(value.key.axis)],
+        }
+    }
+
     /// Who will see a renamed value.
     fn renamed_for(&self) -> Option<String> {
         let Ask::EditValue { value, .. } = self else {
@@ -118,8 +132,14 @@ pub struct PageUi {
     pub visibility: RwSignal<String>,
     /// A change is on its way: one at a time.
     pub busy: RwSignal<bool>,
-    /// Why the last change did not go through.
+    /// The dialog that sent the change on its way (`None`: the page itself,
+    /// «Desarchivar»): only that one waits for the answer.
+    sender: RwSignal<Option<Ask>>,
+    /// Why the last change the open dialog sent did not go through.
     pub failed: RwSignal<Option<String>>,
+    /// Why a change with no dialog to say it did not go through: one the
+    /// page sent, or one whose dialog was closed meanwhile.
+    pub alert: RwSignal<Option<String>>,
     /// The name the last change sent: a taken one is said under the field
     /// while it is the one typed.
     sent: RwSignal<String>,
@@ -129,6 +149,9 @@ pub struct PageUi {
     pub expanded: RwSignal<Vec<AxisKey>>,
     /// What the last change did.
     pub notice: RwSignal<Option<String>>,
+    /// Where the focus goes if the grid the last change rebuilds takes away
+    /// the control that had it: the first of these ids on screen.
+    pub back: RwSignal<Vec<String>>,
 }
 
 impl PageUi {
@@ -138,11 +161,14 @@ impl PageUi {
             name: RwSignal::new(String::new()),
             visibility: RwSignal::new(Visibility::Everyone.slug().to_owned()),
             busy: RwSignal::new(false),
+            sender: RwSignal::new(None),
             failed: RwSignal::new(None),
+            alert: RwSignal::new(None),
             sent: RwSignal::new(String::new()),
             refresh: RwSignal::new(0),
             expanded: RwSignal::new(Vec::new()),
             notice: RwSignal::new(None),
+            back: RwSignal::new(Vec::new()),
         }
     }
 
@@ -156,12 +182,19 @@ impl PageUi {
         self.name.set(name);
         self.visibility.set(visibility.slug().to_owned());
         self.failed.set(None);
+        self.alert.set(None);
         self.notice.set(None);
         self.ask.set(Some(ask));
     }
 
-    fn close(self) {
-        if !self.busy.get_untracked() {
+    /// Whether the change on its way is the one the open dialog sent.
+    fn sending(self) -> bool {
+        self.busy.get() && self.sender.with(Option::is_some)
+    }
+
+    /// Closes the dialog, unless it waits for its answer.
+    pub(super) fn close(self) {
+        if !untrack(|| self.sending()) {
             self.failed.set(None);
             self.ask.set(None);
         }
@@ -174,23 +207,39 @@ impl PageUi {
             return false;
         }
         self.busy.set(true);
+        self.sender.set(self.ask.get_untracked());
         self.failed.set(None);
+        self.alert.set(None);
         self.notice.set(None);
         self.sent.set(self.name.get_untracked());
         true
     }
 
-    /// The server's `answer`: done, the dialog closes, everything is read
-    /// again and the message says it; refused, it stays open and says why.
+    /// The server's `answer`: done, the dialog that sent the change closes,
+    /// everything is read again and the message says it; refused, it stays
+    /// open and says why. A change the page sent touches no dialog, and the
+    /// page says why.
     pub fn answered(self, answer: Result<String, ServerFnError>) {
         self.busy.set(false);
+        let sender = self.sender.get_untracked();
+        self.sender.set(None);
         match answer {
             Ok(done) => {
-                self.ask.set(None);
+                if let Some(sender) = sender {
+                    self.ask.set(None);
+                    self.back.set(sender.back());
+                }
                 self.refresh.update(|n| *n += 1);
                 self.notice.set(Some(done));
             }
-            Err(err) => self.failed.set(Some(refusal_text(&err))),
+            Err(err) => {
+                let says = if sender.is_some() {
+                    self.failed
+                } else {
+                    self.alert
+                };
+                says.set(Some(refusal_text(&err)));
+            }
         }
     }
 
@@ -212,7 +261,7 @@ impl PageUi {
     fn name_error(self) -> Option<String> {
         let same = |a: &str, b: &str| normalize(a).to_lowercase() == normalize(b).to_lowercase();
         self.failed.get().filter(|message| {
-            message.starts_with(TAKEN)
+            is_name_taken(message)
                 && self
                     .name
                     .with(|typed| self.sent.with(|sent| same(typed, sent)))
@@ -351,13 +400,6 @@ pub fn SegmentationPage() -> impl IntoView {
     }
     // While the people dialog is open, it says the message itself.
     let notice = Signal::derive(move || ui.notice.get().filter(|_| value.with(Option::is_none)));
-    // A refusal with no dialog to say it ("Desarchivar").
-    let failure = move || {
-        ui.failed
-            .get()
-            .filter(|_| ui.ask.with(Option::is_none))
-            .map(|message| view! { <p role="alert" class=format!("{ALERT} mb-4")>{message}</p> })
-    };
     let answers = PeopleAnswers {
         axes,
         people,
@@ -373,7 +415,7 @@ pub fn SegmentationPage() -> impl IntoView {
                 </PageActions>
             </PageHeader>
             <NoticeRegion notice class="mb-4"/>
-            {failure}
+            <PageAlert ui/>
             <p class="mb-4 text-sm text-ink-muted">{COUNTING}</p>
             <Transition fallback=|| view! { <Skeleton kind=SkeletonKind::Card class="h-80"/> }>
                 {move || Suspend::new(async move {
@@ -414,9 +456,41 @@ pub(super) fn NoticeRegion(
     }
 }
 
+/// [`PageUi::alert`].
+#[component]
+pub(super) fn PageAlert(ui: PageUi) -> impl IntoView {
+    move || {
+        ui.alert
+            .get()
+            .map(|message| view! { <p role="alert" class=format!("{ALERT} mb-4")>{message}</p> })
+    }
+}
+
 /// The id of the count of `value` in its card (what opens its people).
 fn count_id(value: ValueKey) -> String {
     format!("seg-{}", value.slug())
+}
+
+/// The ids of what is done with `value`.
+fn edit_id(value: ValueKey) -> String {
+    format!("{}-editar", count_id(value))
+}
+
+fn delete_id(value: ValueKey) -> String {
+    format!("{}-eliminar", count_id(value))
+}
+
+/// The id of the title of the card of `axis`, and of what is done with it.
+fn axis_id(axis: AxisKey) -> String {
+    format!("seg-eje-{}", axis.slug())
+}
+
+fn menu_id(axis: AxisKey) -> String {
+    format!("{}-acciones", axis_id(axis))
+}
+
+fn add_id(axis: AxisKey) -> String {
+    format!("{}-agregar", axis_id(axis))
 }
 
 /// "Ver las 6 personas", "Ver a la persona".
@@ -440,6 +514,11 @@ pub(super) fn deactivated(value: &AxisValue) -> String {
 /// The cards of every axis and the dashed one that creates another.
 #[component]
 pub fn Grid(axes: Vec<Axis>, ui: PageUi) -> impl IntoView {
+    // In the browser, when a change rebuilds the cards.
+    Effect::new(move |_| {
+        let back = ui.back.try_update_untracked(std::mem::take);
+        focus_if_lost(back.unwrap_or_default());
+    });
     let first = axes.iter().all(|axis| axis.system);
     let cards = axes
         .into_iter()
@@ -450,6 +529,7 @@ pub fn Grid(axes: Vec<Axis>, ui: PageUi) -> impl IntoView {
             {cards}
             <button
                 type="button"
+                id=NEW_AXIS_ID
                 class="flex min-h-48 w-full flex-col items-center justify-center gap-2 rounded-card border-2 border-dashed border-line-strong p-5 font-semibold text-brand-700 transition-colors hover:border-brand-600 hover:bg-brand-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
                 on:click=move |_| ui.open(Ask::NewAxis)
             >
@@ -479,7 +559,7 @@ fn managed_in(axis: AxisKey) -> Option<(Kind, &'static str)> {
 #[component]
 fn AxisCard(axis: Axis, ui: PageUi) -> impl IntoView {
     let key = axis.key;
-    let title_id = format!("seg-eje-{}", key.slug());
+    let title_id = axis_id(key);
     let name = axis.name.clone();
     let corner = if axis.system {
         view! { <StatusPill tone=StatusTone::Neutral>"De sistema"</StatusPill> }.into_any()
@@ -497,7 +577,7 @@ fn AxisCard(axis: Axis, ui: PageUi) -> impl IntoView {
                     _ => {}
                 }
                 label=format!("Acciones de {name}")
-                id=format!("{title_id}-acciones")
+                id=menu_id(key)
             />
         }
         .into_any()
@@ -513,6 +593,7 @@ fn AxisCard(axis: Axis, ui: PageUi) -> impl IntoView {
                 <Button
                     icon=IconName::CirclePlus
                     class="w-full"
+                    attr:id=add_id(key)
                     attr:aria-label=format!("Agregar valor a {name}")
                     on:click=move |_| ui.open(Ask::NewValue { axis: key, axis_name: axis_name.clone() })
                 >
@@ -611,7 +692,8 @@ fn AxisValues(
 /// the company's own, what can be done with it.
 #[component]
 fn ValueLine(value: AxisValue, axis_name: String, ui: PageUi) -> impl IntoView {
-    let own = matches!(value.key.axis, AxisKey::Custom(_));
+    let key = value.key;
+    let own = matches!(key.axis, AxisKey::Custom(_));
     let name = value.name.clone();
     let count = value.people_total;
     let people = if count > 0 || own {
@@ -671,6 +753,7 @@ fn ValueLine(value: AxisValue, axis_name: String, ui: PageUi) -> impl IntoView {
                 label=format!("Editar {name}")
                 variant=ButtonVariant::Text
                 size=ButtonSize::Sm
+                attr:id=edit_id(key)
                 on:click=move |_| ui.open(edit.clone())
             />
             <IconButton
@@ -678,6 +761,7 @@ fn ValueLine(value: AxisValue, axis_name: String, ui: PageUi) -> impl IntoView {
                 label=format!("Eliminar {name}")
                 variant=ButtonVariant::Text
                 size=ButtonSize::Sm
+                attr:id=delete_id(key)
                 on:click=move |_| ui.open(remove.clone())
             />
         }
@@ -784,7 +868,8 @@ fn FormDialog(ui: PageUi) -> impl IntoView {
                     })}
                 </div>
                 {visibility}
-                {move || ui.failed.get().filter(|_| taken.with(Option::is_none)).map(|message| view! {
+                // A taken name is only said under it, while it is the one typed.
+                {move || ui.failed.get().filter(|message| !is_name_taken(message)).map(|message| view! {
                     <p role="alert" class="text-sm text-danger-fg">{message}</p>
                 })}
             </form>
@@ -802,7 +887,7 @@ fn FormDialog(ui: PageUi) -> impl IntoView {
             <DialogFooter slot>
                 <Button variant=ButtonVariant::Text on:click=move |_| ui.close()>"Cancelar"</Button>
                 <Button kind=ButtonType::Submit disabled=blocked attr:form=FORM_ID>
-                    {move || if ui.busy.get() { "Guardando…" } else { "Guardar" }}
+                    {move || if ui.sending() { "Guardando…" } else { "Guardar" }}
                 </Button>
             </DialogFooter>
         </Dialog>
@@ -814,7 +899,8 @@ fn FormDialog(ui: PageUi) -> impl IntoView {
 struct Deletion {
     title: String,
     text: String,
-    /// It cannot go: the page saw who uses it, or the server refused.
+    /// It cannot go because it is in use: as the page read it, or as the
+    /// server refused it. Any other failure is not this.
     refused: bool,
     /// The button that deletes.
     submit: &'static str,
@@ -824,9 +910,9 @@ struct Deletion {
     archivable: Option<AxisValue>,
 }
 
-/// The delete dialog of `ask`, when it is one, after the server's refusal
-/// `failed`, if any.
-fn deletion(ask: &Ask, failed: Option<String>) -> Option<Deletion> {
+/// The delete dialog of `ask`, when it is one; `in_use` is the server's
+/// refusal because something uses it by now ([`is_in_use`]).
+fn deletion(ask: &Ask, in_use: Option<String>) -> Option<Deletion> {
     const GONE: &str = "Deja de aparecer en los perfiles y al elegir la audiencia, y no se puede \
         deshacer.";
     let used = |used: ValueUse| used.any().then_some(used);
@@ -867,8 +953,7 @@ fn deletion(ask: &Ask, failed: Option<String>) -> Option<Deletion> {
         }
         _ => return None,
     };
-    let missing = failed.as_deref() == Some(VALUE_NOT_FOUND);
-    let why = failed.or(why);
+    let why = in_use.or(why);
     let refused = why.is_some();
     Some(Deletion {
         title: if refused {
@@ -882,9 +967,7 @@ fn deletion(ask: &Ask, failed: Option<String>) -> Option<Deletion> {
         people: value
             .filter(|value| value.people_total > 0)
             .map(|value| (PeopleView::list(value.key), value.people_total)),
-        archivable: value
-            .filter(|value| refused && !value.archived && !missing)
-            .cloned(),
+        archivable: value.filter(|value| refused && !value.archived).cloned(),
     })
 }
 
@@ -892,10 +975,16 @@ fn deletion(ask: &Ask, failed: Option<String>) -> Option<Deletion> {
 #[component]
 fn DeleteDialog(ui: PageUi) -> impl IntoView {
     let shown = Memo::new(move |_| {
-        let failed = ui.failed.get();
+        let in_use = ui.failed.get().filter(|why| is_in_use(why));
         ui.ask
-            .with(|ask| ask.as_ref().and_then(|ask| deletion(ask, failed)))
+            .with(|ask| ask.as_ref().and_then(|ask| deletion(ask, in_use)))
     });
+    // Any other failure leaves the question, to try again.
+    let failure = move || {
+        ui.failed.get().filter(|why| !is_in_use(why)).map(
+            |message| view! { <p role="alert" class="mt-3 text-sm text-danger-fg">{message}</p> },
+        )
+    };
     let title = Signal::derive(move || {
         shown.with(|shown| shown.as_ref().map(|d| d.title.clone()).unwrap_or_default())
     });
@@ -967,6 +1056,7 @@ fn DeleteDialog(ui: PageUi) -> impl IntoView {
             id="seg-eliminar"
         >
             <p>{move || shown.with(|shown| shown.as_ref().map(|d| d.text.clone()))}</p>
+            {failure}
             <DialogFooter slot>{answers}</DialogFooter>
         </Dialog>
     }

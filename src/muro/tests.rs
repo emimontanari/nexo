@@ -6,6 +6,7 @@ use crate::auth::Role;
 use crate::employees::ssr as legajo;
 use crate::employees::EmployeeInput;
 use crate::segments::audience::{Audience, AudienceReach};
+use crate::segments::audience_picker::{AudienceDialog, Picker, AXES_UNAVAILABLE};
 use crate::segments::{AxisKey, ValueKey, VALUE_NOT_FOUND};
 use crate::tenant::DEMO_ORG_ID;
 use crate::test_support::{attr, has_class, links, nesting_violations, open_tags};
@@ -796,6 +797,69 @@ async fn quick_access_follows_the_role(pool: sqlx::PgPool) {
             .any(|(href, _)| href == "/panel/aprobaciones"),
         "a stored leader without reports has no approvals tile: {card}"
     );
+}
+
+/// When the axes cannot be read, a post can still go to everybody.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_composer_works_without_the_axes(pool: sqlx::PgPool) {
+    user_with_legajo(&pool, "ana@nexo.test", "Ana", Role::Employee, None).await;
+    let app = app(pool.clone());
+    let session = login(&app, "ana@nexo.test").await;
+    sqlx::query("ALTER TABLE segment_values RENAME TO segment_values_away")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for path in ["/panel", "/panel/muro"] {
+        let (status, body) = page(&app, path, &session).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let composer = region(&body, r#"data-muro="composer""#);
+        for text in [">Toda la empresa</span>", "Alcance: 1 persona<", "Publicar"] {
+            assert!(composer.contains(text), "{path}: {text}: {composer}");
+        }
+    }
+    let everyone = Audience::Everyone.to_field();
+    let form = form_body(&[
+        ("kind", "post"),
+        ("audience", &everyone),
+        ("body", "Para todos"),
+    ]);
+    let (status, _, answer) =
+        post(&app, crate::comms::CreatePost::PATH, &form, Some(&session)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (_, body) = page(&app, "/panel/muro", &session).await;
+    assert!(body.contains("Para todos"), "{body}");
+}
+
+/// The dialog of the composer then has «Segmentar» off and says why.
+#[test]
+fn the_audience_dialog_says_why_it_cannot_segment() {
+    let dialog = |unavailable: bool| {
+        Owner::new().with(|| {
+            view! {
+                <AudienceDialog
+                    saved=Picker::new(Ok(1))
+                    draft=Picker::new(Ok(1))
+                    open=RwSignal::new(true)
+                    axes=Vec::new()
+                    unavailable
+                    asked=RwSignal::new(None)
+                />
+            }
+            .to_html()
+        })
+    };
+    let html = dialog(true);
+    assert!(html.contains(AXES_UNAVAILABLE), "{html}");
+    let segment = open_tags(&html, r#"value="segmentar""#)[0];
+    assert!(segment.contains(" disabled"), "{segment}");
+    let everyone = open_tags(&html, r#"value="todos""#)[0];
+    assert!(everyone.contains(" checked"), "{everyone}");
+    assert!(!everyone.contains(" disabled"), "{everyone}");
+    // With the axes read, as before.
+    let html = dialog(false);
+    assert!(!html.contains(AXES_UNAVAILABLE), "{html}");
+    let segment = open_tags(&html, r#"value="segmentar""#)[0];
+    assert!(!segment.contains(" disabled"), "{segment}");
 }
 
 #[sqlx::test(migrations = "./migrations")]

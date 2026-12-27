@@ -24,12 +24,15 @@ use crate::ui::{Avatar, Button, ButtonType, Icon, IconName};
 #[component]
 pub(super) fn Composer(
     viewer: super::data::Viewer,
-    /// What the viewer may address a post to.
-    axes: Vec<AudienceAxis>,
+    /// What the viewer may address a post to besides the whole company
+    /// (`None`: it could not be read).
+    axes: Option<Vec<AudienceAxis>>,
     /// The reach of the whole company, or why it is not known.
     everyone: Result<u64, String>,
     refresh: RwSignal<i64>,
 ) -> impl IntoView {
+    let unavailable = axes.is_none();
+    let axes = axes.unwrap_or_default();
     let create = ServerAction::<CreatePost>::new();
     let result = create.value();
     let pending = create.pending();
@@ -132,7 +135,7 @@ pub(super) fn Composer(
             </ActionForm>
         </section>
         // Outside the form: nothing in them is sent with the post.
-        <AudienceDialog saved draft open axes=axes.clone() asked/>
+        <AudienceDialog saved draft open axes=axes.clone() unavailable asked/>
         <ReachedDialog asked axes/>
     }
 }

@@ -40,6 +40,11 @@ pub const REACHES_NOBODY: &str = "Nadie cumple con todo lo que elegiste. Sacá u
 /// An archived value in a new audience (S8).
 pub const ARCHIVED_CHOSEN: &str =
     "Elegiste un valor que se archivó: ya no se puede usar en una audiencia nueva.";
+/// The most values an audience has: more is not something chosen by hand.
+pub const MAX_VALUES: usize = 200;
+/// An audience with more than [`MAX_VALUES`].
+pub const TOO_MANY_VALUES: &str =
+    "Elegiste demasiados valores: una audiencia puede tener hasta 200.";
 /// An audience the server cannot read.
 pub const AUDIENCE_INVALID: &str = "La audiencia no es válida.";
 

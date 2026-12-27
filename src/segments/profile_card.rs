@@ -128,13 +128,21 @@ impl Default for SegmentsUi {
     }
 }
 
-/// Who sees an axis, under its value on the console's profile.
-fn seen_by(visibility: Visibility) -> AnyView {
-    let (icon, text) = match visibility {
-        Visibility::Everyone => (IconName::Users, "Visible para todos"),
-        narrower => (IconName::Lock, narrower.label()),
+/// Who sees an axis, as the console's profile says it, read or edited.
+fn seen_by(visibility: Visibility) -> &'static str {
+    match visibility {
+        Visibility::Everyone => "Visible para todos",
+        narrower => narrower.label(),
+    }
+}
+
+/// [`seen_by`], under the value of the axis.
+fn seen_by_line(visibility: Visibility) -> AnyView {
+    let icon = match visibility {
+        Visibility::Everyone => IconName::Users,
+        _ => IconName::Lock,
     };
-    lock_line(icon, text.to_owned())
+    lock_line(icon, seen_by(visibility).to_owned())
 }
 
 fn lock_line(icon: IconName, text: String) -> AnyView {
@@ -176,7 +184,7 @@ fn axis_line(axis: &PersonAxis) -> AnyView {
             <dt class="text-sm text-ink-muted [overflow-wrap:anywhere]">{axis.name.clone()}</dt>
             <dd>
                 {value}
-                {own.then(|| seen_by(axis.visibility))}
+                {own.then(|| seen_by_line(axis.visibility))}
             </dd>
         </div>
     }
@@ -312,10 +320,6 @@ fn SegmentsForm(
                 .chain(offered)
                 .map(|(value, label)| SelectOption::new(value.key.id.to_string(), label))
                 .collect();
-            let help = match axis.visibility {
-                Visibility::Everyone => "Visible para todos",
-                narrower => narrower.label(),
-            };
             let error = Signal::derive(move || {
                 ui.errors.with(|errors| {
                     errors
@@ -331,7 +335,7 @@ fn SegmentsForm(
                     options
                     placeholder="Sin asignar"
                     id=format!("perfil-segmento-{}", key.slug())
-                    help
+                    help=seen_by(axis.visibility)
                     error
                     disabled=ui.busy
                 />

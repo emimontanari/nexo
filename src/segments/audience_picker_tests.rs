@@ -101,10 +101,10 @@ fn choose(picker: Picker, values: &[ValueKey], reach: Option<Result<u64, String>
     }
     if let Some(reach) = reach {
         let current = picker.audience();
-        let asked = current.clone().expect("a selection");
-        picker
-            .reach
-            .update(|state| state.answered(current.as_ref(), asked, reach));
+        picker.reach.update(|state| {
+            let number = state.ask(current.as_ref().expect("a selection"));
+            state.answered(current.as_ref(), number.expect("asked"), reach);
+        });
     }
 }
 
@@ -373,24 +373,149 @@ fn a_late_answer_for_an_older_selection_changes_nothing() {
     assert_eq!(reach.shown(Some(&everyone)), Shown::Count(54));
     assert_eq!(reach.shown(None), Shown::Nothing);
     // One value asked, and then another one.
+    let first = reach.ask(&one).unwrap();
     assert_eq!(reach.shown(Some(&one)), Shown::Loading);
+    let second = reach.ask(&two).unwrap();
     assert_eq!(reach.shown(Some(&two)), Shown::Loading);
-    // The older answer arrives, last or first: it is not of what is chosen.
-    reach.answered(Some(&two), one.clone(), Ok(19));
+    // The older answer arrives, first or last: it is not of what is chosen.
+    reach.answered(Some(&two), first, Ok(19));
     assert_eq!(reach.shown(Some(&two)), Shown::Loading);
-    reach.answered(Some(&two), two.clone(), Ok(34));
+    reach.answered(Some(&two), second, Ok(34));
     assert_eq!(reach.shown(Some(&two)), Shown::Count(34));
-    reach.answered(Some(&two), one.clone(), Ok(19));
+    reach.answered(Some(&two), first, Ok(19));
     assert_eq!(reach.shown(Some(&two)), Shown::Count(34));
-    // Nor one that arrives with nothing chosen.
-    reach.answered(None, one.clone(), Ok(19));
-    assert_eq!(reach.shown(Some(&one)), Shown::Loading);
-    // A failure is of its selection too, until it is asked again.
-    reach.answered(Some(&one), one.clone(), Err("Sin red.".into()));
+    // Nor one that arrives with nothing chosen, or something not asked yet.
+    for now in [None, Some(&two)] {
+        let number = reach.ask(&one).unwrap();
+        reach.answered(now, number, Ok(19));
+        assert_eq!(reach.shown(Some(&one)), Shown::Loading);
+        assert_eq!(reach.shown(Some(&two)), Shown::Count(34));
+    }
+    // A failure is of its selection too.
+    let number = reach.ask(&one).unwrap();
+    reach.answered(Some(&one), number, Err("Sin red.".into()));
     assert_eq!(reach.shown(Some(&one)), Shown::Failed("Sin red.".into()));
     assert_eq!(reach.shown(Some(&two)), Shown::Loading);
-    reach.answered(Some(&one), one.clone(), Ok(19));
+}
+
+/// «Reintentar»: one request at a time, and the last one asked decides.
+#[test]
+fn a_reach_that_failed_is_asked_again_once() {
+    let one = Audience::of(vec![deposito()]);
+    let two = Audience::of(vec![reparto()]);
+    let three = Audience::of(vec![rosario()]);
+    let mut reach = Reach::known(one.clone(), Err("Sin red.".into()));
+    assert_eq!(reach.shown(Some(&one)), Shown::Failed("Sin red.".into()));
+    let again = reach.ask(&one).expect("the first click asks");
+    assert_eq!(reach.shown(Some(&one)), Shown::Loading, "it is being asked");
+    assert_eq!(reach.ask(&one), None, "the second one does not");
+    reach.answered(Some(&one), again, Ok(19));
     assert_eq!(reach.shown(Some(&one)), Shown::Count(19));
+    // An answer that already arrived changes nothing if it comes again.
+    reach.answered(Some(&one), again, Err("Sin red.".into()));
+    assert_eq!(reach.shown(Some(&one)), Shown::Count(19));
+    assert_eq!(reach.ask(&one), None, "known, there is nothing to ask");
+    // Chosen, left and chosen again: the first request fails after the
+    // second one, or before it, and neither replaces what the second says.
+    for late_first in [true, false] {
+        let first = reach.ask(&two).unwrap();
+        reach.ask(&three).unwrap();
+        let second = reach.ask(&two).expect("another one is on its way");
+        if late_first {
+            reach.answered(Some(&two), second, Ok(7));
+            reach.answered(Some(&two), first, Err("Sin red.".into()));
+        } else {
+            reach.answered(Some(&two), first, Err("Sin red.".into()));
+            assert_eq!(reach.shown(Some(&two)), Shown::Loading);
+            reach.answered(Some(&two), second, Ok(7));
+        }
+        assert_eq!(reach.shown(Some(&two)), Shown::Count(7));
+        reach = Reach::known(one.clone(), Ok(19));
+    }
+}
+
+/// The dialog of the wall starts from what the composer knows, never from a
+/// request that will answer the composer.
+#[test]
+fn a_copy_does_not_wait_for_the_request_of_another() {
+    Owner::new().with(|| {
+        let (saved, draft) = (
+            Picker::new(Err("Sin red.".into())),
+            Picker::new(Err("Sin red.".into())),
+        );
+        let ask = |picker: Picker| {
+            let asked = picker.audience().unwrap();
+            picker.reach.try_update(|reach| reach.ask(&asked)).flatten()
+        };
+        ask(saved).unwrap();
+        let old = ask(draft).unwrap();
+        draft.copy_from(saved);
+        assert_eq!(draft.shown(), Shown::Failed("Sin red.".into()));
+        // What it had asked before being filled again does not count.
+        let new = ask(draft).expect("it can be asked again");
+        let everyone = Audience::Everyone;
+        draft
+            .reach
+            .update(|reach| reach.answered(Some(&everyone), old, Ok(1)));
+        assert_eq!(draft.shown(), Shown::Loading);
+        draft
+            .reach
+            .update(|reach| reach.answered(Some(&everyone), new, Ok(54)));
+        assert_eq!(draft.shown(), Shown::Count(54));
+    });
+}
+
+/// What can be published to, and what the form sends meanwhile.
+#[test]
+fn only_a_selection_known_to_reach_somebody_is_ready() {
+    Owner::new().with(|| {
+        let picker = Picker::new(Err("Sin red.".into()));
+        // The whole company does not need its number.
+        assert!(picker.ready());
+        assert_eq!(picker.field(), Audience::Everyone.to_field());
+        picker.segment(true, None);
+        assert!(!picker.ready(), "nothing marked");
+        assert_eq!(picker.field(), Audience::Segments(Vec::new()).to_field());
+        for (reach, ready) in [
+            (None, false),
+            (Some(Err("Sin red.".to_owned())), false),
+            (Some(Ok(0)), false),
+            (Some(Ok(1)), true),
+        ] {
+            picker.reset();
+            choose(picker, &[deposito()], reach.clone());
+            assert_eq!(picker.ready(), ready, "{reach:?}");
+            assert_eq!(picker.field(), Audience::of(vec![deposito()]).to_field());
+            picker.reach.set(Reach::known(Audience::Everyone, Ok(54)));
+        }
+    });
+}
+
+/// Each state of the reach has its own text, for who may open the list of
+/// people and for who may not.
+#[test]
+fn the_reach_tells_loading_count_and_failure_apart() {
+    let states: [(Option<Result<u64, String>>, &str); 5] = [
+        (None, "Alcance: …"),
+        (Some(Ok(0)), "Alcance: 0 personas"),
+        (Some(Ok(1)), "Alcance: 1 persona"),
+        (Some(Ok(14)), "Alcance: 14 personas"),
+        (Some(Err("Sin red.".into())), "Alcance no disponible"),
+    ];
+    for held in [rrhh, colleague] {
+        for (reach, text) in &states {
+            let reach = reach.clone();
+            let html = render(held(), move || {
+                let picker = Picker::new(Ok(54));
+                choose(picker, &[deposito()], reach);
+                view! { <ReachPill picker id="alcance" asked=RwSignal::new(None)/> }
+            });
+            assert!(html.contains(&format!(">{text}<")), "{text}: {html}");
+            for (_, other) in states.iter().filter(|(_, other)| other != text) {
+                assert!(!html.contains(&format!(">{other}<")), "{other}: {html}");
+            }
+        }
+    }
 }
 
 #[test]

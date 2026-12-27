@@ -257,6 +257,12 @@ async fn the_people_of_a_value_in_every_state_of_the_url(pool: sqlx::PgPool) {
         ],
     );
 
+    let body = page(&app, &at(camioneros, "&buscar=rodrigues"), &admin).await;
+    has(
+        &body,
+        &["Buscamos en la única persona de este valor. Probá con otro nombre o con el email."],
+    );
+
     // Nobody yet.
     let body = page(&app, &at(vacio, ""), &admin).await;
     has(

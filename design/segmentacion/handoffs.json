@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "chosen": "02-personas-de-un-valor.html",
+  "handoffs": {
+    "01-segmentacion.html": {
+      "status": "implemented",
+      "queued": false,
+      "sentAt": "2026-12-23T20:56:31.828Z",
+      "startedAt": null,
+      "implementedAt": "2026-12-23T20:56:31.828Z",
+      "previewUrl": "http://localhost:3090/admin/segmentacion"
+    },
+    "04-segmentos-en-el-perfil.html": {
+      "status": "implemented",
+      "queued": false,
+      "sentAt": "2026-12-23T20:56:31.839Z",
+      "startedAt": null,
+      "implementedAt": "2026-12-23T20:56:31.839Z",
+      "previewUrl": "http://localhost:3090/admin/usuarios"
+    },
+    "03-selector-de-audiencia.html": {
+      "status": "implemented",
+      "queued": false,
+      "sentAt": "2026-12-23T20:56:31.853Z",
+      "startedAt": null,
+      "implementedAt": "2026-12-23T20:56:31.853Z",
+      "previewUrl": "http://localhost:3090/panel/muro"
+    },
+    "02-personas-de-un-valor.html": {
+      "status": "implemented",
+      "queued": false,
+      "sentAt": "2026-12-23T20:56:31.859Z",
+      "startedAt": null,
+      "implementedAt": "2026-12-23T20:56:31.859Z",
+      "previewUrl": "http://localhost:3090/admin/segmentacion"
+    }
+  }
+}

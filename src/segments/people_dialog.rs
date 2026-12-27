@@ -131,16 +131,29 @@ pub(super) fn follow_search(view: Memo<Option<PeopleView>>, search: RwSignal<Str
 /// Focuses the first of the elements `ids` on screen, once the change being
 /// rendered is there.
 pub(super) fn focus_first(ids: Vec<String>) {
+    request_animation_frame(move || focus_now(&ids));
+}
+
+/// [`focus_first`], only if nothing has the focus by then (what had it is
+/// gone): whoever moved on stays where they are.
+pub(super) fn focus_if_lost(ids: Vec<String>) {
     request_animation_frame(move || {
-        use leptos::wasm_bindgen::JsCast;
-        let found = ids
-            .iter()
-            .find_map(|id| document().get_element_by_id(id))
-            .and_then(|found| found.dyn_into::<leptos::web_sys::HtmlElement>().ok());
-        if let Some(found) = found {
-            let _ = found.focus();
+        let active = document().active_element();
+        if active.is_none_or(|active| active.tag_name() == "BODY") {
+            focus_now(&ids);
         }
     });
+}
+
+fn focus_now(ids: &[String]) {
+    use leptos::wasm_bindgen::JsCast;
+    let found = ids
+        .iter()
+        .find_map(|id| document().get_element_by_id(id))
+        .and_then(|found| found.dyn_into::<leptos::web_sys::HtmlElement>().ok());
+    if let Some(found) = found {
+        let _ = found.focus();
+    }
 }
 
 /// What the page reads for the dialog, each answer with the view it was
@@ -244,12 +257,38 @@ pub(super) fn asked_again(head: Head, person: Candidate) -> Result<Confirm, Stri
             person,
             again: true,
         }),
-        None => Err(format!(
-            "{} ya no tiene otro valor de {}: agregalo de nuevo desde la búsqueda.",
-            full_name(&person.first_name, &person.last_name),
-            head.axis_name,
-        )),
+        None => Err(left_without(&head, &person)),
     }
+}
+
+/// What to say of `person`, who no longer has the other value they had.
+fn left_without(head: &Head, person: &Candidate) -> String {
+    format!(
+        "{} ya no tiene otro valor de {}: agregalo de nuevo desde la búsqueda.",
+        full_name(&person.first_name, &person.last_name),
+        head.axis_name,
+    )
+}
+
+/// What the page says of a change about `head` answered with its dialog
+/// closed; nothing if it was made.
+fn not_made(head: &Head, answer: Result<Given, ServerFnError>) -> Option<String> {
+    let why = match answer {
+        Ok(Given::Done(_)) => return None,
+        Ok(Given::Changed(person)) => match &person.current {
+            Some(current) => format!(
+                "{} hoy tiene {}.",
+                full_name(&person.first_name, &person.last_name),
+                current.name
+            ),
+            None => left_without(head, &person),
+        },
+        Err(err) => refusal_text(&err),
+    };
+    Some(format!(
+        "No se guardó el último cambio en las personas de {}. {why}",
+        head.value.name
+    ))
 }
 
 /// The value the dialog is about, by name.
@@ -271,7 +310,7 @@ fn head(axes: &[Axis], key: ValueKey) -> Option<Head> {
 
 /// What the dialog remembers above its lists.
 #[derive(Clone, Copy)]
-struct DialogUi {
+pub(super) struct DialogUi {
     page: PageUi,
     view: Memo<Option<PeopleView>>,
     /// As typed (the URL follows it).
@@ -283,6 +322,21 @@ struct DialogUi {
 }
 
 impl DialogUi {
+    pub(super) fn new(
+        page: PageUi,
+        view: Memo<Option<PeopleView>>,
+        search: RwSignal<String>,
+    ) -> Self {
+        Self {
+            page,
+            view,
+            search,
+            confirm: RwSignal::new(None),
+            busy: RwSignal::new(false),
+            failed: RwSignal::new(None),
+        }
+    }
+
     fn ask(self, confirm: Confirm) {
         self.failed.set(None);
         self.confirm.set(Some(confirm));
@@ -298,8 +352,9 @@ impl DialogUi {
     /// Sends `change` about the value `head`, unless one is on its way:
     /// done, everything is read again, the message says it and `then` runs;
     /// if the person changed meanwhile, it is asked again ([`asked_again`]);
-    /// refused, what was asked stays open and says why.
-    fn run(
+    /// refused, what was asked stays open and says why. With the dialog
+    /// closed by then, the page says what was not made ([`not_made`]).
+    pub(super) fn run(
         self,
         head: Head,
         change: impl Future<Output = Result<Given, ServerFnError>> + 'static,
@@ -311,6 +366,7 @@ impl DialogUi {
         self.busy.set(true);
         self.failed.set(None);
         self.page.notice.set(None);
+        self.page.alert.set(None);
         leptos::task::spawn_local(async move {
             let answer = change.await;
             // The dialog may be closed when the answer arrives; what the
@@ -319,6 +375,9 @@ impl DialogUi {
                 self.page.refresh.try_update(|n| *n += 1);
             }
             if self.busy.is_disposed() {
+                if let Some(why) = not_made(&head, answer) {
+                    self.page.alert.try_set(Some(why));
+                }
                 return;
             }
             self.busy.set(false);
@@ -355,14 +414,7 @@ pub(super) fn PeopleDialog(
     ui: PageUi,
 ) -> impl IntoView {
     let adding = Memo::new(move |_| view.with(|view| view.as_ref().is_some_and(|v| v.adding)));
-    let ui = DialogUi {
-        page: ui,
-        view,
-        search,
-        confirm: RwSignal::new(None),
-        busy: RwSignal::new(false),
-        failed: RwSignal::new(None),
-    };
+    let ui = DialogUi::new(ui, view, search);
     let navigate = use_navigate();
     let go = Callback::new(move |(href, replace): (String, bool)| {
         navigate(
@@ -539,6 +591,17 @@ fn ListSide(
     }
 }
 
+/// Where a search that finds nobody looked, among the `whole` people of the
+/// value (`None`: not known).
+pub(super) fn searched_text(whole: Option<u64>) -> String {
+    let looked = match whole {
+        Some(1) => "en la única persona".to_owned(),
+        Some(n) if n > 1 => format!("entre las {n} personas"),
+        _ => "entre las personas".to_owned(),
+    };
+    format!("Buscamos {looked} de este valor. Probá con otro nombre o con el email.")
+}
+
 fn loading() -> AnyView {
     view! { <Skeleton kind=SkeletonKind::List rows=4 label="Buscando personas…"/> }.into_any()
 }
@@ -575,14 +638,12 @@ fn Listing(
                 view! { <EmptyState icon=IconName::Users title/> }.into_any()
             };
         }
-        let whole = head.map_or(0, |head| head.value.people_total);
+        let whole = head.map(|head| head.value.people_total);
         return view! {
             <EmptyState
                 icon=IconName::Search
                 title=format!("No encontramos a nadie con «{search}»")
-                description=format!(
-                    "Buscamos entre las {whole} personas de este valor. Probá con otro nombre o con el email."
-                )
+                description=searched_text(whole)
                 action_label="Borrar búsqueda"
                 on_action=Callback::new(move |()| {
                     ui.search.set(String::new());
@@ -657,7 +718,7 @@ fn load_more(ui: DialogUi, paging: RwSignal<HoldersPaging>) {
     let Some(after) = paging.try_update(HoldersPaging::ask).flatten() else {
         return;
     };
-    let asked = paging.with_untracked(|paging| paging.input().clone());
+    let asked = paging.with_untracked(|paging| paging.query().clone());
     leptos::task::spawn_local(async move {
         let answer = value_people(asked.value, asked.search, Some(after.clone()))
             .await
@@ -963,7 +1024,9 @@ fn ConfirmDialog(
         Some(Confirm::Take { who, .. }) => format!("¿Quitar a {who}?"),
         None => String::new(),
     });
-    let stay = Callback::new(|()| ());
+    // Who was taken away takes their button with them: the focus goes to the
+    // search, which the list being read again does not rebuild.
+    let stay = Callback::new(|()| focus_first(vec![LIST_SEARCH_ID.to_owned()]));
     let on_yes = move |_| match asked.get_untracked() {
         Some(Confirm::Move { head, person, .. }) => {
             let name = head.value.name.clone();

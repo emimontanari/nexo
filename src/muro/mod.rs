@@ -23,7 +23,7 @@ mod feed;
 mod page;
 
 pub use data::*;
-pub(crate) use feed::AudienceLine;
+pub(crate) use feed::PostAudience;
 pub use page::MuroPage;
 
 #[cfg(all(test, feature = "ssr"))]

@@ -329,6 +329,40 @@ async fn a_value_one_may_not_choose_is_refused(pool: sqlx::PgPool) {
     assert_eq!(refusal(answer), VALUE_NOT_FOUND);
 }
 
+/// Whatever a request repeats or piles up: each value counts once, and more
+/// than [`MAX_VALUES`] different ones are refused before they are looked for.
+#[sqlx::test]
+async fn an_audience_has_each_value_once_and_not_too_many(pool: sqlx::PgPool) {
+    let f = Fixture::new(&pool).await;
+    let once = Audience::of(vec![f.ventas]);
+    let repeated = Audience::Segments(vec![f.ventas; MAX_VALUES + 1]);
+    assert_eq!(
+        as_user!(f, Admin, audience_reach(repeated.clone())).unwrap(),
+        as_user!(f, Admin, audience_reach(once.clone())).unwrap()
+    );
+    assert_eq!(
+        as_user!(f, Admin, reached_people(repeated, None)).unwrap(),
+        as_user!(f, Admin, reached_people(once, None)).unwrap()
+    );
+    let unknown = |n: usize| {
+        let values = (0..n as u128).map(|id| ValueKey {
+            axis: AxisKey::Area,
+            id: Uuid::from_u128(id),
+        });
+        Audience::Segments(values.collect())
+    };
+    for (n, why) in [
+        (MAX_VALUES, VALUE_NOT_FOUND),
+        (MAX_VALUES + 1, TOO_MANY_VALUES),
+    ] {
+        let answer = as_user!(f, Admin, audience_reach(unknown(n)));
+        assert_eq!(refusal(answer), why, "{n}");
+        let answer = as_user!(f, Admin, reached_people(unknown(n), None));
+        assert_eq!(refusal(answer), why, "{n}");
+    }
+    assert!(TOO_MANY_VALUES.contains(&MAX_VALUES.to_string()));
+}
+
 #[sqlx::test]
 async fn only_rrhh_reads_the_people_and_only_who_publishes_the_reach(pool: sqlx::PgPool) {
     let f = Fixture::new(&pool).await;
@@ -387,20 +421,31 @@ async fn the_people_reached_come_in_pages_by_name(pool: sqlx::PgPool) {
         .await
         .unwrap();
     let audience = Audience::of(vec![f.tecnologia]);
+    // By name, and by id among those called the same.
+    let sorted: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM employees WHERE department_id = $1 AND status = 'active' \
+         ORDER BY first_name COLLATE \"und-x-icu\", last_name COLLATE \"und-x-icu\", id",
+    )
+    .bind(f.tecnologia.id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
     let mut seen = Vec::new();
     let mut after = None;
-    let mut pages = 0;
-    loop {
+    // One more than there should be: a cursor that does not move ends too.
+    for pages in 1..=3 {
         let page = as_user!(f, Admin, reached_people(audience.clone(), after)).unwrap();
         assert_eq!(page.total, 63);
         seen.extend(page.rows.into_iter().map(|row| row.id));
-        pages += 1;
         after = page.next;
         if after.is_none() {
+            assert_eq!(pages, 2);
             break;
         }
     }
-    assert_eq!((seen.len(), pages), (63, 2));
+    assert_eq!(after, None, "it ends");
+    assert_eq!(seen, sorted, "in order");
+    assert_eq!(seen.len(), 63);
     seen.sort();
     seen.dedup();
     assert_eq!(seen.len(), 63, "each once");

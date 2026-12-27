@@ -2,7 +2,8 @@
 //! query and does with it, without the browser: the rows (each once), the
 //! latest total, where the next page starts (the server's cursor: the only
 //! thing that ends the list), the page on its way and the one that failed.
-//! The directory and the people of a value share it.
+//! The directory, the people of a value and the people an audience reaches
+//! share it.
 
 use uuid::Uuid;
 
@@ -48,7 +49,7 @@ impl<Q: PartialEq, P: Page> Paging<Q, P> {
     }
 
     /// The query these rows belong to.
-    pub fn input(&self) -> &Q {
+    pub fn query(&self) -> &Q {
         &self.query
     }
 

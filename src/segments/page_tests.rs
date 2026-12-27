@@ -9,7 +9,7 @@ use leptos_router::components::Router;
 use leptos_router::location::RequestUrl;
 
 use super::page::{
-    Ask, AxisDialogs, Grid, PageUi, SegmentationPage, COUNTING, PAGE_HREF, SUBTITLE,
+    Ask, AxisDialogs, Grid, PageAlert, PageUi, SegmentationPage, COUNTING, PAGE_HREF, SUBTITLE,
 };
 use super::people_dialog::{HoldersPaging, PeopleView};
 use super::profile_card::{PublicSegments, SegmentsCard, SegmentsUi};
@@ -105,6 +105,7 @@ fn grid(axes: Vec<Axis>, setup: impl FnOnce(PageUi) + Send + Sync + 'static) -> 
         let ui = PageUi::new();
         setup(ui);
         view! {
+            <PageAlert ui/>
             <Grid axes ui/>
             <AxisDialogs ui/>
         }
@@ -238,6 +239,24 @@ fn the_dialogs_that_name_an_axis_or_a_value() {
     });
     assert!(html.contains("Ya existe una segmentación llamada «Proyecto»."));
     assert!(html.contains(r#"aria-invalid="true""#), "{html}");
+    // Another name typed: it is no longer said anywhere, until the taken one
+    // is typed again.
+    let typed_after = |name: &'static str| {
+        grid(vec![proyecto()], move |ui| {
+            ui.open(Ask::NewAxis);
+            ui.name.set("proyecto".into());
+            ui.begin();
+            ui.answered(Err(ServerFnError::new(axis_taken("Proyecto"))));
+            ui.name.set(name.into());
+        })
+    };
+    let html = typed_after("Proyecto 2");
+    assert!(!html.contains("Ya existe"), "{html}");
+    assert!(!html.contains(r#"role="alert""#), "{html}");
+    assert!(!submit(&html), "it can be saved: {html}");
+    let html = typed_after(" PROYECTO ");
+    assert_eq!(html.matches("Ya existe").count(), 1, "{html}");
+    assert!(html.contains(r#"aria-invalid="true""#), "{html}");
     let html = grid(vec![proyecto()], |ui| {
         ui.open(Ask::EditAxis(proyecto()));
         ui.begin();
@@ -362,6 +381,135 @@ fn a_value_nobody_has_is_asked_and_one_in_use_offers_archiving() {
         ],
     );
     assert!(!dialog.contains(">Eliminar valor<"), "{dialog}");
+}
+
+/// Only an in-use refusal says it cannot go: anything else leaves the
+/// question as it was, says why and lets them try again.
+#[test]
+fn a_deletion_that_fails_for_another_reason_can_be_tried_again() {
+    use crate::leaves::failures::UNEXPECTED_FAILURE;
+    let mut empty = proyecto();
+    empty.values.clear();
+    let value = Ask::DeleteValue {
+        axis_name: "Proyecto".into(),
+        value: proyecto().values[1].clone(),
+    };
+    for (ask, question, button) in [
+        (
+            value,
+            ">¿Eliminar «Inventario anual»?</h2>",
+            ">Eliminar valor<",
+        ),
+        (
+            Ask::DeleteAxis(empty),
+            ">¿Eliminar la segmentación Proyecto?</h2>",
+            ">Eliminar segmentación<",
+        ),
+    ] {
+        for why in [UNEXPECTED_FAILURE, VALUE_NOT_FOUND, "Sin red."] {
+            let ask = ask.clone();
+            let html = grid(vec![proyecto()], move |ui| {
+                ui.open(ask);
+                ui.begin();
+                ui.answered(Err(ServerFnError::new(why)));
+            });
+            let dialog = &html[html.find(r#"role="alertdialog""#).unwrap()..];
+            in_order(dialog, &[question, r#"role="alert""#, why, button]);
+            for absent in ["No podés eliminar", ">Archivar<", ">Entendido<"] {
+                assert!(!dialog.contains(absent), "{absent}: {dialog}");
+            }
+        }
+    }
+}
+
+/// An answer belongs to the dialog that sent its change, or to the page.
+#[test]
+fn a_late_answer_does_not_touch_a_dialog_opened_after_it() {
+    // «Desarchivar» asks nothing first; a form is opened while it is on its
+    // way.
+    let late = |answer: Result<String, ServerFnError>| {
+        grid(vec![proyecto()], move |ui| {
+            assert!(ui.begin());
+            ui.open(Ask::NewAxis);
+            ui.name.set("Turno".into());
+            ui.answered(answer);
+            assert_eq!(ui.ask.get_untracked(), Some(Ask::NewAxis), "still open");
+            assert_eq!(ui.name.get_untracked(), "Turno");
+            assert!(!ui.busy.get_untracked());
+        })
+    };
+    let html = late(Ok("Desarchivaste el valor Mudanza.".into()));
+    assert!(html.contains(">Nueva segmentación</h2>"), "{html}");
+    let html = late(Err(ServerFnError::new(VALUE_NOT_FOUND)));
+    let dialog = html.find(r#"role="dialog""#).expect("the form");
+    assert!(!html[dialog..].contains(VALUE_NOT_FOUND), "{html}");
+    assert!(html[..dialog].contains(VALUE_NOT_FOUND), "{html}");
+    // The form can be closed meanwhile, and the refusal is still on the page.
+    let html = grid(vec![proyecto()], |ui| {
+        ui.begin();
+        ui.open(Ask::NewAxis);
+        ui.close();
+        assert_eq!(ui.ask.get_untracked(), None);
+        ui.answered(Err(ServerFnError::new(VALUE_NOT_FOUND)));
+    });
+    assert_eq!(html.matches(VALUE_NOT_FOUND).count(), 1, "{html}");
+    // One that sent its own waits for it.
+    Owner::new().with(|| {
+        let ui = PageUi::new();
+        ui.open(Ask::NewAxis);
+        ui.begin();
+        ui.close();
+        assert_eq!(ui.ask.get_untracked(), Some(Ask::NewAxis));
+        ui.answered(Ok("Creaste la segmentación Turno.".into()));
+        assert_eq!(ui.ask.get_untracked(), None);
+    });
+}
+
+/// A change rebuilds the cards, and with them the button that opened its
+/// dialog: the focus goes to that button again or, gone, to its card.
+#[test]
+fn the_focus_has_somewhere_to_go_back_to() {
+    let changed = |ask: Ask, after: Axis| {
+        let html = grid(vec![after], |_| {});
+        Owner::new().with(|| {
+            let ui = PageUi::new();
+            ui.open(ask);
+            ui.begin();
+            ui.answered(Ok("Listo.".into()));
+            ui.back.get_untracked().into_iter().find_map(|id| {
+                open_tags(&html, &format!(r#" id="{id}""#))
+                    .first()
+                    .map(|tag| attr(tag, "aria-label").unwrap_or_default().to_owned())
+            })
+        })
+    };
+    let value = |n: usize| proyecto().values[n].clone();
+    let axis_name = || "Proyecto".to_owned();
+    let mut renamed = proyecto();
+    renamed.values[0].name = "Rosario".into();
+    let edit = Ask::EditValue {
+        axis_name: axis_name(),
+        value: value(0),
+    };
+    assert_eq!(changed(edit, renamed).as_deref(), Some("Editar Rosario"));
+    let mut without = proyecto();
+    without.values.remove(1);
+    let delete = Ask::DeleteValue {
+        axis_name: axis_name(),
+        value: value(1),
+    };
+    assert_eq!(
+        changed(delete, without).as_deref(),
+        Some("Agregar valor a Proyecto")
+    );
+    // A refusal rebuilds nothing.
+    Owner::new().with(|| {
+        let ui = PageUi::new();
+        ui.open(Ask::NewAxis);
+        ui.begin();
+        ui.answered(Err(ServerFnError::new(AXIS_NOT_FOUND)));
+        assert!(ui.back.with_untracked(Vec::is_empty));
+    });
 }
 
 #[test]
@@ -784,6 +932,129 @@ fn somebody_who_changed_meanwhile_is_asked_again() {
                 .to_owned()
         )
     );
+}
+
+/// The dialog of the people of a value closes while a change is on its way:
+/// one that is not made is said on the page.
+#[tokio::test]
+async fn a_change_refused_after_its_dialog_closed_is_said_on_the_page() {
+    use super::people_dialog::{DialogUi, Given, Head};
+    use tokio::task::{yield_now, LocalSet};
+    // Listing the routes starts the executor, as the server does.
+    leptos_axum::generate_route_list(crate::app::App);
+    let nico = |current: Option<NamedValue>| Candidate {
+        id: Uuid::from_u128(0x77),
+        first_name: "Nicolás".into(),
+        last_name: "Paz".into(),
+        email: "nicolas@nexo.dev".into(),
+        current,
+    };
+    let start = "No se guardó el último cambio en las personas de Apertura Rosario.";
+    let refused = format!("{start} {VALUE_ARCHIVED}");
+    let moved = format!("{start} Nicolás Paz hoy tiene Inventario anual.");
+    let emptied = format!(
+        "{start} Nicolás Paz ya no tiene otro valor de Proyecto: agregalo de nuevo desde la \
+         búsqueda."
+    );
+    let other = named(PROYECTO, 0x12, "Inventario anual");
+    for (answer, closed, said, refreshed) in [
+        (
+            Err(ServerFnError::new(VALUE_ARCHIVED)),
+            true,
+            Some(refused),
+            0,
+        ),
+        (Ok(Given::Changed(nico(Some(other)))), true, Some(moved), 1),
+        (Ok(Given::Changed(nico(None))), true, Some(emptied), 1),
+        (Ok(Given::Done("Listo.".into())), true, None, 1),
+        // Open, the dialog says it.
+        (
+            Err(ServerFnError::new(VALUE_ARCHIVED)),
+            false,
+            None::<String>,
+            0,
+        ),
+    ] {
+        LocalSet::new()
+            .run_until(async move {
+                let page = Owner::new();
+                let ui = page.with(PageUi::new);
+                let dialog = page.with(Owner::new);
+                let (go, wait) = tokio::sync::oneshot::channel::<()>();
+                dialog.with(|| {
+                    let people = DialogUi::new(ui, Memo::new(|_| None), RwSignal::default());
+                    let head = Head {
+                        axis_name: "Proyecto".into(),
+                        value: proyecto().values[0].clone(),
+                    };
+                    let change = async move {
+                        wait.await.unwrap();
+                        answer
+                    };
+                    people.run(head, change, Callback::new(|()| ()));
+                });
+                yield_now().await;
+                if closed {
+                    dialog.cleanup();
+                }
+                go.send(()).unwrap();
+                for _ in 0..5 {
+                    yield_now().await;
+                }
+                assert_eq!(ui.refresh.get_untracked(), refreshed, "{said:?}");
+                let html = page.with(|| view! { <PageAlert ui/> }.to_html());
+                match said {
+                    Some(said) => {
+                        assert!(html.contains(r#"role="alert""#), "{said}: {html}");
+                        assert!(html.contains(&said), "{said}: {html}");
+                    }
+                    None => assert!(!html.contains(r#"role="alert""#), "{html}"),
+                }
+            })
+            .await;
+    }
+}
+
+#[test]
+fn a_search_that_finds_nobody_says_where_it_looked() {
+    use super::people_dialog::searched_text;
+    let hint = "Probá con otro nombre o con el email.";
+    for (whole, looked) in [
+        (Some(12), "Buscamos entre las 12 personas de este valor."),
+        (Some(1), "Buscamos en la única persona de este valor."),
+        (None, "Buscamos entre las personas de este valor."),
+    ] {
+        assert_eq!(searched_text(whole), format!("{looked} {hint}"));
+    }
+}
+
+/// The page tells the refusals apart by what their builders say.
+#[test]
+fn a_refusal_is_told_by_its_builder() {
+    let taken = [axis_taken("Turno"), value_taken("Noche")];
+    let mut in_use = Vec::new();
+    for (people, posts) in [(1, 0), (6, 0), (0, 1), (0, 2), (1, 1), (6, 2)] {
+        in_use.push(axis_in_use_text("Turno", used(people, posts)));
+        for archived in [false, true] {
+            in_use.push(value_in_use_text(used(people, posts), archived));
+        }
+    }
+    for text in &taken {
+        assert!(is_name_taken(text) && !is_in_use(text), "{text}");
+    }
+    for text in &in_use {
+        assert!(is_in_use(text) && !is_name_taken(text), "{text}");
+    }
+    for text in [
+        AXIS_NOT_FOUND,
+        VALUE_NOT_FOUND,
+        SYSTEM_AXIS,
+        AXIS_NAME_REQUIRED,
+        crate::permissions::roles::DENIED,
+        crate::leaves::failures::UNEXPECTED_FAILURE,
+    ] {
+        assert!(!is_in_use(text) && !is_name_taken(text), "{text}");
+    }
 }
 
 #[test]

@@ -850,7 +850,7 @@ fn a_failed_page_keeps_the_rows_and_retries_the_same_cursor() {
     paging.answered(&again, &all, Ok(answer(10..20, 21, true)));
     assert_eq!(paging.failed(), None);
     assert_eq!(shown(&paging), (0..20).collect::<Vec<_>>());
-    assert_eq!(paging.input(), &all);
+    assert_eq!(paging.query(), &all);
 }
 
 /// The `orden` of the URL: absent or blank is the name, a known one is

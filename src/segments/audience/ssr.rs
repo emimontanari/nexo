@@ -163,8 +163,8 @@ pub async fn reach_for(
     audience: &Audience,
 ) -> Result<u64, ServerFnError> {
     let mut conn = pool.acquire().await?;
-    checked(&mut conn, actor, audience, false).await?;
-    reach(&mut conn, actor.tenant_id, audience).await
+    let audience = checked(&mut conn, actor, audience, false).await?;
+    reach(&mut conn, actor.tenant_id, &audience).await
 }
 
 #[derive(sqlx::FromRow)]
@@ -189,8 +189,8 @@ pub async fn reached_people(
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await?;
-    checked(&mut tx, actor, audience, false).await?;
-    let columns = Columns::of(values_of(audience));
+    let audience = checked(&mut tx, actor, audience, false).await?;
+    let columns = Columns::of(values_of(&audience));
     // One row more than a page says whether a next page exists.
     let mut rows = sqlx::query_as::<_, ReachedRow>(&format!(
         "{CHOSEN} SELECT e.id, e.first_name, e.last_name, e.position, d.name AS area FROM {} \
@@ -207,14 +207,14 @@ pub async fn reached_people(
     .bind(&columns.axes)
     .bind(&columns.values)
     .bind(actor.tenant_id)
-    .bind(*audience == Audience::Everyone)
+    .bind(audience == Audience::Everyone)
     .bind(after.as_ref().map(|after| after.first_name.as_str()))
     .bind(after.as_ref().map(|after| after.last_name.as_str()))
     .bind(after.as_ref().map(|after| after.id))
     .bind(PAGE_SIZE + 1)
     .fetch_all(&mut *tx)
     .await?;
-    let total = reach(&mut tx, actor.tenant_id, audience).await?;
+    let total = reach(&mut tx, actor.tenant_id, &audience).await?;
     tx.commit().await?;
     let more = rows.len() > PAGE_SIZE as usize;
     rows.truncate(PAGE_SIZE as usize);
@@ -304,8 +304,9 @@ pub async fn options(pool: &PgPool, actor: &AuthUser) -> Result<Vec<AudienceAxis
     Ok(axes)
 }
 
-/// Refuses `audience` when `actor` may not address anything to it: nothing
-/// chosen; a value that is not one of its axis in their company, or of an
+/// `audience` as it is used from here on, whoever sent it: each value once.
+/// Refused when `actor` may not address anything to it: nothing chosen; more
+/// than [`MAX_VALUES`]; a value that is not one of its axis in their company, or of an
 /// axis they may not use (S9), all alike; or an archived one (S8). With
 /// `hold`, the rows of its values stay shared until the transaction ends.
 async fn checked(
@@ -313,13 +314,17 @@ async fn checked(
     actor: &AuthUser,
     audience: &Audience,
     hold: bool,
-) -> Result<(), ServerFnError> {
-    let chosen = match audience {
-        Audience::Everyone => return Ok(()),
-        Audience::Segments(chosen) => chosen,
+) -> Result<Audience, ServerFnError> {
+    let audience = match audience {
+        Audience::Everyone => return Ok(Audience::Everyone),
+        Audience::Segments(chosen) => Audience::of(chosen.clone()),
     };
+    let chosen = values_of(&audience);
     if chosen.is_empty() {
         return Err(ServerFnError::new(NOTHING_CHOSEN));
+    }
+    if chosen.len() > MAX_VALUES {
+        return Err(ServerFnError::new(TOO_MANY_VALUES));
     }
     // By id, the order every writer of several values takes them in.
     let hold = if hold { "FOR SHARE" } else { "" };
@@ -378,7 +383,7 @@ async fn checked(
     if archived {
         return Err(ServerFnError::new(ARCHIVED_CHOSEN));
     }
-    Ok(())
+    Ok(audience)
 }
 
 /// Stores `audience` for something `actor` publishes, in the caller's
@@ -390,12 +395,12 @@ pub async fn publish_to(
     actor: &AuthUser,
     audience: &Audience,
 ) -> Result<Option<Uuid>, ServerFnError> {
-    checked(&mut *conn, actor, audience, true).await?;
-    let Audience::Segments(chosen) = audience else {
+    let audience = checked(&mut *conn, actor, audience, true).await?;
+    let Audience::Segments(chosen) = &audience else {
         return Ok(None);
     };
     let tenant_id = actor.tenant_id;
-    if reach(&mut *conn, tenant_id, audience).await? == 0 {
+    if reach(&mut *conn, tenant_id, &audience).await? == 0 {
         return Err(ServerFnError::new(REACHES_NOBODY));
     }
     let id: Uuid = sqlx::query_scalar("INSERT INTO audiences (tenant_id) VALUES ($1) RETURNING id")
