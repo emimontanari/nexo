@@ -136,9 +136,20 @@ pub fn App() -> impl IntoView {
 fn PanelLayout() -> impl IntoView {
     view! {
         <WithAuth>
-            <Outlet/>
+            <PageOutlet/>
         </WithAuth>
     }
+}
+
+/// The matched page inside a shell, built once. The shells wait for the
+/// session in an `Await`, which walks its content before rendering it: when
+/// the session is already resolved by then, a plain `Outlet` builds the page
+/// in that walk, drops it and builds it again, so its data is read and sent
+/// twice. `Unsuspend` keeps the walk out of the page.
+#[component]
+pub(crate) fn PageOutlet() -> impl IntoView {
+    let outlet = view! { <Outlet/> };
+    Unsuspend::new(move || outlet)
 }
 
 /// Parent of every `/admin` page. The server-side gate ([`admin_session`],
@@ -154,7 +165,7 @@ fn AdminLayout() -> impl IntoView {
             {match session.clone() {
                 Ok((AdminAccess::Admin(user), brand, held)) => view! {
                     <AdminShell user brand held>
-                        <Outlet/>
+                        <PageOutlet/>
                     </AdminShell>
                 }
                 .into_any(),

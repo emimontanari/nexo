@@ -395,3 +395,87 @@ async fn the_data_of_the_wizard_is_created_before_the_list(pool: sqlx::PgPool) {
     assert_eq!(resource(&body, managers), None);
     assert_eq!(resource(&body, rows), Some(list));
 }
+
+/// A session that is already resolved when the server renders (a database
+/// that answers before the page is walked) serves the page once: the shells'
+/// [`PageOutlet`](crate::app::PageOutlet) inside their `Await`, over a page
+/// with one resource. Built twice, the page reads its data twice, sends it
+/// twice and its resources get other numbers.
+#[tokio::test]
+async fn an_already_resolved_session_builds_the_page_once() {
+    use crate::app::PageOutlet;
+    use leptos::prelude::*;
+    use leptos_router::components::{ParentRoute, Route, Router, Routes};
+    use leptos_router::StaticSegment;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Clone, Default)]
+    struct Reads(Arc<AtomicUsize>);
+
+    #[component]
+    fn Shell() -> impl IntoView {
+        view! {
+            <Await future=std::future::ready(()) blocking=true let:_session>
+                <PageOutlet/>
+            </Await>
+        }
+    }
+
+    #[component]
+    fn Page() -> impl IntoView {
+        let reads = expect_context::<Reads>();
+        let data = Resource::new(
+            || (),
+            move |_| {
+                reads.0.fetch_add(1, Ordering::SeqCst);
+                async { "datos-de-la-pagina".to_owned() }
+            },
+        );
+        view! {
+            <Suspense fallback=|| ()>
+                {move || Suspend::new(async move { view! { <p>{data.await}</p> } })}
+            </Suspense>
+        }
+    }
+
+    // Sets the executor of the server render, as the router does.
+    let _ = leptos_axum::generate_route_list(|| ());
+    let reads = Reads::default();
+    let render = leptos_axum::render_app_to_stream_with_context(
+        {
+            let reads = reads.clone();
+            move || provide_context(reads.clone())
+        },
+        || {
+            view! {
+                <Router>
+                    <Routes fallback=|| ()>
+                        <ParentRoute path=StaticSegment("panel") view=Shell>
+                            <Route path=StaticSegment("pagina") view=Page/>
+                        </ParentRoute>
+                    </Routes>
+                </Router>
+            }
+        },
+    );
+    let request = Request::builder()
+        .uri("/panel/pagina")
+        .body(Body::empty())
+        .unwrap();
+    let body = body_text(render(request).await).await;
+    assert!(body.contains("<p>datos-de-la-pagina"), "{body}");
+    let sent = body
+        .split("__RESOLVED_RESOURCES[")
+        .skip(1)
+        .filter(|rest| {
+            rest.split("</script>")
+                .next()
+                .is_some_and(|answer| answer.contains("datos-de-la-pagina"))
+        })
+        .count();
+    assert_eq!(
+        (reads.0.load(Ordering::SeqCst), sent),
+        (1, 1),
+        "(reads, copies sent): {body}"
+    );
+}
