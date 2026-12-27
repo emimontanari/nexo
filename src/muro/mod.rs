@@ -7,18 +7,20 @@
 //! - [`composer`]: avatar, audience, reach, text and Publicar.
 //! - [`feed`]: pinned posts and the wall posts, with reactions and
 //!   comments.
+//! - [`delete`]: the menu of a card and the dialog that deletes it, for
+//!   Noticias too.
 //! - [`aside`]: Celebraciones and Accesos rápidos.
 //! - [`data`]: the read-only server fn only the Muro uses (the viewer).
 //!
-//! Posting, reacting and commenting keep using the server fns of
+//! Posting, reacting, commenting and deleting use the server fns of
 //! [`crate::comms`]. Controls the artboard shows without a Nexo feature
 //! behind them (attachments, GIF, poll, scheduling, post stats, the
-//! settings gear, the post menu) are not rendered (S5 of
-//! `odd/tasks/muro-humand.md`).
+//! settings gear) are not rendered (S5 of `odd/tasks/muro-humand.md`).
 
 mod aside;
 mod composer;
 mod data;
+pub(crate) mod delete;
 mod feed;
 mod page;
 

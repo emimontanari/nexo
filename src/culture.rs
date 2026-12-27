@@ -458,7 +458,7 @@ pub mod ssr {
         // The recognition is public: announce it on the community wall in
         // the same transaction (same actor, so the same tenant).
         let body = format!("🏆 {from_name} reconoció a {to_name} por {value_name}: {message}");
-        crate::comms::ssr::create_post_in(&mut tx, actor, "post", &body, None, None, false).await?;
+        crate::comms::ssr::announce_in(&mut tx, actor, &body).await?;
         tx.commit().await?;
         Ok(id)
     }

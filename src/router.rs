@@ -142,6 +142,9 @@ mod tests {
     mod segmentation_page_http;
     // Audiences by segment in the Muro and Noticias (T5).
     mod audience_http;
+    // Deleting a publication from its card (T2 of
+    // `odd/tasks/muro-interaccion.md`).
+    mod wall_delete_http;
     // The roles screen (T8 of `odd/tasks/usuarios-roles-ajustes.md`)
     // through HTTP.
     mod roles_http;

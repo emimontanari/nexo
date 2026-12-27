@@ -426,6 +426,27 @@ pub async fn publish_to(
     Ok(Some(id))
 }
 
+/// Deletes audience `id` of `tenant_id` with its values, in the caller's
+/// transaction, once nothing is addressed to it any more: the values only
+/// it named are no longer in use.
+pub async fn discard(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    id: Uuid,
+) -> Result<(), ServerFnError> {
+    for delete in [
+        "DELETE FROM audience_values WHERE tenant_id = $1 AND audience_id = $2",
+        "DELETE FROM audiences WHERE tenant_id = $1 AND id = $2",
+    ] {
+        sqlx::query(delete)
+            .bind(tenant_id)
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // What it says
 // ---------------------------------------------------------------------------

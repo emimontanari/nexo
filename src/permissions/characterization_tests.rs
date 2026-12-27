@@ -348,6 +348,20 @@ fn console_rows() -> Vec<Row> {
         row("comms.rs:335 create_post (news)", P::NewsPublish, A, call!(|c| verdict(
             crate::comms::ssr::create_post_for(&c.pool, &c.user, "news", "Hola", Some("Título".into()), None, false).await))),
         row("comms.rs:537 news composer (role == Admin)", P::NewsPublish, A, call!(|c| offered(c.held.has(P::NewsPublish)))),
+        // Somebody else's, which everybody of the company reads.
+        row("comms.rs delete_post (somebody else's)", P::WallModerate, A, call!(|c| {
+            let post: Uuid = sqlx::query_scalar(
+                "INSERT INTO posts (tenant_id, author_id, body) \
+                 SELECT tenant_id, id, 'Hola' FROM employees \
+                 WHERE tenant_id = $1 AND id IS DISTINCT FROM $2 LIMIT 1 RETURNING id",
+            )
+            .bind(c.user.tenant_id)
+            .bind(c.user.employee_id)
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+            strict(crate::comms::delete_post(post.to_string()).await)
+        })),
         row("shell/nav.rs ADMIN_NAV Segmentación", P::Segmentation, A, call!(|c| offered(
             ShellKind::Admin.items_for(c.user.role, &c.held).iter().any(|item| item.label == "Segmentación")))),
         // Consola and navigation
@@ -1550,8 +1564,8 @@ fn every_inventory_row_is_characterized_or_excluded() {
     let sites: BTreeSet<&str> = rows.iter().map(|row| row.site).collect();
     assert_eq!(sites.len(), rows.len(), "a row is characterized twice");
     assert_eq!(rows.len(), CHARACTERIZED, "the reconciliation changed");
-    assert_eq!(CHARACTERIZED, 115 + 56 + 2 + 16);
-    assert_eq!(CHARACTERIZED, 189);
+    assert_eq!(CHARACTERIZED, 115 + 56 + 2 + 16 + 1);
+    assert_eq!(CHARACTERIZED, 190);
     let pinned: BTreeSet<P> = rows.iter().map(|row| row.permission).collect();
     let missing: Vec<P> = P::all().filter(|p| !pinned.contains(p)).collect();
     assert!(missing.is_empty(), "permissions without a row: {missing:?}");
@@ -1599,5 +1613,6 @@ fn every_inventory_row_is_characterized_or_excluded() {
 /// (T3, T4 and T5 of `odd/tasks/segmentacion.md`: its 14 server functions,
 /// its entry of the navigation and the people an audience reaches; what the
 /// composers ask, `audience_options` and `audience_reach`, takes the place
-/// of the two rows of step 2 that chose an área).
-const CHARACTERIZED: usize = 189;
+/// of the two rows of step 2 that chose an área), and 1 of «Moderar el
+/// muro» (T2 of `odd/tasks/muro-interaccion.md`).
+const CHARACTERIZED: usize = 190;

@@ -9,6 +9,7 @@ use leptos::prelude::*;
 use super::aside::{CelebrationsCard, QuickAccessCard};
 use super::composer::Composer;
 use super::data::muro_viewer;
+use super::delete::{DeletePostDialog, TITLE_ID};
 use super::feed::{Feed, FeedUi};
 use crate::attendance::clock::refusal_text;
 use crate::comms::{news_feed, wall_feed, PostView};
@@ -100,7 +101,13 @@ pub fn MuroPage() -> impl IntoView {
                     </Suspense>
                 })}
                 <div class="flex items-center justify-between">
-                    <h1 class="text-[2rem] leading-[2.6rem] font-semibold text-ink">"Muro"</h1>
+                    <h1
+                        id=TITLE_ID
+                        tabindex="-1"
+                        class="text-[2rem] leading-[2.6rem] font-semibold text-ink outline-none"
+                    >
+                        "Muro"
+                    </h1>
                 </div>
                 {posts.then(|| view! {
                     <Suspense fallback=|| view! { <Skeleton kind=SkeletonKind::Card class="mt-6"/> }>
@@ -156,6 +163,7 @@ pub fn MuroPage() -> impl IntoView {
                 </Suspense>
             </div>
         </div>
+        <DeletePostDialog ui=ui.deleting/>
     }
 }
 

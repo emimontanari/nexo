@@ -647,8 +647,13 @@ async fn posts_render_reactions_comments_and_ver_mas(pool: sqlx::PgPool) {
     let more = open_tags(long_card, r#"data-muro="ver-mas""#)[0];
     assert_eq!(attr(more, "aria-expanded"), Some("false"), "{more}");
     assert!(long_card.contains("line-clamp-5"), "clamped body");
-    // No kebab: posts have no extra action today (S5).
-    assert!(!feed.contains("Más acciones"));
+    // Its author's menu, closed, on each card (who else finds it is in
+    // `crate::router`'s tests).
+    for card in [short_card, long_card] {
+        let menu = open_tags(card, r#"aria-haspopup="menu""#);
+        assert_eq!(menu.len(), 1, "{card}");
+        assert_eq!(attr(menu[0], "aria-expanded"), Some("false"));
+    }
     assert_eq!(nesting_violations(&body), Vec::<String>::new());
 }
 

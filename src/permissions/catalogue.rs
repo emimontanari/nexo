@@ -209,6 +209,7 @@ pub enum Permission {
     WallPost,
     WallReact,
     NewsPublish,
+    WallModerate,
     RecognitionsView,
     Recognize,
     Redeem,
@@ -276,6 +277,7 @@ impl Info {
 const ADMIN: &[SystemRole] = &[SystemRole::Admin];
 const LEADER: &[SystemRole] = &[SystemRole::Admin, SystemRole::Leader];
 const COLLABORATOR: &[SystemRole] = &[SystemRole::Admin, SystemRole::Collaborator];
+const ANYONE: &[SystemRole] = &SystemRole::ALL;
 const NONE: &[SystemRole] = &[];
 const BY_LEADER: &[SystemRole] = &[SystemRole::Leader];
 const BY_COLLABORATOR: &[SystemRole] = &[SystemRole::Collaborator];
@@ -454,6 +456,9 @@ pub const CATALOGUE: &[Info] = &[
     info(P::NewsPublish, "comunicacion.publicar_noticias", M::Comunicacion, S::App, R::Company, ADMIN, NONE,
         "Publicar noticias",
         "Noticias institucionales, fijadas o no.").applied(),
+    info(P::WallModerate, "comunicacion.moderar", M::Comunicacion, S::App, R::Company, ANYONE, NONE,
+        "Moderar el muro",
+        "Elimina publicaciones de otras personas, del muro y de las noticias, entre las que puede ver.").applied(),
     // Reconocimientos y celebraciones
     info(P::RecognitionsView, "reconocimientos.ver", M::Reconocimientos, S::App, R::Company, COLLABORATOR, BY_COLLABORATOR,
         "Ver reconocimientos y valores",

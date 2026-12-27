@@ -145,6 +145,7 @@
 //! | `comms.rs:335` | `create_post` (news) | Admin | company | `comunicacion.publicar_noticias` · **migrated** |
 //! | `comms.rs:537` | news composer (UI) | Admin | — | `comunicacion.publicar_noticias` · **migrated** |
 //! | `comms.rs:125`, `:140` + `:490` | `toggle_reaction`, `add_comment` | require_user + active legajo; Admin every área's post | self | `comunicacion.reaccionar_y_comentar` · **migrated** |
+//! | `comms.rs` (T2 of `odd/tasks/muro-interaccion.md`) | `delete_post` (somebody else's; one's own needs no permission) and its menu | — (new) | company, what the holder reads | `comunicacion.moderar` · **migrated** |
 //! | `culture.rs:78`, `:90` | `company_values`, `recognitions_feed` | require_user | company | `reconocimientos.ver` · **migrated** |
 //! | `culture.rs:101`, `:118` | `recognizable_employees`, `create_recognition` | require_user + legajo | self | `reconocimientos.reconocer` · **migrated** |
 //! | `culture.rs:139`, `:154`, `:169` | `my_points`, `request_redemption`, `my_redemptions` | require_user + legajo | self | `reconocimientos.canjear` · **migrated** |

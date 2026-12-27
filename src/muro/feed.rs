@@ -1,14 +1,15 @@
-//! The wall feed: the pinned-posts card and one card per post, with the
-//! existing reaction toggle and comments.
+//! The wall feed: the pinned-posts card and one card per post, with its
+//! menu ([`super::delete`]), the reaction toggle and the comments.
 //!
-//! No kebab menu and no stats button: posts have no such actions in Nexo
-//! today (S5).
+//! No stats button: posts have no such action in Nexo today (S5 of
+//! `odd/tasks/muro-humand.md`).
 
 use std::collections::HashSet;
 
 use leptos::prelude::*;
 use uuid::Uuid;
 
+use super::delete::{post_menu, DeleteUi};
 use crate::comms::{AddComment, PostView, ToggleReaction};
 use crate::ui::{Avatar, AvatarSize, Button, ButtonSize, ButtonType, ButtonVariant, EmptyState};
 use crate::ui::{Icon, IconName};
@@ -30,6 +31,8 @@ pub(super) struct FeedUi {
     /// Whether the viewer reacts and comments
     /// (`comunicacion.reaccionar_y_comentar`, as the shell brought it).
     pub reacts: bool,
+    /// The post being deleted.
+    pub deleting: DeleteUi,
 }
 
 impl FeedUi {
@@ -41,6 +44,7 @@ impl FeedUi {
             expanded: RwSignal::new(HashSet::new()),
             show_all_pinned: RwSignal::new(false),
             reacts: crate::permissions::held().has(crate::permissions::Permission::WallReact),
+            deleting: DeleteUi::new(refresh),
         }
     }
 
@@ -182,8 +186,8 @@ pub(crate) fn PostAudience(text: String) -> impl IntoView {
     }
 }
 
-/// One post: author, date and audience; the body (clamped when long); the
-/// reaction toggle; the collapsible comments with their form.
+/// One post: author, date, audience and its menu; the body (clamped when
+/// long); the reaction toggle; the collapsible comments with their form.
 #[component]
 fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl IntoView {
     let id = post.id;
@@ -242,6 +246,7 @@ fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl Int
                     <p class="mt-0.5 text-sm text-ink-muted">{post.created_label.clone()}</p>
                     <PostAudience text=audience/>
                 </div>
+                {post_menu(&post, ui.deleting)}
             </div>
             {post.title.clone().map(|title| view! {
                 <h3 class="px-4 pt-4 text-base font-semibold text-ink">{title}</h3>
@@ -402,6 +407,7 @@ mod tests {
             author_department: None,
             audience_id: None,
             audience: crate::segments::audience::AudienceLabel::Everyone,
+            own: false,
             pinned: true,
             created_label: "hoy".into(),
             reaction_count: 0,

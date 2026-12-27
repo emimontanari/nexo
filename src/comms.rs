@@ -9,10 +9,13 @@
 //! account without a legajo reads what is addressed to the whole company.
 //!
 //! Wall posts come from any employee with an active legajo; news is
-//! admin-only and can be pinned. Timestamps are rendered server-side
-//! (`to_char`): the wasm build has no clock.
+//! admin-only and can be pinned. Its author deletes either, and so does
+//! whoever holds «Moderar el muro» (S8 of `odd/tasks/muro-interaccion.md`).
+//! Timestamps are rendered server-side (`to_char`): the wasm build has no
+//! clock.
 
 use crate::attendance::clock::refusal_text;
+use crate::muro::delete::{post_menu, DeletePostDialog, DeleteUi, TITLE_ID};
 use crate::muro::PostAudience;
 use crate::segments::audience::{
     audience_options, audience_reach, Audience, AudienceAxis, AudienceLabel,
@@ -55,6 +58,9 @@ pub struct PostView {
     /// Whom it is addressed to, as its reader may see it.
     #[cfg_attr(feature = "ssr", sqlx(skip))]
     pub audience: AudienceLabel,
+    /// Whether its reader wrote it: they may delete it. Never one that
+    /// announces a recognition, whoever gave it (S12).
+    pub own: bool,
     pub pinned: bool,
     pub created_label: String,
     pub reaction_count: i64,
@@ -172,6 +178,24 @@ pub async fn add_comment(post_id: String, body: String) -> Result<(), ServerFnEr
     db::add_comment_for(&pool, &user, post_id, &body).await
 }
 
+/// Deletes a publication of the wall or of the news, with its comments, its
+/// reactions and its audience: its author, or whoever holds «Moderar el
+/// muro» (S8). One that announces a recognition, only the latter (S12).
+#[server]
+pub async fn delete_post(post_id: String) -> Result<(), ServerFnError> {
+    use crate::auth::ssr::pool;
+    use crate::comms::ssr as db;
+    use crate::permissions::ssr::signed_in;
+
+    let (user, grants) = signed_in().await?;
+    let pool = pool().await?;
+    let Some(post_id) = Uuid::parse_str(post_id.trim()).ok() else {
+        return Err(ServerFnError::new("Id inválido."));
+    };
+    let deleted = db::delete_post_for(&pool, &user, &grants, post_id).await;
+    crate::leaves::failures::masked("delete_post", user.tenant_id, deleted)
+}
+
 // ---------------------------------------------------------------------------
 // Server-only implementation
 // ---------------------------------------------------------------------------
@@ -180,13 +204,16 @@ pub async fn add_comment(post_id: String, body: String) -> Result<(), ServerFnEr
 pub mod ssr {
     use super::{Audience, AudienceLabel, CommentView, PostView};
     use crate::auth::AuthUser;
-    use crate::permissions::ssr::{over_company, AdminOnly};
+    use crate::permissions::ssr::{over_company, AdminOnly, Grants};
     use crate::permissions::Permission;
     use crate::segments::audience::ssr as audiences;
     use leptos::prelude::*;
     use sqlx::{PgConnection, PgExecutor, PgPool};
     use std::collections::BTreeMap;
     use uuid::Uuid;
+
+    /// What anyone is told of a post they do not see, or that is not there.
+    const NOT_FOUND: &str = "La publicación no existe.";
 
     /// The shared feed SELECT: a post joined with its author (name + the
     /// author's department). Timestamps are rendered server-side (the wasm
@@ -200,6 +227,7 @@ pub mod ssr {
                (e.first_name || ' ' || e.last_name) AS author_name, \
                e.department_id AS author_department, \
                p.audience_id, \
+               COALESCE(p.author_id = $2 AND NOT p.automatic, FALSE) AS own, \
                p.pinned, \
                to_char(p.created_at, 'DD/MM HH24:MI') AS created_label, \
                (SELECT COUNT(*) FROM post_reactions pr \
@@ -223,6 +251,15 @@ pub mod ssr {
               OR EXISTS (SELECT 1 FROM employees r \
                          WHERE r.id = {employee} AND r.tenant_id = p.tenant_id \
                            AND r.status = 'active' AND {in_audience}))"
+        )
+    }
+
+    /// The post `$1` of company `$2` its reader sees: every one when `$3`
+    /// (Administrador), those the legajo `$4` reads ([`reads`]) otherwise.
+    fn visible_post() -> String {
+        format!(
+            "posts p WHERE p.id = $1 AND p.tenant_id = $2 AND ($3 OR {})",
+            reads("$4")
         )
     }
 
@@ -348,8 +385,71 @@ pub mod ssr {
         Ok(id)
     }
 
-    /// [`create_post_for`] inside the caller's transaction (a recognition
-    /// and its wall post).
+    /// The wall post, for the whole company, that announces a recognition
+    /// `actor` gives, in its transaction. It is marked automatic: who gives
+    /// it did not write it ([`delete_post_for`]).
+    pub async fn announce_in(
+        conn: &mut PgConnection,
+        actor: &AuthUser,
+        body: &str,
+    ) -> Result<(), ServerFnError> {
+        let id = create_post_in(&mut *conn, actor, "post", body, None, None, false).await?;
+        sqlx::query("UPDATE posts SET automatic = TRUE WHERE id = $1 AND tenant_id = $2")
+            .bind(id)
+            .bind(actor.tenant_id)
+            .execute(conn)
+            .await?;
+        Ok(())
+    }
+
+    /// [`super::delete_post`] for `actor`, who holds `grants`: one they do
+    /// not see is refused like one that does not exist, and one they see and
+    /// may not delete, with the permission error. Everything goes in one
+    /// transaction, or nothing does.
+    pub async fn delete_post_for(
+        pool: &PgPool,
+        actor: &AuthUser,
+        grants: &Grants,
+        post_id: Uuid,
+    ) -> Result<(), ServerFnError> {
+        let mut tx = pool.begin().await?;
+        // Locked: no comment nor reaction arrives while it is deleted.
+        let found: Option<(bool, Option<Uuid>)> = sqlx::query_as(&format!(
+            "SELECT COALESCE(p.author_id = $4 AND NOT p.automatic, FALSE), p.audience_id \
+             FROM {} FOR UPDATE OF p",
+            visible_post()
+        ))
+        .bind(post_id)
+        .bind(actor.tenant_id)
+        .bind(over_company(actor, Permission::WallView))
+        .bind(actor.employee_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((own, audience_id)) = found else {
+            return Err(ServerFnError::new(NOT_FOUND));
+        };
+        if !own {
+            grants.check(Permission::WallModerate)?;
+        }
+        for delete in [
+            "DELETE FROM post_reactions WHERE tenant_id = $1 AND post_id = $2",
+            "DELETE FROM post_comments WHERE tenant_id = $1 AND post_id = $2",
+            "DELETE FROM posts WHERE tenant_id = $1 AND id = $2",
+        ] {
+            sqlx::query(delete)
+                .bind(actor.tenant_id)
+                .bind(post_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        if let Some(audience_id) = audience_id {
+            audiences::discard(&mut tx, actor.tenant_id, audience_id).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// [`create_post_for`] inside the caller's transaction.
     pub async fn create_post_in(
         conn: &mut PgConnection,
         actor: &AuthUser,
@@ -502,19 +602,16 @@ pub mod ssr {
         actor: &AuthUser,
         post_id: Uuid,
     ) -> Result<(), ServerFnError> {
-        let (visible,): (bool,) = sqlx::query_as(&format!(
-            "SELECT EXISTS (SELECT 1 FROM posts p WHERE p.id = $1 AND p.tenant_id = $2 \
-               AND ($3 OR {}))",
-            reads("$4")
-        ))
-        .bind(post_id)
-        .bind(actor.tenant_id)
-        .bind(over_company(actor, Permission::WallReact))
-        .bind(actor.employee_id)
-        .fetch_one(pool)
-        .await?;
+        let (visible,): (bool,) =
+            sqlx::query_as(&format!("SELECT EXISTS (SELECT 1 FROM {})", visible_post()))
+                .bind(post_id)
+                .bind(actor.tenant_id)
+                .bind(over_company(actor, Permission::WallReact))
+                .bind(actor.employee_id)
+                .fetch_one(pool)
+                .await?;
         if !visible {
-            return Err(ServerFnError::new("La publicación no existe."));
+            return Err(ServerFnError::new(NOT_FOUND));
         }
         Ok(())
     }
@@ -580,6 +677,7 @@ pub fn NoticiasPage() -> impl IntoView {
         },
     );
     let feed = Resource::new(move || refresh.get(), |_| news_feed());
+    let deleting = DeleteUi::new(refresh);
     let failure = |err: ServerFnError| {
         view! {
             <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">{refusal_text(&err)}</p>
@@ -589,7 +687,7 @@ pub fn NoticiasPage() -> impl IntoView {
 
     view! {
         <div class="max-w-3xl mx-auto">
-            <h1 class="text-2xl font-bold">"Noticias"</h1>
+            <h1 id=TITLE_ID tabindex="-1" class="text-2xl font-bold outline-none">"Noticias"</h1>
             <p class="mt-1 mb-4 text-sm text-slate-500">
                 "Comunicación institucional: novedades y anuncios de la organización."
             </p>
@@ -608,13 +706,14 @@ pub fn NoticiasPage() -> impl IntoView {
                 }>
                     {move || Suspend::new(async move {
                         match feed.await {
-                            Ok(posts) => view! { <PostFeed posts refresh news=true/> }.into_any(),
+                            Ok(posts) => view! { <PostFeed posts refresh deleting news=true/> }.into_any(),
                             Err(err) => failure(err),
                         }
                     })}
                 </Transition>
             </div>
         </div>
+        <DeletePostDialog ui=deleting/>
     }
 }
 
@@ -733,7 +832,12 @@ fn NewsComposer(
 /// with institutional styling (pinned news already lead — the server
 /// orders them).
 #[component]
-fn PostFeed(posts: Vec<PostView>, refresh: RwSignal<i64>, news: bool) -> impl IntoView {
+fn PostFeed(
+    posts: Vec<PostView>,
+    refresh: RwSignal<i64>,
+    deleting: DeleteUi,
+    news: bool,
+) -> impl IntoView {
     let empty = posts.is_empty();
     view! {
         {if empty {
@@ -747,7 +851,7 @@ fn PostFeed(posts: Vec<PostView>, refresh: RwSignal<i64>, news: bool) -> impl In
             view! {
                 <ul class="space-y-4">
                     <For each=move || posts.clone() key=|post| post.id let:post>
-                        <li><PostCard post refresh news/></li>
+                        <li><PostCard post refresh deleting news/></li>
                     </For>
                 </ul>
             }
@@ -756,10 +860,15 @@ fn PostFeed(posts: Vec<PostView>, refresh: RwSignal<i64>, news: bool) -> impl In
     }
 }
 
-/// One post: author + timestamp, its audience, the body, the reaction
-/// toggle, and expandable comments with their own form.
+/// One post: author + timestamp and its menu, its audience, the body, the
+/// reaction toggle, and expandable comments with their own form.
 #[component]
-fn PostCard(post: PostView, refresh: RwSignal<i64>, news: bool) -> impl IntoView {
+fn PostCard(
+    post: PostView,
+    refresh: RwSignal<i64>,
+    deleting: DeleteUi,
+    news: bool,
+) -> impl IntoView {
     // Reacting and commenting, for who holds
     // `comunicacion.reaccionar_y_comentar` (what the shell brought).
     let reacts = crate::permissions::held().has(crate::permissions::Permission::WallReact);
@@ -805,16 +914,21 @@ fn PostCard(post: PostView, refresh: RwSignal<i64>, news: bool) -> impl IntoView
 
     view! {
         <article class=card_class>
-            <header class="flex flex-wrap items-center gap-2">
-                <span class="font-medium text-slate-900">{post.author_name.clone()}</span>
-                {if news && post.pinned {
-                    view! { <span title="Fijada">"📌"</span> }.into_any()
-                } else {
-                    ().into_any()
-                }}
-                <span class="text-xs text-slate-400">{post.created_label.clone()}</span>
-            </header>
-            <PostAudience text=post.audience.text()/>
+            <div class="flex items-start gap-2">
+                <div class="min-w-0 flex-1">
+                    <header class="flex flex-wrap items-center gap-2">
+                        <span class="font-medium text-slate-900">{post.author_name.clone()}</span>
+                        {if news && post.pinned {
+                            view! { <span title="Fijada">"📌"</span> }.into_any()
+                        } else {
+                            ().into_any()
+                        }}
+                        <span class="text-xs text-slate-400">{post.created_label.clone()}</span>
+                    </header>
+                    <PostAudience text=post.audience.text()/>
+                </div>
+                {post_menu(&post, deleting)}
+            </div>
             {post.title.clone().map(|title| view! {
                 <h3 class="mt-1 font-semibold text-slate-900">{title}</h3>
             })}
@@ -893,6 +1007,10 @@ fn PostCard(post: PostView, refresh: RwSignal<i64>, news: bool) -> impl IntoView
 
 #[cfg(all(test, feature = "ssr"))]
 mod audience_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod delete_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod migration_0049_tests;
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {

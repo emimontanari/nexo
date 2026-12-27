@@ -28,27 +28,28 @@ S10 — Reacciones (decisión del usuario, 27/12, verbatim): «¿Qué reacciones
 
 S11 — Qué más entra (decisión del usuario, 27/12, verbatim): «¿Qué entra en este módulo además de los siete issues?» — «Lo mismo en Noticias», «Paginado del feed («Cargar más»)» y «Editar y eliminar comentarios». Las notificaciones no fueron elegidas: quedan fuera de alcance.
 
-S12 — Valores por defecto del padre (**propuesta, pendiente de OK**: el usuario los confirma junto con el diseño):
+S12 — Valores por defecto del padre (aprobados por el usuario el 27/12, junto con el diseño: L5):
 - Editar: una publicación o un comentario editado muestra «editada» o «editado». La audiencia no se puede cambiar después de publicar.
 - Eliminar: la publicación desaparece con sus comentarios y reacciones, y se limpia su audiencia.
 - Fijar: sin límite de fijadas, ordenadas por el orden en que se fijaron (con una secuencia, nunca comparando la hora del reloj).
 - Vistas: una vista cuenta cuando la publicación estuvo en pantalla, una sola vez por persona; el autor no cuenta.
-- Encuestas: una sola opción por persona, de 2 a 6 opciones y fecha de cierre opcional. El voto se puede cambiar hasta el cierre. Los resultados se ven después de votar o después del cierre, y para todos son cantidades: no se muestran nombres. Con votos, las opciones no se pueden editar.
+- Encuestas: una sola opción por persona, de 2 a 6 opciones y fecha de cierre opcional. El voto se puede cambiar hasta el cierre. Los resultados se ven después de votar o después del cierre, y son solo cantidades: nadie ve nombres. Con votos, la pregunta y las opciones no se pueden editar.
 - Programar: quien puede publicar puede programar, en la zona horaria de la empresa. Las pendientes están en una vista «Programadas» de su autor, donde se editan o se cancelan; nadie más las ve hasta su hora (se filtra al leer, sin tareas en segundo plano).
-- Reconocimientos: las publicaciones automáticas de un reconocimiento las puede eliminar un moderador, pero no se editan.
+- Reconocimientos: la publicación automática de un reconocimiento la eliminan solo los moderadores (no quien lo dio), y no se edita.
+- Noticias: tiene el menú, fijar, la edición de comentarios y «Visto por», y no tiene encuestas ni programación. «Moderar el muro» también vale para las noticias.
 - Fuera de alcance: «Copiar enlace», «Silenciar» y «Reportar». No se dibujan ni se agregan controles muertos.
 
 ## Tasks
 
-- T1 | S1–S12 | padre + worker | en curso — Documento del módulo y diseño, con OK del usuario. Risk: ninguno (solo documentos).
-- T2 | S1, S8 | worker | pendiente — Permiso «Moderar el muro» y eliminar una publicación desde el menú, con limpieza de su audiencia (#72). Risk: item 1, 2 y 3.
-- T3 | S1 | worker | pendiente — Editar una publicación (#72). Risk: item 1 y 2.
-- T4 | S11 | worker | pendiente — Editar y eliminar comentarios. Risk: item 1 y 2.
-- T5 | S2, S8 | worker | pendiente — Fijar y desfijar desde el menú (#73). Risk: item 1, 2 y 4.
-- T6 | S11 | worker | pendiente — Paginado del feed con «Cargar más». Risk: item 3.
+- T1 | S1–S12 | padre + worker | hecho (commit ca2c026) — Documento del módulo y diseño, con OK del usuario. Risk: ninguno (solo documentos).
+- T2 | S1, S8, S11, S12 | worker | en curso — Permiso «Moderar el muro» y eliminar una publicación desde el menú, con limpieza de su audiencia, en Muro y Noticias (#72). Risk: item 1, 2 y 3.
+- T3 | S1 | worker | pendiente — Editar una publicación, en Muro y Noticias (#72). Risk: item 1 y 2.
+- T4 | S11 | worker | pendiente — Editar y eliminar comentarios, en Muro y Noticias. Risk: item 1 y 2.
+- T5 | S2, S8 | worker | pendiente — Fijar y desfijar desde el menú, en Muro y Noticias (#73). Risk: item 1, 2 y 4.
+- T6 | S11 | worker | pendiente — Paginado del feed con «Cargar más», en Muro y Noticias. Risk: item 3.
 - T7 | S5, S10, S11 | worker | pendiente — Las seis reacciones y su selector, con migración de los «me gusta», en Muro y Noticias (#76). Risk: item 1, 3 y 4.
 - T8 | S3, S11 | worker | pendiente — Un nivel de respuestas con «Responder» y «Mostrar más», en Muro y Noticias (#74). Risk: item 1 y 3.
-- T9 | S4, S9 | worker | pendiente — Registrar vistas, «Visto por N» y la lista de quiénes la vieron (#75). Risk: item 1, 2 y 4.
+- T9 | S4, S9 | worker | pendiente — Registrar vistas, «Visto por N» y la lista de quiénes la vieron, en Muro y Noticias (#75). Risk: item 1, 2 y 4.
 - T10 | S6 | worker | pendiente — Encuestas: crear y votar (#77). Risk: item 1, 3 y 4.
 - T11 | S6 | worker | pendiente — Resultados y cierre de una encuesta (#77). Risk: item 2.
 - T12 | S7 | worker | pendiente — Programar una publicación y la vista «Programadas» (#78). Risk: item 1, 2 y 3.
@@ -83,3 +84,7 @@ L4 — Diseño (27/12), en `design/muro-interaccion/`, pendiente de OK del usuar
 - Con encuesta, el texto de la publicación es opcional: alcanza con la pregunta y dos opciones. Antes de votar se ve el total de votos, y el autor también tiene que votar para ver los resultados.
 - Mientras está programada, una publicación también puede cambiar de audiencia.
 - La lista de «Visto por» no dice cuándo la vio cada persona.
+
+L5 — OK del usuario al diseño y a S12 (27/12, pregunta y respuesta, verbatim): «¿Ese «ok» es el visto bueno al diseño de Muro con mis propuestas (Noticias incluida y cubierta por «Moderar el muro»; encuestas sin nombres y con la pregunta bloqueada al haber votos; reconocimientos eliminables solo por moderadores)?» — «Sí, aprobado así».
+
+L6 — A quién se le puede dar «Moderar el muro» (27/12, decisión del padre derivada de S8). El usuario eligió un permiso justamente para poder delegar la moderación en otro rol: desde la pantalla de roles se le puede dar a Líder y a Colaborador, y de entrada solo lo tiene Administrador.
