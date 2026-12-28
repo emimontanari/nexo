@@ -205,7 +205,8 @@ async fn a_role_given_the_permission_pins_what_it_reads(pool: sqlx::PgPool) {
 }
 
 /// The last one pinned goes first, whatever the date of each; unpinned, it
-/// goes back to its place, and pinned again, it is the last one.
+/// goes back to the place it was published in, and pinned again, it is the
+/// last one.
 #[sqlx::test]
 async fn the_last_one_pinned_goes_first(pool: sqlx::PgPool) {
     let f = Fixture::new(&pool).await;
@@ -213,7 +214,8 @@ async fn the_last_one_pinned_goes_first(pool: sqlx::PgPool) {
         let mut ids = Vec::new();
         for day in 1..=4 {
             let id = f.publication(kind, false).await;
-            f.dated(id, day).await;
+            // Their dates go the other way.
+            f.dated(id, 9 - day).await;
             ids.push(id);
         }
         let [one, two, three, four] = ids[..] else {
@@ -353,7 +355,8 @@ async fn a_news_item_is_published_pinned_and_takes_its_place(pool: sqlx::PgPool)
     f.dated(before, 3).await;
     f.dated(created, 2).await;
     f.dated(plain, 1).await;
-    let expected = (vec![created], vec![before, plain]);
+    // Their dates go the other way.
+    let expected = (vec![created], vec![plain, before]);
     assert_eq!(f.split(ANA, "news").await, expected);
 
     f.pin(Situation::Admin, plain, true).await.unwrap();
@@ -361,7 +364,7 @@ async fn a_news_item_is_published_pinned_and_takes_its_place(pool: sqlx::PgPool)
     let expected = (vec![another, plain, created], vec![before]);
     assert_eq!(f.split(ANA, "news").await, expected);
     f.pin(Situation::Admin, created, false).await.unwrap();
-    let expected = (vec![another, plain], vec![before, created]);
+    let expected = (vec![another, plain], vec![created, before]);
     assert_eq!(f.split(ANA, "news").await, expected);
 
     let wall = publish("post", Some("true")).await.unwrap();

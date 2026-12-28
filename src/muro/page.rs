@@ -12,7 +12,7 @@ use super::data::muro_viewer;
 use super::delete::{DeleteDialog, TITLE_ID};
 use super::feed::{Feed, FeedUi};
 use crate::attendance::clock::refusal_text;
-use crate::comms::{news_feed, wall_feed, PostView};
+use crate::comms::{news_feed, PostView};
 use crate::culture::upcoming_celebrations;
 use crate::permissions::Permission;
 use crate::segments::audience::{audience_options, audience_reach, Audience};
@@ -61,7 +61,8 @@ pub fn MuroPage() -> impl IntoView {
         || (),
         move |_| async move {
             if reads_news {
-                news_feed().await.map(Some)
+                // Every pinned one comes with the first page.
+                news_feed(None).await.map(|page| Some(page.rows))
             } else {
                 Ok(None)
             }
@@ -77,11 +78,10 @@ pub fn MuroPage() -> impl IntoView {
             }
         },
     );
-    let feed = Resource::new(move || refresh.get(), |_| wall_feed());
-
-    // Open comment lists, expanded bodies and "Ver todas" survive the
-    // feed re-fetch.
+    // Open comment lists, expanded bodies, "Ver todas" and how far down it is
+    // loaded survive the feed re-fetch.
     let ui = FeedUi::new(refresh);
+    let feed = Resource::new(move || refresh.get(), move |_| ui.pages.read());
 
     view! {
         <div
@@ -126,7 +126,7 @@ pub fn MuroPage() -> impl IntoView {
                 <Transition fallback=|| view! { <Skeleton class="mt-4"/> }>
                     {move || Suspend::new(async move {
                         match feed.await {
-                            Ok(posts) => view! { <Feed posts ui/> }.into_any(),
+                            Ok(page) => view! { <Feed page ui/> }.into_any(),
                             Err(err) => load_error(err).into_any(),
                         }
                     })}

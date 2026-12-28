@@ -18,7 +18,7 @@ use leptos::web_sys;
 use super::edit::EditUi;
 use super::target::{comments_button_id, Target};
 use crate::attendance::clock::refusal_text;
-use crate::comms::{delete_comment, delete_post, pin_post};
+use crate::comms::{delete_comment, delete_post, pin_post, PostView};
 use crate::permissions::{held, Permission};
 use crate::ui::{
     Button, ButtonSize, ButtonVariant, Dialog, DialogFooter, IconName, KebabMenu, MenuItem,
@@ -195,6 +195,21 @@ impl DeleteUi {
         self.awaited.set(None);
         Some(id)
     }
+
+    /// For a feed just built with `posts`: the id of what takes the focus
+    /// when the card awaited ([`Self::back`]) is not among them. Unpinned, it
+    /// may be below what is loaded: brought later, it takes nothing.
+    pub(crate) fn not_back(self, posts: &[PostView]) -> Option<&'static str> {
+        let away = self.awaited.with_untracked(|awaited| {
+            awaited
+                .as_ref()
+                .is_some_and(|(of, _)| posts.iter().all(|post| post.id != *of))
+        });
+        away.then(|| {
+            self.awaited.set(None);
+            TITLE_ID
+        })
+    }
 }
 
 /// Gives the focus to the element `id`, if it is there.
@@ -367,7 +382,7 @@ pub(crate) fn DeleteDialog(ui: DeleteUi) -> impl IntoView {
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
-    use crate::comms::{CommentView, PostView};
+    use crate::comms::CommentView;
     use crate::test_support::{attr, nesting_violations, open_tags};
 
     fn post(kind: &str, own: bool, comments: usize, reactions: i64) -> PostView {
@@ -658,6 +673,30 @@ mod tests {
                 assert_eq!(ui.back(item.id()), None, "only once");
             });
         }
+    }
+
+    /// Unpinned, it goes back to its place, which may not be loaded: the
+    /// title takes the focus, and its card nothing when it comes later.
+    #[test]
+    fn one_that_went_below_what_is_loaded_leaves_the_focus() {
+        Owner::new().with(|| {
+            let ui = DeleteUi::new(RwSignal::new(0));
+            let mut unpinned = post("post", false, 0, 0);
+            unpinned.pinned = true;
+            let item = Target::from(unpinned.clone());
+            let mut other = post("post", false, 0, 0);
+            other.id = Uuid::from_u128(8);
+            assert_eq!(ui.not_back(&[other.clone()]), None, "nothing awaited");
+            ui.pin_answered(&item, false, Ok(()));
+            // There, its card takes it.
+            assert_eq!(ui.not_back(&[other.clone(), unpinned]), None);
+            assert_eq!(ui.back(item.id()), Some(item.menu_button_id()));
+
+            ui.pin_answered(&item, false, Ok(()));
+            assert_eq!(ui.not_back(&[other]), Some(TITLE_ID));
+            assert_eq!(ui.back(item.id()), None);
+            assert_eq!(ui.not_back(&[]), None);
+        });
     }
 
     #[test]

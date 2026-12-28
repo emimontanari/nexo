@@ -49,11 +49,11 @@ impl Fixture {
     pub(super) async fn feed(&self, who: Situation, kind: &str) -> Vec<PostView> {
         let token = &self.w.get(who).token;
         let feed = if kind == "news" {
-            in_session(&self.pool, token, news_feed).await
+            in_session(&self.pool, token, || news_feed(None)).await
         } else {
-            in_session(&self.pool, token, wall_feed).await
+            in_session(&self.pool, token, || wall_feed(None)).await
         };
-        feed.unwrap()
+        feed.unwrap().rows
     }
 
     /// The publication `id`, as `who` reads it.
@@ -390,6 +390,7 @@ async fn an_edited_publication_keeps_its_place(pool: sqlx::PgPool) {
     for kind in ["post", "news"] {
         f.ana_publishes(kind).await;
         let mut ids = Vec::new();
+        // Their dates go the other way: they say nothing of their place.
         for (pinned, day) in [(true, "02"), (false, "04"), (false, "03"), (false, "01")] {
             let id = f.publication(kind, day == "03").await;
             f.sql(
@@ -409,7 +410,7 @@ async fn an_edited_publication_keeps_its_place(pool: sqlx::PgPool) {
                 .map(|post| (post.id, post.pinned))
                 .collect()
         };
-        let expected: Vec<(Uuid, bool)> = ids.iter().map(|&id| (id, id == ids[0])).collect();
+        let expected = [0, 3, 2, 1].map(|n| (ids[n], n == 0)).to_vec();
         assert_eq!(order(f.feed(Situation::Admin, kind).await), expected);
         for &id in ids.iter().rev() {
             f.edit(Situation::Plain, id, "Chau", None).await.unwrap();

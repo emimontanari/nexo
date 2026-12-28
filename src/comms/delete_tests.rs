@@ -109,11 +109,11 @@ impl Fixture {
     async fn reads(&self, who: Situation, kind: &str) -> Vec<Uuid> {
         let token = &self.w.get(who).token;
         let feed = if kind == "news" {
-            in_session(&self.pool, token, news_feed).await
+            in_session(&self.pool, token, || news_feed(None)).await
         } else {
-            in_session(&self.pool, token, wall_feed).await
+            in_session(&self.pool, token, || wall_feed(None)).await
         };
-        feed.unwrap().into_iter().map(|post| post.id).collect()
+        feed.unwrap().rows.into_iter().map(|post| post.id).collect()
     }
 
     /// Gives `role` its defaults and «Moderar el muro», or only its

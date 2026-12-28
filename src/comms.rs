@@ -13,7 +13,8 @@
 //! either, and their comments; whoever holds «Moderar el muro» deletes them
 //! too, and pins and unpins either (S8 of `odd/tasks/muro-interaccion.md`).
 //! Editing asks for what publishing or commenting asks for today. The pinned
-//! ones lead, the last one pinned first (`posts.pin_seq`).
+//! ones lead, the last one pinned first (`posts.pin_seq`); the rest, the last
+//! one published first (`posts.seq`), are read in pages ([`FeedPage`]).
 //! Timestamps are rendered server-side (`to_char`): the wasm build has no
 //! clock.
 
@@ -21,6 +22,7 @@ use crate::attendance::clock::refusal_text;
 use crate::muro::comment::CommentList;
 use crate::muro::delete::{actions_menu, DeleteDialog, DeleteUi, TITLE_ID};
 use crate::muro::edit::{EditUi, PostEditor};
+use crate::muro::pages::{FeedEnd, Pages};
 use crate::muro::target::{comments_button_id, Target};
 use crate::muro::PostAudience;
 use crate::segments::audience::{
@@ -124,6 +126,20 @@ impl PostView {
     }
 }
 
+/// One page of a feed, as its reader may see it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FeedPage {
+    /// In the first page every pinned one, the last one pinned first; then,
+    /// in each, at most [`crate::people::PAGE_SIZE`] of the rest, the last
+    /// one published first.
+    pub rows: Vec<PostView>,
+    /// Every one its reader reads, the pinned ones too.
+    pub total: u64,
+    /// Where the next page starts: after the publication of this place
+    /// (`posts.seq`). `None`: this is the last one.
+    pub next: Option<i64>,
+}
+
 /// Whether `a` and `b` say the same, whatever the spaces around them and
 /// the end of their lines (a form sent before the page is ready ends them
 /// with `\r\n`).
@@ -131,10 +147,12 @@ pub(crate) fn same_text(a: &str, b: &str) -> bool {
     a.trim().lines().eq(b.trim().lines())
 }
 
-/// The wall feed: kind='post', pinned first then newest, for every
-/// authenticated user: the posts they may read (see the module).
+/// A page of the wall feed: kind='post', the posts its reader may read (see
+/// the module); the first one, or the one that starts after `after`
+/// ([`FeedPage::next`]). Any other `after` only says where to start: nothing
+/// else is read.
 #[server]
-pub async fn wall_feed() -> Result<Vec<PostView>, ServerFnError> {
+pub async fn wall_feed(after: Option<i64>) -> Result<FeedPage, ServerFnError> {
     use crate::auth::ssr::pool;
     use crate::comms::ssr as db;
     use crate::permissions::{ssr::signed_in, Permission};
@@ -142,15 +160,14 @@ pub async fn wall_feed() -> Result<Vec<PostView>, ServerFnError> {
     let (user, grants) = signed_in().await?;
     grants.check(Permission::WallView)?;
     let pool = pool().await?;
-    let mut posts = db::feed_for(&pool, &user, "post").await?;
-    db::mark_editable(&grants, &mut posts);
-    Ok(posts)
+    let mut page = db::feed_for(&pool, &user, "post", after).await?;
+    db::mark_editable(&grants, &mut page.rows);
+    Ok(page)
 }
 
-/// The news feed: kind='news', pinned first then newest, for every
-/// authenticated user.
+/// A page of the news feed: kind='news', as [`wall_feed`].
 #[server]
-pub async fn news_feed() -> Result<Vec<PostView>, ServerFnError> {
+pub async fn news_feed(after: Option<i64>) -> Result<FeedPage, ServerFnError> {
     use crate::auth::ssr::pool;
     use crate::comms::ssr as db;
     use crate::permissions::{ssr::signed_in, Permission};
@@ -158,9 +175,9 @@ pub async fn news_feed() -> Result<Vec<PostView>, ServerFnError> {
     let (user, grants) = signed_in().await?;
     grants.check(Permission::NewsView)?;
     let pool = pool().await?;
-    let mut posts = db::feed_for(&pool, &user, "news").await?;
-    db::mark_editable(&grants, &mut posts);
-    Ok(posts)
+    let mut page = db::feed_for(&pool, &user, "news", after).await?;
+    db::mark_editable(&grants, &mut page.rows);
+    Ok(page)
 }
 
 /// Creates a wall post or a news item. News is admin-only; posts come
@@ -344,9 +361,11 @@ pub async fn delete_comment(comment_id: String) -> Result<(), ServerFnError> {
 #[cfg(feature = "ssr")]
 pub mod ssr {
     use super::{
-        same_text, Audience, AudienceLabel, CommentView, PostView, COMMENT_NOT_FOUND, NOT_FOUND,
+        same_text, Audience, AudienceLabel, CommentView, FeedPage, PostView, COMMENT_NOT_FOUND,
+        NOT_FOUND,
     };
     use crate::auth::AuthUser;
+    use crate::people::PAGE_SIZE;
     use crate::permissions::roles::DENIED;
     use crate::permissions::ssr::{over_company, AdminOnly, Grants};
     use crate::permissions::Permission;
@@ -364,7 +383,7 @@ pub mod ssr {
     /// counts only take rows of the post's own tenant (no composite FK
     /// prevents a cross-tenant link, so the query must not rely on it).
     const POST_SELECT: &str = "\
-        SELECT p.id, p.kind, p.title, p.body, \
+        SELECT p.id, p.seq, p.kind, p.title, p.body, \
                (e.first_name || ' ' || e.last_name) AS author_name, \
                e.department_id AS author_department, \
                p.audience_id, \
@@ -409,6 +428,14 @@ pub mod ssr {
     /// announces a recognition (S12).
     const OWN: &str = "COALESCE(p.author_id = $4 AND NOT p.automatic, FALSE)";
 
+    /// A post and its place in the feed, which only [`FeedPage::next`] says.
+    #[derive(sqlx::FromRow)]
+    struct PostRow {
+        seq: i64,
+        #[sqlx(flatten)]
+        post: PostView,
+    }
+
     /// A comment row with its post id, for grouping (the shared
     /// `CommentView` deliberately omits the post id).
     #[derive(sqlx::FromRow)]
@@ -443,37 +470,78 @@ pub mod ssr {
         }
     }
 
-    /// The feed of one kind: `post` (muro) or `news` (noticias), pinned
-    /// first (the last one pinned leads) then newest, of the caller's tenant
-    /// only: every one for Administrador, those they read ([`reads`]) for
-    /// anyone else. Comments ride along: they are visible to everyone who
-    /// can see the post. What may be edited is [`mark_editable`]'s.
+    /// A page of the feed of one kind: `post` (muro) or `news` (noticias),
+    /// of the caller's tenant only: every one for Administrador, those they
+    /// read ([`reads`]) for anyone else, and so the total. The first one
+    /// (without `after`) leads with every pinned one, the last one pinned
+    /// first; no other has any. Comments ride along: they are visible to
+    /// everyone who can see the post. What may be edited is
+    /// [`mark_editable`]'s.
     pub async fn feed_for(
         pool: &PgPool,
         user: &AuthUser,
         kind: &str,
-    ) -> Result<Vec<PostView>, ServerFnError> {
+        after: Option<i64>,
+    ) -> Result<FeedPage, ServerFnError> {
         let permission = if kind == "news" {
             Permission::NewsView
         } else {
             Permission::WallView
         };
-        let sql = format!(
-            "{POST_SELECT} \
-             WHERE p.kind = $1 AND p.tenant_id = $3 AND ($4 OR {}) \
-             ORDER BY p.pin_seq DESC NULLS LAST, p.created_at DESC",
+        let whole = over_company(user, permission);
+        let kept = format!(
+            "{POST_SELECT} WHERE p.kind = $1 AND p.tenant_id = $3 AND ($4 OR {})",
             reads("$2")
         );
-        let mut posts = sqlx::query_as::<_, PostView>(&sql)
+        // The pinned ones, the rest and the total of one snapshot: one pinned
+        // or unpinned between two reads is neither twice nor missing.
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *tx)
+            .await?;
+        let mut posts = Vec::new();
+        if after.is_none() {
+            let sql = format!("{kept} AND p.pinned ORDER BY p.pin_seq DESC");
+            posts = sqlx::query_as::<_, PostView>(&sql)
+                .bind(kind)
+                .bind(user.employee_id)
+                .bind(user.tenant_id)
+                .bind(whole)
+                .fetch_all(&mut *tx)
+                .await?;
+        }
+        // One row more than a page says whether a next page exists.
+        let mut rest = sqlx::query_as::<_, PostRow>(&format!(
+            "{kept} AND NOT p.pinned AND ($5::bigint IS NULL OR p.seq < $5) \
+             ORDER BY p.seq DESC LIMIT $6"
+        ))
+        .bind(kind)
+        .bind(user.employee_id)
+        .bind(user.tenant_id)
+        .bind(whole)
+        .bind(after)
+        .bind(PAGE_SIZE + 1)
+        .fetch_all(&mut *tx)
+        .await?;
+        let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM ({kept}) kept"))
             .bind(kind)
             .bind(user.employee_id)
             .bind(user.tenant_id)
-            .bind(over_company(user, permission))
-            .fetch_all(pool)
+            .bind(whole)
+            .fetch_one(&mut *tx)
             .await?;
+        tx.commit().await?;
+        let more = rest.len() > PAGE_SIZE as usize;
+        rest.truncate(PAGE_SIZE as usize);
+        let next = rest.last().filter(|_| more).map(|last| last.seq);
+        posts.extend(rest.into_iter().map(|row| row.post));
         attach_audiences(pool, user, &mut posts).await?;
         attach_comments(pool, user, &mut posts).await?;
-        Ok(posts)
+        Ok(FeedPage {
+            rows: posts,
+            total: total.max(0) as u64,
+            next,
+        })
     }
 
     /// Says whom each post is addressed to, as `user` may see it, in one
@@ -1064,7 +1132,8 @@ pub fn NoticiasPage() -> impl IntoView {
             }
         },
     );
-    let feed = Resource::new(move || refresh.get(), |_| news_feed());
+    let pages = Pages::new(true);
+    let feed = Resource::new(move || refresh.get(), move |_| pages.read());
     let deleting = DeleteUi::new(refresh);
     let editing = EditUi::new(deleting);
     let failure = |err: ServerFnError| {
@@ -1095,8 +1164,8 @@ pub fn NoticiasPage() -> impl IntoView {
                 }>
                     {move || Suspend::new(async move {
                         match feed.await {
-                            Ok(posts) => view! {
-                                <PostFeed posts refresh deleting editing news=true/>
+                            Ok(page) => view! {
+                                <PostFeed page pages refresh deleting editing news=true/>
                             }
                             .into_any(),
                             Err(err) => failure(err),
@@ -1220,18 +1289,20 @@ fn NewsComposer(
     }
 }
 
-/// The feed: one card per post. The news channel renders the same cards
-/// with institutional styling (pinned news already lead — the server
-/// orders them).
+/// The feed: one card per post of `page`, and those «Cargar más» adds. The
+/// news channel renders the same cards with institutional styling (pinned
+/// news already lead — the server orders them).
 #[component]
 fn PostFeed(
-    posts: Vec<PostView>,
+    page: FeedPage,
+    pages: Pages,
     refresh: RwSignal<i64>,
     deleting: DeleteUi,
     editing: EditUi,
     news: bool,
 ) -> impl IntoView {
-    let empty = posts.is_empty();
+    let empty = page.rows.is_empty();
+    let listing = pages.show(page, deleting);
     view! {
         {if empty {
             view! {
@@ -1243,10 +1314,11 @@ fn PostFeed(
         } else {
             view! {
                 <ul class="space-y-4">
-                    <For each=move || posts.clone() key=|post| post.id let:post>
+                    <For each=move || listing.rows() key=|post| post.id let:post>
                         <li><PostCard post refresh deleting editing news/></li>
                     </For>
                 </ul>
+                <FeedEnd listing/>
             }
             .into_any()
         }}
@@ -1437,6 +1509,8 @@ mod migration_0050_tests;
 mod migration_0051_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod migration_0052_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod migration_0053_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod pin_tests;
 
@@ -1644,7 +1718,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reactions, 1);
-        let feed = ssr::feed_for(&pool, &user, "post").await.unwrap();
+        let feed = ssr::feed_for(&pool, &user, "post", None)
+            .await
+            .unwrap()
+            .rows;
         assert_eq!(feed.len(), 1);
         assert_eq!(feed[0].reaction_count, 1);
         assert!(feed[0].reacted_by_me, "the caller sees their own reaction");
@@ -1659,7 +1736,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reactions, 0, "toggling again removes the reaction");
-        let feed = ssr::feed_for(&pool, &user, "post").await.unwrap();
+        let feed = ssr::feed_for(&pool, &user, "post", None)
+            .await
+            .unwrap()
+            .rows;
         assert_eq!(feed[0].reaction_count, 0);
         assert!(!feed[0].reacted_by_me);
     }
@@ -1789,7 +1869,10 @@ mod tests {
         .unwrap();
 
         // The Tecnología employee: community + own department, never Ventas.
-        let feed = ssr::feed_for(&pool, &tec_user, "post").await.unwrap();
+        let feed = ssr::feed_for(&pool, &tec_user, "post", None)
+            .await
+            .unwrap()
+            .rows;
         let bodies: Vec<&str> = feed.iter().map(|post| post.body.as_str()).collect();
         assert_eq!(
             feed.len(),
@@ -1804,7 +1887,10 @@ mod tests {
         );
 
         // The admin sees all three.
-        let admin_feed = ssr::feed_for(&pool, &admin, "post").await.unwrap();
+        let admin_feed = ssr::feed_for(&pool, &admin, "post", None)
+            .await
+            .unwrap()
+            .rows;
         assert_eq!(admin_feed.len(), 3, "admins see every wall post");
     }
 
@@ -1918,7 +2004,10 @@ mod tests {
         .await
         .unwrap();
 
-        let feed = ssr::feed_for(&pool, &admin, "news").await.unwrap();
+        let feed = ssr::feed_for(&pool, &admin, "news", None)
+            .await
+            .unwrap()
+            .rows;
         assert_eq!(
             feed.len(),
             2,
@@ -2111,16 +2200,19 @@ mod tests {
         let a_wall = vec![("Post de A".to_string(), Vec::<String>::new(), 0)];
         let a_news = vec![("Noticia de A".to_string(), Vec::<String>::new(), 0)];
         for user in [&a_admin, &a_employee] {
-            let wall = ssr::feed_for(&pool, user, "post").await.unwrap();
+            let wall = ssr::feed_for(&pool, user, "post", None).await.unwrap().rows;
             assert_eq!(summary(&wall), a_wall, "A's wall for {}", user.email);
             assert!(!wall[0].reacted_by_me);
-            let news = ssr::feed_for(&pool, user, "news").await.unwrap();
+            let news = ssr::feed_for(&pool, user, "news", None).await.unwrap().rows;
             assert_eq!(summary(&news), a_news, "A's news for {}", user.email);
         }
 
         // Org B keeps its own view: both wall posts (department audience
         // applies within B), its comment and reaction, never A's post.
-        let b_wall = ssr::feed_for(&pool, &b.employee, "post").await.unwrap();
+        let b_wall = ssr::feed_for(&pool, &b.employee, "post", None)
+            .await
+            .unwrap()
+            .rows;
         let mut b_bodies: Vec<&str> = b_wall.iter().map(|post| post.body.as_str()).collect();
         b_bodies.sort();
         assert_eq!(b_bodies, ["Post de B", "Post de área B"]);
@@ -2135,7 +2227,10 @@ mod tests {
         );
         assert_eq!(b_post.reaction_count, 1);
         assert!(b_post.reacted_by_me);
-        let b_news = ssr::feed_for(&pool, &b.admin, "news").await.unwrap();
+        let b_news = ssr::feed_for(&pool, &b.admin, "news", None)
+            .await
+            .unwrap()
+            .rows;
         assert_eq!(
             b_news
                 .iter()
@@ -2167,7 +2262,10 @@ mod tests {
             1,
             "a rejected reaction must not create a row"
         );
-        let b_wall = ssr::feed_for(&pool, &b.employee, "post").await.unwrap();
+        let b_wall = ssr::feed_for(&pool, &b.employee, "post", None)
+            .await
+            .unwrap()
+            .rows;
         let b_post = b_wall.iter().find(|post| post.id == b.post_id).unwrap();
         assert_eq!(b_post.reaction_count, 1);
         assert!(b_post.reacted_by_me);
@@ -2195,7 +2293,10 @@ mod tests {
             1,
             "a rejected comment must not create a row"
         );
-        let b_wall = ssr::feed_for(&pool, &b.admin, "post").await.unwrap();
+        let b_wall = ssr::feed_for(&pool, &b.admin, "post", None)
+            .await
+            .unwrap()
+            .rows;
         let b_post = b_wall.iter().find(|post| post.id == b.post_id).unwrap();
         assert_eq!(
             b_post

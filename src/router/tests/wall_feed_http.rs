@@ -1,0 +1,367 @@
+//! The feed of the Muro and of Noticias in pages, through HTTP (T6 of
+//! `odd/tasks/muro-interaccion.md`; S11): the page each one gets with its
+//! «Cargar más», and the pages after it as the browser asks for them, whole
+//! and without repeating whatever is published, deleted or pinned meanwhile,
+//! and only with what each one may read. What the page does with them is
+//! proven in `crate::muro::pages`.
+
+use leptos::serde_json::{from_str, Value};
+
+use super::*;
+use crate::comms::{CreatePost, DeletePost, NewsFeed, PinPost, WallFeed};
+use crate::segments::audience::Audience;
+use crate::segments::{AxisKey, ValueKey};
+
+/// The kinds of publication, and the page of each.
+const PAGES: [(&str, &str); 2] = [("post", "/panel/muro"), ("news", "/panel/noticias")];
+
+/// Publishes `body` for the whole company, straight into the table.
+async fn insert(pool: &sqlx::PgPool, author: Uuid, kind: &str, body: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO posts (tenant_id, author_id, kind, body) \
+         SELECT tenant_id, id, $2, $3 FROM employees WHERE id = $1 RETURNING id",
+    )
+    .bind(author)
+    .bind(kind)
+    .bind(body)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// «Aviso-01» to «Aviso-`last`», from the last one to the first.
+fn notices(first: usize, last: usize) -> Vec<String> {
+    (first..=last)
+        .rev()
+        .map(|n| format!("Aviso-{n:02}"))
+        .collect()
+}
+
+/// Does `form` as `session`, which goes through; what it answers.
+async fn does(app: &axum::Router, path: &str, session: &str, form: &[(&str, &str)]) -> String {
+    let answer = form_post(app.clone(), path, &form_body(form), Some(session)).await;
+    let (status, text) = (answer.status(), body_text(answer).await);
+    assert_eq!(status, StatusCode::OK, "{text}");
+    text.trim_matches('"').to_owned()
+}
+
+/// Asks for the page of the feed of `kind` after `after`: the status and
+/// what it answers.
+async fn ask(
+    app: &axum::Router,
+    kind: &str,
+    session: &str,
+    after: Option<&str>,
+) -> (StatusCode, String) {
+    let path = if kind == "news" {
+        NewsFeed::PATH
+    } else {
+        WallFeed::PATH
+    };
+    let form: Vec<(&str, &str)> = after.map(|after| ("after", after)).into_iter().collect();
+    let answer = form_post(app.clone(), path, &form_body(&form), Some(session)).await;
+    (answer.status(), body_text(answer).await)
+}
+
+/// A page of a feed: what it says of each publication, how many there are,
+/// and where the next one starts.
+struct Page {
+    bodies: Vec<String>,
+    total: u64,
+    next: Option<String>,
+}
+
+/// [`ask`], which goes through.
+async fn read(app: &axum::Router, kind: &str, session: &str, after: Option<&str>) -> Page {
+    let (status, text) = ask(app, kind, session, after).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let page: Value = from_str(&text).unwrap();
+    let rows = page["rows"].as_array().expect("a page has rows");
+    Page {
+        bodies: rows
+            .iter()
+            .map(|row| row["body"].as_str().unwrap().to_owned())
+            .collect(),
+        total: page["total"].as_u64().expect("a page has a total"),
+        next: page["next"].as_i64().map(|next| next.to_string()),
+    }
+}
+
+/// Every page of the feed of `kind`, from the first one, and the total each
+/// one says.
+async fn walk(app: &axum::Router, kind: &str, session: &str) -> (Vec<Vec<String>>, Vec<u64>) {
+    let (mut pages, mut totals) = (Vec::new(), Vec::new());
+    let mut after = None;
+    loop {
+        let page = read(app, kind, session, after.as_deref()).await;
+        pages.push(page.bodies);
+        totals.push(page.total);
+        assert!(pages.len() < 20, "it ends: {pages:?}");
+        match page.next {
+            Some(next) => after = Some(next),
+            None => return (pages, totals),
+        }
+    }
+}
+
+/// The «Aviso» shown in `html`, in its order.
+fn shown(html: &str) -> Vec<String> {
+    html.match_indices(">Aviso-")
+        .map(|(at, _)| html[at + 1..at + 9].to_owned())
+        .collect()
+}
+
+/// The page of `path` for `session`.
+async fn screen(app: &axum::Router, path: &str, session: &str) -> String {
+    let (status, _, body) = page_get(app.clone(), path, Some(session)).await;
+    assert_eq!(status, StatusCode::OK, "{path}");
+    assert_eq!(nesting_violations(&body), Vec::<String>::new(), "{path}");
+    body
+}
+
+/// How many «Cargar más» `html` has.
+fn buttons(html: &str) -> usize {
+    html.matches(">Cargar más<").count()
+}
+
+/// The page comes with the pinned ones, all of them, and the ten newest of
+/// the rest, by the order they were published in and not by their dates; the
+/// next pages bring the rest, each one once.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_page_has_the_first_ones_and_the_rest_comes_in_pages(pool: sqlx::PgPool) {
+    let author = seed_linked_user(&pool, DEMO_ORG_ID, "admin@nexo.test", "admin").await;
+    seed_linked_user(&pool, DEMO_ORG_ID, "ana@nexo.test", "employee").await;
+    let app = test_router(pool.clone());
+    let admin = login(app.clone(), "admin@nexo.test").await;
+    let ana = login(app.clone(), "ana@nexo.test").await;
+    for (kind, path) in PAGES {
+        let mut ids = Vec::new();
+        for body in notices(1, 25).iter().rev() {
+            ids.push(insert(&pool, author, kind, body).await);
+        }
+        // Every one of the same instant: the dates say nothing.
+        sqlx::query("UPDATE posts SET created_at = '2026-01-05 10:00'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // One of the first page, one of the last, and one between them.
+        for n in [2, 24, 12] {
+            let id = ids[n - 1].to_string();
+            does(
+                &app,
+                PinPost::PATH,
+                &admin,
+                &[("post_id", &id), ("pinned", "true")],
+            )
+            .await;
+        }
+        let pinned = ["Aviso-12", "Aviso-24", "Aviso-02"].map(str::to_owned);
+        let rest: Vec<String> = notices(1, 25)
+            .into_iter()
+            .filter(|body| !pinned.contains(body))
+            .collect();
+        let first = [&pinned[..], &rest[..10]].concat();
+
+        for session in [&admin, &ana] {
+            let html = screen(&app, path, session).await;
+            assert_eq!(shown(&html), first, "{path}");
+            assert_eq!(buttons(&html), 1, "{path}");
+            assert!(html.contains(">13 de 25<"), "{path}: {html}");
+            assert!(!html.contains("No hay más"), "{path}");
+            // Nothing else is sent with it.
+            for body in &rest[10..] {
+                assert!(!html.contains(body.as_str()), "{path}: {body}");
+            }
+            let (pages, totals) = walk(&app, kind, session).await;
+            let expected = [first.clone(), rest[10..20].to_vec(), rest[20..].to_vec()];
+            assert_eq!(pages, expected, "{kind}");
+            assert_eq!(totals, [25; 3], "{kind}");
+        }
+    }
+}
+
+/// Without more than a page there is nothing to load, and nothing says so.
+#[sqlx::test(migrations = "./migrations")]
+async fn there_is_a_button_only_when_there_is_more(pool: sqlx::PgPool) {
+    let author = seed_linked_user(&pool, DEMO_ORG_ID, "admin@nexo.test", "admin").await;
+    let app = test_router(pool.clone());
+    let admin = login(app.clone(), "admin@nexo.test").await;
+    for (kind, path) in PAGES {
+        let html = screen(&app, path, &admin).await;
+        assert!(html.contains("Todavía no hay"), "{path}: {html}");
+        assert_eq!(buttons(&html), 0, "{path}");
+        assert!(!html.contains("No hay más"), "{path}");
+        for body in notices(1, 10).iter().rev() {
+            insert(&pool, author, kind, body).await;
+        }
+        let html = screen(&app, path, &admin).await;
+        assert_eq!(shown(&html), notices(1, 10), "{path}");
+        assert_eq!(buttons(&html), 0, "{path}");
+        assert!(!html.contains("No hay más"), "{path}");
+        assert!(!html.contains("Todavía no hay"), "{path}");
+
+        insert(&pool, author, kind, "Aviso-11").await;
+        let html = screen(&app, path, &admin).await;
+        assert_eq!(shown(&html), notices(2, 11), "{path}");
+        assert_eq!(buttons(&html), 1, "{path}");
+    }
+}
+
+/// What is published, deleted or pinned between two pages neither repeats
+/// nor hides any other, not even when the page ended in the deleted one.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_page_goes_on_where_the_other_ended(pool: sqlx::PgPool) {
+    let author = seed_linked_user(&pool, DEMO_ORG_ID, "admin@nexo.test", "admin").await;
+    let app = test_router(pool.clone());
+    let admin = login(app.clone(), "admin@nexo.test").await;
+    for (kind, _) in PAGES {
+        let mut ids = Vec::new();
+        for body in notices(1, 25).iter().rev() {
+            ids.push(insert(&pool, author, kind, body).await.to_string());
+        }
+        let first = read(&app, kind, &admin, None).await;
+        assert_eq!(first.bodies, notices(16, 25), "{kind}");
+        let after = first.next.as_deref();
+
+        does(
+            &app,
+            CreatePost::PATH,
+            &admin,
+            &[("kind", kind), ("body", "Recién publicada")],
+        )
+        .await;
+        // The last one of that page, and one of the next.
+        for n in [16, 13] {
+            does(
+                &app,
+                DeletePost::PATH,
+                &admin,
+                &[("post_id", ids[n - 1].as_str())],
+            )
+            .await;
+        }
+        let second = read(&app, kind, &admin, after).await;
+        let expected: Vec<String> = notices(5, 15)
+            .into_iter()
+            .filter(|body| body != "Aviso-13")
+            .collect();
+        assert_eq!(second.bodies, expected, "{kind}");
+        assert_eq!(second.total, 24, "{kind}");
+
+        // A pinned one is only among the pinned ones.
+        does(
+            &app,
+            PinPost::PATH,
+            &admin,
+            &[("post_id", ids[2].as_str()), ("pinned", "true")],
+        )
+        .await;
+        let last = read(&app, kind, &admin, second.next.as_deref()).await;
+        assert_eq!(last.bodies, ["Aviso-04", "Aviso-02", "Aviso-01"], "{kind}");
+        assert_eq!(last.next, None, "{kind}");
+        let first = read(&app, kind, &admin, None).await;
+        assert_eq!(first.bodies[..2], ["Aviso-03", "Recién publicada"]);
+        assert_eq!(first.bodies.len(), 11, "{kind}");
+    }
+}
+
+/// Each one reads, page by page, what is addressed to them and what they
+/// wrote, and no count says that there is more; whatever the page says it
+/// starts after, it never brings anything else.
+#[sqlx::test(migrations = "./migrations")]
+async fn no_page_has_what_its_reader_does_not_read(pool: sqlx::PgPool) {
+    seed_linked_user(&pool, DEMO_ORG_ID, "admin@nexo.test", "admin").await;
+    let ana_id = seed_linked_user(&pool, DEMO_ORG_ID, "ana@nexo.test", "employee").await;
+    let beto_id = seed_linked_user(&pool, DEMO_ORG_ID, "beto@nexo.test", "employee").await;
+    let other: Uuid = sqlx::query_scalar(
+        "INSERT INTO organizations (name, slug) VALUES ('Otra', 'otra') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mara_id = seed_linked_user(&pool, other, "mara@otra.test", "admin").await;
+    let area: Uuid = sqlx::query_scalar(
+        "WITH d AS (INSERT INTO departments (tenant_id, name) VALUES ($1, 'Pañol') RETURNING id) \
+         UPDATE employees SET department_id = d.id FROM d WHERE employees.id = $2 RETURNING d.id",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(beto_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let to_the_area = Audience::of(vec![ValueKey {
+        axis: AxisKey::Area,
+        id: area,
+    }])
+    .to_field();
+    let app = test_router(pool.clone());
+    let admin = login(app.clone(), "admin@nexo.test").await;
+    let ana = login(app.clone(), "ana@nexo.test").await;
+    let beto = login(app.clone(), "beto@nexo.test").await;
+    let mara = login(app.clone(), "mara@otra.test").await;
+
+    for (kind, path) in PAGES {
+        // The even ones are only for beto's área; ana wrote one of those.
+        for n in 1..=24 {
+            let body = format!("Aviso-{n:02}");
+            let mut form = vec![("kind", kind), ("body", body.as_str())];
+            if n % 2 == 0 {
+                form.push(("audience", &to_the_area));
+            }
+            let id = does(&app, CreatePost::PATH, &admin, &form).await;
+            if n == 4 {
+                sqlx::query("UPDATE posts SET author_id = $1 WHERE id = $2::uuid")
+                    .bind(ana_id)
+                    .bind(&id)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            if n % 5 == 0 {
+                insert(&pool, mara_id, kind, "De la otra empresa").await;
+            }
+        }
+        let all = notices(1, 24);
+        let anas: Vec<String> = (1..=24)
+            .rev()
+            .filter(|n| n % 2 == 1 || *n == 4)
+            .map(|n| format!("Aviso-{n:02}"))
+            .collect();
+        for (session, expected) in [(&admin, &all), (&beto, &all), (&ana, &anas)] {
+            let (pages, totals) = walk(&app, kind, session).await;
+            assert_eq!(pages.concat(), *expected, "{kind}");
+            assert!(pages[..pages.len() - 1].iter().all(|page| page.len() == 10));
+            assert!(totals.iter().all(|total| *total == expected.len() as u64));
+        }
+        let html = screen(&app, path, &ana).await;
+        assert_eq!(shown(&html), anas[..10], "{path}");
+        assert!(html.contains(">10 de 13<"), "{path}: {html}");
+        let (pages, totals) = walk(&app, kind, &mara).await;
+        assert_eq!(pages, [vec!["De la otra empresa".to_owned(); 4]], "{kind}");
+        assert_eq!(totals, [4], "{kind}");
+
+        // Where a page of somebody else starts, or nowhere.
+        let beyond = i64::MAX.to_string();
+        let admins = read(&app, kind, &admin, None).await.next.unwrap();
+        for after in [beyond.as_str(), admins.as_str(), "0", "-1"] {
+            for (session, theirs) in [(&ana, &anas), (&mara, &pages[0])] {
+                let page = read(&app, kind, session, Some(after)).await;
+                assert!(
+                    page.bodies.iter().all(|body| theirs.contains(body)),
+                    "{kind}: {after}: {:?}",
+                    page.bodies
+                );
+                assert_eq!(page.total, theirs.len() as u64, "{kind}: {after}");
+                assert!(page.bodies.len() <= 10, "{kind}: {after}");
+                if ["0", "-1"].contains(&after) {
+                    assert!(page.bodies.is_empty(), "{kind}: {after}");
+                }
+            }
+        }
+        for after in ["hola", "1 OR 1=1", "9223372036854775808"] {
+            let (status, text) = ask(&app, kind, &ana, Some(after)).await;
+            assert!(!status.is_success(), "{kind}: {after}: {text}");
+            assert!(!text.contains("Aviso"), "{kind}: {after}: {text}");
+        }
+    }
+}

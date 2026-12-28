@@ -1468,7 +1468,11 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 // 0052 (pinning a publication, T5 of the same) too: its
                 // place among the pinned ones; its sequence and CHECK add no
                 // other column.
-                || x.as_str() == "posts|pin_seq|bigint"),
+                || x.as_str() == "posts|pin_seq|bigint"
+                // 0053 (the feed in pages, T6 of the same) too: the place
+                // of a publication in the feed; its sequence, unique key and
+                // index add no other column.
+                || x.as_str() == "posts|seq|bigint"),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

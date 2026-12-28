@@ -13,8 +13,9 @@ use uuid::Uuid;
 use super::comment::CommentList;
 use super::delete::{actions_menu, DeleteUi};
 use super::edit::{EditUi, PostEditor};
+use super::pages::{FeedEnd, Pages};
 use super::target::{comments_button_id, Target};
-use crate::comms::{AddComment, PostView, ToggleReaction};
+use crate::comms::{AddComment, FeedPage, PostView, ToggleReaction};
 use crate::ui::{Avatar, AvatarSize, Button, ButtonSize, ButtonType, ButtonVariant, EmptyState};
 use crate::ui::{Icon, IconName};
 
@@ -30,6 +31,8 @@ const LONG_LINES: usize = 5;
 #[derive(Clone, Copy)]
 pub(super) struct FeedUi {
     pub refresh: RwSignal<i64>,
+    /// How far down the feed is loaded.
+    pub pages: Pages,
     pub open_comments: RwSignal<HashSet<Uuid>>,
     pub expanded: RwSignal<HashSet<Uuid>>,
     pub show_all_pinned: RwSignal<bool>,
@@ -49,6 +52,7 @@ impl FeedUi {
         let editing = EditUi::new(deleting);
         Self {
             refresh,
+            pages: Pages::new(false),
             open_comments: editing.open_comments,
             expanded: RwSignal::new(HashSet::new()),
             show_all_pinned: editing.show_all_pinned,
@@ -87,12 +91,23 @@ fn comments_label(count: usize) -> String {
     }
 }
 
-/// The pinned card (when any post is pinned) and the rest of the feed.
+/// The pinned card (when any post is pinned), the rest of `page` and those
+/// «Cargar más» adds.
 #[component]
-pub(super) fn Feed(posts: Vec<PostView>, ui: FeedUi) -> impl IntoView {
-    let (pinned, rest): (Vec<PostView>, Vec<PostView>) =
-        posts.into_iter().partition(|post| post.pinned);
-    let empty = rest.is_empty() && pinned.is_empty();
+pub(super) fn Feed(page: FeedPage, ui: FeedUi) -> impl IntoView {
+    let empty = page.rows.is_empty();
+    let pinned: Vec<PostView> = page
+        .rows
+        .iter()
+        .filter(|post| post.pinned)
+        .cloned()
+        .collect();
+    let listing = ui.pages.show(page, ui.deleting);
+    let rest = move || {
+        let mut rows = listing.rows();
+        rows.retain(|post| !post.pinned);
+        rows
+    };
     view! {
         {(!pinned.is_empty()).then(|| view! { <PinnedCard posts=pinned ui/> })}
         <section data-muro="feed" aria-label="Publicaciones" class="flex flex-col">
@@ -108,12 +123,15 @@ pub(super) fn Feed(posts: Vec<PostView>, ui: FeedUi) -> impl IntoView {
                 }
                 .into_any()
             } else {
-                rest.into_iter()
-                    .map(|post| view! { <PostCard post ui class="mt-4"/> })
-                    .collect_view()
-                    .into_any()
+                view! {
+                    <For each=rest key=|post| post.id let:post>
+                        <PostCard post ui class="mt-4"/>
+                    </For>
+                }
+                .into_any()
             }}
         </section>
+        <FeedEnd listing/>
     }
 }
 

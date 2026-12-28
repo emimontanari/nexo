@@ -261,7 +261,8 @@ mod tests {
         // announces a recognition (`automatic`), false for this one (below).
         // 0050 adds when it was last edited (`edited_at`), empty (below),
         // and 0051 the same of a comment. 0052 adds the place of a pinned
-        // one (`pin_seq`), empty: this one is not (below).
+        // one (`pin_seq`), empty: this one is not (below). 0053 adds the
+        // place of each in the feed (`seq`), the first for this one (below).
         let fingerprint = |table: &'static str| {
             let pool = pool.clone();
             let row = match table {
@@ -281,7 +282,7 @@ mod tests {
                 "attendance_events" => "(to_jsonb(t) - 'workplace' - 'voided_at')",
                 "posts" => {
                     "(to_jsonb(t) - 'department_id' - 'audience_id' - 'automatic' - 'edited_at' \
-                      - 'pin_seq')"
+                      - 'pin_seq' - 'seq')"
                 }
                 "post_comments" => "(to_jsonb(t) - 'edited_at')",
                 // 0033 adds the template's colour and archive trail, 0034
@@ -487,6 +488,13 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(pinned, 0);
+        // 0053: the only one is the first (the order of several, in
+        // `crate::comms::migration_0053_tests`).
+        let places: Vec<i64> = sqlx::query_scalar("SELECT seq FROM posts")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(places, [1]);
         let (openings, cancellations): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM employees WHERE opening_leave_days <> 0), \
                     (SELECT COUNT(*) FROM leave_requests \

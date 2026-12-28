@@ -106,10 +106,12 @@ impl Fixture {
     async fn feed(&self, who: Situation, kind: &str) -> Vec<PostView> {
         let token = &self.w.get(who).token;
         if kind == "news" {
-            in_session(&self.pool, token, news_feed).await.unwrap()
+            in_session(&self.pool, token, || news_feed(None)).await
         } else {
-            in_session(&self.pool, token, wall_feed).await.unwrap()
+            in_session(&self.pool, token, || wall_feed(None)).await
         }
+        .unwrap()
+        .rows
     }
 }
 
@@ -167,8 +169,8 @@ async fn each_one_reads_what_is_addressed_to_them_and_what_they_wrote(pool: sqlx
     // An account without a legajo reads what is for everybody.
     let (_, token) =
         crate::permissions::tests::account(&pool, f.w.a, "sin@a.dev", "employee", None).await;
-    let feed = in_session(&pool, &token, wall_feed).await.unwrap();
-    let bodies: Vec<&str> = feed.iter().map(|post| post.body.as_str()).collect();
+    let feed = in_session(&pool, &token, || wall_feed(None)).await.unwrap();
+    let bodies: Vec<&str> = feed.rows.iter().map(|post| post.body.as_str()).collect();
     assert_eq!(bodies, ["a todos"]);
 
     // It follows the person: out of Norte, they stop reading it.
