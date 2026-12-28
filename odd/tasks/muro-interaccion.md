@@ -50,7 +50,7 @@ S12 — Valores por defecto del padre (aprobados por el usuario el 27/12, junto 
 - T6b | S11 | worker | hecho (commit d2f333e) — Una sola tarjeta para Muro y Noticias, y un cambio guardado que se ve aunque el feed no se pueda volver a leer. Risk: ninguno (solo pantalla).
 - T7 | S5, S10, S11 | worker | hecho (commit 8257f17) — Las seis reacciones y su selector, con migración de los «me gusta», en Muro y Noticias (#76). Risk: item 1, 3 y 4.
 - T8 | S3, S11 | worker | hecho (commit 0ddf6af) — Un nivel de respuestas con «Responder» y «Mostrar más», en Muro y Noticias (#74). Risk: item 1 y 3.
-- T9 | S4, S9 | worker | en curso — Registrar vistas, «Visto por N» y la lista de quiénes la vieron, en Muro y Noticias (#75). Risk: item 1, 2 y 4.
+- T9 | S4, S9 | worker | hecho (commit a13452e, el servidor; el de la pantalla lo agrega el padre) — Registrar vistas, «Visto por N» y la lista de quiénes la vieron, en Muro y Noticias (#75). Risk: item 1, 2 y 4.
 - T10 | S6 | worker | pendiente — Encuestas: crear y votar (#77). Risk: item 1, 3 y 4.
 - T11 | S6 | worker | pendiente — Resultados y cierre de una encuesta (#77). Risk: item 2.
 - T12 | S7 | worker | pendiente — Programar una publicación y la vista «Programadas» (#78). Risk: item 1, 2 y 3.
@@ -192,3 +192,14 @@ L24 — T9 en dos partes: el servidor (28/12). Falta su review; T9 sigue en curs
 - Dos vistas a la vez de la misma publicación se escriben una después de la otra (se bloquea su fila): sin eso, un lugar más bajo podía aparecer después de uno más alto, y quien leía la lista por páginas se lo salteaba.
 - Hallazgo de la review de `89db438` (`review-d719ef0feb244e70`), corregido: la respuesta a un «Cargar más» se aceptaba con que hubiera alguna página en camino, y una tardía, de un lugar anterior, movía el foco y hasta dónde se había leído el feed. Ahora solo vale la de la página que se está esperando.
 - La suite completa de la biblioteca pasó, con 2023 pruebas; queda una sin correr (`#[ignore]`), la de «Visto por N» en la tarjeta, que es de la parte siguiente.
+
+L25 — T9, la pantalla (28/12). Falta su review y probarla en el navegador.
+- «Visto por N» está en la tarjeta, en Muro y en Noticias, al final de la fila de las reacciones. Es un botón solo para quien el servidor dice que puede preguntar quiénes (`readers`); para el resto es texto, que no toma el foco. También lo ve quien no puede reaccionar.
+- Una publicación cuenta como vista cuando la mitad de su tarjeta estuvo en pantalla un segundo seguido, debajo de la barra de arriba; si la tarjeta es más alta que la ventana, cuando ocupó la mitad de la ventana. El artboard no dice cuánto. Con la pestaña oculta no cuenta (`src/muro/seen.rs`).
+- Solo se siguen las tarjetas que el feed marca `unseen`, y cada publicación se avisa una vez desde que se abrió la página. Las de un mismo segundo van juntas, hasta 50 por pedido y un pedido a la vez. Si falla no se dice nada, y van con la próxima que se vea. Si la persona se va antes de ese segundo, se registra la próxima vez que la vea.
+- Registrar una vista no vuelve a leer el feed: el número de la tarjeta cambia con la lectura siguiente. Cuando lo único que cambió es quién la vio, la tarjeta no se vuelve a armar (`Pages::key`): cambia el número y nada más, y lo que se escribe ahí no se toca.
+- El diálogo es el del artboard: cuántas personas, de qué publicación, búsqueda por nombre, «10 de 43», «Cargar más», sus dos estados vacíos, y toda la pantalla en el teléfono. Hay uno por página. No lee nada hasta que alguien lo abre, y por eso la página no crea ningún recurso para él.
+- Lo que el artboard no dibuja: mientras llega, un esqueleto; si falla, por qué y «Reintentar», sin perder los nombres que ya estaban; «Desactivado» junto a quien ya no tiene el legajo activo; y una lupa en la búsqueda sin resultados, que es del kit.
+- Al cerrar, el foco vuelve a «Visto por N». Después de «Cargar más» va a la primera persona que trajo, como en el feed (L19); el artboard lo deja en el botón. Si la publicación se eliminó mientras tanto, el diálogo se cierra, la tarjeta sale y se dice «La publicación ya había sido eliminada.».
+- El título del diálogo dice la cantidad que el servidor contesta en ese momento, que puede ser mayor que la de la tarjeta hasta la lectura siguiente.
+- La suite completa de la biblioteca pasó, con 2041 pruebas y ninguna sin correr.

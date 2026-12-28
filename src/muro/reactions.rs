@@ -106,6 +106,11 @@ impl ReactUi {
         ui
     }
 
+    /// Closes the picker: something else opens.
+    pub(super) fn close(self) {
+        self.picking.set(None);
+    }
+
     fn is_picking(self, post: Uuid) -> bool {
         self.picking.get() == Some(post)
     }
@@ -321,44 +326,50 @@ const PRESSABLE: &str = "transition-colors focus-visible:outline-2 \
     focus-visible:outline-offset-2 focus-visible:outline-brand-600";
 
 /// The counters of `post`, one per emoji it has, and the button with its
-/// picker; the counters alone for who does not react.
+/// picker; the counters alone for who does not react. At the end of the row,
+/// `children`.
 #[component]
 pub(super) fn Reactions(
     post: PostView,
     ui: ReactUi,
     /// Whether the viewer reacts.
     reacts: bool,
+    children: Children,
 ) -> impl IntoView {
     let id = post.id;
     let mine = post.my_reaction;
     let total = total_label(post.reaction_count());
     let counts = post.reactions.clone();
     if !reacts {
-        return (!counts.is_empty())
-            .then(|| {
-                view! {
-                    <div role="group" aria-label=total class="flex flex-wrap items-center gap-2">
-                        {counts
-                            .into_iter()
-                            .map(|of| {
-                                let name = of.kind.label();
-                                view! {
-                                    <span
-                                        role="img"
-                                        aria-label=format!("{name}, {}", of.count)
-                                        title=name
-                                        class=format!("{PILL} border-line-strong text-ink-muted")
-                                    >
-                                        <span aria-hidden="true">{of.kind.emoji()}</span>
-                                        <span aria-hidden="true">{of.count}</span>
-                                    </span>
-                                }
-                            })
-                            .collect_view()}
-                    </div>
-                }
-            })
-            .into_any();
+        // Without any, it is the row of `children` only.
+        let any = !counts.is_empty();
+        return view! {
+            <div
+                role=any.then_some("group")
+                aria-label=any.then_some(total)
+                class="flex flex-wrap items-center gap-2"
+            >
+                {counts
+                    .into_iter()
+                    .map(|of| {
+                        let name = of.kind.label();
+                        view! {
+                            <span
+                                role="img"
+                                aria-label=format!("{name}, {}", of.count)
+                                title=name
+                                class=format!("{PILL} border-line-strong text-ink-muted")
+                            >
+                                <span aria-hidden="true">{of.kind.emoji()}</span>
+                                <span aria-hidden="true">{of.count}</span>
+                            </span>
+                        }
+                    })
+                    .collect_view()}
+                {children()}
+            </div>
+        }
+        .into_any();
     }
     let item = Arc::new(Target::from(post));
     let of_counters = item.clone();
@@ -435,6 +446,7 @@ pub(super) fn Reactions(
                 <Icon name=IconName::SmilePlus size=16 class="shrink-0"/>
                 {none.then(|| view! { <span aria-hidden="true">"Reaccionar"</span> })}
             </button>
+            {children()}
             {move || ui.is_picking(id).then(|| view! { <Picker item=item.clone() mine ui/> })}
         </div>
         {move || {

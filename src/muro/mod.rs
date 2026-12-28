@@ -16,15 +16,19 @@
 //! - [`edit`]: the editor that takes the place of the text of either, for
 //!   Noticias too.
 //! - [`target`]: the publication or the comment those two act on.
+//! - [`readers`]: «Visto por N» of a card and the dialog that says who, for
+//!   its author and whoever moderates, for Noticias too.
+//! - [`seen`]: what was on screen, which is said to the server, for Noticias
+//!   too.
 //! - [`focus`]: where the focus goes once what had it is gone.
 //! - [`refusal`]: what is said when a server function fails.
 //! - [`aside`]: Celebraciones and Accesos rápidos.
 //! - [`data`]: the read-only server fn only the Muro uses (the viewer).
 //!
-//! Posting, reacting, commenting, editing, pinning and deleting use the
-//! server fns of [`crate::comms`]. Controls the artboard shows without a Nexo feature
-//! behind them (attachments, GIF, poll, scheduling, post stats, the
-//! settings gear) are not rendered (S5 of `odd/tasks/muro-humand.md`).
+//! Posting, reacting, commenting, editing, pinning, deleting and viewing use
+//! the server fns of [`crate::comms`]. Controls the artboard shows without a
+//! Nexo feature behind them (attachments, GIF, poll, scheduling, the settings
+//! gear) are not rendered (S5 of `odd/tasks/muro-humand.md`).
 
 mod aside;
 pub(crate) mod comment;
@@ -37,7 +41,9 @@ mod focus;
 mod page;
 pub(crate) mod pages;
 mod reactions;
+pub(crate) mod readers;
 pub(crate) mod refusal;
+mod seen;
 pub(crate) mod target;
 mod thread;
 

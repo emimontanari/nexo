@@ -404,7 +404,6 @@ async fn a_request_with_too_many_is_refused_whole(pool: sqlx::PgPool) {
 /// The number is for everybody; it is a button only for the author and for
 /// whoever moderates, and text for the rest.
 #[sqlx::test(migrations = "./migrations")]
-#[ignore = "the card is the next unit of T9"]
 async fn the_card_says_how_many_and_who_may_ask_who(pool: sqlx::PgPool) {
     let c = Company::new(pool).await;
     let said = |card: &str, count: i64, button: bool, who: &str| {

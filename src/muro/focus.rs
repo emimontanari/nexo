@@ -17,7 +17,7 @@ use super::target::card_id;
 
 /// How much of the top of the window the bar of the shell covers
 /// (`--spacing-topbar`), in pixels.
-const TOP_BAR: f64 = 72.0;
+pub(super) const TOP_BAR: f64 = 72.0;
 
 /// What has the focus, for it to be found once the cards are built again.
 #[derive(Clone, Debug, PartialEq)]
@@ -209,6 +209,20 @@ fn overlaps(top: f64, bottom: f64, height: f64) -> bool {
     top < bottom && bottom > TOP_BAR && top < height
 }
 
+/// Whether half of `element` is in sight ([`half_shows`]).
+pub(super) fn half_in_sight(element: &HtmlElement) -> bool {
+    edges(element).is_some_and(|(top, bottom, window)| half_shows(top, bottom, window))
+}
+
+/// Whether half of something from `top` to `bottom` shows in a window of
+/// `height`, under the bar; of something taller than that, whether it fills
+/// half of it.
+fn half_shows(top: f64, bottom: f64, height: f64) -> bool {
+    let shows = bottom.min(height) - top.max(TOP_BAR);
+    let whole = (bottom - top).min(height - TOP_BAR);
+    overlaps(top, bottom, height) && shows >= whole / 2.0
+}
+
 /// `focus({ preventScroll: true })`, through `Reflect`, so no extra `web-sys`
 /// feature is needed; `None` when it cannot be asked.
 fn focus_in_place(element: &HtmlElement) -> Option<()> {
@@ -218,7 +232,7 @@ fn focus_in_place(element: &HtmlElement) -> Option<()> {
     Some(())
 }
 
-fn method(target: &JsValue, name: &str) -> Option<Function> {
+pub(super) fn method(target: &JsValue, name: &str) -> Option<Function> {
     Reflect::get(target, &name.into()).ok()?.dyn_into().ok()
 }
 
@@ -294,6 +308,32 @@ mod tests {
             (120.0, 152.0, 180.0, true),
         ] {
             assert_eq!(goes_over(top, bottom, window, 84.0), over, "{top} {window}");
+        }
+    }
+
+    /// In a window of 872 px, 800 under the bar.
+    #[test]
+    fn half_of_it_is_in_sight_or_it_fills_half_of_the_window() {
+        for (top, bottom, seen) in [
+            (300.0, 500.0, true),
+            // Cut by the lower edge, by the bar, and by less or more of half.
+            (772.0, 972.0, true),
+            (773.0, 973.0, false),
+            (-28.0, 172.0, true),
+            (-29.0, 171.0, false),
+            // Taller than the window.
+            (100.0, 3000.0, true),
+            (-2000.0, 3000.0, true),
+            (472.0, 3000.0, true),
+            (473.0, 3000.0, false),
+            (-3000.0, 471.0, false),
+            // Out of sight, and hidden.
+            (-400.0, -100.0, false),
+            (900.0, 1000.0, false),
+            (0.0, 0.0, false),
+            (300.0, 300.0, false),
+        ] {
+            assert_eq!(half_shows(top, bottom, 872.0), seen, "{top} {bottom}");
         }
     }
 

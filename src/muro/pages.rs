@@ -242,7 +242,11 @@ impl Pages {
             return;
         };
         let before = self.on_screen().map_or_else(Vec::new, |page| page.rows);
-        for post in before.iter().filter(|post| !feed.rows.contains(post)) {
+        let same = |post: &PostView| {
+            let now = feed.rows.iter().find(|row| row.id == post.id);
+            now.is_some_and(|now| same_card(post, now))
+        };
+        for post in before.iter().filter(|post| !same(post)) {
             self.changes
                 .update_value(|all| *all.entry(post.id).or_default() += 1);
             self.commenting.threads.leave(post);
@@ -253,11 +257,23 @@ impl Pages {
     }
 
     /// What tells the card of `post` from the others, and from that of what
-    /// it said before: the same one is left as it is, with what is open or
-    /// being written in it.
+    /// it said before ([`same_card`]): the same one is left as it is, with
+    /// what is open or being written in it.
     pub fn key(self, post: Uuid) -> (Uuid, u32) {
         let changes = |all: &HashMap<_, _>| all.get(&post).copied();
         (post, self.changes.with_value(changes).unwrap_or_default())
+    }
+
+    /// How many viewed `post`, as the feed on screen says it now: it changes
+    /// without its card being built again ([`Self::key`]). None when it is
+    /// not there.
+    pub fn views(self, post: Uuid) -> Option<i64> {
+        let paging = self.showing.get()?;
+        let views = |paging: &Paging<(), FeedPage>| {
+            let row = paging.rows().iter().find(|row| row.id == post);
+            row.map(|row| row.views)
+        };
+        paging.try_with(views).flatten()
     }
 
     /// What it is a feed of.
@@ -321,6 +337,17 @@ impl Pages {
     fn reached(self, next: Option<i64>) {
         self.floor.set(next.unwrap_or(TO_THE_END));
     }
+}
+
+/// Whether the card built with `before` says what `now` does: how many viewed
+/// it changes in it ([`Pages::views`]), and that its reader did is not said.
+fn same_card(before: &PostView, now: &PostView) -> bool {
+    let viewed = PostView {
+        views: now.views,
+        unseen: now.unseen,
+        ..before.clone()
+    };
+    viewed == *now
 }
 
 /// The feed `read` brings down to `floor`: once more when another page was
@@ -709,6 +736,35 @@ mod tests {
             pages.answered(2, Ok(feed));
             assert_eq!(keys(), after);
         });
+    }
+
+    /// Viewed since, by its reader or by others, a card is not built again:
+    /// what is being written in it is left alone. Its number changes in it.
+    #[test]
+    fn a_card_that_was_viewed_since_is_not_built_again() {
+        let mut first = page([30, 29], 2, None);
+        first.rows[0].unseen = true;
+        for news in [false, true] {
+            listing(news, first.clone(), |listing| {
+                let pages = listing.pages;
+                let keys = || [30, 29].map(|n| pages.key(post(n, false).id));
+                let before = keys();
+                let mut feed = page([30, 29], 2, None);
+                feed.rows[0].views = 1;
+                feed.rows[1].views = 4;
+                pages.refresh.set(1);
+                pages.answered(1, Ok(feed.clone()));
+                assert_eq!(keys(), before);
+                let said = listing.rows().iter().map(|row| row.views).sum::<i64>();
+                assert_eq!(said, 5);
+                // Now asked who, it is another card.
+                feed.rows[1].readers = true;
+                pages.refresh.set(2);
+                pages.answered(2, Ok(feed));
+                assert_eq!(keys()[0], before[0]);
+                assert_ne!(keys()[1], before[1]);
+            });
+        }
     }
 
     /// Of two changes, one after the other, the feed is as the last one left

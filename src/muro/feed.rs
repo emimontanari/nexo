@@ -1,10 +1,8 @@
 //! The wall feed: the pinned-posts card and one card per post, with its
 //! menu ([`super::delete`]), its editor ([`super::edit`]), its reactions
-//! ([`super::reactions`]) and the comments ([`super::comment`]). Noticias has
-//! the same card ([`PostCard`]) and state ([`FeedUi`]), in its own list.
-//!
-//! No stats button: posts have no such action in Nexo today (S5 of
-//! `odd/tasks/muro-humand.md`).
+//! ([`super::reactions`]), how many viewed it ([`super::readers`]) and the
+//! comments ([`super::comment`]). Noticias has the same card ([`PostCard`])
+//! and state ([`FeedUi`]), in its own list.
 
 use std::collections::HashSet;
 
@@ -16,6 +14,8 @@ use super::delete::{actions_menu, DeleteUi};
 use super::edit::{EditUi, PostEditor};
 use super::pages::{FeedEnd, Pages};
 use super::reactions::{ReactUi, Reactions};
+use super::readers::{ReadersUi, SeenBy};
+use super::seen::SeenUi;
 use super::target::{card_id, comments_button_id, Target};
 use crate::comms::{FeedPage, PostView};
 use crate::ui::{Avatar, AvatarSize, Button, ButtonSize, ButtonVariant, EmptyState};
@@ -48,6 +48,10 @@ pub(crate) struct FeedUi {
     pub reacting: ReactUi,
     /// The comments written and not sent.
     pub commenting: CommentUi,
+    /// What was on screen since the page was opened.
+    pub seen: SeenUi,
+    /// The open list of who viewed a post.
+    pub readers: ReadersUi,
 }
 
 impl FeedUi {
@@ -68,6 +72,8 @@ impl FeedUi {
             editing,
             reacting,
             commenting,
+            seen: SeenUi::new(),
+            readers: ReadersUi::new(deleting),
         }
     }
 }
@@ -224,9 +230,10 @@ fn PostAudience(text: String) -> impl IntoView {
 }
 
 /// One post, of the wall or of Noticias: author, date, audience and its
-/// menu; the body (clamped when long) or its editor; its reactions; the
-/// collapsible comments with their form. A news item has a blue rule and,
-/// pinned, says so beside its date: it has no block of its own.
+/// menu; the body (clamped when long) or its editor; its reactions and how
+/// many viewed it; the collapsible comments with their form. A news item has a
+/// blue rule and, pinned, says so beside its date: it has no block of its
+/// own.
 #[component]
 pub(crate) fn PostCard(
     post: PostView,
@@ -243,6 +250,8 @@ pub(crate) fn PostCard(
     let open = ui.editing.card(id);
     let editing = open.clone();
     let shown = post.clone();
+    let viewed = post.clone();
+    let card = ui.seen.follow(&post);
     let menu_of = Target::from(post.clone());
     let long = is_long(&post.body);
     let expanded = move || ui.expanded.with(|set| set.contains(&id));
@@ -256,6 +265,7 @@ pub(crate) fn PostCard(
 
     view! {
         <article
+            node_ref=card
             id=card_id(id)
             data-post=id.to_string()
             // It takes the focus when what had it is gone.
@@ -321,7 +331,9 @@ pub(crate) fn PostCard(
                 .into_any()
             }}
             <div class="px-4 pt-3 pb-4">
-                <Reactions post=post.clone() ui=ui.reacting reacts=ui.reacts/>
+                <Reactions post=post.clone() ui=ui.reacting reacts=ui.reacts>
+                    <SeenBy post=viewed ui/>
+                </Reactions>
                 <div class="mt-3 flex items-center gap-2 border-t border-line pt-2">
                     {ui.reacts.then(|| view! {
                         <Button

@@ -12,6 +12,7 @@ use super::data::muro_viewer;
 use super::delete::{DeleteDialog, TITLE_ID};
 use super::feed::{Feed, FeedUi};
 use super::pages::FeedStale;
+use super::readers::ReadersDialog;
 use super::refusal::why;
 use crate::comms::{news_feed, PostView};
 use crate::culture::upcoming_celebrations;
@@ -179,6 +180,7 @@ pub fn MuroPage() -> impl IntoView {
             </div>
         </div>
         <DeleteDialog ui=ui.deleting/>
+        <ReadersDialog ui=ui.readers/>
     }
 }
 

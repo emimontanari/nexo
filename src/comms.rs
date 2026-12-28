@@ -28,6 +28,7 @@
 
 use crate::muro::delete::{DeleteDialog, TITLE_ID};
 use crate::muro::pages::{FeedEnd, FeedStale};
+use crate::muro::readers::ReadersDialog;
 use crate::muro::refusal::why;
 use crate::muro::{FeedUi, PostCard};
 use crate::segments::audience::{
@@ -1768,6 +1769,7 @@ pub fn NoticiasPage() -> impl IntoView {
             </div>
         </div>
         <DeleteDialog ui=ui.deleting/>
+        <ReadersDialog ui=ui.readers/>
     }
 }
 
