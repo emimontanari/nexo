@@ -21,8 +21,8 @@ use crate::attendance::clock::refusal_text;
 use crate::comms::{delete_comment, delete_post, pin_post, PostView};
 use crate::permissions::{held, Permission};
 use crate::ui::{
-    Button, ButtonSize, ButtonVariant, Dialog, DialogFooter, IconName, KebabMenu, MenuItem,
-    ToastRegion, Toasts,
+    Button, ButtonVariant, Dialog, DialogFooter, Icon, IconName, MenuButton, MenuItem, ToastRegion,
+    Toasts,
 };
 use uuid::Uuid;
 
@@ -165,9 +165,9 @@ impl DeleteUi {
                 self.awaited.set(Some((item.id(), item.menu_button_id())));
                 self.reload();
                 self.say(if pinned {
-                    "Publicación fijada."
+                    "Publicación fijada: queda primera entre las fijadas."
                 } else {
-                    "Publicación desfijada."
+                    "La publicación ya no está fijada."
                 });
                 None
             }
@@ -248,18 +248,25 @@ fn actions(item: &Target, moderates: bool) -> Vec<MenuItem> {
     items
 }
 
+/// The button of the menu of a card: dark, lit while it is open, and as big
+/// as a finger on a phone.
+const MENU_BUTTON: &str = "inline-flex size-11 shrink-0 items-center justify-center \
+    rounded-control text-ink transition-colors hover:bg-surface-muted \
+    aria-expanded:bg-surface-muted focus-visible:outline-2 focus-visible:outline-offset-2 \
+    focus-visible:outline-brand-600";
+
 /// The menu of three dots of `item`; none when the viewer can do nothing
 /// with it.
 pub(crate) fn actions_menu(item: &Target, ui: DeleteUi, editing: EditUi) -> Option<impl IntoView> {
     let items = actions(item, ui.moderates);
     (!items.is_empty()).then(|| {
         let chosen = item.clone();
-        let (what, size) = match item {
-            Target::Post(_) => ("de la publicación", ButtonSize::Md),
-            Target::Comment { .. } => ("del comentario", ButtonSize::Sm),
+        let (what, desktop) = match item {
+            Target::Post(_) => ("de la publicación", "sm:size-10"),
+            Target::Comment { .. } => ("del comentario", "sm:size-8"),
         };
         view! {
-            <KebabMenu
+            <MenuButton
                 items
                 on_select=move |key: String| {
                     let chosen = chosen.clone();
@@ -270,9 +277,12 @@ pub(crate) fn actions_menu(item: &Target, ui: DeleteUi, editing: EditUi) -> Opti
                     }
                 }
                 label=format!("Más acciones {what} de {}", item.author_name())
-                size
+                class=format!("{MENU_BUTTON} {desktop}")
+                wrapper_class="inline-flex shrink-0"
                 id=item.menu_id()
-            />
+            >
+                <Icon name=IconName::Ellipsis/>
+            </MenuButton>
         }
     })
 }
@@ -330,13 +340,13 @@ pub(crate) fn DeleteDialog(ui: DeleteUi) -> impl IntoView {
                     Target::Comment { .. } => ("Tu comentario", "El comentario de "),
                 };
                 view! {
-                    <p>
+                    <p class="text-ink">
                         {if item.own() {
                             yours.into_any()
                         } else {
                             view! {
                                 {whose}
-                                <b class="font-semibold text-ink">{item.author_name().to_owned()}</b>
+                                <b class="font-semibold">{item.author_name().to_owned()}</b>
                             }
                             .into_any()
                         }}
@@ -357,10 +367,12 @@ pub(crate) fn DeleteDialog(ui: DeleteUi) -> impl IntoView {
             id="publicacion-eliminar"
         >
             {body}
+            // On a phone, equal, as big as a finger and the whole width.
             <DialogFooter slot>
                 <Button
                     variant=ButtonVariant::Outline
                     disabled=busy
+                    class="flex-1 max-sm:h-11 sm:flex-none"
                     attr:data-autofocus=""
                     on:click=move |_| ui.close()
                 >
@@ -369,6 +381,7 @@ pub(crate) fn DeleteDialog(ui: DeleteUi) -> impl IntoView {
                 <Button
                     variant=ButtonVariant::Danger
                     disabled=busy
+                    class="flex-1 max-sm:h-11 sm:flex-none"
                     on:click=move |_| ui.delete()
                 >
                     "Eliminar"
@@ -383,7 +396,7 @@ pub(crate) fn DeleteDialog(ui: DeleteUi) -> impl IntoView {
 mod tests {
     use super::*;
     use crate::comms::CommentView;
-    use crate::test_support::{attr, nesting_violations, open_tags};
+    use crate::test_support::{attr, has_class, nesting_violations, open_tags};
 
     fn post(kind: &str, own: bool, comments: usize, reactions: i64) -> PostView {
         PostView {
@@ -539,6 +552,48 @@ mod tests {
         }
     }
 
+    /// The button of the menu: three dots in a row, dark, lit while it is
+    /// open; as big as a finger on a phone, that of a comment smaller on a
+    /// desktop.
+    #[test]
+    fn the_button_of_the_menu_is_as_the_design_draws_it() {
+        for (item, desktop) in [
+            (Target::from(post("post", true, 0, 0)), "sm:size-10"),
+            (comment(true), "sm:size-8"),
+        ] {
+            let html = Owner::new().with(|| {
+                let ui = DeleteUi::new(RwSignal::new(0));
+                view! { {actions_menu(&item, ui, EditUi::new(ui))} }.to_html()
+            });
+            assert!(html.contains(r#"data-icon="ellipsis""#), "{html}");
+            let button = open_tags(&html, r#"aria-haspopup="menu""#)[0];
+            for class in [
+                "size-11",
+                desktop,
+                "text-ink",
+                "hover:bg-surface-muted",
+                "aria-expanded:bg-surface-muted",
+            ] {
+                assert!(has_class(button, class), "{class}: {button}");
+            }
+        }
+    }
+
+    /// On a phone the answers are equal, as big as a finger and take the
+    /// whole width; on a desktop, as the kit has them.
+    #[test]
+    fn the_answers_of_the_dialog_take_the_width_of_a_phone() {
+        let html = dialog(post("post", true, 0, 0), |_| {});
+        let footer = html.find("<footer").expect("the answers");
+        let answers = open_tags(&html[footer..], "<button");
+        assert_eq!(answers.len(), 2, "{html}");
+        for answer in answers {
+            for class in ["h-10", "max-sm:h-11", "flex-1", "sm:flex-none"] {
+                assert!(has_class(answer, class), "{class}: {answer}");
+            }
+        }
+    }
+
     /// Once a comment is gone, the button of the comments of its
     /// publication takes the focus, when the card is back.
     #[test]
@@ -657,8 +712,8 @@ mod tests {
     #[test]
     fn a_pinned_publication_moves_and_keeps_the_focus() {
         for (pinned, said) in [
-            (true, "Publicación fijada."),
-            (false, "Publicación desfijada."),
+            (true, "Publicación fijada: queda primera entre las fijadas."),
+            (false, "La publicación ya no está fijada."),
         ] {
             Owner::new().with(|| {
                 let refresh = RwSignal::new(0);

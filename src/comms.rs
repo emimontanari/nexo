@@ -24,7 +24,7 @@ use crate::muro::delete::{actions_menu, DeleteDialog, DeleteUi, TITLE_ID};
 use crate::muro::edit::{EditUi, PostEditor};
 use crate::muro::pages::{FeedEnd, Pages};
 use crate::muro::target::{comments_button_id, Target};
-use crate::muro::PostAudience;
+use crate::muro::{comments_label, PostAudience};
 use crate::segments::audience::{
     audience_options, audience_reach, Audience, AudienceAxis, AudienceLabel,
 };
@@ -365,6 +365,7 @@ pub mod ssr {
         NOT_FOUND,
     };
     use crate::auth::AuthUser;
+    use crate::leaves::clock::time_zone_in;
     use crate::people::PAGE_SIZE;
     use crate::permissions::roles::DENIED;
     use crate::permissions::ssr::{over_company, AdminOnly, Grants};
@@ -377,7 +378,7 @@ pub mod ssr {
 
     /// The shared feed SELECT: a post joined with its author (name + the
     /// author's department). Timestamps are rendered server-side (the wasm
-    /// build has no clock).
+    /// build has no clock), in the zone `$5`: the company's.
     ///
     /// Tenant isolation: callers filter `p.tenant_id`; joins and reaction
     /// counts only take rows of the post's own tenant (no composite FK
@@ -389,7 +390,7 @@ pub mod ssr {
                p.audience_id, \
                COALESCE(p.author_id = $2 AND NOT p.automatic, FALSE) AS own, \
                p.pinned, \
-               to_char(p.created_at, 'DD/MM HH24:MI') AS created_label, \
+               to_char(p.created_at AT TIME ZONE $5, 'DD/MM HH24:MI') AS created_label, \
                p.edited_at IS NOT NULL AS edited, \
                (SELECT COUNT(*) FROM post_reactions pr \
                 WHERE pr.post_id = p.id \
@@ -499,6 +500,7 @@ pub mod ssr {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *tx)
             .await?;
+        let zone = time_zone_in(&mut tx, user.tenant_id).await?;
         let mut posts = Vec::new();
         if after.is_none() {
             let sql = format!("{kept} AND p.pinned ORDER BY p.pin_seq DESC");
@@ -507,18 +509,20 @@ pub mod ssr {
                 .bind(user.employee_id)
                 .bind(user.tenant_id)
                 .bind(whole)
+                .bind(&zone)
                 .fetch_all(&mut *tx)
                 .await?;
         }
         // One row more than a page says whether a next page exists.
         let mut rest = sqlx::query_as::<_, PostRow>(&format!(
-            "{kept} AND NOT p.pinned AND ($5::bigint IS NULL OR p.seq < $5) \
-             ORDER BY p.seq DESC LIMIT $6"
+            "{kept} AND NOT p.pinned AND ($6::bigint IS NULL OR p.seq < $6) \
+             ORDER BY p.seq DESC LIMIT $7"
         ))
         .bind(kind)
         .bind(user.employee_id)
         .bind(user.tenant_id)
         .bind(whole)
+        .bind(&zone)
         .bind(after)
         .bind(PAGE_SIZE + 1)
         .fetch_all(&mut *tx)
@@ -528,6 +532,7 @@ pub mod ssr {
             .bind(user.employee_id)
             .bind(user.tenant_id)
             .bind(whole)
+            .bind(&zone)
             .fetch_one(&mut *tx)
             .await?;
         tx.commit().await?;
@@ -536,7 +541,7 @@ pub mod ssr {
         let next = rest.last().filter(|_| more).map(|last| last.seq);
         posts.extend(rest.into_iter().map(|row| row.post));
         attach_audiences(pool, user, &mut posts).await?;
-        attach_comments(pool, user, &mut posts).await?;
+        attach_comments(pool, user, &zone, &mut posts).await?;
         Ok(FeedPage {
             rows: posts,
             total: total.max(0) as u64,
@@ -562,13 +567,15 @@ pub mod ssr {
         Ok(())
     }
 
-    /// Attaches each post's comments, oldest first, in one extra query.
+    /// Attaches each post's comments, oldest first and dated in `zone`, in
+    /// one extra query.
     /// Only comments (and authors) of `user`'s tenant are taken, so a row
     /// linked across tenants never surfaces. Those of the same instant go by
     /// id: an edit, which rewrites the row, does not move it.
     async fn attach_comments(
         pool: &PgPool,
         user: &AuthUser,
+        zone: &str,
         posts: &mut [PostView],
     ) -> Result<(), ServerFnError> {
         if posts.is_empty() {
@@ -579,7 +586,7 @@ pub mod ssr {
             "SELECT c.post_id, c.id, \
                     (e.first_name || ' ' || e.last_name) AS author_name, \
                     c.body, \
-                    to_char(c.created_at, 'DD/MM HH24:MI') AS created_label, \
+                    to_char(c.created_at AT TIME ZONE $4, 'DD/MM HH24:MI') AS created_label, \
                     COALESCE(c.author_id = $3, FALSE) AS own, \
                     c.edited_at IS NOT NULL AS edited \
              FROM post_comments c \
@@ -590,6 +597,7 @@ pub mod ssr {
         .bind(&post_ids)
         .bind(user.tenant_id)
         .bind(user.employee_id)
+        .bind(zone)
         .fetch_all(pool)
         .await?;
         let mut by_post: BTreeMap<Uuid, Vec<CommentView>> = BTreeMap::new();
@@ -1363,6 +1371,7 @@ fn PostCard(
     });
 
     let open = editing.card(post.id);
+    let edited = open.clone();
     let shown = post.clone();
     let menu_of = Target::from(post.clone());
     // Whether the comments are open is the page's, so a re-fetch, which
@@ -1413,7 +1422,7 @@ fn PostCard(
                 </div>
                 {move || (!open.get()).then(|| actions_menu(&menu_of, deleting, editing))}
             </div>
-            {move || if open.get() {
+            {move || if edited.get() {
                 view! { <div class="mt-4"><PostEditor ui=editing/></div> }.into_any()
             } else {
                 view! {
@@ -1451,7 +1460,7 @@ fn PostCard(
                     id=comments_button_id(id)
                     class="text-sm text-slate-500 cursor-pointer select-none"
                 >
-                    {format!("{} comentarios", comment_count)}
+                    {comments_label(comment_count)}
                 </summary>
                 <div class="mt-2">
                     <CommentList comments=post.comments post=id pinned=post.pinned deleting editing/>

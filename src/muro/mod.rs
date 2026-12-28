@@ -34,7 +34,7 @@ pub(crate) mod pages;
 pub(crate) mod target;
 
 pub use data::*;
-pub(crate) use feed::PostAudience;
+pub(crate) use feed::{comments_label, PostAudience};
 pub use page::MuroPage;
 
 #[cfg(all(test, feature = "ssr"))]

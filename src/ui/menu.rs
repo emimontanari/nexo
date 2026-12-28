@@ -423,8 +423,9 @@ fn item_class(item: &MenuItem) -> String {
     } else {
         "text-ink hover:bg-surface-muted focus-visible:bg-surface-muted"
     };
+    // As big as a finger on a phone.
     format!(
-        "flex w-full items-center gap-2 px-3 py-2 text-left text-sm font-medium \
+        "flex w-full items-center gap-2 px-3 py-2 max-sm:min-h-11 text-left text-sm font-medium \
          whitespace-nowrap outline-none {colors}"
     )
 }
@@ -611,6 +612,8 @@ mod tests {
         let items = tags_with(&html, r#"role="menuitem""#);
         assert_eq!(items.len(), 3, "{html}");
         for item in &items {
+            // As big as a finger on a phone.
+            assert_has_classes(attr(item, "class").unwrap(), "py-2 max-sm:min-h-11");
             assert!(item.starts_with(r#"<button type="button""#), "{item}");
             assert_eq!(attr(item, "tabindex"), Some("-1"), "{item}");
         }

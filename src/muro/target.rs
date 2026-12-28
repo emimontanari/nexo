@@ -80,7 +80,7 @@ impl Target {
         }
     }
 
-    /// Base of the ids of its menu ([`crate::ui::KebabMenu`]).
+    /// Base of the ids of its menu ([`crate::ui::MenuButton`]).
     pub fn menu_id(&self) -> String {
         match self {
             Target::Post(post) => format!("post-{}-acciones", post.id),

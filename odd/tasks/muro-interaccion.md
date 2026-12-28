@@ -46,7 +46,7 @@ S12 — Valores por defecto del padre (aprobados por el usuario el 27/12, junto 
 - T3 | S1 | worker | hecho (commit 3092eb4) — Editar una publicación, en Muro y Noticias (#72). Risk: item 1 y 2.
 - T4 | S11 | worker | hecho (commit 4940452) — Editar y eliminar comentarios, en Muro y Noticias. Risk: item 1 y 2.
 - T5 | S2, S8 | worker | hecho (commit 3315d72) — Fijar y desfijar desde el menú, en Muro y Noticias (#73). Risk: item 1, 2 y 4.
-- T6 | S11 | worker | en curso — Paginado del feed con «Cargar más», en Muro y Noticias. Risk: item 3.
+- T6 | S11 | worker | hecho (commit f65d679) — Paginado del feed con «Cargar más», en Muro y Noticias. Risk: item 3.
 - T7 | S5, S10, S11 | worker | pendiente — Las seis reacciones y su selector, con migración de los «me gusta», en Muro y Noticias (#76). Risk: item 1, 3 y 4.
 - T8 | S3, S11 | worker | pendiente — Un nivel de respuestas con «Responder» y «Mostrar más», en Muro y Noticias (#74). Risk: item 1 y 3.
 - T9 | S4, S9 | worker | pendiente — Registrar vistas, «Visto por N» y la lista de quiénes la vieron, en Muro y Noticias (#75). Risk: item 1, 2 y 4.
@@ -102,3 +102,9 @@ L11 — T5 como quedó (27/12; commit 3315d72). `pin_post` fija y desfija una pu
 L12 — El orden del feed (27/12, decisión del padre en T6). El feed ordenaba lo no fijado solo por `created_at`, la hora del reloj, que puede repetirse: no alcanza para saber dónde sigue una página. La migración 0053 agrega `posts.seq`, que toma su valor de una secuencia al publicar; las publicaciones que ya existían se numeran por `created_at` y, en el mismo instante, por `id`, y conservan su orden. El feed se lee por `seq`, la última publicada primero, y `pin_seq` sigue siendo solo el orden de las fijadas. Para T12: una publicación programada toma su `seq` al crearse, así que va a necesitar uno nuevo cuando aparezca, a su hora; cómo se lo da se decide en T12.
 
 L13 — Regla del feed en páginas (27/12, T6). Cada página trae hasta 10 publicaciones, como las otras listas; la primera viene con la pantalla y trae además todas las fijadas, que no se repiten en las siguientes. Después de publicar, eliminar, editar, fijar, comentar o reaccionar, el feed se vuelve a leer desde arriba y hasta donde estaba cargado, página por página: lo que cambió queda como dice el servidor, no se pierde ninguna página cargada, nada se repite y «Cargar más» sigue desde ahí. Una publicación desfijada vuelve a su lugar, que puede estar más abajo de lo cargado: en ese caso sale de la pantalla hasta que se carga su página.
+
+L14 — Verificación en el navegador de T2 a T5 (27/12, sobre 3315d72; Chrome sin ventana, 1440x900 y 390x844, contra `01-tarjeta-y-menu.html`). El artboard sigue «en curso» hasta que pase entera.
+- Pasó: los menús y sus textos según quién mira; el teclado; eliminar con su diálogo, y que el valor de un segmento usado solo por esa publicación se pueda eliminar después; fijar, desfijar y el bloque de fijadas según la audiencia; toda la edición en Noticias; los pedidos forjados como colaborador, rechazados y sin cambiar nada.
+- Falló, en el Muro: al guardar una publicación o un comentario editado, el servidor guardaba el cambio pero la página quedaba muerta hasta recargarla (16 de 16 veces).
+- Falló, a 390 px: los ítems del menú, el botón «…» de una publicación, y los botones del diálogo de eliminar y del editor medían menos de 44 px.
+- Falló, frente al artboard: los avisos de fijar y desfijar, el botón del menú (vertical y azul, sin fondo mientras está abierto) y el diálogo de eliminar (ancho, línea y tamaño del título).

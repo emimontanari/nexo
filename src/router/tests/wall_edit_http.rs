@@ -31,7 +31,7 @@ async fn an_edited_publication_says_so_to_whoever_reads_it(pool: sqlx::PgPool) {
         }
         let id: Uuid = sqlx::query_scalar(
             "INSERT INTO posts (tenant_id, author_id, kind, body, created_at) \
-             VALUES ($1, $2, $3, 'Son 412 casos', '2026-12-04 11:05') RETURNING id",
+             VALUES ($1, $2, $3, 'Son 412 casos', '2026-12-04 11:05-03') RETURNING id",
         )
         .bind(DEMO_ORG_ID)
         .bind(ana)

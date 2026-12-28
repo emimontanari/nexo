@@ -63,10 +63,7 @@ fn CommentItem(
                     </p>
                     <p class="whitespace-pre-line text-ink">{comment.body.clone()}</p>
                 </div>
-                // As big as a finger on a phone.
-                <div class="flex shrink-0 max-sm:[&>div>button]:size-11">
-                    {actions_menu(&item, deleting, editing)}
-                </div>
+                {actions_menu(&item, deleting, editing)}
             </div>
         }
     };

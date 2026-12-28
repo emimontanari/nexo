@@ -82,8 +82,8 @@ fn toggle(set: RwSignal<HashSet<Uuid>>, id: Uuid) {
     });
 }
 
-/// "1 comentario", "N comentarios".
-fn comments_label(count: usize) -> String {
+/// "1 comentario", "N comentarios" (Noticias too).
+pub(crate) fn comments_label(count: usize) -> String {
     if count == 1 {
         "1 comentario".to_string()
     } else {
@@ -240,6 +240,7 @@ fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl Int
     });
 
     let open = ui.editing.card(id);
+    let editing = open.clone();
     let shown = post.clone();
     let menu_of = Target::from(post.clone());
     let long = is_long(&post.body);
@@ -280,7 +281,7 @@ fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl Int
                 </div>
                 {move || (!open.get()).then(|| actions_menu(&menu_of, ui.deleting, ui.editing))}
             </div>
-            {move || if open.get() {
+            {move || if editing.get() {
                 view! { <div class="px-4 pt-4"><PostEditor ui=ui.editing/></div> }.into_any()
             } else {
                 view! {

@@ -17,7 +17,7 @@ use std::future::Future;
 use leptos::prelude::*;
 use uuid::Uuid;
 
-use super::delete::{focus, DeleteUi, TITLE_ID};
+use super::delete::{focus, DeleteUi};
 use crate::attendance::clock::refusal_text;
 use crate::comms::{news_feed, wall_feed, FeedPage, PostView};
 use crate::people::PAGE_SIZE;
@@ -212,7 +212,7 @@ pub(crate) fn FeedEnd(listing: Listing) -> impl IntoView {
                 on_load_more=move |()| listing.load_more()
                 loading
                 end_message
-                top_id=TITLE_ID
+                brief=true
             />
         }
         .into_any(),
@@ -361,7 +361,8 @@ mod tests {
                 assert_eq!(floor.get_untracked(), 21);
                 let html = end(listing);
                 assert!(html.contains(">Cargar más</button>"), "{html}");
-                assert!(html.contains("10 de 25"), "{html}");
+                assert!(!html.contains(" de 25"), "{html}");
+                assert!(!html.contains("Volver arriba"), "{html}");
                 assert!(!html.contains(last), "{html}");
                 assert!(!html.contains("data-skeleton"), "{html}");
 
@@ -372,6 +373,8 @@ mod tests {
                 assert_eq!(open_tags(&html, r#"data-skeleton="card""#).len(), 1);
                 let button = open_tags(&html, "<button")[0];
                 assert!(has_class(button, "cursor-not-allowed"), "{button}");
+                assert!(html.contains(">Cargando…</button>"), "{html}");
+                assert!(!html.contains("Cargar más"), "{html}");
 
                 // It brings again one that is there: it was unpinned.
                 listing.answered(21, Ok(page([20, 30, 19], 24, Some(19))));
@@ -379,7 +382,7 @@ mod tests {
                 expected.extend([20, 19]);
                 assert_eq!(places(&listing.rows()), expected);
                 assert_eq!(floor.get_untracked(), 19);
-                assert!(end(listing).contains("12 de 24"));
+                assert!(end(listing).contains(">Cargar más</button>"));
 
                 assert_eq!(asks(listing), Some(19));
                 listing.answered(19, Ok(page([3], 13, None)));

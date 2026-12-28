@@ -41,6 +41,12 @@ pub(crate) struct EditUi {
     saved: RwSignal<bool>,
     /// Why the last attempt did not go through.
     failed: RwSignal<Option<String>>,
+    /// Whether what is written is being saved, or already is; and whether it
+    /// cannot be saved now. Of the page, not of the editor: closing it is
+    /// told to the one of before too, which the re-fetch left without what it
+    /// owned.
+    waiting: Signal<bool>,
+    blocked: Signal<bool>,
     /// The publications whose comments are open, and whether every pinned
     /// one is shown: what may hide the editor ([`Self::reveal`]).
     pub open_comments: RwSignal<HashSet<Uuid>>,
@@ -52,29 +58,39 @@ pub(crate) struct EditUi {
 impl EditUi {
     /// Nothing being edited, on the page of `page`.
     pub fn new(page: DeleteUi) -> Self {
-        Self {
+        let (busy, saved) = (RwSignal::new(false), RwSignal::new(false));
+        let waiting = Signal::derive(move || busy.get() || saved.get());
+        let ui = Self {
             editing: RwSignal::new(None),
             title: RwSignal::new(String::new()),
             body: RwSignal::new(String::new()),
-            busy: RwSignal::new(false),
-            saved: RwSignal::new(false),
+            busy,
+            saved,
             failed: RwSignal::new(None),
+            waiting,
+            blocked: waiting,
             open_comments: RwSignal::new(HashSet::new()),
             show_all_pinned: RwSignal::new(false),
             page,
+        };
+        Self {
+            blocked: Signal::derive(move || waiting.get() || !ui.ready()),
+            ..ui
         }
     }
 
     /// For the card of the publication or the comment `id`, as it is built:
-    /// whether it shows the editor.
-    pub fn card(self, id: Uuid) -> Memo<bool> {
-        // Runs once the card is on the page.
+    /// whether it shows the editor. Not in the arena of the card, which a
+    /// re-fetch clears while the card is still on the page and reads it.
+    pub fn card(self, id: Uuid) -> ArcMemo<bool> {
+        // It may run with the card of before still on the page: what this
+        // changes, that one reads.
         Effect::new(move |_| {
             if let Some(button) = self.settled(id).or_else(|| self.page.back(id)) {
                 request_animation_frame(move || focus(&button));
             }
         });
-        Memo::new(move |_| self.is(id))
+        ArcMemo::new(move |_| self.is(id))
     }
 
     fn is(self, id: Uuid) -> bool {
@@ -137,7 +153,7 @@ impl EditUi {
     /// Closes the editor as if nothing had been written, and gives the focus
     /// back to the menu of the card.
     fn cancel(self) {
-        if untrack(move || self.waiting()) {
+        if self.waiting.get_untracked() {
             return;
         }
         let Some(item) = self.editing.get_untracked() else {
@@ -145,11 +161,6 @@ impl EditUi {
         };
         self.close();
         request_animation_frame(move || focus(&item.menu_button_id()));
-    }
-
-    /// Whether what is written is being saved, or already is.
-    fn waiting(self) -> bool {
-        self.busy.get() || self.saved.get()
     }
 
     /// Whether what is written is not what it said.
@@ -175,7 +186,7 @@ impl EditUi {
     }
 
     fn save(self) {
-        if untrack(move || self.waiting() || !self.ready()) {
+        if self.blocked.get_untracked() {
             return;
         }
         let Some(item) = self.editing.get_untracked() else {
@@ -278,7 +289,7 @@ fn EditorText(
             rows=rows
             maxlength=MAX_BODY
             bind:value=ui.body
-            disabled=move || ui.waiting()
+            disabled=ui.waiting
             aria-describedby=describedby
             class="block min-h-11.5 w-full resize-none rounded-control border border-line-strong bg-surface px-3 py-2.5 text-base leading-6 text-ink field-sizing-content focus-visible:border-brand-600 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-brand-600"
         >
@@ -304,8 +315,6 @@ pub(crate) fn PostEditor(ui: EditUi) -> impl IntoView {
     let titled = ui
         .editing
         .with_untracked(|item| item.as_ref().is_some_and(|item| item.title().is_some()));
-    let waiting = Signal::derive(move || ui.waiting());
-    let blocked = Signal::derive(move || waiting.get() || !ui.ready());
     let count_id = format!("{TEXT_ID}-cuenta");
     view! {
         <EditorForm ui>
@@ -314,7 +323,7 @@ pub(crate) fn PostEditor(ui: EditUi) -> impl IntoView {
                     label="Título"
                     value=ui.title
                     id="publicacion-editar-titulo"
-                    disabled=waiting
+                    disabled=ui.waiting
                 />
             })}
             <div class="flex flex-col gap-1.5">
@@ -331,19 +340,24 @@ pub(crate) fn PostEditor(ui: EditUi) -> impl IntoView {
                 </p>
             </div>
             <EditorFailure ui/>
+            // The answers, as big as a finger on a phone.
             <div class="flex flex-wrap items-center gap-2">
                 <p class="flex-1 basis-full text-sm text-ink-muted sm:basis-48">
                     "La audiencia no se puede cambiar después de publicar."
                 </p>
                 <Button
                     variant=ButtonVariant::Text
-                    disabled=waiting
-                    class="flex-1 sm:flex-none"
+                    disabled=ui.waiting
+                    class="flex-1 max-sm:h-11 sm:flex-none"
                     on:click=move |_| ui.cancel()
                 >
                     "Cancelar"
                 </Button>
-                <Button kind=ButtonType::Submit disabled=blocked class="flex-1 sm:flex-none">
+                <Button
+                    kind=ButtonType::Submit
+                    disabled=ui.blocked
+                    class="flex-1 max-sm:h-11 sm:flex-none"
+                >
                     "Guardar cambios"
                 </Button>
             </div>
@@ -355,8 +369,6 @@ pub(crate) fn PostEditor(ui: EditUi) -> impl IntoView {
 /// Escape cancels.
 #[component]
 pub(crate) fn CommentEditor(ui: EditUi) -> impl IntoView {
-    let waiting = Signal::derive(move || ui.waiting());
-    let blocked = Signal::derive(move || waiting.get() || !ui.ready());
     view! {
         <EditorForm ui>
             <label for=TEXT_ID class="sr-only">"Editar tu comentario"</label>
@@ -367,7 +379,7 @@ pub(crate) fn CommentEditor(ui: EditUi) -> impl IntoView {
                 <Button
                     kind=ButtonType::Submit
                     size=ButtonSize::Sm
-                    disabled=blocked
+                    disabled=ui.blocked
                     class="flex-1 max-sm:h-11 sm:flex-none"
                 >
                     "Guardar"
@@ -375,7 +387,7 @@ pub(crate) fn CommentEditor(ui: EditUi) -> impl IntoView {
                 <Button
                     variant=ButtonVariant::Text
                     size=ButtonSize::Sm
-                    disabled=waiting
+                    disabled=ui.waiting
                     class="flex-1 max-sm:h-11 sm:flex-none"
                     on:click=move |_| ui.cancel()
                 >
@@ -392,7 +404,7 @@ mod tests {
     use crate::comms::{CommentView, PostView};
     use crate::muro::delete::{DeleteDialog, TITLE_ID};
     use crate::muro::target::comments_button_id;
-    use crate::test_support::{nesting_violations, open_tags};
+    use crate::test_support::{has_class, nesting_violations, open_tags};
 
     fn post(kind: &str, title: Option<&str>) -> PostView {
         PostView {
@@ -597,6 +609,56 @@ mod tests {
                 said.contains("La publicación ya había sido eliminada."),
                 "{said}"
             );
+        });
+    }
+
+    /// The feed is read again after saving: the cards of before lose what
+    /// they own while they are still on the page, and the new ones close the
+    /// editor. What the old ones react to must still be there.
+    #[test]
+    fn a_card_left_by_a_refresh_still_reads_what_closes_its_editor() {
+        let texts = [
+            Target::from(post("post", None)),
+            post("news", Some("Horarios")).into(),
+            comment(70, true),
+        ];
+        for item in texts {
+            page(|ui, _| {
+                let id = item.id();
+                ui.open(item.clone());
+                ui.body.set("Son 418 casos".into());
+                let card = Owner::current().unwrap().child();
+                let (open, editor) = card.with(|| {
+                    let editor = match &item {
+                        Target::Post(_) => view! { <PostEditor ui/> }.into_any(),
+                        Target::Comment { .. } => view! { <CommentEditor ui/> }.into_any(),
+                    };
+                    (ui.card(id), editor)
+                });
+                assert!(open.get());
+                assert_eq!(ui.answered(Ok(())), None);
+                card.cleanup();
+                assert_eq!(ui.settled(id), Some(item.menu_button_id()));
+                assert!(!open.get(), "it is closed there too");
+                let html = editor.to_html();
+                assert!(html.contains("Son 418 casos</textarea>"), "{html}");
+            });
+        }
+    }
+
+    /// On a phone, as big as a finger; on a desktop, as the kit has them.
+    #[test]
+    fn the_answers_of_an_editor_are_as_big_as_a_finger_on_a_phone() {
+        page(|ui, _| {
+            ui.open(post("post", None));
+            let html = editor(ui);
+            let buttons = open_tags(&html, "<button");
+            assert_eq!(buttons.len(), 2, "{html}");
+            for button in buttons {
+                for class in ["h-10", "max-sm:h-11", "flex-1", "sm:flex-none"] {
+                    assert!(has_class(button, class), "{class}: {button}");
+                }
+            }
         });
     }
 

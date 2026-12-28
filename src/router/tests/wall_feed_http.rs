@@ -166,7 +166,8 @@ async fn the_page_has_the_first_ones_and_the_rest_comes_in_pages(pool: sqlx::PgP
             let html = screen(&app, path, session).await;
             assert_eq!(shown(&html), first, "{path}");
             assert_eq!(buttons(&html), 1, "{path}");
-            assert!(html.contains(">13 de 25<"), "{path}: {html}");
+            assert!(!html.contains(" de 25<"), "{path}: {html}");
+            assert!(!html.contains("Volver arriba"), "{path}: {html}");
             assert!(!html.contains("No hay más"), "{path}");
             // Nothing else is sent with it.
             for body in &rest[10..] {
@@ -176,6 +177,48 @@ async fn the_page_has_the_first_ones_and_the_rest_comes_in_pages(pool: sqlx::PgP
             let expected = [first.clone(), rest[10..20].to_vec(), rest[20..].to_vec()];
             assert_eq!(pages, expected, "{kind}");
             assert_eq!(totals, [25; 3], "{kind}");
+        }
+    }
+}
+
+/// A publication, pinned or not, and its comments are dated in the zone of
+/// the company, which may be another day than in UTC.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_dates_are_those_of_the_company(pool: sqlx::PgPool) {
+    let author = seed_linked_user(&pool, DEMO_ORG_ID, "admin@nexo.test", "admin").await;
+    let app = test_router(pool.clone());
+    let admin = login(app.clone(), "admin@nexo.test").await;
+    for (kind, _) in PAGES {
+        let pinned = insert(&pool, author, kind, "Aviso-01").await;
+        insert(&pool, author, kind, "Aviso-02").await;
+        let form = [("post_id", &*pinned.to_string()), ("pinned", "true")];
+        does(&app, PinPost::PATH, &admin, &form).await;
+    }
+    for sql in [
+        "UPDATE posts SET created_at = '2026-03-05T01:30:00Z'",
+        "INSERT INTO post_comments (tenant_id, post_id, author_id, body, created_at) \
+         SELECT tenant_id, id, author_id, 'Listo', '2026-03-05T02:45:00Z' FROM posts",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    for (zone, post, comment) in [
+        (
+            "America/Argentina/Buenos_Aires",
+            ">04/03 22:30<",
+            ">04/03 23:45<",
+        ),
+        ("Europe/Madrid", ">05/03 02:30<", ">05/03 03:45<"),
+    ] {
+        sqlx::query("UPDATE organizations SET time_zone = $2 WHERE id = $1")
+            .bind(DEMO_ORG_ID)
+            .bind(zone)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (_, path) in PAGES {
+            let html = screen(&app, path, &admin).await;
+            assert_eq!(html.matches(post).count(), 2, "{zone}: {path}: {html}");
+            assert_eq!(html.matches(comment).count(), 2, "{zone}: {path}: {html}");
         }
     }
 }
@@ -335,7 +378,7 @@ async fn no_page_has_what_its_reader_does_not_read(pool: sqlx::PgPool) {
         }
         let html = screen(&app, path, &ana).await;
         assert_eq!(shown(&html), anas[..10], "{path}");
-        assert!(html.contains(">10 de 13<"), "{path}: {html}");
+        assert_eq!(buttons(&html), 1, "{path}");
         let (pages, totals) = walk(&app, kind, &mara).await;
         assert_eq!(pages, [vec!["De la otra empresa".to_owned(); 4]], "{kind}");
         assert_eq!(totals, [4], "{kind}");

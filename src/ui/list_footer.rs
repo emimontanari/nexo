@@ -6,7 +6,7 @@
 //!   signals the caller owns; changing the size goes back to page 1.
 //! - [`LoadMoreFooter`]: infinite list footer: "N de M", a "Cargar más"
 //!   button while rows remain, an end-of-list bar when they do not, and a
-//!   link back to the top of the list.
+//!   link back to the top of the list; `brief`, only the button and the end.
 //!
 //! Styling only uses the design tokens in `style/tailwind.css`.
 
@@ -163,6 +163,10 @@ pub fn LoadMoreFooter(
     /// when absent).
     #[prop(optional, into)]
     top_id: Option<String>,
+    /// Only the button, which says "Cargando…" while a page is loading, and
+    /// the end of the list: neither "N de M" nor "Volver arriba".
+    #[prop(optional)]
+    brief: bool,
 ) -> impl IntoView {
     let has_more = move || match more {
         Some(more) => more.get(),
@@ -176,7 +180,7 @@ pub fn LoadMoreFooter(
                     disabled=loading
                     on:click=move |_| on_load_more.run(())
                 >
-                    "Cargar más"
+                    {move || if brief && loading.get() { "Cargando…" } else { "Cargar más" }}
                 </Button>
             }
         })
@@ -207,19 +211,21 @@ pub fn LoadMoreFooter(
         >
             {load_more}
             {end_of_list}
-            <div class="flex items-center gap-4">
-                <p aria-live="polite" class="tabular-nums text-ink-muted">
-                    {move || format!("{} de {}", shown.get().min(total.get()), total.get())}
-                </p>
-                <a
-                    href=href
-                    on:click=back_to_top
-                    class="inline-flex items-center gap-1 rounded-control font-semibold text-brand-600 hover:text-brand-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
-                >
-                    <Icon name=IconName::ChevronUp size=16/>
-                    "Volver arriba"
-                </a>
-            </div>
+            {(!brief).then(|| view! {
+                <div class="flex items-center gap-4">
+                    <p aria-live="polite" class="tabular-nums text-ink-muted">
+                        {move || format!("{} de {}", shown.get().min(total.get()), total.get())}
+                    </p>
+                    <a
+                        href=href
+                        on:click=back_to_top
+                        class="inline-flex items-center gap-1 rounded-control font-semibold text-brand-600 hover:text-brand-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
+                    >
+                        <Icon name=IconName::ChevronUp size=16/>
+                        "Volver arriba"
+                    </a>
+                </div>
+            })}
         </div>
     }
 }
@@ -417,6 +423,37 @@ mod tests {
             "{html}"
         );
         assert!(html.contains(r#"aria-busy="true""#), "{html}");
+        assert!(html.contains(">Cargar más</button>"), "{html}");
+        assert!(html.contains("20 de 57"), "{html}");
+    }
+
+    /// A brief footer says neither how many there are nor how to go back to
+    /// the top, and its button says that a page is loading.
+    #[test]
+    fn a_brief_footer_is_only_its_button_and_its_end() {
+        let brief = |shown: usize, loading: bool| {
+            render(move || {
+                view! {
+                    <LoadMoreFooter
+                        shown
+                        total=57usize
+                        on_load_more=|()| {}
+                        loading
+                        brief=true
+                    />
+                }
+            })
+        };
+        for (html, says) in [
+            (brief(20, false), ">Cargar más</button>"),
+            (brief(20, true), ">Cargando…</button>"),
+            (brief(57, false), "No hay más resultados"),
+        ] {
+            assert!(html.contains(says), "{says}: {html}");
+            assert!(!html.contains(" de 57"), "{html}");
+            assert!(!html.contains("Volver arriba"), "{html}");
+        }
+        assert!(!brief(20, true).contains("Cargar más"));
     }
 
     /// A list whose server says whether a next page exists: that decides
