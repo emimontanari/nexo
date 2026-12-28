@@ -14,11 +14,29 @@ use super::feed::{Feed, FeedUi};
 use super::pages::FeedStale;
 use super::readers::ReadersDialog;
 use super::refusal::why;
-use crate::comms::{news_feed, PostView};
+use super::schedule::ScheduledEntry;
+use crate::comms::{news_feed, scheduled_posts, PostView};
 use crate::culture::upcoming_celebrations;
 use crate::permissions::Permission;
-use crate::segments::audience::{audience_options, audience_reach, Audience};
+use crate::segments::audience::{audience_options, audience_reach, Audience, AudienceAxis};
 use crate::ui::{Icon, IconName, Skeleton, SkeletonKind};
+
+/// Whom a post may be addressed to besides the whole company (`None`: it
+/// could not be read), and the reach of the whole company, or why it is not
+/// known.
+pub(super) type Offered = (Option<Vec<AudienceAxis>>, Result<u64, String>);
+
+/// What choosing an audience needs, for who publishes (`posts`); neither
+/// failure takes it away: a post can still go to the whole company.
+pub(super) async fn offered_to(posts: bool) -> Option<Offered> {
+    if !posts {
+        return None;
+    }
+    let everyone = audience_reach(Audience::Everyone)
+        .await
+        .map_err(|err| why(&err));
+    Some((audience_options().await.ok(), everyone))
+}
 
 /// The Muro (`/panel` and `/panel/muro`): a 600 px main column (banner of
 /// pinned news, title, composer, pinned posts, feed) and a 400 px aside
@@ -42,22 +60,12 @@ pub fn MuroPage() -> impl IntoView {
     // Every resource is created unconditionally (hooks never sit behind a
     // conditional); what the user does not hold is not asked or rendered.
     let viewer = Resource::new(|| (), |_| muro_viewer());
-    // What the composer needs: whom a post may be addressed to (`None`: it
-    // could not be read), and the reach of the whole company, where it
-    // starts. Neither failure takes the composer away: a post can still go
-    // to the whole company.
-    let audiences = Resource::new(
+    // What the composer needs, where it starts.
+    let audiences = Resource::new(|| (), move |_| offered_to(posts));
+    // How many the viewer scheduled; read again once they schedule another.
+    let scheduled = Resource::new(
         || (),
-        move |_| async move {
-            if posts {
-                let everyone = audience_reach(Audience::Everyone)
-                    .await
-                    .map_err(|err| why(&err));
-                Some((audience_options().await.ok(), everyone))
-            } else {
-                None
-            }
-        },
+        |_| async { scheduled_posts().await.map(|listed| listed.rows.len()) },
     );
     let news = Resource::new(
         || (),
@@ -108,7 +116,7 @@ pub fn MuroPage() -> impl IntoView {
                         })}
                     </Suspense>
                 })}
-                <div class="flex items-center justify-between">
+                <div class="flex items-center justify-between gap-3 max-sm:min-h-11">
                     <h1
                         id=TITLE_ID
                         tabindex="-1"
@@ -116,13 +124,28 @@ pub fn MuroPage() -> impl IntoView {
                     >
                         "Muro"
                     </h1>
+                    // Read again, the number of before stays until it is known.
+                    <Transition fallback=|| ()>
+                        {move || Suspend::new(async move {
+                            // Not known, the way in stays: that page says why.
+                            let count = scheduled.await.unwrap_or_default();
+                            view! { <ScheduledEntry count posts/> }
+                        })}
+                    </Transition>
                 </div>
                 {posts.then(|| view! {
                     <Suspense fallback=|| view! { <Skeleton kind=SkeletonKind::Card class="mt-6"/> }>
                         {move || Suspend::new(async move {
                             match (viewer.await, audiences.await) {
                                 (Ok(viewer), Some((axes, everyone))) => view! {
-                                    <Composer viewer axes everyone refresh/>
+                                    <Composer
+                                        viewer
+                                        axes
+                                        everyone
+                                        refresh
+                                        page=ui.deleting
+                                        on_scheduled=move |()| scheduled.refetch()
+                                    />
                                 }
                                 .into_any(),
                                 (Err(err), _) => load_error(err).into_any(),

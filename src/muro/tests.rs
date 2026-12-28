@@ -471,8 +471,8 @@ async fn muro_renders_two_columns_and_an_idle_composer(pool: sqlx::PgPool) {
         assert!(has_class(publish[0], "h-11.5!"), "{}", publish[0]);
         let after = &composer[composer.find(publish[0]).unwrap()..];
         assert!(after.contains("Publicar"), "{path}");
-        // No dead controls (S5): attachments, GIF, schedule.
-        for dead in ["Agregar foto", "GIF", "Programar"] {
+        // No dead controls (S5): attachments, GIF.
+        for dead in ["Agregar foto", "GIF"] {
             assert!(!composer.contains(dead), "{path}: {dead}");
         }
         // A poll (T10 of `muro-interaccion`) is only offered: nothing of it
@@ -885,6 +885,32 @@ fn the_audience_dialog_says_why_it_cannot_segment() {
     assert!(!html.contains(AXES_UNAVAILABLE), "{html}");
     let segment = open_tags(&html, r#"value="segmentar""#)[0];
     assert!(!segment.contains(" disabled"), "{segment}");
+}
+
+/// «Programadas», loaded whole, sends what it renders, and once: the browser
+/// finds the same page.
+#[sqlx::test(migrations = "./migrations")]
+async fn programadas_streams_the_data_it_renders(pool: sqlx::PgPool) {
+    let author = user_with_legajo(&pool, "paula@nexo.test", "Paula", Role::Admin, None).await;
+    // Far enough for any day the tests run.
+    sqlx::query(
+        "INSERT INTO posts (tenant_id, author_id, kind, body, publish_at, seq) \
+         VALUES ($1, $2, 'post', 'pendiente-stream', '2999-01-01T12:00:00Z', NULL)",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(author)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = app(pool.clone());
+    let session = login(&app, "paula@nexo.test").await;
+    let (status, body) = page(&app, "/panel/muro/programadas", &session).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(">pendiente-stream</p>"), "{body}");
+    let resources = resolved_resources(&body);
+    let of = |data: &&&str| data.contains("pendiente-stream");
+    assert_eq!(resources.iter().filter(of).count(), 1, "{resources:?}");
+    assert_eq!(nesting_violations(&body), Vec::<String>::new());
 }
 
 #[sqlx::test(migrations = "./migrations")]

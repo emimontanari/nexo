@@ -12,6 +12,8 @@
 //! reads the feed of its company, or publishes in it, gives it the next place
 //! ([`ssr::come_out`]): above what was published before it and below what is
 //! published after. From then on it is like any other, dated when it was for.
+//! While its author may not publish it does not come out: it stays in
+//! «Programadas», which says so.
 
 use chrono::NaiveDateTime;
 use leptos::prelude::*;
@@ -44,8 +46,14 @@ pub struct ScheduledPost {
     pub audience: Audience,
     /// When it comes out, on the clock of the company.
     pub at: NaiveDateTime,
+    /// Its time came and it did not come out: its author may not publish on
+    /// the wall any more.
+    pub withheld: bool,
     pub poll: Option<NewPoll>,
 }
+
+/// What is said of one that is [`ScheduledPost::withheld`].
+pub const WITHHELD: &str = "No se publicó: ya no podés publicar en el Muro.";
 
 /// Those of one person, the first one to come out first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,7 +142,8 @@ pub mod ssr {
     use crate::comms::ssr::{active_employee_id, delete_in, insert_post, validated_text, NewPost};
     use crate::comms::{NewPoll, NOT_FOUND};
     use crate::leaves::clock::time_zone_in;
-    use crate::muro::company_clock;
+    use crate::muro::{company_clock, company_time};
+    use crate::permissions::{Permission, SystemRole};
     use crate::segments::audience::{ssr as audiences, Audience, AudienceLabel};
     use crate::segments::{AxisKey, ValueKey};
     use chrono::{DateTime, NaiveDateTime, Utc};
@@ -163,6 +172,12 @@ pub mod ssr {
     /// time came by the instant `now`, in the order they were for: whoever
     /// reads the feed, or publishes in it, does it first.
     ///
+    /// Not to one whose author may not publish on the wall by then: without
+    /// an active legajo, or without the permission, as the resolver has it
+    /// ([`crate::permissions::ssr::resolve`]: Administrador always holds it,
+    /// anyone else as Colaborador). It waits, for its author only, and comes
+    /// out once they may again.
+    ///
     /// Of two at once, the second waits for the first and finds nothing left:
     /// each comes out once. A post that takes its place is above every one
     /// that had one before, so no page being read by its place moves.
@@ -173,16 +188,27 @@ pub mod ssr {
     ) -> Result<(), ServerFnError> {
         sqlx::query(
             "WITH due AS MATERIALIZED ( \
-                 SELECT id FROM posts \
-                 WHERE tenant_id = $1 AND seq IS NULL AND publish_at <= $2 \
-                 ORDER BY publish_at, id \
-                 FOR UPDATE), \
+                 SELECT p.id FROM posts p \
+                 WHERE p.tenant_id = $1 AND p.seq IS NULL AND p.publish_at <= $2 \
+                   AND EXISTS ( \
+                       SELECT 1 FROM employees e \
+                       JOIN users u ON u.tenant_id = e.tenant_id AND u.employee_id = e.id \
+                       WHERE e.tenant_id = p.tenant_id AND e.id = p.author_id \
+                         AND e.status = 'active' \
+                         AND (u.role = 'admin' OR EXISTS ( \
+                             SELECT 1 FROM role_permissions g \
+                             WHERE g.tenant_id = e.tenant_id \
+                               AND g.role = $3 AND g.permission = $4))) \
+                 ORDER BY p.publish_at, p.id \
+                 FOR UPDATE OF p), \
              placed AS MATERIALIZED (SELECT id, nextval('posts_seq') AS seq FROM due) \
              UPDATE posts p SET seq = placed.seq FROM placed \
              WHERE p.tenant_id = $1 AND p.id = placed.id",
         )
         .bind(tenant_id)
         .bind(now)
+        .bind(SystemRole::Collaborator.key())
+        .bind(Permission::WallPost.key())
         .execute(conn)
         .await?;
         Ok(())
@@ -313,29 +339,37 @@ pub mod ssr {
     ) -> Result<Scheduled, ServerFnError> {
         let mut conn = pool.acquire().await?;
         come_out(&mut conn, actor.tenant_id, now).await?;
-        let zone = time_zone_in(&mut conn, actor.tenant_id).await?;
-        let rows: Vec<(Uuid, String, Option<Uuid>, NaiveDateTime)> = sqlx::query_as(
-            "SELECT id, body, audience_id, publish_at AT TIME ZONE $3 FROM posts \
+        list_in(&mut conn, actor, now).await
+    }
+
+    /// Those of `actor` that wait at the instant `now`, once the others came
+    /// out ([`come_out`]); after a change, in its transaction: when they
+    /// cannot be read, it is not made either, and what is answered is true.
+    async fn list_in(
+        conn: &mut PgConnection,
+        actor: &AuthUser,
+        now: DateTime<Utc>,
+    ) -> Result<Scheduled, ServerFnError> {
+        let zone = time_zone_in(&mut *conn, actor.tenant_id).await?;
+        let rows: Vec<(Uuid, String, Option<Uuid>, NaiveDateTime, bool)> = sqlx::query_as(
+            "SELECT id, body, audience_id, publish_at AT TIME ZONE $3, publish_at <= $4 \
+             FROM posts \
              WHERE tenant_id = $1 AND author_id = $2 AND seq IS NULL ORDER BY publish_at, id",
         )
         .bind(actor.tenant_id)
         .bind(actor.employee_id)
         .bind(&zone)
+        .bind(now)
         .fetch_all(&mut *conn)
         .await?;
         let ids: Vec<Uuid> = rows.iter().map(|row| row.0).collect();
         let addressed: Vec<Uuid> = rows.iter().filter_map(|row| row.2).collect();
-        let mut polls = polls_of(&mut conn, actor, now, &ids, &ids).await?;
-        let mut chosen = chosen(&mut conn, actor.tenant_id, &addressed).await?;
-        let clock = company_clock(&mut conn, &zone, now).await?;
-        let there = sqlx::query_scalar("SELECT $1::timestamptz AT TIME ZONE $2")
-            .bind(now)
-            .bind(&zone)
-            .fetch_one(&mut *conn)
-            .await?;
-        drop(conn);
-        let mut labels = audiences::labels(pool, actor, &addressed).await?;
-        let rows = rows.into_iter().map(|(id, body, audience, at)| {
+        let mut polls = polls_of(&mut *conn, actor, now, &ids, &ids).await?;
+        let mut chosen = chosen(&mut *conn, actor.tenant_id, &addressed).await?;
+        let clock = company_clock(&mut *conn, &zone, now).await?;
+        let there = company_time(&mut *conn, &zone, now).await?;
+        let mut labels = audiences::labels(&mut *conn, actor, &addressed).await?;
+        let rows = rows.into_iter().map(|(id, body, audience, at, withheld)| {
             let label = audience.map(|id| labels.remove(&id).unwrap_or_default());
             ScheduledPost {
                 id,
@@ -345,6 +379,7 @@ pub mod ssr {
                     .and_then(|id| chosen.remove(&id))
                     .unwrap_or_default(),
                 at,
+                withheld,
                 poll: polls.remove(&id).and_then(|poll| poll.written()),
             }
         });
@@ -364,17 +399,17 @@ pub mod ssr {
         post_id: Uuid,
         now: DateTime<Utc>,
     ) -> Result<(bool, Option<Uuid>), ServerFnError> {
-        // Its time may have come though nobody read the feed since.
+        // Its time may have come though nobody read the feed since. One that
+        // does not come out is still theirs.
+        come_out(&mut *conn, actor.tenant_id, now).await?;
         let found: Option<(bool, Option<Uuid>)> = sqlx::query_as(
             "SELECT has_poll, audience_id FROM posts \
-             WHERE id = $1 AND tenant_id = $2 AND author_id = $3 \
-               AND seq IS NULL AND publish_at > $4 \
+             WHERE id = $1 AND tenant_id = $2 AND author_id = $3 AND seq IS NULL \
              FOR UPDATE",
         )
         .bind(post_id)
         .bind(actor.tenant_id)
         .bind(actor.employee_id)
-        .bind(now)
         .fetch_optional(&mut *conn)
         .await?;
         if let Some(found) = found {
@@ -449,8 +484,9 @@ pub mod ssr {
         if closes_before {
             return Err(ServerFnError::new(CLOSES_BEFORE));
         }
+        let listed = list_in(&mut tx, actor, edit.now).await?;
         tx.commit().await?;
-        scheduled_for(pool, actor, edit.now).await
+        Ok(listed)
     }
 
     /// [`super::cancel_scheduled`] for `actor`: everything goes in one
@@ -464,7 +500,8 @@ pub mod ssr {
         let mut tx = pool.begin().await?;
         let (_, audience_id) = lock_pending(&mut tx, actor, post_id, now).await?;
         delete_in(&mut tx, actor.tenant_id, post_id, audience_id).await?;
+        let listed = list_in(&mut tx, actor, now).await?;
         tx.commit().await?;
-        scheduled_for(pool, actor, now).await
+        Ok(listed)
     }
 }

@@ -219,7 +219,7 @@ fn PinnedCard(#[prop(into)] posts: Signal<Vec<PostView>>, ui: FeedUi) -> impl In
 
 /// Whom a post is addressed to, under its author.
 #[component]
-fn PostAudience(text: String) -> impl IntoView {
+pub(super) fn PostAudience(text: String) -> impl IntoView {
     view! {
         <p
             data-audience=""

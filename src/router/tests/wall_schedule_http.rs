@@ -89,6 +89,7 @@ async fn it_is_scheduled_for_its_author_only(pool: sqlx::PgPool) {
                 "label": "Everyone",
                 "audience": "Everyone",
                 "at": "2026-12-28T11:01:00",
+                "withheld": false,
                 "poll": brindis(),
             },
             {
@@ -97,6 +98,7 @@ async fn it_is_scheduled_for_its_author_only(pool: sqlx::PgPool) {
                 "label": { "Segments": [{ "axis": "Área", "values": ["Ventas"] }] },
                 "audience": { "Segments": [{ "axis": "Area", "id": c.ventas }] },
                 "at": "2026-12-29T09:00:00",
+                "withheld": false,
                 "poll": null,
             },
         ],
@@ -583,6 +585,7 @@ async fn its_author_changes_it_until_it_comes_out(pool: sqlx::PgPool) {
         ("publish_at", TIME),
     ];
     refused(&c, edit, ana, NOW, &form, DENIED).await;
+    c.collaborators(&[], &[]).await;
     let page = feed(&c.app, &c.beto, "2027-01-04T11:30:00Z", None).await;
     let row = &page["rows"][0];
     assert_eq!(row["body"], json!("Tres"));
@@ -590,6 +593,139 @@ async fn its_author_changes_it_until_it_comes_out(pool: sqlx::PgPool) {
         (&row["edited"], &row["created_label"]),
         (&json!(false), &json!("04/01 08:30"))
     );
+}
+
+/// One whose author was deactivated, or may not publish any more, does not
+/// come out at its time (S12): nobody has it, and it stays among its
+/// author's, who is told; once they are both again, the next read brings it
+/// out, once, above what was published meanwhile.
+#[sqlx::test(migrations = "./migrations")]
+async fn it_does_not_come_out_while_its_author_may_not_publish(pool: sqlx::PgPool) {
+    // Whoever publishes does it as Administrador or as Colaborador: it is
+    // what `come_out` asks.
+    assert!(!Permission::WallPost.may_be_held_by(SystemRole::Leader));
+    let c = Company::new(pool).await;
+    let status = |status: &'static str| {
+        let query = sqlx::query("UPDATE employees SET status = $2 WHERE id = $1");
+        query.bind(c.ana_id).bind(status).execute(&c.pool)
+    };
+    for (day, deactivated) in [("29", true), ("30", false)] {
+        let at = |hour: &str| format!("2026-12-{day}T{hour}:00Z");
+        let [due, later, last] = ["12:00", "13:00", "14:00"].map(at);
+        let time = format!("2026-12-{day}T09:00");
+        let post = publishes(&c.app, &c.ana, NOW, day, &[("publish_at", &time)]).await;
+        // Another one of the same time comes out.
+        publishes(&c.app, &c.admin, NOW, "De admin", &[("publish_at", &time)]).await;
+        if deactivated {
+            status("inactive").await.unwrap();
+        } else {
+            c.collaborators(&[], &[Permission::WallPost]).await;
+        }
+        for now in [&due, &later] {
+            for session in [&c.beto, &c.admin] {
+                let page = feed(&c.app, session, now, None).await;
+                assert_eq!(bodies(&page)[0], "De admin", "{now}");
+                assert!(!bodies(&page).contains(&day), "{now}");
+                assert_eq!(pending(&c.app, session, now).await["rows"], json!([]));
+            }
+        }
+        if !deactivated {
+            let own = pending(&c.app, &c.ana, &later).await;
+            let row = &own["rows"][0];
+            assert_eq!((&row["id"], &row["withheld"]), (&json!(post), &json!(true)));
+        }
+        publishes(&c.app, &c.admin, &later, "Mientras", &[]).await;
+        status("active").await.unwrap();
+        c.collaborators(&[], &[]).await;
+        let session = login(c.app.clone(), "ana@nexo.test").await;
+        for _ in 0..2 {
+            let page = feed(&c.app, &session, &last, None).await;
+            let said = bodies(&page);
+            assert_eq!(said[..3], [day, "Mientras", "De admin"]);
+            assert_eq!(said.iter().filter(|body| **body == day).count(), 1);
+            let dated = json!(format!("{day}/12 09:00"));
+            assert_eq!(page["rows"][0]["created_label"], dated);
+            assert_eq!(pending(&c.app, &session, &last).await["rows"], json!([]));
+        }
+    }
+}
+
+/// One that did not come out is among its author's, marked, to be cancelled
+/// and nothing else; nobody else cancels it.
+#[sqlx::test(migrations = "./migrations")]
+async fn one_that_did_not_come_out_is_marked_and_cancelled(pool: sqlx::PgPool) {
+    let c = Company::new(pool).await;
+    let post = publishes(&c.app, &c.ana, NOW, "Una", &[("publish_at", TIME)]).await;
+    publishes(
+        &c.app,
+        &c.ana,
+        NOW,
+        "Dos",
+        &[("publish_at", "2027-01-04T08:30")],
+    )
+    .await;
+    c.collaborators(&[], &[Permission::WallPost]).await;
+    let why = "No se publicó: ya no podés publicar en el Muro.";
+    let html = page(&c.app, PROGRAMADAS, &c.ana, BEFORE).await;
+    assert!(!html.contains(why), "{html}");
+    let html = page(&c.app, PROGRAMADAS, &c.ana, DUE).await;
+    let cards = cards(&html);
+    let marked = cards.iter().map(|card| card.contains(why));
+    assert_eq!(marked.collect::<Vec<_>>(), [true, false], "{html}");
+    assert!(cards[0].contains("Cancelar publicación</button>"), "{html}");
+
+    let it = post.to_string();
+    let form = [
+        ("post_id", it.as_str()),
+        ("body", "Otra"),
+        ("publish_at", "2026-12-31T09:00"),
+    ];
+    refused(&c, EditScheduled::PATH, Some(&c.ana), DUE, &form, DENIED).await;
+    for session in [&c.beto, &c.admin, &c.eva] {
+        refused(
+            &c,
+            CancelScheduled::PATH,
+            Some(session),
+            DUE,
+            &form[..1],
+            GONE,
+        )
+        .await;
+    }
+    let listed = does(&c.app, CancelScheduled::PATH, &c.ana, DUE, &form[..1]).await;
+    assert_eq!(bodies(&listed), ["Dos"]);
+}
+
+/// When the list cannot be read after a change, nothing changed: what is
+/// answered is what happened, and it can be asked again.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_change_whose_list_cannot_be_read_is_not_made(pool: sqlx::PgPool) {
+    let c = Company::new(pool).await;
+    let ventas = area(c.ventas);
+    let post = publishes(&c.app, &c.ana, NOW, "Una", &[("publish_at", TIME)]).await;
+    // Its audience is what the list reads and neither change does.
+    let other = [("publish_at", TIME), ("audience", ventas.as_str())];
+    publishes(&c.app, &c.ana, NOW, "Otra", &other).await;
+    let rename = |from: &str, to: &str| format!("ALTER TABLE {from} RENAME TO {to}");
+    let it = post.to_string();
+    let form = [
+        ("post_id", it.as_str()),
+        ("body", "Dos"),
+        ("publish_at", "2026-12-30T09:00"),
+    ];
+    for (path, form, left) in [
+        (EditScheduled::PATH, &form[..], vec!["Otra", "Dos"]),
+        (CancelScheduled::PATH, &form[..1], vec!["Otra"]),
+    ] {
+        let broken = rename("segment_values", "no_values");
+        sqlx::query(&broken).execute(&c.pool).await.unwrap();
+        let failed = crate::leaves::failures::UNEXPECTED_FAILURE;
+        refused(&c, path, Some(&c.ana), NOW, form, failed).await;
+        let whole = rename("no_values", "segment_values");
+        sqlx::query(&whole).execute(&c.pool).await.unwrap();
+        let listed = does(&c.app, path, &c.ana, NOW, form).await;
+        assert_eq!(bodies(&listed), left, "{path}");
+    }
 }
 
 /// Cancelled, it goes with its audience, its poll and its options, the área
@@ -778,6 +914,170 @@ async fn answer(task: tokio::task::JoinHandle<(StatusCode, String)>) -> (StatusC
     let ended = tokio::time::timeout(Duration::from_secs(30), task).await;
     let (status, text) = ended.expect("it is answered in time").unwrap();
     (status, from_str(&text).unwrap_or(Value::String(text)))
+}
+
+/// The page `path` of `session` at the instant `now`.
+async fn page(app: &axum::Router, path: &str, session: &str, now: &str) -> String {
+    let request = Request::builder()
+        .method("GET")
+        .uri(path)
+        .header(axum::http::header::ACCEPT, "text/html")
+        .header(COOKIE, format!("nexo_session={session}"))
+        .header("x-test-now", now)
+        .body(Body::empty())
+        .unwrap();
+    let answer = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    let body = body_text(answer).await;
+    assert_eq!(nesting_violations(&body), Vec::<String>::new());
+    body
+}
+
+const MURO: &str = "/panel/muro";
+const PROGRAMADAS: &str = "/panel/muro/programadas";
+
+/// The cards of «Programadas» in `html`.
+fn cards(html: &str) -> Vec<&str> {
+    let starts = html.match_indices("data-programada=").map(|(at, _)| at);
+    starts
+        .map(|at| &html[at..at + html[at..].find("</article>").expect("it closes")])
+        .collect()
+}
+
+/// The composer offers «Programar», sends no date until there is one, and
+/// its button says «Publicar»; only for who may publish.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_composer_offers_to_schedule(pool: sqlx::PgPool) {
+    let c = Company::new(pool).await;
+    let html = page(&c.app, MURO, &c.ana, NOW).await;
+    let open = open_tags(&html, r#"id="muro-programar""#);
+    assert_eq!(open.len(), 1, "{html}");
+    assert_eq!(attr(open[0], "type"), Some("button"), "{open:?}");
+    assert_eq!(attr(open[0], "aria-haspopup"), Some("dialog"), "{open:?}");
+    assert!(has_class(open[0], "max-sm:h-11"), "{open:?}");
+    assert!(html.contains("Programar</button>"), "{html}");
+    let sent = open_tags(&html, r#"name="publish_at""#);
+    assert_eq!(sent.len(), 1, "{html}");
+    assert_eq!(attr(sent[0], "value").unwrap_or_default(), "", "{sent:?}");
+    assert!(html.contains("Publicar</button>"), "{html}");
+    for later in ["Se publica el", "Quitar fecha", "Programar publicación"] {
+        assert!(!html.contains(later), "{later}: {html}");
+    }
+    c.collaborators(&[], &[Permission::WallPost]).await;
+    let html = page(&c.app, MURO, &c.ana, NOW).await;
+    assert!(!html.contains("muro-programar"), "{html}");
+}
+
+/// «Programadas», beside the title of the Muro at either of its URLs, says
+/// how many the viewer has; without any, it is there for who may publish.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_way_to_programadas_says_how_many_there_are(pool: sqlx::PgPool) {
+    let c = Company::new(pool).await;
+    let entry = |html: &str| {
+        let found = html.find(r#"href="/panel/muro/programadas""#);
+        found.map(|at| html[at..at + html[at..].find("</a>").unwrap()].to_owned())
+    };
+    let none = entry(&page(&c.app, MURO, &c.ana, NOW).await).expect("it is offered");
+    assert!(none.contains("Programadas"), "{none}");
+    assert!(none.contains("max-sm:h-11"), "{none}");
+    assert!(!none.contains("pendiente"), "{none}");
+    for (body, said) in [("Una", ">1 pendiente<"), ("Dos", ">2 pendientes<")] {
+        publishes(&c.app, &c.ana, NOW, body, &[("publish_at", TIME)]).await;
+        for path in ["/panel", MURO] {
+            let html = page(&c.app, path, &c.ana, NOW).await;
+            let entry = entry(&html).expect("it is offered");
+            assert!(entry.contains(said), "{path}: {entry}");
+        }
+    }
+    let beto = entry(&page(&c.app, MURO, &c.beto, NOW).await).expect("it is offered");
+    assert!(!beto.contains("pendiente"), "{beto}");
+    // Who may not publish any more still has theirs to cancel.
+    c.collaborators(&[], &[Permission::WallPost]).await;
+    let html = page(&c.app, MURO, &c.beto, NOW).await;
+    assert_eq!(entry(&html), None);
+    let ana = entry(&page(&c.app, MURO, &c.ana, NOW).await).expect("she has two");
+    assert!(ana.contains(">2 pendientes<"), "{ana}");
+    let html = page(&c.app, PROGRAMADAS, &c.ana, NOW).await;
+    let cards = cards(&html);
+    assert_eq!(cards.len(), 2, "{html}");
+    for card in cards {
+        assert!(card.contains("Cancelar publicación</button>"), "{card}");
+        assert!(!card.contains("Editar</button>"), "{card}");
+    }
+}
+
+/// Its page, loaded whole: the viewer's own by when each comes out, until its
+/// time; and what it says without any.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_page_of_programadas_has_the_viewers_own(pool: sqlx::PgPool) {
+    let c = Company::new(pool).await;
+    let (ventas, poll) = (area(c.ventas), brindis().to_string());
+    let later = [("publish_at", "2027-01-04T08:30"), ("audience", &ventas)];
+    publishes(&c.app, &c.ana, NOW, "¡Buen año!", &later).await;
+    let first = [("publish_at", TIME), ("poll", poll.as_str())];
+    publishes(&c.app, &c.ana, NOW, "", &first).await;
+
+    let html = page(&c.app, PROGRAMADAS, &c.ana, NOW).await;
+    let zone = "Solo vos las ves hasta la hora de publicación. \
+                Hora de Buenos Aires (GMT-3), la de la empresa.";
+    for said in [">Programadas</h1>", zone, "Volver al Muro"] {
+        assert!(html.contains(said), "{said}: {html}");
+    }
+    // In the place of the wall, which its way back goes to.
+    assert!(!html.contains(r#"data-muro="columns""#), "{html}");
+    assert!(!html.contains("No se publicó"), "{html}");
+    let found = cards(&html);
+    assert_eq!(found.len(), 2, "{html}");
+    for (card, those, not) in [
+        (
+            found[0],
+            [
+                ">martes 29 de diciembre, 09:00</h2>",
+                "Toda la empresa",
+                "Encuesta: ¿Dónde hacemos el brindis?",
+            ],
+            "Buen año",
+        ),
+        (
+            found[1],
+            [
+                ">lunes 4 de enero de 2027, 08:30</h2>",
+                "Área: Ventas",
+                ">¡Buen año!</p>",
+            ],
+            "Encuesta",
+        ),
+    ] {
+        for said in those
+            .iter()
+            .chain(&["Editar</button>", "Cancelar publicación</button>"])
+        {
+            assert!(card.contains(said), "{said}: {card}");
+        }
+        assert!(!card.contains(not), "{card}");
+        for button in open_tags(card, "<button") {
+            assert!(has_class(button, "max-sm:h-11"), "{button}");
+        }
+    }
+    let html = page(&c.app, MURO, &c.ana, NOW).await;
+    assert!(cards(&html).is_empty(), "{html}");
+
+    // At its time, it is in the wall and not here.
+    let html = page(&c.app, PROGRAMADAS, &c.ana, DUE).await;
+    assert_eq!(cards(&html).len(), 1, "{html}");
+    for (session, now) in [
+        (&c.beto, NOW),
+        (&c.admin, NOW),
+        (&c.ana, "2027-01-04T11:30:00Z"),
+    ] {
+        let html = page(&c.app, PROGRAMADAS, session, now).await;
+        assert!(cards(&html).is_empty(), "{html}");
+        let help = "Escribí en el Muro y elegí «Programar» para que se publique \
+                    en la fecha y hora que quieras.";
+        for said in ["No tenés publicaciones programadas", help, "Ir al Muro</a>"] {
+            assert!(html.contains(said), "{said}: {html}");
+        }
+    }
 }
 
 /// Two who read the feed at once when its time came: it comes out once, with

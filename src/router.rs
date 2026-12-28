@@ -1534,6 +1534,7 @@ mod tests {
         for (path, active) in [
             ("/panel", "/panel/muro"),
             ("/panel/muro", "/panel/muro"),
+            ("/panel/muro/programadas", "/panel/muro"),
             ("/panel/noticias", "/panel/noticias"),
             ("/panel/vacaciones", "/panel/vacaciones"),
             ("/panel/aprobaciones", "/panel/aprobaciones"),
@@ -2179,11 +2180,12 @@ mod tests {
     // -----------------------------------------------------------------------
 
     /// Pages whose full load renders a shell (and so the mobile-nav drawer).
-    const STREAMED_PAGES: [&str; 8] = [
+    const STREAMED_PAGES: [&str; 9] = [
         "/panel",
         "/panel/noticias",
         "/panel/vacaciones",
         "/panel/muro",
+        "/panel/muro/programadas",
         "/panel/componentes",
         "/admin",
         "/admin/usuarios",

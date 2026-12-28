@@ -9,12 +9,13 @@
 //! ([`PollDraft::missing`]); whether its closing passed already, down to the
 //! minute, is the server's to say.
 
-use chrono::{Days, NaiveDate};
+use chrono::{Days, NaiveDate, NaiveDateTime};
 use leptos::prelude::*;
 use leptos::web_sys;
 
 use super::data::CompanyClock;
-use super::focus::focus;
+use super::focus::after_drawn;
+use super::schedule_form::FIELD;
 use crate::comms::{
     NewPoll, POLL_CLOSING_MISSING, POLL_CLOSING_PAST, POLL_OPTIONS_MAX, POLL_OPTIONS_MIN,
     POLL_OPTION_MAX, POLL_QUESTION_MAX,
@@ -138,6 +139,13 @@ impl PollDraft {
         })
     }
 
+    /// Whether it closes by `at`: one that comes out then would be closed.
+    pub fn closes_by(self, at: NaiveDateTime) -> bool {
+        let closes = self.poll().and_then(|poll| poll.closes);
+        let closes = closes.map(|there| NaiveDateTime::parse_from_str(&there, FIELD));
+        matches!(closes, Some(Ok(closes)) if closes <= at)
+    }
+
     /// What the composer sends of it: nothing when there is none.
     pub fn field(self) -> String {
         self.poll().map(|poll| poll.to_field()).unwrap_or_default()
@@ -179,7 +187,7 @@ impl PollDraft {
     /// «Quitar encuesta»: the focus goes back to «Encuesta».
     fn remove(self) {
         self.reset();
-        after_drawn(START_ID.to_owned());
+        after_drawn(START_ID);
     }
 
     /// One option more, while there is room for it: its number.
@@ -219,11 +227,6 @@ impl PollDraft {
             at.map_or_else(Default::default, |at| (at + 1, all[at].1.clone()))
         })
     }
-}
-
-/// Gives the focus to the element `id` once it is in the page.
-fn after_drawn(id: String) {
-    request_animation_frame(move || focus(&id));
 }
 
 /// One option being written and, while there are more than the fewest, the

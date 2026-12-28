@@ -1853,8 +1853,9 @@ pub mod ssr {
 // ---------------------------------------------------------------------------
 
 /// The social wall: since the Muro redesign it lives in [`crate::muro`]
-/// (re-exported here so routes keep naming `comms::MuroPage`).
-pub use crate::muro::MuroPage;
+/// (re-exported here so routes keep naming `comms::MuroPage`), with
+/// «Programadas».
+pub use crate::muro::{MuroPage, ScheduledPage};
 
 /// What the composer of Noticias starts from: whom the news may be addressed
 /// to (`None`: it could not be read), and the reach of the whole company, or

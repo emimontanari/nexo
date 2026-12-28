@@ -35,6 +35,7 @@ S12 — Valores por defecto del padre (aprobados por el usuario el 27/12, junto 
 - Vistas: una vista cuenta cuando la publicación estuvo en pantalla, una sola vez por persona; el autor no cuenta.
 - Encuestas: una sola opción por persona, de 2 a 6 opciones y fecha de cierre opcional. El voto se puede cambiar hasta el cierre. Los resultados se ven después de votar o después del cierre, y son solo cantidades: nadie ve nombres. Con votos, la pregunta y las opciones no se pueden editar.
 - Programar: quien puede publicar puede programar, en la zona horaria de la empresa. Las pendientes están en una vista «Programadas» de su autor, donde se editan o se cancelan; nadie más las ve hasta su hora (se filtra al leer, sin tareas en segundo plano).
+- Programar, si el autor ya no puede (decisión del usuario, 28/12, verbatim): «Una publicación programada cuyo autor fue desactivado o perdió el permiso de publicar antes de la hora: ¿qué hacemos?» — «No sale (recomendado)». A su hora no se publica: queda en las «Programadas» de su autor, marcada como no publicada, y la puede cancelar si vuelve a tener acceso.
 - Reconocimientos: la publicación automática de un reconocimiento la eliminan solo los moderadores (no quien lo dio), y no se edita.
 - Noticias: tiene el menú, fijar, la edición de comentarios y «Visto por», y no tiene encuestas ni programación. «Moderar el muro» también vale para las noticias.
 - Fuera de alcance: «Copiar enlace», «Silenciar» y «Reportar». No se dibujan ni se agregan controles muertos.
@@ -53,7 +54,7 @@ S12 — Valores por defecto del padre (aprobados por el usuario el 27/12, junto 
 - T9 | S4, S9 | worker | hecho (commits a13452e, 788b4e3) — Registrar vistas, «Visto por N» y la lista de quiénes la vieron, en Muro y Noticias (#75). Risk: item 1, 2 y 4.
 - T10 | S6 | worker | hecho (commit 04110e0) — Encuestas: crear y votar (#77). Risk: item 1, 3 y 4.
 - T11 | S6 | worker | hecho (commit 04dfdae) — Resultados y cierre de una encuesta (#77). Risk: item 2.
-- T12 | S7 | worker | en curso — Programar una publicación y la vista «Programadas» (#78). Risk: item 1, 2 y 3.
+- T12 | S7, S12 | worker | hecho — Programar una publicación y la vista «Programadas» (#78). Risk: item 1, 2 y 3.
 
 Ítems de `Risk:` 1 datos, 2 seguridad, 3 contratos, 4 concurrencia, 5 entrega, 6 sin cobertura de tests.
 
@@ -248,3 +249,16 @@ L28 — T12 en dos partes: el servidor (28/12). Falta su review; T12 sigue en cu
 - Para la parte siguiente quedó aprobado el enlace «Ver programadas» del aviso, que dibuja el artboard: un enlace opcional en `Toast` (`src/ui/feedback.rs`).
 - Review `review-a8b70a4dc8e53f72` de `04dfdae`, aprobada, con dos lentes y sin hallazgos.
 - La suite completa de la biblioteca pasó, con 2094 pruebas.
+
+L29 — T12, las pantallas, y una decisión del usuario sobre las que no salen (28/12). Faltan su review y probarlo en el navegador.
+- Compositor: «Programar» abre el diálogo con el día siguiente a las 9:00, en la hora de la empresa (`Viewer.now`, que trae `muro_viewer`). Elegida una fecha, queda a la vista con «Cambiar» y «Quitar fecha», y el botón de publicar dice «Programar». Una encuesta que cerraría antes de publicarse no se puede mandar, y dice por qué. El navegador no mira su propio reloj: lo que pasó desde que se abrió la página lo dice el servidor, con las mismas palabras. Después, el aviso «Programada para el …» con «Ver programadas» (un enlace opcional en `Toast`; sin él, los avisos quedan iguales).
+- «Programadas» es una página, `/panel/muro/programadas`, y no un estado del Muro: lo que está escrito en el compositor se pierde al ir, como con cualquier otra página. Su entrada, junto al título, la ve quien puede publicar o todavía tiene alguna.
+- Se edita en el lugar el texto, la audiencia (con el selector que ya había), la fecha y la hora, y la encuesta, que el artboard no dibuja en el editor. Hay un editor a la vez, y abrir otro no descarta lo escrito. Escape descarta, como en los otros editores.
+- Al cancelar, el foco va a la publicación de al lado, y sin ninguna, al título; el artboard lo lleva siempre al título. Una que ya salió, o que se canceló en otra pestaña, deja la lista y se dice.
+- Los minutos que se muestran son los de cuando se leyó la página: una que sale mientras está abierta sigue en la lista hasta que se la toca o se recarga.
+- El borrador `schedule_form.rs` se adoptó, con pruebas; se le sacó lo que no se usaba.
+- Decisión del usuario (S12): si a su hora el autor no tiene un legajo activo o perdió el permiso de publicar, no sale. Reemplaza lo que dice L28. `come_out` lo pregunta en ese momento, con la regla de los permisos (Administrador siempre puede; el resto, como Colaborador). Nadie más la ve; su autor la encuentra marcada, «No se publicó: ya no podés publicar en el Muro.», y solo la puede cancelar. Si recupera las dos cosas, el pedido siguiente que lee el Muro la publica: arriba de lo que salió mientras tanto, con la fecha para la que se programó.
+- Review `review-7b712bcf2ae7ab0e` de `5e178a1`, aprobada, con tres lentes y tres advertencias: la de recién y estas dos.
+  - Editar y cancelar guardaban y después leían la lista con otra conexión: si esa lectura fallaba, se respondía un error por algo que ya estaba hecho. Ahora se lee en la misma transacción, antes de confirmarla (`labels`, de `src/segments/audience/ssr.rs`, recibe cualquier conexión): si falla, no se guarda nada y se puede volver a intentar.
+  - Aceptada, sin cambios: volver a un binario anterior a la migración 0058 mostraría las pendientes. Nexo nunca corrió en producción y cada despliegue detiene todo.
+- La suite completa de la biblioteca pasó, con 2112 pruebas.

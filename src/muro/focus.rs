@@ -7,7 +7,7 @@
 
 use std::iter::successors;
 
-use leptos::prelude::{document, window};
+use leptos::prelude::{document, request_animation_frame, window};
 use leptos::wasm_bindgen::{JsCast, JsValue};
 use leptos::web_sys::js_sys::{Array, Function, Object, Reflect};
 use leptos::web_sys::{Element, HtmlElement};
@@ -161,6 +161,12 @@ pub(super) fn focus(id: &str) {
     if let Some(element) = element(id) {
         focus_in_sight(&element);
     }
+}
+
+/// [`focus`], once what is being drawn is in the page.
+pub(super) fn after_drawn(id: impl Into<String>) {
+    let id = id.into();
+    request_animation_frame(move || focus(&id));
 }
 
 /// Gives the focus to `element`, and moves the page to it only when it is out
