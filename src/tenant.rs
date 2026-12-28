@@ -55,7 +55,7 @@ mod tests {
 
     /// Every data table created after 0010, which therefore holds no
     /// legacy row.
-    const LATER_DATA_TABLES: [&str; 15] = [
+    const LATER_DATA_TABLES: [&str; 16] = [
         "shift_patterns",
         "shift_pattern_days",
         // 0036: the schedule of a person (manual entries and pattern
@@ -80,6 +80,8 @@ mod tests {
         // 0048: whom a publication is addressed to.
         "audiences",
         "audience_values",
+        // 0056: who viewed each publication.
+        "post_views",
     ];
 
     /// Rows written the pre-0010 way (no tenant_id), one or more per data

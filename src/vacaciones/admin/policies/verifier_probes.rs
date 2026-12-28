@@ -1483,7 +1483,11 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 || x.as_str() == "post_comments|seq|bigint"
                 || x.as_str() == "post_comments|parent_id|uuid"
                 || x.as_str() == "post_comments|is_reply|boolean"
-                || x.as_str() == "post_comments|parent_is_reply|boolean"),
+                || x.as_str() == "post_comments|parent_is_reply|boolean"
+                // 0056 (who viewed each publication, T9 of the same) too:
+                // its table; the unique key it needs in `posts` adds no
+                // other column.
+                || x.starts_with("post_views|")),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

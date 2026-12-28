@@ -495,6 +495,9 @@ mod tests {
             }],
             my_reaction: None,
             comment_count: comments as i64,
+            views: 0,
+            readers: false,
+            unseen: false,
             comments: thread(
                 (0..comments)
                     .map(|n| CommentView {

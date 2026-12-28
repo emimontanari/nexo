@@ -601,6 +601,9 @@ mod tests {
             reactions: Vec::new(),
             my_reaction: None,
             comment_count: 0,
+            views: 0,
+            readers: false,
+            unseen: false,
             comments: Thread::default(),
         }
     }

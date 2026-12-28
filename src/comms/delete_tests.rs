@@ -61,7 +61,7 @@ impl Fixture {
     }
 
     /// A publication of `kind` by ana, to Norte or to the whole company,
-    /// with a comment of beto and the reactions of ana and beto.
+    /// with a comment of beto, the reactions of ana and beto, and his view.
     pub(super) async fn publication(&self, kind: &str, to_norte: bool) -> Uuid {
         let f = self;
         let audience = to_norte.then(|| Audience::of(vec![f.norte]).to_field());
@@ -92,6 +92,7 @@ impl Fixture {
         )
         .unwrap();
         as_user!(f, Plain, toggle_reaction(id.to_string(), "like".into())).unwrap();
+        as_user!(f, EmployeeWithReports, record_views(vec![id])).unwrap();
         id
     }
 
@@ -101,6 +102,7 @@ impl Fixture {
             "SELECT 'post ' || to_jsonb(p)::text FROM posts p \
              UNION ALL SELECT 'comment ' || to_jsonb(c)::text FROM post_comments c \
              UNION ALL SELECT 'reaction ' || to_jsonb(r)::text FROM post_reactions r \
+             UNION ALL SELECT 'view ' || to_jsonb(v)::text FROM post_views v \
              UNION ALL SELECT 'audience ' || to_jsonb(a)::text FROM audiences a \
              UNION ALL SELECT 'value ' || to_jsonb(v)::text FROM audience_values v \
              ORDER BY 1",
@@ -159,12 +161,12 @@ async fn its_author_deletes_it_and_nobody_else(pool: sqlx::PgPool, kind: &str) {
     let rest = f.stored().await;
     assert_eq!(
         rest.len(),
-        6,
-        "a post, a comment, two reactions, an audience and its value: {rest:?}"
+        7,
+        "a post, a comment, two reactions, a view, an audience and its value: {rest:?}"
     );
     let id = f.publication(kind, true).await;
     let whole = f.stored().await;
-    assert_eq!(whole.len(), 12);
+    assert_eq!(whole.len(), 14);
 
     // Beto reads it, but it is not theirs. Who does not read it is told
     // the same as of one that does not exist: lucas, an account without a

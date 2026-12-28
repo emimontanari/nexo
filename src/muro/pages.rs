@@ -390,10 +390,10 @@ impl Listing {
         });
     }
 
-    /// Takes the answer to the page after `after`; nothing when the feed was
-    /// read again meanwhile, or the page left. The id of what takes the
-    /// focus, which the button that was pressed lost: it was disabled, and it
-    /// may leave.
+    /// Takes the answer to the page after `after`; nothing when that is not
+    /// the one on its way, since the feed was read again meanwhile, or when
+    /// the page left. The id of what takes the focus, which the button that
+    /// was pressed lost: it was disabled, and it may leave.
     fn answered(self, after: i64, answer: Result<FeedPage, String>) -> Option<String> {
         let next = answer.as_ref().ok().map(|page| page.next);
         let before = |paging: &Paging<_, _>| (paging.loading(), paging.rows().len());
@@ -401,8 +401,14 @@ impl Listing {
         if !waiting {
             return None;
         }
-        self.paging
-            .try_update(|paging| paging.answered(&after, &(), answer))?;
+        // One to another page leaves that one on its way.
+        let taken = self.paging.try_update(|paging| {
+            paging.answered(&after, &(), answer);
+            !paging.loading()
+        })?;
+        if !taken {
+            return None;
+        }
         let Some(next) = next else {
             // «Reintentar» takes the place of «Cargar más», or stays.
             return Some(RETRY_ID.to_owned());
@@ -547,6 +553,9 @@ mod tests {
             reactions: Vec::new(),
             my_reaction: None,
             comment_count: 0,
+            views: 0,
+            readers: false,
+            unseen: false,
             comments: Thread::default(),
         }
     }
@@ -827,6 +836,36 @@ mod tests {
             assert_eq!(listing.pages.floor.get_untracked(), 21);
             assert_eq!(asks(listing), Some(21));
         });
+    }
+
+    /// «Cargar más», the feed read again down to somewhere else and «Cargar
+    /// más» once more: the late answer to the first one is nothing, whether it
+    /// brings a page or fails, and the second one is still on its way.
+    #[test]
+    fn an_answer_to_a_page_that_is_not_the_one_on_its_way_is_nothing() {
+        for fails in [false, true] {
+            listing(false, page(21..=30, 25, Some(21)), |listing| {
+                let pages = listing.pages;
+                assert_eq!(asks(listing), Some(21));
+                pages.refresh.set(1);
+                pages.answered(1, Ok(page(23..=31, 26, Some(23))));
+                assert_eq!(asks(listing), Some(23));
+
+                let late = if fails {
+                    Err("Sin conexión".to_owned())
+                } else {
+                    Ok(page([20, 19], 26, Some(19)))
+                };
+                assert_eq!(listing.answered(21, late), None, "{fails}");
+                assert_eq!(places(&listing.rows()), Vec::from_iter(23..=31));
+                assert_eq!(pages.floor.get_untracked(), 23, "{fails}");
+                assert!(end(listing).contains(">Cargando…</button>"));
+
+                let focused = listing.answered(23, Ok(page([22, 21], 26, Some(21))));
+                assert_eq!(focused, Some(card_id(post(22, false).id)));
+                assert_eq!(pages.floor.get_untracked(), 21);
+            });
+        }
     }
 
     /// «Reintentar» after a publication could not be shown: the card in sight

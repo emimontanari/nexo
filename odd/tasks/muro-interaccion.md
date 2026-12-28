@@ -50,7 +50,7 @@ S12 — Valores por defecto del padre (aprobados por el usuario el 27/12, junto 
 - T6b | S11 | worker | hecho (commit d2f333e) — Una sola tarjeta para Muro y Noticias, y un cambio guardado que se ve aunque el feed no se pueda volver a leer. Risk: ninguno (solo pantalla).
 - T7 | S5, S10, S11 | worker | hecho (commit 8257f17) — Las seis reacciones y su selector, con migración de los «me gusta», en Muro y Noticias (#76). Risk: item 1, 3 y 4.
 - T8 | S3, S11 | worker | hecho (commit 0ddf6af) — Un nivel de respuestas con «Responder» y «Mostrar más», en Muro y Noticias (#74). Risk: item 1 y 3.
-- T9 | S4, S9 | worker | pendiente — Registrar vistas, «Visto por N» y la lista de quiénes la vieron, en Muro y Noticias (#75). Risk: item 1, 2 y 4.
+- T9 | S4, S9 | worker | en curso — Registrar vistas, «Visto por N» y la lista de quiénes la vieron, en Muro y Noticias (#75). Risk: item 1, 2 y 4.
 - T10 | S6 | worker | pendiente — Encuestas: crear y votar (#77). Risk: item 1, 3 y 4.
 - T11 | S6 | worker | pendiente — Resultados y cierre de una encuesta (#77). Risk: item 2.
 - T12 | S7 | worker | pendiente — Programar una publicación y la vista «Programadas» (#78). Risk: item 1, 2 y 3.
@@ -182,3 +182,13 @@ L23 — Review de T8 y tres pruebas más estrictas (28/12). Solo cambian pruebas
   3. La prueba de responder a un comentario mientras se elimina hacía 15 vueltas sin decidir cuál iba primero, y aceptaba los dos finales. Ahora son dos pruebas, una por orden, que lo deciden con el bloqueo de la fila y tienen un tiempo máximo: si la respuesta llega antes, queda guardada y se va con su comentario; si llega después, se rechaza y no se escribe nada.
 - Se comprobó en una copia aparte, con las reglas rotas a propósito: las pruebas nuevas fallan donde las anteriores de la migración pasaban, y las dos del orden fallan sin los bloqueos de `src/comms.rs`.
 - `89db438` (L22) quedó como dice L22: la suite completa de la biblioteca pasó, con 2010 pruebas, y falta probarlo en el navegador.
+
+L24 — T9 en dos partes: el servidor (28/12). Falta su review; T9 sigue en curso.
+- Se partió en dos después de que dos workers se cortaran por inactividad, sin dejar informe. Esta parte es el servidor, con lo que ellos habían escrito; la tarjeta con «Visto por N», el aviso de lo que estuvo en pantalla y el diálogo de quiénes la vieron son la parte siguiente. Hasta entonces nada registra vistas desde la página.
+- La migración 0056 agrega `post_views`: una fila por persona y publicación, de la misma empresa las tres (lo aseguran las claves foráneas), con su orden de una secuencia (`seq`) y sin guardar cuándo fue. No borra nada en cascada: eliminar una publicación elimina antes sus vistas, en la misma transacción.
+- `record_views` recibe hasta 50 publicaciones. Las que la persona no puede leer, las suyas y las que ya vio se saltean sin decir nada; sin legajo activo no se escribe nada.
+- Cada publicación del feed dice cuántas personas la vieron, si quien lee puede preguntar quiénes (`readers`: su autor o quien modera) y si su propia vista falta registrar (`unseen`). Los nombres no viajan en el feed. Quien dio un reconocimiento es el autor de su publicación automática: ve quiénes la vieron y no cuenta.
+- `post_readers` da los nombres, de a 10 y con búsqueda por nombre sin distinguir tildes, solo al autor y a quien modera. A quien la lee sin ser ninguno de los dos le responde que no tiene permiso, y a quien no la lee, que no existe. Un legajo desactivado sigue en la lista y en el número.
+- Dos vistas a la vez de la misma publicación se escriben una después de la otra (se bloquea su fila): sin eso, un lugar más bajo podía aparecer después de uno más alto, y quien leía la lista por páginas se lo salteaba.
+- Hallazgo de la review de `89db438` (`review-d719ef0feb244e70`), corregido: la respuesta a un «Cargar más» se aceptaba con que hubiera alguna página en camino, y una tardía, de un lugar anterior, movía el foco y hasta dónde se había leído el feed. Ahora solo vale la de la página que se está esperando.
+- La suite completa de la biblioteca pasó, con 2023 pruebas; queda una sin correr (`#[ignore]`), la de «Visto por N» en la tarjeta, que es de la parte siguiente.

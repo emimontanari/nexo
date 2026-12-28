@@ -553,6 +553,9 @@ mod tests {
                 .into(),
             my_reaction: mine,
             comment_count: 0,
+            views: 0,
+            readers: false,
+            unseen: false,
             comments: Thread::default(),
         }
     }

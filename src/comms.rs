@@ -19,6 +19,10 @@
 //! A comment has one level of replies (S3). Both go in the order they were
 //! written (`post_comments.seq`): the feed brings the first ones of each
 //! thread ([`Thread`]) and [`more_comments`] the ones after them.
+//!
+//! Who viewed each is in [`views`] (S4): how many, for everybody; who, for
+//! its author and whoever moderates (S9).
+//!
 //! Timestamps are rendered server-side (`to_char`): the wasm build has no
 //! clock.
 
@@ -35,6 +39,9 @@ use crate::ui::{TextAreaField, TextField};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+mod views;
+pub use views::*;
 
 /// The refusal of a form from before audiences by segment.
 pub const OLD_FORM: &str =
@@ -215,6 +222,13 @@ pub struct PostView {
     pub edited: bool,
     /// How many comments it has, with their replies.
     pub comment_count: i64,
+    /// How many people viewed it ([`record_views`]).
+    pub views: i64,
+    /// Whether its reader may ask who ([`post_readers`]): its author, whoever
+    /// gave the recognition that it announces too, or whoever moderates (S9).
+    pub readers: bool,
+    /// Whether its reader's view is still to be recorded: never its author's.
+    pub unseen: bool,
     // Fetched in a second server-side pass; skipped by the row derive.
     /// Those somebody reacted with, in the order of [`Reaction::ALL`].
     #[cfg_attr(feature = "ssr", sqlx(skip))]
@@ -286,7 +300,7 @@ pub async fn wall_feed(after: Option<i64>) -> Result<FeedPage, ServerFnError> {
     grants.check(Permission::WallView)?;
     let pool = pool().await?;
     let mut page = db::feed_for(&pool, &user, "post", after).await?;
-    db::mark_editable(&grants, &mut page.rows);
+    db::mark_allowed(&grants, &mut page.rows);
     Ok(page)
 }
 
@@ -301,7 +315,7 @@ pub async fn news_feed(after: Option<i64>) -> Result<FeedPage, ServerFnError> {
     grants.check(Permission::NewsView)?;
     let pool = pool().await?;
     let mut page = db::feed_for(&pool, &user, "news", after).await?;
-    db::mark_editable(&grants, &mut page.rows);
+    db::mark_allowed(&grants, &mut page.rows);
     Ok(page)
 }
 
@@ -330,7 +344,7 @@ pub async fn feed_again(
     grants.check(permission)?;
     let pool = pool().await?;
     let mut page = db::feed_again_for(&pool, &user, kind, down_to, &opened).await?;
-    db::mark_editable(&grants, &mut page.rows);
+    db::mark_allowed(&grants, &mut page.rows);
     Ok(page)
 }
 
@@ -502,8 +516,9 @@ pub async fn pin_post(post_id: String, pinned: bool) -> Result<(), ServerFnError
 }
 
 /// Deletes a publication of the wall or of the news, with its comments, its
-/// reactions and its audience: its author, or whoever holds «Moderar el
-/// muro» (S8). One that announces a recognition, only the latter (S12).
+/// reactions, its views and its audience: its author, or whoever holds
+/// «Moderar el muro» (S8). One that announces a recognition, only the latter
+/// (S12).
 #[server]
 pub async fn delete_post(post_id: String) -> Result<(), ServerFnError> {
     use crate::auth::ssr::pool;
@@ -594,14 +609,21 @@ pub mod ssr {
                to_char(p.created_at AT TIME ZONE $5, 'DD/MM HH24:MI') AS created_label, \
                p.edited_at IS NOT NULL AS edited, \
                (SELECT count(*) FROM post_comments c \
-                WHERE c.post_id = p.id AND c.tenant_id = p.tenant_id) AS comment_count \
+                WHERE c.post_id = p.id AND c.tenant_id = p.tenant_id) AS comment_count, \
+               (SELECT count(*) FROM post_views v \
+                WHERE v.post_id = p.id AND v.tenant_id = p.tenant_id) AS views, \
+               COALESCE(p.author_id = $2, FALSE) AS readers, \
+               COALESCE(p.author_id <> $2 AND NOT EXISTS \
+                   (SELECT 1 FROM post_views v \
+                    WHERE v.post_id = p.id AND v.tenant_id = p.tenant_id \
+                      AND v.employee_id = $2), FALSE) AS unseen \
         FROM posts p \
         JOIN employees e ON e.id = p.author_id AND e.tenant_id = p.tenant_id";
 
     /// Whether the legajo `employee` (a parameter, NULL without one) reads
     /// post `p` of their company: addressed to everybody, theirs (S10), or
     /// to an audience they are in.
-    fn reads(employee: &str) -> String {
+    pub(super) fn reads(employee: &str) -> String {
         let in_audience =
             audiences::in_audience("r", &audiences::stored("p.tenant_id", "p.audience_id"));
         format!(
@@ -614,7 +636,7 @@ pub mod ssr {
 
     /// The post `$1` of company `$2` its reader sees: every one when `$3`
     /// (Administrador), those the legajo `$4` reads ([`reads`]) otherwise.
-    fn visible_post() -> String {
+    pub(super) fn visible_post() -> String {
         format!(
             "posts p WHERE p.id = $1 AND p.tenant_id = $2 AND ($3 OR {})",
             reads("$4")
@@ -702,7 +724,7 @@ pub mod ssr {
     }
 
     /// What reading the feed of `kind` asks for.
-    fn reading(kind: &str) -> Permission {
+    pub(super) fn reading(kind: &str) -> Permission {
         if kind == "news" {
             Permission::NewsView
         } else {
@@ -710,24 +732,27 @@ pub mod ssr {
         }
     }
 
-    /// Marks what the reader of `posts`, who holds `grants`, may edit, as
-    /// [`edit_post_for`] and [`edit_comment_for`] answer: theirs, while they
-    /// may publish or comment.
-    pub fn mark_editable(grants: &Grants, posts: &mut [PostView]) {
+    /// Marks what the reader of `posts`, who holds `grants`, may do with
+    /// them: edit, as [`edit_post_for`] and [`edit_comment_for`] answer,
+    /// theirs, while they may publish or comment; and ask who viewed them, as
+    /// `post_readers` answers, besides those of their own, when they moderate.
+    pub fn mark_allowed(grants: &Grants, posts: &mut [PostView]) {
+        let moderates = grants.holds(Permission::WallModerate);
         for post in posts {
+            post.readers |= moderates;
             post.editable = post.own && grants.holds(publishing(&post.kind));
             mark_thread_editable(grants, &mut post.comments);
         }
     }
 
-    /// [`mark_editable`] of each comment of a thread.
+    /// [`mark_allowed`] of each comment of a thread.
     fn mark_thread_editable(grants: &Grants, thread: &mut Thread) {
         for comment in &mut thread.rows {
             mark_comment_editable(grants, comment);
         }
     }
 
-    /// [`mark_editable`] of one comment, and of its replies.
+    /// [`mark_allowed`] of one comment, and of its replies.
     pub fn mark_comment_editable(grants: &Grants, comment: &mut CommentView) {
         comment.editable = comment.own && grants.holds(Permission::WallReact);
         mark_thread_editable(grants, &mut comment.replies);
@@ -748,7 +773,7 @@ pub mod ssr {
     /// (without `after`) leads with every pinned one, the last one pinned
     /// first; no other has any. The first comments ride along
     /// ([`attach_comments`]): they are visible to everyone who can see the
-    /// post. What may be edited is [`mark_editable`]'s.
+    /// post. What may be done with each is [`mark_allowed`]'s.
     pub async fn feed_for(
         pool: &PgPool,
         user: &AuthUser,
@@ -1347,7 +1372,7 @@ pub mod ssr {
         post_id: Uuid,
     ) -> Result<(), ServerFnError> {
         let mut tx = pool.begin().await?;
-        // Locked: no comment nor reaction arrives while it is deleted.
+        // Locked: no comment, reaction nor view arrives while it is deleted.
         let found: Option<(bool, Option<Uuid>)> = sqlx::query_as(&format!(
             "SELECT {OWN}, p.audience_id FROM {} FOR UPDATE OF p",
             visible_post()
@@ -1365,6 +1390,7 @@ pub mod ssr {
             grants.check(Permission::WallModerate)?;
         }
         for delete in [
+            "DELETE FROM post_views WHERE tenant_id = $1 AND post_id = $2",
             "DELETE FROM post_reactions WHERE tenant_id = $1 AND post_id = $2",
             "DELETE FROM post_comments WHERE tenant_id = $1 AND post_id = $2",
             "DELETE FROM posts WHERE tenant_id = $1 AND id = $2",
@@ -1915,7 +1941,11 @@ mod migration_0054_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod migration_0055_tests;
 #[cfg(all(test, feature = "ssr"))]
+mod migration_0056_tests;
+#[cfg(all(test, feature = "ssr"))]
 mod pin_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod view_tests;
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
