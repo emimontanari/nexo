@@ -161,12 +161,15 @@ impl Target {
     /// tab, deleted it while it was still on the page.
     pub fn already_gone(&self) -> &'static str {
         match self {
-            Target::Post(_) => "La publicación ya había sido eliminada.",
+            Target::Post(_) => POST_ALREADY_GONE,
             Target::Comment { .. } if self.is_reply() => "La respuesta ya había sido eliminada.",
             Target::Comment { .. } => "El comentario ya había sido eliminado.",
         }
     }
 }
+
+/// What is said of a publication that was no longer there.
+pub(super) const POST_ALREADY_GONE: &str = "La publicación ya había sido eliminada.";
 
 /// Id of the card of `post`, which may take the focus.
 pub(crate) fn card_id(post: Uuid) -> String {

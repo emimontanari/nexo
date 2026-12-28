@@ -8,9 +8,9 @@
 //! show is [`super::thread`]'s.
 //!
 //! The page holds [`CommentUi`], what is written and not sent, outside the
-//! feed: a re-fetch rebuilds the cards and loses none of it. When the feed
-//! cannot be read again after publishing one, it goes on screen all the same
-//! ([`CommentUi::take_unread`]).
+//! feed: a re-fetch rebuilds the cards that changed and loses none of it. When
+//! the feed cannot be read again after publishing one, it goes on screen all
+//! the same ([`CommentUi::take_unread`]).
 
 use std::collections::HashMap;
 
@@ -24,7 +24,7 @@ use super::edit::CommentEditor;
 use super::feed::FeedUi;
 use super::focus::focus;
 use super::refusal::{refused, why};
-use super::target::{comment_id, Target};
+use super::target::{comment_id, Target, POST_ALREADY_GONE};
 use super::thread::{ShowMore, ThreadUi, Under, LINK};
 use crate::comms::{
     add_comment, AddComment, CommentView, FeedPage, PostView, Thread, COMMENT_NOT_FOUND, NOT_FOUND,
@@ -240,8 +240,9 @@ impl CommentUi {
 
     /// Takes the answer to publishing `sent` under `under`: published, it is
     /// not a draft any more, unless something else was written meanwhile, and
-    /// its thread opens down to it. Once the card is back, the field takes
-    /// the focus, or, after a reply, whose form is closed, «Responder».
+    /// its thread opens down to it. Once the feed is read again, the field
+    /// takes the focus, or, after a reply, whose form is closed, «Responder».
+    /// For a publication that is not there any more, its card leaves.
     fn answered(
         self,
         under: impl Into<Under>,
@@ -249,6 +250,8 @@ impl CommentUi {
         result: Result<CommentView, ServerFnError>,
     ) {
         let under = under.into();
+        let refusal = result.as_ref().err().and_then(refused);
+        let post_gone = refusal.as_deref() == Some(NOT_FOUND);
         self.drafts.update(|all| {
             let Some(draft) = all.get_mut(&under) else {
                 return;
@@ -259,6 +262,7 @@ impl CommentUi {
                     all.remove(&under);
                 }
                 Ok(_) => {}
+                Err(_) if post_gone => {}
                 Err(err) => draft.failed = Some(why(err)),
             }
         });
@@ -274,18 +278,25 @@ impl CommentUi {
                 } else {
                     field_id(under)
                 };
-                self.page.awaits_in(post, focused);
+                self.page.awaits_in(post, focused, Some(send_id(under)));
                 if under.comment.is_some() {
                     self.page.say("Respuesta publicada.");
                 }
                 self.page.reload();
             }
+            Err(_) if post_gone => {
+                self.page.is_gone(post);
+                self.page.awaits_in(post, field_id(under), None);
+                self.page.reload();
+                self.page.say(POST_ALREADY_GONE);
+            }
             // Its text stays on its card, while that one does.
-            Err(err) => match (refused(&err).as_deref(), under.comment) {
-                (Some(NOT_FOUND), _) => self.page.is_gone(post),
-                (Some(COMMENT_NOT_FOUND), Some(comment)) => self.page.is_gone(comment),
-                _ => {}
-            },
+            Err(_) => {
+                let gone = refusal.as_deref() == Some(COMMENT_NOT_FOUND);
+                if let Some(comment) = under.comment.filter(|_| gone) {
+                    self.page.is_gone(comment);
+                }
+            }
         }
     }
 }
@@ -302,6 +313,11 @@ fn field_id(under: impl Into<Under>) -> String {
         None => format!("post-{}-comentario", under.post),
         Some(comment) => format!("{}-respuesta", comment_id(comment)),
     }
+}
+
+/// Id of the button that sends what is written there.
+fn send_id(under: Under) -> String {
+    format!("{}-enviar", field_id(under))
 }
 
 /// The text being written under `under`, called `label` for who does not see
@@ -363,6 +379,7 @@ pub(crate) fn CommentForm(post: Uuid, author: String, ui: CommentUi) -> impl Int
                     variant=ButtonVariant::Outline
                     size=ButtonSize::Sm
                     class="max-sm:h-11"
+                    attr:id=send_id(under)
                 >
                     "Enviar"
                 </Button>
@@ -537,6 +554,7 @@ fn ReplyForm(under: Under, author: String, ui: CommentUi) -> impl IntoView {
                     variant=ButtonVariant::Outline
                     size=ButtonSize::Sm
                     class="max-sm:h-11"
+                    attr:id=send_id(under)
                 >
                     "Responder"
                 </Button>
@@ -544,6 +562,7 @@ fn ReplyForm(under: Under, author: String, ui: CommentUi) -> impl IntoView {
                     variant=ButtonVariant::Text
                     size=ButtonSize::Sm
                     class="max-sm:h-11"
+                    attr:id=format!("{}-cancelar", field_id(under))
                     on:click=move |_| ui.cancel(under)
                 >
                     "Cancelar"
@@ -560,6 +579,7 @@ mod tests {
     use crate::muro::delete::DeleteDialog;
     use crate::muro::feed::{Feed, FeedUi};
     use crate::muro::pages::FeedStale;
+    use crate::muro::target::card_id;
     use crate::segments::audience::AudienceLabel;
     use crate::test_support::{attr, has_class, nesting_violations, open_tags};
 
@@ -646,7 +666,7 @@ mod tests {
             // Reacting on another card, or anything else.
             ui.deleting.reload();
             ui.pages.answered(1, Ok(page(&[9, 8, 7], None)));
-            let html = cards(ui, ui.pages.latest().unwrap());
+            let html = cards(ui, ui.pages.on_screen().unwrap());
             assert_eq!(written(&html, 9), "");
             assert_eq!(written(&html, 8), "Gracias");
             assert_eq!(written(&html, 7), "Muy bi");
@@ -711,9 +731,8 @@ mod tests {
         let not_there = |ui: FeedUi| {
             let it = Uuid::from_u128(7);
             ui.commenting.begins(it);
-            let said = Err(ServerFnError::new(crate::comms::NOT_FOUND));
+            let said = Err(ServerFnError::new(NOT_FOUND));
             ui.commenting.answered(it, "Muy bi", said);
-            ui.deleting.reload();
         };
         let its_comment = |ui: FeedUi| {
             let item = Target::Comment {
@@ -743,6 +762,29 @@ mod tests {
         }
     }
 
+    /// Its publication was deleted elsewhere: as with any other action, the
+    /// feed is read again without its card and it is said, only once.
+    #[test]
+    fn a_comment_for_one_deleted_elsewhere_takes_its_card_away() {
+        for of in [Under::from(Uuid::from_u128(7)), under(70)] {
+            commenting(|ui| {
+                cards(ui, answered_page(&[8, 7], None, 0));
+                ui.commenting.write(of, "Muy bien".into());
+                ui.commenting.begins(of);
+                let gone = Err(ServerFnError::new(NOT_FOUND));
+                ui.commenting.answered(of, "Muy bien", gone);
+                assert_eq!(ui.deleting.refresh.get_untracked(), 1);
+                assert_eq!(said(ui, "La publicación ya había sido eliminada."), 1);
+                let html = cards(ui, answered_page(&[8, 7], None, 0));
+                assert!(!html.contains("La publicación no existe."), "{html}");
+                ui.pages.answered(1, Ok(page(&[8], None)));
+                assert_eq!(ui.commenting.text(of), "");
+                let next = Uuid::from_u128(8);
+                assert_eq!(ui.deleting.focused(&[next]), Some(card_id(next)));
+            });
+        }
+    }
+
     /// Published, the field is empty, the feed is read again and the field
     /// takes the focus once its card is back; sent once, however many times
     /// it is asked.
@@ -758,7 +800,7 @@ mod tests {
                 .answered(it, "Muy bien", Ok(comment(70, "Muy bien")));
             assert_eq!(ui.commenting.text(it), "");
             assert_eq!(ui.deleting.refresh.get_untracked(), 1);
-            assert_eq!(ui.deleting.back(it), Some(field_id(it)));
+            assert_eq!(ui.deleting.focused(&[it]), Some(field_id(it)));
 
             // What was written meanwhile is another one.
             ui.commenting.write(it, "Otra".into());
@@ -807,7 +849,7 @@ mod tests {
             // Until then, the card says it.
             assert_eq!(said(), 0);
             not_read_again();
-            let shown = ui.pages.latest().expect("with what was published");
+            let shown = ui.pages.on_screen().expect("with what was published");
             assert_eq!((shown.total, shown.next), (2, Some(7)));
             assert_eq!(
                 bodies(&shown),
@@ -828,14 +870,14 @@ mod tests {
             assert_eq!(said(), 0);
             publish(72, "Gracias");
             // A page that came meanwhile may have it already.
-            let mut brought = ui.pages.latest().unwrap();
+            let mut brought = ui.pages.on_screen().unwrap();
             brought.rows[1].comments.rows.push(comment(72, "Gracias"));
             cards(ui, brought);
             not_read_again();
             let all = ["Primero", "Muy bien", "Gracias"]
                 .map(String::from)
                 .to_vec();
-            assert_eq!(bodies(&ui.pages.latest().unwrap()), [none.clone(), all]);
+            assert_eq!(bodies(&ui.pages.on_screen().unwrap()), [none.clone(), all]);
             assert_eq!(said(), 1);
 
             // Read again, nothing is put back over what the server says.
@@ -843,10 +885,10 @@ mod tests {
             let asked = ui.deleting.refresh.get_untracked();
             ui.pages.answered(asked, Ok(page(&[8, 7], Some(7))));
             assert!(!stale().contains("alert"), "{}", stale());
-            cards(ui, ui.pages.latest().unwrap());
+            cards(ui, ui.pages.on_screen().unwrap());
             ui.deleting.reload();
             not_read_again();
-            assert_eq!(bodies(&ui.pages.latest().unwrap()), [none.clone(), none]);
+            assert_eq!(bodies(&ui.pages.on_screen().unwrap()), [none.clone(), none]);
         });
     }
 
@@ -1051,7 +1093,7 @@ mod tests {
             assert_eq!(said(ui, "Respuesta publicada."), 1);
             assert_eq!(ui.deleting.refresh.get_untracked(), 1);
             let button = reply_button_id(under(70));
-            assert_eq!(ui.deleting.back(post).as_ref(), Some(&button));
+            assert_eq!(ui.deleting.focused(&[post]).as_ref(), Some(&button));
             let html = cards(ui, answered_page(&[7], None, 0));
             assert_eq!(open_tags(&html, &format!(r#"id="{button}""#)).len(), 1);
             let opened = || {
@@ -1075,7 +1117,7 @@ mod tests {
             it.write(under(70), "Otra cosa".into());
             it.answered(under(70), "Otra", Ok(reply(706, 70, "Otra")));
             assert_eq!(it.text(under(70)), "Otra cosa");
-            assert_eq!(ui.deleting.back(post), Some(field_id(under(70))));
+            assert_eq!(ui.deleting.focused(&[post]), Some(field_id(under(70))));
         });
     }
 
@@ -1103,7 +1145,7 @@ mod tests {
             ui.commenting.answered(under(70), "Gracias", sent);
             for _ in 0..2 {
                 not_read_again(ui);
-                let html = cards(ui, ui.pages.latest().expect("with what was published"));
+                let html = cards(ui, ui.pages.on_screen().expect("with what was published"));
                 let at = |text: &str| html.find(text).unwrap_or_else(|| panic!("{text}: {html}"));
                 assert!(at(">De nada<") < at(">Tercera<"), "{html}");
                 assert!(at(">Tercera<") < at(">Gracias<"), "{html}");

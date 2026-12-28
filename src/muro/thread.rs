@@ -108,6 +108,16 @@ impl ThreadUi {
         thread
     }
 
+    /// The card of `post` leaves the page, or is about to be built again.
+    pub fn leave(self, post: &PostView) {
+        self.shown.update_value(|all| {
+            all.remove(&post.id);
+            for comment in &post.comments.rows {
+                all.remove(&comment.id);
+            }
+        });
+    }
+
     /// Puts in `posts` what their cards show of each thread.
     pub fn write_in(self, posts: &mut [PostView]) {
         self.shown.with_value(|all| {
@@ -282,6 +292,7 @@ pub(super) fn ShowMore(under: Under, thread: ArcRwSignal<Thread>, ui: ThreadUi) 
                 <div>
                     <button
                         type="button"
+                        id=format!("hilo-{}-mostrar-mas", under.id())
                         data-muro="mostrar-mas"
                         aria-busy=move || if ui.on_its_way(under) { "true" } else { "false" }
                         class=LINK

@@ -62,7 +62,7 @@ pub const THREAD_AGAIN_MAX: i64 = 10 * MORE_COMMENTS;
 
 /// The comments of a publication, or the replies to one of them, from one on
 /// and in the order they were written.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Thread {
     pub rows: Vec<CommentView>,
     /// How many come after them.
@@ -82,7 +82,7 @@ pub struct Opened {
 }
 
 /// A comment as shown under a post, or a reply as shown under a comment.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CommentView {
     pub id: Uuid,
     /// Its place among all of them: the last one written has the highest.
@@ -185,7 +185,7 @@ pub struct ReactionCount {
 }
 
 /// A wall post or news item as shown in a feed, with its comments.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
 pub struct PostView {
     pub id: Uuid,
@@ -1707,7 +1707,11 @@ pub fn NoticiasPage() -> impl IntoView {
             <p class="mt-1 mb-4 text-sm text-slate-500">
                 "Comunicación institucional: novedades y anuncios de la organización."
             </p>
-            <div class="space-y-6">
+            <div
+                class="space-y-6"
+                on:mousedown:capture=move |ev| ui.reacting.on_press(&ev)
+                on:click:capture=move |ev| ui.reacting.on_press(&ev)
+            >
                 {publishes.then(|| view! {
                     <Suspense fallback=|| view! { <Skeleton kind=SkeletonKind::Card/> }>
                         {move || Suspend::new(async move {
@@ -1857,10 +1861,10 @@ fn NewsComposer(
 /// orders them.
 #[component]
 fn NewsList(page: FeedPage, ui: FeedUi) -> impl IntoView {
-    let empty = page.rows.is_empty();
     let listing = ui.pages.show(page);
+    let any = Memo::new(move |_| listing.any(|_| true));
     view! {
-        {if empty {
+        {move || if !any.get() {
             view! {
                 <p class="rounded-xl border border-slate-200 bg-white px-5 py-4 text-sm text-slate-500">
                     "Todavía no hay noticias."
@@ -1872,7 +1876,7 @@ fn NewsList(page: FeedPage, ui: FeedUi) -> impl IntoView {
                 // One box: the page spaces it from the rest, not its end.
                 <div>
                     <ul class="space-y-4">
-                        <For each=move || listing.rows() key=|post| post.id let:post>
+                        <For each=move || listing.rows() key=move |post| ui.pages.key(post.id) let:post>
                             <li><PostCard post ui/></li>
                         </For>
                     </ul>

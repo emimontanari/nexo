@@ -90,7 +90,12 @@ pub fn MuroPage() -> impl IntoView {
             data-muro="columns"
             class="flex flex-col items-center gap-6 pt-6 pb-10 xl:flex-row xl:items-start xl:justify-center"
         >
-            <div data-muro="main" class="flex w-full min-w-0 max-w-150 flex-col xl:w-150">
+            <div
+                data-muro="main"
+                class="flex w-full min-w-0 max-w-150 flex-col xl:w-150"
+                on:mousedown:capture=move |ev| ui.reacting.on_press(&ev)
+                on:click:capture=move |ev| ui.reacting.on_press(&ev)
+            >
                 {reads_news.then(|| view! {
                     <Suspense fallback=|| ()>
                         {move || Suspend::new(async move {

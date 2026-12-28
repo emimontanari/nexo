@@ -96,26 +96,23 @@ fn comments_label(count: i64) -> String {
 }
 
 /// The pinned card (when any post is pinned), the rest of `page` and those
-/// «Cargar más» adds.
+/// «Cargar más» adds; read again, it changes in its place
+/// ([`super::pages`]).
 #[component]
 pub(super) fn Feed(page: FeedPage, ui: FeedUi) -> impl IntoView {
-    let empty = page.rows.is_empty();
-    let pinned: Vec<PostView> = page
-        .rows
-        .iter()
-        .filter(|post| post.pinned)
-        .cloned()
-        .collect();
     let listing = ui.pages.show(page);
-    let rest = move || {
+    let rows = move |pinned: bool| {
         let mut rows = listing.rows();
-        rows.retain(|post| !post.pinned);
+        rows.retain(|post| post.pinned == pinned);
         rows
     };
+    let posts = Signal::derive(move || rows(true));
+    let any = Memo::new(move |_| listing.any(|_| true));
+    let any_pinned = Memo::new(move |_| listing.any(|post| post.pinned));
     view! {
-        {(!pinned.is_empty()).then(|| view! { <PinnedCard posts=pinned ui/> })}
+        {move || any_pinned.get().then(|| view! { <PinnedCard posts ui/> })}
         <section data-muro="feed" aria-label="Publicaciones" class="flex flex-col">
-            {if empty {
+            {move || if !any.get() {
                 view! {
                     <div class="mt-4 rounded-card border border-line bg-surface">
                         <EmptyState
@@ -128,7 +125,7 @@ pub(super) fn Feed(page: FeedPage, ui: FeedUi) -> impl IntoView {
                 .into_any()
             } else {
                 view! {
-                    <For each=rest key=|post| post.id let:post>
+                    <For each=move || rows(false) key=move |post| ui.pages.key(post.id) let:post>
                         <PostCard post ui class="mt-4"/>
                     </For>
                 }
@@ -141,20 +138,27 @@ pub(super) fn Feed(page: FeedPage, ui: FeedUi) -> impl IntoView {
 
 /// "Publicaciones fijadas": count badge, the first pinned post and "Ver
 /// todas" to expand the rest (only when there are more; the choice lives
-/// in `ui`, so a feed re-fetch keeps it).
+/// in `ui`).
 #[component]
-fn PinnedCard(posts: Vec<PostView>, ui: FeedUi) -> impl IntoView {
-    let count = posts.len();
-    let badge = if count == 1 {
-        "1 fijada".to_string()
-    } else {
-        format!("{count} fijadas")
+fn PinnedCard(#[prop(into)] posts: Signal<Vec<PostView>>, ui: FeedUi) -> impl IntoView {
+    // Not in the arena of this block, which leaves with the last one pinned.
+    let count = ArcMemo::new(move |_| posts.with(Vec::len));
+    let badge = {
+        let count = count.clone();
+        move || match count.get() {
+            1 => "1 fijada".to_string(),
+            count => format!("{count} fijadas"),
+        }
     };
+    let has_more = ArcMemo::new({
+        let count = count.clone();
+        move |_| count.get() > 1
+    });
+    let has_rest = has_more.clone();
     let show_all = ui.show_all_pinned;
-    let mut posts = posts.into_iter();
-    let first = posts.next();
-    let more: Vec<PostView> = posts.collect();
-    let has_more = !more.is_empty();
+    let first = move || posts.get().into_iter().take(1);
+    let rest = move || posts.get().into_iter().skip(1);
+    let key = move |post: &PostView| ui.pages.key(post.id);
 
     view! {
         <section
@@ -172,13 +176,13 @@ fn PinnedCard(posts: Vec<PostView>, ui: FeedUi) -> impl IntoView {
                         aria-label=badge
                         class="inline-flex h-5 min-w-5 items-center justify-center rounded-pill bg-brand-600 px-1.5 text-xs font-semibold text-on-brand tabular-nums"
                     >
-                        {count}
+                        {move || count.get()}
                     </span>
                 </h2>
-                {has_more.then(|| view! {
+                {move || has_more.get().then(|| view! {
                     <Button
                         variant=ButtonVariant::Text
-                        class="ml-auto"
+                        class="ml-auto max-sm:h-11"
                         attr:data-muro="ver-todas"
                         attr:aria-expanded=move || if show_all.get() { "true" } else { "false" }
                         attr:aria-controls="muro-fijadas-resto"
@@ -188,13 +192,14 @@ fn PinnedCard(posts: Vec<PostView>, ui: FeedUi) -> impl IntoView {
                     </Button>
                 })}
             </div>
-            {first.map(|post| view! { <PostCard post ui class="mt-4"/> })}
-            {has_more.then(|| view! {
+            <For each=first key=key let:post>
+                <PostCard post ui class="mt-4"/>
+            </For>
+            {move || has_rest.get().then(|| view! {
                 <div id="muro-fijadas-resto" hidden=move || !show_all.get()>
-                    {more
-                        .into_iter()
-                        .map(|post| view! { <PostCard post ui class="mt-4"/> })
-                        .collect_view()}
+                    <For each=rest key=key let:post>
+                        <PostCard post ui class="mt-4"/>
+                    </For>
                 </div>
             })}
         </section>
@@ -301,6 +306,8 @@ pub(crate) fn PostCard(
                             <Button
                                 variant=ButtonVariant::Text
                                 size=ButtonSize::Sm
+                                class="max-sm:h-11"
+                                attr:id=format!("post-{id}-ver-mas")
                                 attr:data-muro="ver-mas"
                                 attr:aria-expanded=move || if expanded() { "true" } else { "false" }
                                 attr:aria-controls=body_id.clone()
@@ -320,6 +327,7 @@ pub(crate) fn PostCard(
                         <Button
                             variant=ButtonVariant::Text
                             class="max-sm:h-11"
+                            attr:id=format!("post-{id}-comentar")
                             attr:aria-expanded=move || if comments_open() { "true" } else { "false" }
                             attr:aria-controls=comments_controls
                             on:click=move |_| toggle(ui.open_comments, id)
@@ -359,7 +367,7 @@ pub(crate) fn PostCard(
 mod tests {
     use super::*;
     use crate::comms::{CommentView, Thread};
-    use crate::test_support::{attr, open_tags};
+    use crate::test_support::{attr, has_class, open_tags};
 
     fn pinned_post(body: &str) -> PostView {
         PostView {
@@ -471,6 +479,68 @@ mod tests {
         // Its own words, not those of a publication.
         for other in ["Guardar cambios", "audiencia no se puede", "/ 2000"] {
             assert!(!html.contains(other), "{other}: {html}");
+        }
+    }
+
+    /// Read again, the feed that is on the page changes in its place: the
+    /// first publications come, one is not pinned any more and all leave.
+    #[test]
+    fn the_feed_on_the_page_changes_in_its_place() {
+        const EMPTY: &str = "Todavía no hay publicaciones";
+        let (one, two) = (pinned_post("fijada-uno"), pinned_post("fijada-dos"));
+        let mut loose = pinned_post("fijada-dos");
+        loose.pinned = false;
+        let cases = [
+            (vec![], vec![one.clone(), two.clone()], Some("2 fijadas"), 0),
+            (
+                vec![one.clone(), two],
+                vec![one, loose.clone()],
+                Some("1 fijada"),
+                1,
+            ),
+            (vec![loose.clone()], vec![loose], None, 1),
+            (vec![pinned_post("Otra")], vec![], None, 0),
+        ];
+        for (first, then, badge, below) in cases {
+            Owner::new().with(|| {
+                let page = |rows: Vec<PostView>| FeedPage {
+                    total: rows.len() as u64,
+                    rows,
+                    next: None,
+                };
+                let refresh = RwSignal::new(0);
+                let ui = FeedUi::new(false, refresh);
+                let feed = view! { <Feed page=page(first) ui/> }.into_any();
+                refresh.set(1);
+                ui.pages.answered(1, Ok(page(then.clone())));
+                let html = feed.to_html();
+                assert_eq!(open_tags(&html, "data-post").len(), then.len(), "{html}");
+                assert_eq!(html.contains(EMPTY), then.is_empty(), "{html}");
+                let pinned = open_tags(&html, "-label=\"").into_iter();
+                let pinned: Vec<_> = pinned
+                    .filter_map(|tag| attr(tag, "aria-label"))
+                    .filter(|label| label.contains("fijada"))
+                    .collect();
+                assert_eq!(pinned, Vec::from_iter(badge), "{html}");
+                let at = html.find(r#"data-muro="feed""#).expect("the feed");
+                assert_eq!(open_tags(&html[at..], "data-post").len(), below, "{html}");
+            });
+        }
+    }
+
+    /// On a phone, what shows more is as big as a finger; on a desktop, as
+    /// the kit has it.
+    #[test]
+    fn what_shows_more_is_as_big_as_a_finger_on_a_phone() {
+        let html = Owner::new().with(|| {
+            let ui = FeedUi::new(false, RwSignal::new(0));
+            let posts = vec![pinned_post(&"Hola. ".repeat(60)), pinned_post("Otra")];
+            view! { <PinnedCard posts ui/> }.to_html()
+        });
+        for (what, desktop) in [("ver-mas", "h-8"), ("ver-todas", "h-10")] {
+            let button = open_tags(&html, what)[0];
+            assert!(has_class(button, desktop), "{button}");
+            assert!(has_class(button, "max-sm:h-11"), "{button}");
         }
     }
 

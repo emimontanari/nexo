@@ -5,9 +5,9 @@
 //! ([`PostEditor`], [`CommentEditor`]) in the place of its text.
 //!
 //! The page holds [`EditUi`], what is being written, outside the feed: a
-//! re-fetch rebuilds the cards and loses none of it. There is one editor at
-//! a time, and one with something not saved stays until it is saved or
-//! cancelled. When the feed cannot be read again after saving, what was saved
+//! re-fetch rebuilds the cards that changed and loses none of it. There is one
+//! editor at a time, and one with something not saved stays until it is saved
+//! or cancelled. When the feed cannot be read again after saving, what was saved
 //! goes on screen all the same ([`EditUi::take_unread`]). Who may edit what is
 //! the server's answer ([`crate::comms::edit_post`] and
 //! [`crate::comms::edit_comment`]).
@@ -19,7 +19,7 @@ use leptos::web_sys;
 use uuid::Uuid;
 
 use super::delete::DeleteUi;
-use super::focus::{focus, focus_back};
+use super::focus::focus;
 use super::refusal::why;
 use super::target::Target;
 use crate::comms::{edit_comment, edit_post, same_text};
@@ -27,6 +27,9 @@ use crate::ui::{Button, ButtonSize, ButtonType, ButtonVariant, TextField};
 
 /// Id of the text of the editor (there is one at a time).
 const TEXT_ID: &str = "publicacion-editar-texto";
+/// Those of its answers.
+const SAVE_ID: &str = "publicacion-editar-guardar";
+const CANCEL_ID: &str = "publicacion-editar-cancelar";
 
 /// The longest text of a publication or a comment, as the composers have it.
 const MAX_BODY: usize = 2000;
@@ -42,8 +45,8 @@ pub(crate) struct EditUi {
     title: RwSignal<String>,
     body: RwSignal<String>,
     busy: RwSignal<bool>,
-    /// Saved: the editor stays until the feed brings the card with the new
-    /// text ([`Self::settled`]), so the old one is not seen again.
+    /// Saved: the editor stays until the feed is on screen with the new text
+    /// ([`Self::settled`]), so the old one is not seen again.
     saved: RwSignal<bool>,
     /// What was saved since the feed was last read, as it says now.
     unread: RwSignal<Vec<Target>>,
@@ -88,18 +91,10 @@ impl EditUi {
         }
     }
 
-    /// For the card of the publication or the comment `id`, as it is built:
-    /// whether it shows the editor. Not in the arena of the card, which a
-    /// re-fetch clears while the card is still on the page and reads it.
+    /// For the card of the publication or the comment `id`: whether it shows
+    /// the editor. Not in the arena of the card, which a re-fetch clears
+    /// while the card is still on the page and reads it.
     pub fn card(self, id: Uuid) -> ArcMemo<bool> {
-        // It may run with the card of before still on the page: what this
-        // changes, that one reads.
-        Effect::new(move |_| {
-            self.settled(id);
-            if let Some(button) = self.page.back(id) {
-                request_animation_frame(move || focus_back(&button));
-            }
-        });
         ArcMemo::new(move |_| self.is(id))
     }
 
@@ -273,10 +268,10 @@ impl EditUi {
         saved
     }
 
-    /// Closes the editor when the card of `id`, just built, is the one that
-    /// was saved.
-    fn settled(self, id: Uuid) {
-        if self.saved.get_untracked() && untrack(move || self.is(id)) {
+    /// The feed is on screen as it was read, or as it was saved, since the
+    /// last change: closes the editor of one that was saved.
+    pub(super) fn settled(self) {
+        if self.saved.get_untracked() {
             self.close();
         }
     }
@@ -382,6 +377,7 @@ pub(crate) fn PostEditor(ui: EditUi) -> impl IntoView {
                     variant=ButtonVariant::Text
                     disabled=ui.waiting
                     class="flex-1 max-sm:h-11 sm:flex-none"
+                    attr:id=CANCEL_ID
                     on:click=move |_| ui.cancel()
                 >
                     "Cancelar"
@@ -390,6 +386,7 @@ pub(crate) fn PostEditor(ui: EditUi) -> impl IntoView {
                     kind=ButtonType::Submit
                     disabled=ui.blocked
                     class="flex-1 max-sm:h-11 sm:flex-none"
+                    attr:id=SAVE_ID
                 >
                     "Guardar cambios"
                 </Button>
@@ -414,6 +411,7 @@ pub(crate) fn CommentEditor(ui: EditUi) -> impl IntoView {
                     size=ButtonSize::Sm
                     disabled=ui.blocked
                     class="flex-1 max-sm:h-11 sm:flex-none"
+                    attr:id=SAVE_ID
                 >
                     "Guardar"
                 </Button>
@@ -422,6 +420,7 @@ pub(crate) fn CommentEditor(ui: EditUi) -> impl IntoView {
                     size=ButtonSize::Sm
                     disabled=ui.waiting
                     class="flex-1 max-sm:h-11 sm:flex-none"
+                    attr:id=CANCEL_ID
                     on:click=move |_| ui.cancel()
                 >
                     "Cancelar"
@@ -610,24 +609,23 @@ mod tests {
     }
 
     #[test]
-    fn once_saved_it_waits_for_the_card_with_the_new_text() {
+    fn once_saved_it_waits_for_the_feed_with_the_new_text() {
         page(|ui, refresh| {
             let id = Uuid::from_u128(7);
             ui.open(post("post", None));
             ui.body.set("Son 418 casos".into());
-            ui.settled(id);
+            ui.settled();
             assert!(ui.is(id), "not saved yet");
             assert_eq!(ui.answered(Ok(())), None);
             assert_eq!(refresh.get_untracked(), 1);
             let html = editor(ui);
             assert!(disabled(&html, "Guardar cambios"), "{html}");
-            ui.settled(Uuid::from_u128(8));
             assert!(ui.is(id), "the text of before is not shown again");
-            ui.settled(id);
+            ui.settled();
             assert!(!ui.is(id));
             let button = Target::from(post("post", None)).menu_button_id();
-            assert_eq!(ui.page.back(id), Some(button));
-            assert_eq!(ui.page.back(id), None, "only once");
+            assert_eq!(ui.page.focused(&[id]), Some(button));
+            assert_eq!(ui.page.focused(&[id]), None, "only once");
             let said = view! { <DeleteDialog ui=ui.page/> }.to_html();
             assert!(said.contains("Cambios guardados."), "{said}");
         });
@@ -643,7 +641,7 @@ mod tests {
             assert!(!ui.is(Uuid::from_u128(7)));
             assert_eq!(refresh.get_untracked(), 1);
             // Its card does not come back.
-            assert_eq!(ui.page.not_back(&[]), Some(TITLE_ID));
+            assert_eq!(ui.page.focused(&[]).as_deref(), Some(TITLE_ID));
             let said = view! { <DeleteDialog ui=ui.page/> }.to_html();
             assert!(
                 said.contains("La publicación ya había sido eliminada."),
@@ -653,8 +651,8 @@ mod tests {
     }
 
     /// The feed is read again after saving: the cards of before lose what
-    /// they own while they are still on the page, and the new ones close the
-    /// editor. What the old ones react to must still be there.
+    /// they own while they are still on the page, and the editor closes. What
+    /// the old ones react to must still be there.
     #[test]
     fn a_card_left_by_a_refresh_still_reads_what_closes_its_editor() {
         let texts = [
@@ -678,7 +676,7 @@ mod tests {
                 assert!(open.get());
                 assert_eq!(ui.answered(Ok(())), None);
                 card.cleanup();
-                ui.settled(id);
+                ui.settled();
                 assert!(!open.get(), "it is closed there too");
                 let html = editor.to_html();
                 assert!(html.contains("Son 418 casos</textarea>"), "{html}");
@@ -815,13 +813,11 @@ mod tests {
             assert_eq!(ui.answered(Ok(())), None);
             assert_eq!(refresh.get_untracked(), 1);
             let post = Uuid::from_u128(7);
-            ui.settled(post);
-            assert!(ui.is(item.id()), "its publication");
-            ui.settled(item.id());
+            assert!(ui.is(item.id()));
+            ui.settled();
             assert!(!ui.is(item.id()));
             // The card is that of its publication.
-            assert_eq!(ui.page.back(item.id()), None);
-            assert_eq!(ui.page.back(post), Some(item.menu_button_id()));
+            assert_eq!(ui.page.focused(&[post]), Some(item.menu_button_id()));
         });
     }
 
@@ -891,7 +887,7 @@ mod tests {
                 assert_eq!(said_saved(ui), usize::from(!of_comment));
                 not_read_again(ui);
 
-                let shown = ui.pages.latest().expect("with what was saved");
+                let shown = ui.pages.on_screen().expect("with what was saved");
                 assert_eq!((shown.total, shown.next), (25, Some(4)));
                 let [other, edited] = &shown.rows[..] else {
                     panic!("{:?}", shown.rows);
@@ -925,7 +921,6 @@ mod tests {
                 assert_eq!(edited.title.as_deref(), news.then_some("Turnos"));
 
                 // Its card, built again.
-                ui.editing.settled(item.id());
                 let html = view! { <Feed page=shown ui/> }.to_html();
                 assert_eq!(nesting_violations(&html), Vec::<String>::new());
                 assert!(!html.contains("<textarea"), "{html}");
@@ -939,17 +934,17 @@ mod tests {
                 // the server says.
                 ui.deleting.refresh.set(2);
                 not_read_again(ui);
-                let shown = ui.pages.latest().unwrap();
+                let shown = ui.pages.on_screen().unwrap();
                 assert_eq!(shown.rows.len(), 2);
                 assert_eq!(said_saved(ui), 1);
                 ui.deleting.refresh.set(3);
                 ui.pages.answered(3, Ok(on_screen(Vec::new())));
-                assert!(ui.pages.latest().unwrap().rows.is_empty());
+                assert!(ui.pages.on_screen().unwrap().rows.is_empty());
                 assert!(!stale().contains("alert"), "{}", stale());
                 // Nor is it put back over what the server says.
                 ui.deleting.refresh.set(4);
                 not_read_again(ui);
-                assert!(ui.pages.latest().unwrap().rows.is_empty());
+                assert!(ui.pages.on_screen().unwrap().rows.is_empty());
             });
         }
     }
@@ -977,7 +972,7 @@ mod tests {
             ui.editing.body.set("Excelente".into());
             assert_eq!(ui.editing.answered(Ok(())), None);
             not_read_again(ui);
-            let shown = ui.pages.latest().expect("with what was saved");
+            let shown = ui.pages.on_screen().expect("with what was saved");
             let first = &shown.rows[0].comments.rows[0];
             let reply = &first.replies.rows[0];
             assert_eq!((reply.body.as_str(), reply.edited), ("Excelente", true));
@@ -1003,7 +998,7 @@ mod tests {
                     ui.editing.answered(Ok(()));
                 }
                 not_read_again(ui);
-                let shown = ui.pages.latest().expect("with what was saved");
+                let shown = ui.pages.on_screen().expect("with what was saved");
                 let texts: Vec<&str> = shown.rows.iter().map(|row| row.body.as_str()).collect();
                 let second = if saved {
                     "Hasta mañana"
@@ -1011,7 +1006,6 @@ mod tests {
                     "Son 412\ncasos"
                 };
                 assert_eq!(texts, [second, "Son 418 casos"]);
-                ui.editing.settled(other.id);
                 assert_eq!(ui.editing.is(other.id), !saved);
                 assert_eq!(ui.editing.body.get_untracked(), "Hasta mañana");
             });
@@ -1019,7 +1013,8 @@ mod tests {
     }
 
     /// Saved, its card may be below what the feed brings when it is read
-    /// again: the title takes the focus, and the card nothing when it comes.
+    /// again: the title takes the focus without any other, the editor closes,
+    /// and the card takes nothing when it comes.
     #[test]
     fn one_saved_that_is_not_brought_back_leaves_the_focus() {
         for item in [Target::from(post("post", None)), comment(70, false)] {
@@ -1027,10 +1022,10 @@ mod tests {
                 ui.open(item.clone());
                 ui.body.set("Otra cosa".into());
                 ui.answered(Ok(()));
-                assert_eq!(ui.page.not_back(&[]), Some(TITLE_ID));
-                ui.settled(item.id());
+                assert_eq!(ui.page.focused(&[]).as_deref(), Some(TITLE_ID));
+                ui.settled();
                 assert!(!ui.is(item.id()));
-                assert_eq!(ui.page.back(Uuid::from_u128(7)), None);
+                assert_eq!(ui.page.focused(&[Uuid::from_u128(7)]), None);
             });
         }
     }
@@ -1045,7 +1040,7 @@ mod tests {
             assert!(!ui.is(Uuid::from_u128(70)));
             assert_eq!(refresh.get_untracked(), 1);
             let post = Uuid::from_u128(7);
-            assert_eq!(ui.page.back(post), Some(comments_button_id(post)));
+            assert_eq!(ui.page.focused(&[post]), Some(comments_button_id(post)));
             let said = view! { <DeleteDialog ui=ui.page/> }.to_html();
             assert!(
                 said.contains("El comentario ya había sido eliminado."),

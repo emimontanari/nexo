@@ -49,7 +49,7 @@ S12 — Valores por defecto del padre (aprobados por el usuario el 27/12, junto 
 - T6 | S11 | worker | hecho (commit f65d679) — Paginado del feed con «Cargar más», en Muro y Noticias. Risk: item 3.
 - T6b | S11 | worker | hecho (commit d2f333e) — Una sola tarjeta para Muro y Noticias, y un cambio guardado que se ve aunque el feed no se pueda volver a leer. Risk: ninguno (solo pantalla).
 - T7 | S5, S10, S11 | worker | hecho (commit 8257f17) — Las seis reacciones y su selector, con migración de los «me gusta», en Muro y Noticias (#76). Risk: item 1, 3 y 4.
-- T8 | S3, S11 | worker | en curso — Un nivel de respuestas con «Responder» y «Mostrar más», en Muro y Noticias (#74). Risk: item 1 y 3.
+- T8 | S3, S11 | worker | hecho (commit 0ddf6af) — Un nivel de respuestas con «Responder» y «Mostrar más», en Muro y Noticias (#74). Risk: item 1 y 3.
 - T9 | S4, S9 | worker | pendiente — Registrar vistas, «Visto por N» y la lista de quiénes la vieron, en Muro y Noticias (#75). Risk: item 1, 2 y 4.
 - T10 | S6 | worker | pendiente — Encuestas: crear y votar (#77). Risk: item 1, 3 y 4.
 - T11 | S6 | worker | pendiente — Resultados y cierre de una encuesta (#77). Risk: item 2.
@@ -155,3 +155,22 @@ L20 — T8 como quedó (28/12). Falta su review y probarlo en el navegador.
 - Lo que se escribe en una respuesta vive en el estado de la página, uno por comentario, y se olvida con «Cancelar» o cuando se sabe que su comentario ya no está. «Responder» en otro comentario cierra el que no tiene nada escrito y deja el que tiene. Escape cierra solo si no hay nada escrito.
 - Después de «Mostrar N … más», si el botón se va, el foco pasa al primero que trajo, como en «Cargar más» (L19); el artboard, en las respuestas, lo lleva a «Responder».
 - La suite completa de la biblioteca pasó, con 1999 pruebas.
+
+L21 — Tercera verificación en el navegador (28/12). Fue sobre `f7cf6f8` (Chrome sin ventana, 1440x900 y 390x844). `2b97ea4` y T8 (`0ddf6af`) todavía no se vieron en un navegador.
+- Pasó: eliminar conserva el lugar de la página (de 6514 a 6514 a 1440, y de 6896 a 6896 a 390) y pone el foco en la tarjeta de al lado; lo escrito y sin enviar sobrevive a otras 13 acciones; los errores se leen solo en español (sin conexión, con el pedido bloqueado y con un 502); las reacciones (una por persona, 20 seguidas, el selector con mouse, con el dedo y con teclado, y los nombres Me gusta, Me encanta, Aplausos, Festejo, Me divierte y Me asombra); la tarjeta única en Noticias; y lo que ya andaba.
+- Falló:
+  1. Escribir un comentario perdía el foco cuando llegaba la nueva lectura del feed por una acción en otra tarjeta: pasaba al «Reaccionar» de esa otra, y el resto de lo que se escribía se perdía (de 40 letras quedaban 1 sin demora agregada, 4 con 300 ms y 23 con 900 ms). El editor de una publicación lo perdió una vez de tres.
+  2. El selector de reacciones se cortaba abajo de la ventana cuando el botón estaba a 30–60 px del borde (de 818 a 898 px en una ventana de 844, y de 874 a 954 en una de 900): siempre se abría hacia abajo.
+  3. El foco caía en `body` después de un «Cargar más» que no era el último, con mouse o con Enter.
+  4. Menos de 44 px a 390 px, donde los artboards dibujan 44: «Enviar» y «Ver más» (32 px); el campo del comentario, «Comentar», el contador de comentarios y «Ver todas» (40 px). Es lo único que le falta al artboard 01.
+- Menores: el segundo clic de un doble clic en un emoji llegaba a lo que estaba debajo y abría los comentarios; comentar una publicación eliminada en otro lado decía «La publicación no existe.» y dejaba la tarjeta; a 390 px, el diálogo de eliminar tiene 24 px a los costados y el diseño dibuja 16; y el selector, al abrirse, tiene que decir «Elegí una reacción».
+- Review `review-3cfda59d89fe4c37` de `2b97ea4`: aprobada, con una lente y sin hallazgos.
+
+L22 — Correcciones de L21 como quedaron (28/12). Falta su review y probarlas en el navegador.
+- El feed ya no se arma de nuevo en cada lectura: cambia en su lugar, y solo se vuelve a armar la tarjeta de lo que dice otra cosa (`Pages::key`). Donde se está escribiendo no se toca, salvo que esa misma publicación haya cambiado.
+- El foco vuelve a lo que corresponde a la acción solo si la persona no lo puso en otro lado (`next`, en `src/muro/focus.rs`). Si lo puso, se queda en el mismo control y con lo mismo seleccionado, y lo de la acción se descarta. Si ese control se fue, queda en lo más cercano que lo contenía. Reemplaza lo que dice L19 de cómo vuelve el foco.
+- Después de cualquier «Cargar más», el foco va a la primera tarjeta que trajo, sin mover la página; y si falla otra vez, queda en «Reintentar». «Mostrar N … más» no tenía la falla: su botón no se deshabilita.
+- El selector de reacciones se abre hacia abajo, que es como lo dibuja el artboard (`.pk`), y hacia arriba solo cuando abajo no entra. El segundo clic de un doble clic no llega a lo que está debajo.
+- De los 44 px, T8 ya había corregido «Enviar», el campo, «Comentar» y el contador; faltaban «Ver más» y «Ver todas».
+- Comentar o responder en una publicación eliminada en otro lado saca la tarjeta y dice «La publicación ya había sido eliminada.»; y el diálogo de eliminar tiene 16 px a los costados en el teléfono.
+- La suite completa de la biblioteca pasó, con 2010 pruebas.
