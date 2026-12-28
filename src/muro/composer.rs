@@ -1,4 +1,5 @@
-//! The wall composer: viewer, audience, reach, text and Publicar.
+//! The wall composer: viewer, audience, reach, text, poll
+//! ([`super::poll_form`]) and Publicar.
 //!
 //! The audience is chosen in a dialog
 //! ([`crate::segments::audience_picker`], T5 of
@@ -6,21 +7,22 @@
 //! `design/segmentacion/03-selector-de-audiencia.html`); the button under
 //! the name says it and opens it, and the reach is next to it.
 //!
-//! Only controls backed by Nexo today (S5): no attachments, GIF, poll or
+//! Only controls backed by Nexo today (S5): no attachments, GIF or
 //! scheduling.
 
 use leptos::prelude::*;
 
+use super::poll_form::{PollDraft, PollEditor, START_ID};
 use crate::comms::CreatePost;
 use crate::segments::audience::{Audience, AudienceAxis};
 use crate::segments::audience_picker::{
     summary, AudienceDialog, Picker, ReachPill, ReachedDialog, MURO_BUTTON_ID,
 };
-use crate::ui::{Avatar, Button, ButtonType, Icon, IconName};
+use crate::ui::{Avatar, Button, ButtonType, ButtonVariant, Icon, IconName};
 
 /// The composer card. Publishes `kind=post` through the existing
-/// `create_post`, then clears the text (the audience stays, said on its
-/// button) and bumps `refresh`.
+/// `create_post`, then clears the text and the poll (the audience stays, said
+/// on its button) and bumps `refresh`. With a poll the text may be blank.
 #[component]
 pub(super) fn Composer(
     viewer: super::data::Viewer,
@@ -37,6 +39,8 @@ pub(super) fn Composer(
     let result = create.value();
     let pending = create.pending();
     let body = RwSignal::new(String::new());
+    let clock = viewer.clock.clone();
+    let poll = PollDraft::new(clock.today);
     // The audience in use, and the one being chosen in the dialog.
     let saved = Picker::new(everyone.clone());
     let draft = Picker::new(everyone);
@@ -46,12 +50,13 @@ pub(super) fn Composer(
     // The audience whose people are asked for.
     let asked = RwSignal::new(None::<Audience>);
 
-    // On success: empty the field, re-fetch the feed, forget the result so
+    // On success: empty the fields, re-fetch the feed, forget the result so
     // it does not fire again.
     Effect::new(move |_| {
         if let Some(Ok(_)) = result.get() {
             result.set(None);
             body.set(String::new());
+            poll.reset();
             refresh.set(refresh.get_untracked() + 1);
         }
     });
@@ -68,7 +73,8 @@ pub(super) fn Composer(
         format!("¿Qué querés compartir, {first_name}?")
     };
     let blocked = Signal::derive(move || {
-        body.with(|text| text.trim().is_empty()) || pending.get() || !saved.ready()
+        let blank = body.with(|text| text.trim().is_empty()) && !poll.is_open();
+        blank || poll.missing().is_some() || pending.get() || !saved.ready()
     });
     let said = {
         let axes = axes.clone();
@@ -85,6 +91,7 @@ pub(super) fn Composer(
                 // The wall always publishes kind='post'.
                 <input type="hidden" name="kind" value="post"/>
                 <input type="hidden" name="audience" value=move || saved.field()/>
+                <input type="hidden" name="poll" value=move || poll.field()/>
                 <div class="flex flex-wrap items-start gap-2">
                     <Avatar name=viewer.name.clone() decorative=true/>
                     <div class="min-w-0 flex-1 basis-48">
@@ -118,17 +125,43 @@ pub(super) fn Composer(
                 >
                     {body.get_untracked()}
                 </textarea>
-                <div class="mt-3 flex items-center justify-end gap-3">
-                    {move || match result.get() {
-                        Some(Err(err)) => view! {
-                            <p role="alert" class="mr-auto text-sm text-danger-fg">
-                                {super::refusal::why(&err)}
-                            </p>
-                        }
-                        .into_any(),
-                        _ => ().into_any(),
-                    }}
-                    <Button kind=ButtonType::Submit disabled=blocked class="h-11.5! min-w-26">
+                {move || poll.is_open().then(|| view! {
+                    <PollEditor draft=poll clock=clock.clone()/>
+                })}
+                {move || match result.get() {
+                    Some(Err(err)) => view! {
+                        <p role="alert" class="mt-3 text-sm text-danger-fg">
+                            {super::refusal::why(&err)}
+                        </p>
+                    }
+                    .into_any(),
+                    _ => ().into_any(),
+                }}
+                <div class="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1">
+                    {move || (!poll.is_open()).then(|| view! {
+                        <Button
+                            variant=ButtonVariant::Text
+                            icon=IconName::ChartColumn
+                            class="max-sm:h-11"
+                            attr:id=START_ID
+                            on:click=move |_| poll.start()
+                        >
+                            "Encuesta"
+                        </Button>
+                    })}
+                    // Why it cannot be published yet; on a phone, over the
+                    // button, which takes the whole width.
+                    <p
+                        aria-live="polite"
+                        class="min-w-0 flex-1 text-right text-sm text-ink-muted max-sm:basis-full max-sm:text-left max-sm:empty:hidden"
+                    >
+                        {move || poll.missing()}
+                    </p>
+                    <Button
+                        kind=ButtonType::Submit
+                        disabled=blocked
+                        class="h-11.5! min-w-26 max-sm:w-full"
+                    >
                         "Publicar"
                     </Button>
                 </div>

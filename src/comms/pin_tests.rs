@@ -98,7 +98,7 @@ async fn whoever_moderates_pins_and_unpins_any_publication(pool: sqlx::PgPool) {
     for kind in ["post", "news"] {
         let token = &f.w.get(Situation::Admin).token;
         let own = in_session(&pool, token, || {
-            create_post(kind.into(), "De Paula".into(), None, None, None, None)
+            create_post(kind.into(), "De Paula".into(), None, None, None, None, None)
         })
         .await
         .unwrap();
@@ -418,7 +418,7 @@ async fn a_news_item_is_published_pinned_and_takes_its_place(pool: sqlx::PgPool)
         let token = &f.w.get(Situation::Admin).token;
         let pinned = pinned.map(str::to_owned);
         in_session(&f.pool, token, move || {
-            create_post(kind.into(), "Hola".into(), None, None, pinned, None)
+            create_post(kind.into(), "Hola".into(), None, None, pinned, None, None)
         })
     };
     let before = publish("news", None).await.unwrap();

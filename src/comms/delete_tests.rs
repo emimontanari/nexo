@@ -68,7 +68,7 @@ impl Fixture {
         let id = as_user!(
             f,
             Admin,
-            create_post(kind.into(), "Hola".into(), None, audience, None, None)
+            create_post(kind.into(), "Hola".into(), None, audience, None, None, None)
         )
         .unwrap();
         // Only Administrador publishes news; whoever stops being one keeps
@@ -321,6 +321,7 @@ async fn the_post_of_a_recognition_is_deleted_only_by_moderators(pool: sqlx::PgP
         create_post(
             "post".into(),
             "🏆 Felicitaciones".into(),
+            None,
             None,
             None,
             None,

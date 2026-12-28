@@ -50,8 +50,8 @@ S12 — Valores por defecto del padre (aprobados por el usuario el 27/12, junto 
 - T6b | S11 | worker | hecho (commit d2f333e) — Una sola tarjeta para Muro y Noticias, y un cambio guardado que se ve aunque el feed no se pueda volver a leer. Risk: ninguno (solo pantalla).
 - T7 | S5, S10, S11 | worker | hecho (commit 8257f17) — Las seis reacciones y su selector, con migración de los «me gusta», en Muro y Noticias (#76). Risk: item 1, 3 y 4.
 - T8 | S3, S11 | worker | hecho (commit 0ddf6af) — Un nivel de respuestas con «Responder» y «Mostrar más», en Muro y Noticias (#74). Risk: item 1 y 3.
-- T9 | S4, S9 | worker | hecho (commit a13452e, el servidor; el de la pantalla lo agrega el padre) — Registrar vistas, «Visto por N» y la lista de quiénes la vieron, en Muro y Noticias (#75). Risk: item 1, 2 y 4.
-- T10 | S6 | worker | pendiente — Encuestas: crear y votar (#77). Risk: item 1, 3 y 4.
+- T9 | S4, S9 | worker | hecho (commits a13452e, 788b4e3) — Registrar vistas, «Visto por N» y la lista de quiénes la vieron, en Muro y Noticias (#75). Risk: item 1, 2 y 4.
+- T10 | S6 | worker | en curso — Encuestas: crear y votar (#77). Risk: item 1, 3 y 4.
 - T11 | S6 | worker | pendiente — Resultados y cierre de una encuesta (#77). Risk: item 2.
 - T12 | S7 | worker | pendiente — Programar una publicación y la vista «Programadas» (#78). Risk: item 1, 2 y 3.
 
@@ -203,3 +203,17 @@ L25 — T9, la pantalla (28/12). Falta su review y probarla en el navegador.
 - Al cerrar, el foco vuelve a «Visto por N». Después de «Cargar más» va a la primera persona que trajo, como en el feed (L19); el artboard lo deja en el botón. Si la publicación se eliminó mientras tanto, el diálogo se cierra, la tarjeta sale y se dice «La publicación ya había sido eliminada.».
 - El título del diálogo dice la cantidad que el servidor contesta en ese momento, que puede ser mayor que la de la tarjeta hasta la lectura siguiente.
 - La suite completa de la biblioteca pasó, con 2041 pruebas y ninguna sin correr.
+
+L26 — Cuarta verificación en el navegador, y T10 (28/12). Falta la review de T10 y probarlo en el navegador.
+- La verificación fue sobre `d360d51`. Pasó: escribir mientras el feed se vuelve a leer (160 de 160 veces); el selector de reacciones dentro de la ventana; el foco después de un «Cargar más» que no es el último; los 44 px; lo de `2b97ea4`; y las respuestas (55 de 55 en orden y por páginas, «con 13 respuestas», los borradores se conservan, los pedidos forjados se rechazan, 20 seguidas). La regresión y la comparación con los artboards siguen en curso.
+- Falló: eliminar un comentario o una respuesta, abajo en un hilo abierto, movía la página (de 2062 a 607 y de 2194 a 607 a 1440; de 2368 a 707 a 390), porque el foco iba al contador de comentarios de la tarjeta, que estaba fuera de la pantalla. Ahora va a lo que estaba al lado en el hilo: el que sigue o, si no hay, el anterior. Sin ninguno, de una respuesta va a «Responder» de su comentario (o al comentario, para quien no comenta), y del último comentario, al contador. Reemplaza lo que dice el artboard, que lo lleva siempre al contador.
+- Review `review-2b5725f61ae4707f` de `a13452e`, aprobada, con tres lentes y sin hallazgos.
+- T10, los datos: la migración 0057 agrega `polls`, `poll_options` y `poll_votes`, y `posts.has_poll`, que dice si una publicación tiene encuesta: solo entonces su texto puede quedar vacío (L4), y solo una del Muro puede tenerla. Un voto es una fila por persona y encuesta, por una opción de esa encuesta y de la misma empresa, y no guarda cuándo fue. Nada se borra en cascada: eliminar la publicación elimina antes los votos, las opciones y la encuesta, en la misma transacción.
+- Crear: `create_post` recibe la encuesta, y sin ella queda como estaba. La pregunta tiene hasta 200 caracteres y cada opción hasta 100, que el diseño no dice. Se rechazan las opciones vacías y las repetidas (sin distinguir mayúsculas); la pantalla no manda las que quedan en blanco, como en el artboard. El cierre es una fecha y una hora de la zona de la empresa, posteriores al momento del pedido.
+- Votar: `vote_poll` pide lo mismo que reaccionar y comentar (`comunicacion.reaccionar_y_comentar`) y un legajo activo; la descripción de ese permiso ahora lo dice. Quien publicó la encuesta vota como cualquiera. Desde el instante del cierre se rechaza.
+- Lo que viaja: antes de votar, el total de votos sí y los de cada opción no, como dice L4; después de votar, o del cierre, también los de cada una. Nunca nombres, tampoco para su autor ni para quien modera.
+- Los porcentajes suman siempre 100: lo que falta por el redondeo va a las opciones que más perdieron. El artboard redondea cada uno por separado, y tres iguales sumaban 99.
+- Lo elegido y sin enviar, y un «Cambiar voto» abierto, viven en el estado de la página (`PollUi`). Un voto guardado se ve aunque el feed no se pueda volver a leer. Si la encuesta cierra mientras alguien vota, se dice «La encuesta ya cerró.» y vienen los resultados.
+- Editar: la pregunta y las opciones no se pueden cambiar una vez publicadas, haya votos o no; el editor las muestra y dice por qué. S12 y el artboard dejan editarlas mientras no hay votos: queda pendiente. El texto de la publicación se edita como antes, y con encuesta puede quedar vacío.
+- Quien no puede votar ve las opciones y el total, sin controles, que el artboard no dibuja.
+- La suite completa de la biblioteca pasó, con 2068 pruebas.

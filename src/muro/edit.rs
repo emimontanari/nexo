@@ -20,9 +20,10 @@ use uuid::Uuid;
 
 use super::delete::DeleteUi;
 use super::focus::focus;
+use super::poll::votes_label;
 use super::refusal::why;
 use super::target::Target;
-use crate::comms::{edit_comment, edit_post, same_text};
+use crate::comms::{edit_comment, edit_post, same_text, PollView};
 use crate::ui::{Button, ButtonSize, ButtonType, ButtonVariant, TextField};
 
 /// Id of the text of the editor (there is one at a time).
@@ -185,8 +186,9 @@ impl EditUi {
         let titled = self
             .editing
             .with(|item| item.as_ref().is_some_and(|item| item.title().is_some()));
-        let blank =
-            self.body.read().trim().is_empty() || (titled && self.title.read().trim().is_empty());
+        let asks = |item: &Option<Target>| item.as_ref().is_some_and(|item| item.poll().is_some());
+        let blank = (self.body.read().trim().is_empty() && !self.editing.with(asks))
+            || (titled && self.title.read().trim().is_empty());
         !blank && self.changed()
     }
 
@@ -336,10 +338,38 @@ fn EditorFailure(ui: EditUi) -> impl IntoView {
     }
 }
 
+/// The poll of the publication being edited, which stays as it is, and why.
+#[component]
+fn EditorPoll(poll: PollView) -> impl IntoView {
+    let why = if poll.total > 0 {
+        let votes = votes_label(poll.total);
+        format!("Ya hay {votes}: las opciones no se pueden cambiar.")
+    } else {
+        "La pregunta y las opciones no se pueden cambiar.".to_owned()
+    };
+    view! {
+        <div class="flex flex-col gap-3 rounded-card bg-surface-muted p-4 [overflow-wrap:anywhere]">
+            <p class="text-sm font-medium text-ink">{poll.question}</p>
+            <ul class="text-sm text-ink-muted">
+                {poll
+                    .options
+                    .into_iter()
+                    .map(|option| view! { <li>{option.text}</li> })
+                    .collect_view()}
+            </ul>
+            <p class="text-sm text-ink-muted">{why}</p>
+        </div>
+    }
+}
+
 /// The text of the publication being edited, in the place it has in its
-/// card, and the title of a news item that has one. Escape cancels.
+/// card, the title of a news item that has one and the poll of a wall post
+/// that has one. Escape cancels.
 #[component]
 pub(crate) fn PostEditor(ui: EditUi) -> impl IntoView {
+    let poll = ui
+        .editing
+        .with_untracked(|item| item.as_ref().and_then(Target::poll).cloned());
     let titled = ui
         .editing
         .with_untracked(|item| item.as_ref().is_some_and(|item| item.title().is_some()));
@@ -367,6 +397,7 @@ pub(crate) fn PostEditor(ui: EditUi) -> impl IntoView {
                     }}
                 </p>
             </div>
+            {poll.map(|poll| view! { <EditorPoll poll/> })}
             <EditorFailure ui/>
             // The answers, as big as a finger on a phone.
             <div class="flex flex-wrap items-center gap-2">
@@ -433,7 +464,9 @@ pub(crate) fn CommentEditor(ui: EditUi) -> impl IntoView {
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
-    use crate::comms::{CommentView, FeedPage, PostView, Reaction, ReactionCount, Thread};
+    use crate::comms::{
+        CommentView, FeedPage, PollOption, PostView, Reaction, ReactionCount, Thread,
+    };
     use crate::muro::delete::{DeleteDialog, TITLE_ID};
     use crate::muro::feed::{Feed, FeedUi};
     use crate::muro::pages::FeedStale;
@@ -461,6 +494,7 @@ mod tests {
             views: 0,
             readers: false,
             unseen: false,
+            poll: None,
             comments: Thread::default(),
         }
     }
@@ -522,6 +556,47 @@ mod tests {
                     "{draft:?}"
                 );
             }
+        });
+    }
+
+    /// With a poll the text may be left blank, and the question and the
+    /// options are there to read, with why they stay; without one, nothing of
+    /// that.
+    #[test]
+    fn of_a_publication_with_a_poll_only_the_text_is_edited() {
+        let option = |n: u128, text: &str| PollOption {
+            id: Uuid::from_u128(n),
+            text: text.into(),
+            votes: None,
+        };
+        for (total, why) in [
+            (0, "La pregunta y las opciones no se pueden cambiar."),
+            (1, "Ya hay 1 voto: las opciones no se pueden cambiar."),
+            (24, "Ya hay 24 votos: las opciones no se pueden cambiar."),
+        ] {
+            page(|ui, _| {
+                let mut item = post("post", None);
+                item.poll = Some(PollView {
+                    question: "¿Dónde?".into(),
+                    options: vec![option(1, "Terraza"), option(2, "Bar")],
+                    closes: None,
+                    closed: false,
+                    mine: None,
+                    total,
+                });
+                ui.open(item);
+                ui.body.set(String::new());
+                let html = editor(ui);
+                assert!(!disabled(&html, "Guardar cambios"), "{html}");
+                for said in [">¿Dónde?</p>", "<li>Terraza</li>", "<li>Bar</li>", why] {
+                    assert!(html.contains(said), "{said}: {html}");
+                }
+                assert_eq!(open_tags(&html, "<input"), Vec::<&str>::new());
+            });
+        }
+        page(|ui, _| {
+            ui.open(post("post", None));
+            assert!(!editor(ui).contains("no se pueden cambiar"));
         });
     }
 

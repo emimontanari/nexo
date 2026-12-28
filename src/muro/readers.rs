@@ -571,6 +571,7 @@ mod tests {
             views,
             readers,
             unseen: false,
+            poll: None,
             comments: Thread::default(),
         }
     }

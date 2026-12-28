@@ -1487,7 +1487,14 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 // 0056 (who viewed each publication, T9 of the same) too:
                 // its table; the unique key it needs in `posts` adds no
                 // other column.
-                || x.starts_with("post_views|")),
+                || x.starts_with("post_views|")
+                // 0057 (the polls, T10 of the same) too: whether a
+                // publication has one, and its three tables; its keys and
+                // CHECKs add no other column.
+                || x.as_str() == "posts|has_poll|boolean"
+                || x.starts_with("polls|")
+                || x.starts_with("poll_options|")
+                || x.starts_with("poll_votes|")),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

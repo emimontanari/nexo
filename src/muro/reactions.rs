@@ -568,6 +568,7 @@ mod tests {
             views: 0,
             readers: false,
             unseen: false,
+            poll: None,
             comments: Thread::default(),
         }
     }

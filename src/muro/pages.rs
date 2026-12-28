@@ -6,7 +6,7 @@
 //! The page brings the first one, with every pinned publication
 //! ([`crate::comms::FeedPage`]), and «Cargar más» the next ones
 //! ([`Paging`]). After a change (published, deleted, edited, pinned,
-//! commented, reacted) the feed is read again, in one request, from the top
+//! commented, reacted, voted) the feed is read again, in one request, from the top
 //! down to where it was loaded ([`crate::comms::feed_again`]): what changed
 //! is as the server says, nothing is there twice, no page loaded is lost and
 //! «Cargar más» goes on from there. Only the cards of what changed are built
@@ -14,7 +14,7 @@
 //! is the first page again. One that was unpinned goes back to its place,
 //! which may be below: then it leaves the screen until its page is loaded. When it cannot be read again, what is on screen stays, with what
 //! was saved of it ([`super::edit`], [`super::reactions`],
-//! [`super::comment`]), and [`FeedStale`] says why. The reader stays where
+//! [`super::comment`], [`super::poll`]), and [`FeedStale`] says why. The reader stays where
 //! they were ([`super::focus`]).
 
 use std::collections::HashMap;
@@ -27,6 +27,7 @@ use super::comment::CommentUi;
 use super::delete::DeleteUi;
 use super::edit::EditUi;
 use super::focus::{first_in_sight, focus_still, give, held, next, Awaited, Focus, Held};
+use super::poll::PollUi;
 use super::reactions::ReactUi;
 use super::refusal::{refused, why};
 use super::target::card_id;
@@ -71,6 +72,8 @@ pub(crate) struct Pages {
     /// What is written and not sent, and what was published and may not be
     /// read again.
     commenting: CommentUi,
+    /// The votes saved, which may not be read again.
+    voting: PollUi,
     /// What takes the focus once the cards are built again.
     page: DeleteUi,
     /// That it could not be read again, and why, until it is.
@@ -99,7 +102,7 @@ pub(crate) struct Listing {
 
 impl Pages {
     /// Nothing loaded, of Noticias or of the Muro, where `page` deletes and
-    /// the others edit, react and comment; each time `page` asks for it
+    /// the others edit, react, comment and vote; each time `page` asks for it
     /// ([`DeleteUi::reload`]), it is read again.
     pub fn new(
         news: bool,
@@ -107,6 +110,7 @@ impl Pages {
         editing: EditUi,
         reacting: ReactUi,
         commenting: CommentUi,
+        voting: PollUi,
     ) -> Self {
         let refresh = page.refresh;
         let pages = Self {
@@ -118,6 +122,7 @@ impl Pages {
             editing,
             reacting,
             commenting,
+            voting,
             page,
             stale: RwSignal::new(None),
             floor: RwSignal::new(NOT_LOADED),
@@ -202,6 +207,7 @@ impl Pages {
                 self.stale.set(None);
                 self.editing.read();
                 self.reacting.read();
+                self.voting.read();
                 self.commenting.read(&feed, &self.page.take_gone());
                 self.put(feed);
             }
@@ -214,7 +220,12 @@ impl Pages {
                 }));
                 let (edited, reacted) = (self.editing.take_unread(), self.reacting.take_unread());
                 let commented = self.commenting.take_unread();
-                if edited.is_empty() && reacted.is_empty() && commented.is_empty() {
+                let voted = self.voting.take_unread();
+                if edited.is_empty()
+                    && reacted.is_empty()
+                    && commented.is_empty()
+                    && voted.is_empty()
+                {
                     return;
                 }
                 if let Some(mut feed) = self.on_screen() {
@@ -225,6 +236,9 @@ impl Pages {
                         one.write_in(&mut feed.rows);
                     }
                     for one in commented {
+                        one.write_in(&mut feed.rows);
+                    }
+                    for one in voted {
                         one.write_in(&mut feed.rows);
                     }
                     self.put(feed);
@@ -583,6 +597,7 @@ mod tests {
             views: 0,
             readers: false,
             unseen: false,
+            poll: None,
             comments: Thread::default(),
         }
     }

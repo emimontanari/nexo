@@ -465,10 +465,20 @@ async fn muro_renders_two_columns_and_an_idle_composer(pool: sqlx::PgPool) {
         assert!(has_class(publish[0], "h-11.5!"), "{}", publish[0]);
         let after = &composer[composer.find(publish[0]).unwrap()..];
         assert!(after.contains("Publicar"), "{path}");
-        // No dead controls (S5): attachments, GIF, poll, schedule.
-        for dead in ["Agregar foto", "GIF", "encuesta", "Programar"] {
+        // No dead controls (S5): attachments, GIF, schedule.
+        for dead in ["Agregar foto", "GIF", "Programar"] {
             assert!(!composer.contains(dead), "{path}: {dead}");
         }
+        // A poll (T10 of `muro-interaccion`) is only offered: nothing of it
+        // is there, nor sent, until it is asked for.
+        let start = open_tags(composer, r#"id="muro-encuesta""#)[0];
+        assert!(start.starts_with("<button"), "{start}");
+        assert_eq!(attr(start, "type"), Some("button"), "{start}");
+        assert!(composer.contains("Encuesta</button>"), "{composer}");
+        assert!(!composer.contains("Pregunta"), "{composer}");
+        let sent = open_tags(composer, r#"name="poll""#)[0];
+        assert_eq!(attr(sent, "type"), Some("hidden"), "{sent}");
+        assert_eq!(attr(sent, "value").unwrap_or_default(), "", "{sent}");
 
         // Nothing pinned: neither the banner nor the pinned card.
         assert!(!body.contains("Comunicados importantes"), "{path}");

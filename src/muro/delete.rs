@@ -13,11 +13,13 @@
 
 use leptos::prelude::*;
 
+use super::comment::reply_button_id;
 use super::edit::EditUi;
 use super::focus::{next, Awaited, Focus, Held};
 use super::refusal::why;
-use super::target::{card_id, comments_button_id, Target};
-use crate::comms::{delete_comment, delete_post, pin_post};
+use super::target::{card_id, comment_id, comments_button_id, Target};
+use super::thread::{ThreadUi, Under};
+use crate::comms::{delete_comment, delete_post, pin_post, CommentView};
 use crate::permissions::{held, Permission};
 use crate::ui::{
     Button, ButtonVariant, Dialog, DialogFooter, Icon, IconName, MenuButton, MenuItem, ToastRegion,
@@ -41,8 +43,8 @@ pub(crate) struct DeleteUi {
     /// Bumped by every change: the feed is read again.
     pub(super) refresh: RwSignal<i64>,
     /// A publication, and what takes the focus in its card once the feed was
-    /// read again ([`Self::settled`]): the button of its comments when one of
-    /// them is gone; that of the menu of what was pinned, unpinned or edited
+    /// read again ([`Self::settled`]): what is beside a comment that is gone
+    /// ([`Self::beside`]); the button of the menu of what was pinned, unpinned or edited
     /// ([`Self::awaits`]); that of the picker after reacting; the field after
     /// commenting.
     awaited: RwSignal<Option<(Uuid, Awaited)>>,
@@ -53,9 +55,13 @@ pub(crate) struct DeleteUi {
     /// server said are not there, since the feed was read again
     /// ([`Self::take_gone`]).
     gone: RwSignal<Vec<Uuid>>,
+    /// What shows of each thread: what is beside a comment that is deleted.
+    pub(super) threads: ThreadUi,
     toasts: Toasts,
     /// Whether the viewer holds «Moderar el muro» (what the shell brought).
     moderates: bool,
+    /// Whether they react and comment: only then there is a «Responder».
+    pub(super) reacts: bool,
 }
 
 impl DeleteUi {
@@ -69,8 +75,10 @@ impl DeleteUi {
             awaited: RwSignal::new(None),
             acted: RwSignal::new(None),
             gone: RwSignal::new(Vec::new()),
+            threads: ThreadUi::new(),
             toasts: Toasts::new(),
             moderates: held().has(Permission::WallModerate),
+            reacts: held().has(Permission::WallReact),
         }
     }
 
@@ -124,7 +132,8 @@ impl DeleteUi {
 
     /// Reads the feed again without `item` and says that it was deleted, now
     /// or `before`. The focus goes to the card next to that of a publication
-    /// ([`Self::settled`]), or to the comments of that of a comment.
+    /// ([`Self::settled`]), or to what is beside a comment
+    /// ([`Self::beside`]): the reader stays where they were.
     pub(super) fn gone(self, item: &Target, before: bool) {
         match item {
             Target::Post(post) => {
@@ -134,7 +143,7 @@ impl DeleteUi {
             Target::Comment { comment, post, .. } => {
                 self.is_gone(comment.id);
                 let from = Some(item.menu_button_id());
-                self.awaits_in(*post, comments_button_id(*post), from);
+                self.awaits_in(*post, self.beside(*post, comment), from);
             }
         }
         self.reload();
@@ -144,6 +153,23 @@ impl DeleteUi {
             Target::Comment { .. } if item.is_reply() => "Respuesta eliminada.",
             Target::Comment { .. } => "Comentario eliminado.",
         });
+    }
+
+    /// Id of what takes the focus of `comment`, of `post`, once it is gone:
+    /// the one beside it in its thread ([`ThreadUi::beside`]); without any,
+    /// the «Responder» of the comment it was a reply to, or that comment when
+    /// there is none; and of the last comment, the counter of the card.
+    fn beside(self, post: Uuid, comment: &CommentView) -> String {
+        let under = Under {
+            post,
+            comment: comment.parent,
+        };
+        match (self.threads.beside(under, comment.id), comment.parent) {
+            (Some(beside), _) => comment_id(beside),
+            (None, Some(_)) if self.reacts => reply_button_id(under),
+            (None, Some(parent)) => comment_id(parent),
+            (None, None) => comments_button_id(post),
+        }
     }
 
     /// The publication or the comment `id` was deleted, or the server said
@@ -471,7 +497,7 @@ impl DeleteUi {
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
-    use crate::comms::{CommentView, PostView, Reaction, ReactionCount, Thread};
+    use crate::comms::{PostView, Reaction, ReactionCount, Thread};
     use crate::test_support::{attr, has_class, nesting_violations, open_tags};
 
     fn post(kind: &str, own: bool, comments: usize, reactions: i64) -> PostView {
@@ -498,6 +524,7 @@ mod tests {
             views: 0,
             readers: false,
             unseen: false,
+            poll: None,
             comments: thread(
                 (0..comments)
                     .map(|n| CommentView {

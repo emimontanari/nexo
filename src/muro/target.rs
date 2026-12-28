@@ -7,12 +7,12 @@ use uuid::Uuid;
 
 use super::refusal::refused;
 use super::thread::Under;
-use crate::comms::{CommentView, PostView, COMMENT_NOT_FOUND, NOT_FOUND};
+use crate::comms::{CommentView, PollView, PostView, COMMENT_NOT_FOUND, NOT_FOUND};
 
 /// A publication or a comment, as it was when it was chosen.
 #[derive(Clone)]
 pub(crate) enum Target {
-    Post(PostView),
+    Post(Box<PostView>),
     Comment {
         comment: CommentView,
         /// The publication it is of, and whether that one is pinned.
@@ -23,7 +23,7 @@ pub(crate) enum Target {
 
 impl From<PostView> for Target {
     fn from(post: PostView) -> Self {
-        Target::Post(post)
+        Target::Post(Box::new(post))
     }
 }
 
@@ -95,6 +95,15 @@ impl Target {
     pub fn title(&self) -> Option<&str> {
         match self {
             Target::Post(post) => post.news_title(),
+            Target::Comment { .. } => None,
+        }
+    }
+
+    /// The poll of a publication that has one: an edit leaves it as it is,
+    /// and may leave the text blank.
+    pub fn poll(&self) -> Option<&PollView> {
+        match self {
+            Target::Post(post) => post.poll.as_ref(),
             Target::Comment { .. } => None,
         }
     }

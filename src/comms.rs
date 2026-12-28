@@ -21,7 +21,8 @@
 //! thread ([`Thread`]) and [`more_comments`] the ones after them.
 //!
 //! Who viewed each is in [`views`] (S4): how many, for everybody; who, for
-//! its author and whoever moderates (S9).
+//! its author and whoever moderates (S9). A wall post may have a poll
+//! ([`polls`], S6).
 //!
 //! Timestamps are rendered server-side (`to_char`): the wasm build has no
 //! clock.
@@ -41,6 +42,8 @@ use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod polls;
+pub use polls::*;
 mod views;
 pub use views::*;
 
@@ -231,6 +234,9 @@ pub struct PostView {
     /// Whether its reader's view is still to be recorded: never its author's.
     pub unseen: bool,
     // Fetched in a second server-side pass; skipped by the row derive.
+    /// Its poll ([`vote_poll`]); a news item has none.
+    #[cfg_attr(feature = "ssr", sqlx(skip))]
+    pub poll: Option<PollView>,
     /// Those somebody reacted with, in the order of [`Reaction::ALL`].
     #[cfg_attr(feature = "ssr", sqlx(skip))]
     pub reactions: Vec<ReactionCount>,
@@ -293,6 +299,7 @@ pub(crate) fn same_text(a: &str, b: &str) -> bool {
 /// else is read.
 #[server]
 pub async fn wall_feed(after: Option<i64>) -> Result<FeedPage, ServerFnError> {
+    use crate::auth::access::ssr::request_instant;
     use crate::auth::ssr::pool;
     use crate::comms::ssr as db;
     use crate::permissions::{ssr::signed_in, Permission};
@@ -302,6 +309,7 @@ pub async fn wall_feed(after: Option<i64>) -> Result<FeedPage, ServerFnError> {
     let pool = pool().await?;
     let mut page = db::feed_for(&pool, &user, "post", after).await?;
     db::mark_allowed(&grants, &mut page.rows);
+    polls::ssr::attach_polls(&pool, &user, request_instant().await, &mut page.rows).await?;
     Ok(page)
 }
 
@@ -332,6 +340,7 @@ pub async fn feed_again(
     // An empty one is not sent.
     #[server(default)] opened: Vec<Opened>,
 ) -> Result<FeedPage, ServerFnError> {
+    use crate::auth::access::ssr::request_instant;
     use crate::auth::ssr::pool;
     use crate::comms::ssr as db;
     use crate::permissions::{ssr::signed_in, Permission};
@@ -346,6 +355,9 @@ pub async fn feed_again(
     let pool = pool().await?;
     let mut page = db::feed_again_for(&pool, &user, kind, down_to, &opened).await?;
     db::mark_allowed(&grants, &mut page.rows);
+    if !news {
+        polls::ssr::attach_polls(&pool, &user, request_instant().await, &mut page.rows).await?;
+    }
     Ok(page)
 }
 
@@ -382,6 +394,9 @@ pub async fn more_comments(
 /// `department_id` is how a page loaded before audiences by segment says
 /// which área it is for, and it sends no `audience`: the request is refused
 /// ([`OLD_FORM`]), never published to the whole company.
+///
+/// `poll` is a [`NewPoll::to_field`] (none: without one), only of a wall
+/// post, whose `body` may then be blank.
 #[server]
 pub async fn create_post(
     kind: String,
@@ -392,7 +407,9 @@ pub async fn create_post(
     // A blank one arrives as none and is published: on that page it was
     // «Toda la comunidad», so its author chose the whole company.
     department_id: Option<String>,
+    poll: Option<String>,
 ) -> Result<Uuid, ServerFnError> {
+    use crate::auth::access::ssr::request_instant;
     use crate::auth::ssr::pool;
     use crate::comms::ssr as db;
     use crate::permissions::{ssr::signed_in, Permission};
@@ -415,8 +432,16 @@ pub async fn create_post(
     let audience = Audience::from_field(audience.as_deref()).map_err(ServerFnError::new)?;
     // An unchecked checkbox sends nothing; a checked one sends its value.
     let pinned = matches!(pinned.as_deref(), Some("true") | Some("on"));
-    let created =
-        db::create_post_for(&pool, &user, kind, &body, title, Some(&audience), pinned).await;
+    let created = match NewPoll::from_field(poll.as_deref()).map_err(ServerFnError::new)? {
+        None => {
+            db::create_post_for(&pool, &user, kind, &body, title, Some(&audience), pinned).await
+        }
+        Some(_) if kind == "news" => return Err(ServerFnError::new(polls::ssr::IN_NEWS)),
+        Some(poll) => {
+            let now = request_instant().await;
+            polls::ssr::create_poll_for(&pool, &user, &body, &audience, &poll, now).await
+        }
+    };
     crate::leaves::failures::masked("create_post", user.tenant_id, created)
 }
 
@@ -476,8 +501,9 @@ pub async fn add_comment(
 
 /// Changes the text of a publication of the wall or of the news, and the
 /// `title` of a news item that has one: only its author (S8), while they may
-/// publish one like it, and never one that announces a recognition (S12). Its audience, its place in the feed
-/// and the rest stay. The same text again is not an edit.
+/// publish one like it, and never one that announces a recognition (S12). Its
+/// audience, its poll, its place in the feed and the rest stay; with a poll
+/// the text may be left blank. The same text again is not an edit.
 #[server]
 pub async fn edit_post(
     post_id: String,
@@ -517,7 +543,7 @@ pub async fn pin_post(post_id: String, pinned: bool) -> Result<(), ServerFnError
 }
 
 /// Deletes a publication of the wall or of the news, with its comments, its
-/// reactions, its views and its audience: its author, or whoever holds
+/// reactions, its views, its poll and its audience: its author, or whoever holds
 /// «Moderar el muro» (S8). One that announces a recognition, only the latter
 /// (S12).
 #[server]
@@ -1170,8 +1196,8 @@ pub mod ssr {
     ) -> Result<(), ServerFnError> {
         let mut tx = pool.begin().await?;
         // Locked: what is compared is what is written over.
-        let found: Option<(bool, String, Option<String>, String)> = sqlx::query_as(&format!(
-            "SELECT {OWN}, p.kind, p.title, p.body FROM {} FOR UPDATE OF p",
+        let found: Option<(bool, String, Option<String>, String, bool)> = sqlx::query_as(&format!(
+            "SELECT {OWN}, p.kind, p.title, p.body, p.has_poll FROM {} FOR UPDATE OF p",
             visible_post()
         ))
         .bind(post_id)
@@ -1180,7 +1206,7 @@ pub mod ssr {
         .bind(actor.employee_id)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((own, kind, old_title, old_body)) = found else {
+        let Some((own, kind, old_title, old_body, has_poll)) = found else {
             return Err(ServerFnError::new(NOT_FOUND));
         };
         if !own {
@@ -1188,7 +1214,7 @@ pub mod ssr {
         }
         grants.check_own(publishing(&kind))?;
         active_employee_id(&mut *tx, actor).await?;
-        let body = validated_post_body(body)?;
+        let body = validated_text(body, has_poll)?;
         let title = match &old_title {
             Some(_) if kind == "news" => {
                 let title = title.unwrap_or_default().trim();
@@ -1373,7 +1399,8 @@ pub mod ssr {
         post_id: Uuid,
     ) -> Result<(), ServerFnError> {
         let mut tx = pool.begin().await?;
-        // Locked: no comment, reaction nor view arrives while it is deleted.
+        // Locked: no comment, reaction, view nor vote arrives while it is
+        // deleted.
         let found: Option<(bool, Option<Uuid>)> = sqlx::query_as(&format!(
             "SELECT {OWN}, p.audience_id FROM {} FOR UPDATE OF p",
             visible_post()
@@ -1391,6 +1418,9 @@ pub mod ssr {
             grants.check(Permission::WallModerate)?;
         }
         for delete in [
+            "DELETE FROM poll_votes WHERE tenant_id = $1 AND post_id = $2",
+            "DELETE FROM poll_options WHERE tenant_id = $1 AND post_id = $2",
+            "DELETE FROM polls WHERE tenant_id = $1 AND post_id = $2",
             "DELETE FROM post_views WHERE tenant_id = $1 AND post_id = $2",
             "DELETE FROM post_reactions WHERE tenant_id = $1 AND post_id = $2",
             "DELETE FROM post_comments WHERE tenant_id = $1 AND post_id = $2",
@@ -1431,28 +1461,57 @@ pub mod ssr {
         let title = title
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
-        let audience_id = match audience {
-            None => None,
-            Some(audience) => audiences::publish_to(&mut *conn, actor, audience).await?,
+        let post = NewPost {
+            author_id,
+            kind,
+            title: title.as_deref(),
+            body: &body,
+            has_poll: false,
         };
-        let (id,): (Uuid,) = sqlx::query_as(
-            "INSERT INTO posts \
-                 (tenant_id, author_id, kind, title, body, audience_id) \
-             VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
-        )
-        .bind(actor.tenant_id)
-        .bind(author_id)
-        .bind(kind)
-        .bind(&title)
-        .bind(&body)
-        .bind(audience_id)
-        .fetch_one(&mut *conn)
-        .await?;
+        let id = insert_post(&mut *conn, actor, post, audience).await?;
         // Only the news are published pinned; a wall post is pinned later,
         // from its menu.
         if kind == "news" && pinned {
             set_pin(conn, actor.tenant_id, id, true).await?;
         }
+        Ok(id)
+    }
+
+    /// A publication already checked, to be written.
+    pub(super) struct NewPost<'a> {
+        pub author_id: Uuid,
+        pub kind: &'a str,
+        pub title: Option<&'a str>,
+        /// Blank only when it has a poll.
+        pub body: &'a str,
+        pub has_poll: bool,
+    }
+
+    /// Writes `post`, addressed to `audience` ([`create_post_for`]): its id.
+    pub(super) async fn insert_post(
+        conn: &mut PgConnection,
+        actor: &AuthUser,
+        post: NewPost<'_>,
+        audience: Option<&Audience>,
+    ) -> Result<Uuid, ServerFnError> {
+        let audience_id = match audience {
+            None => None,
+            Some(audience) => audiences::publish_to(&mut *conn, actor, audience).await?,
+        };
+        let id = sqlx::query_scalar(
+            "INSERT INTO posts \
+                 (tenant_id, author_id, kind, title, body, audience_id, has_poll) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+        )
+        .bind(actor.tenant_id)
+        .bind(post.author_id)
+        .bind(post.kind)
+        .bind(post.title)
+        .bind(post.body)
+        .bind(audience_id)
+        .bind(post.has_poll)
+        .fetch_one(conn)
+        .await?;
         Ok(id)
     }
 
@@ -1590,7 +1649,7 @@ pub mod ssr {
 
     /// The caller's linked employee id, requiring an ACTIVE legajo
     /// (authors and commenters must be current collaborators).
-    async fn active_employee_id<'e>(
+    pub(super) async fn active_employee_id<'e>(
         executor: impl PgExecutor<'e>,
         user: &AuthUser,
     ) -> Result<Uuid, ServerFnError> {
@@ -1620,7 +1679,7 @@ pub mod ssr {
     /// ([`reads`]). Same error for all, so a hidden post's existence never
     /// leaks. In a transaction it stays there until its end: whoever deletes
     /// one locks it before its comments, and so does whoever replies to one.
-    async fn ensure_post_visible<'e>(
+    pub(super) async fn ensure_post_visible<'e>(
         executor: impl PgExecutor<'e>,
         actor: &AuthUser,
         post_id: Uuid,
@@ -1639,6 +1698,15 @@ pub mod ssr {
             return Err(ServerFnError::new(NOT_FOUND));
         }
         Ok(())
+    }
+
+    /// [`validated_post_body`] of one that has a poll, when `has_poll`: it
+    /// may be blank, since the question is enough.
+    pub(super) fn validated_text(body: &str, has_poll: bool) -> Result<String, ServerFnError> {
+        if has_poll && body.trim().is_empty() {
+            return Ok(String::new());
+        }
+        validated_post_body(body)
     }
 
     /// [`validated_body`] of a publication, new or edited.
@@ -1944,6 +2012,8 @@ mod migration_0054_tests;
 mod migration_0055_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod migration_0056_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod migration_0057_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod pin_tests;
 #[cfg(all(test, feature = "ssr"))]

@@ -4,7 +4,9 @@
 //!
 //! - [`page`]: the two columns (600 px + 24 px + 400 px from `xl`, one
 //!   600 px column below it), the pinned-news banner and the title.
-//! - [`composer`]: avatar, audience, reach, text and Publicar.
+//! - [`composer`]: avatar, audience, reach, text, poll and Publicar.
+//! - [`poll_form`]: the poll being written in the composer.
+//! - [`poll`]: that of a card, to vote and its results.
 //! - [`feed`]: pinned posts and the wall posts, with reactions and
 //!   comments; the card and the state of the page are those of Noticias too.
 //! - [`reactions`]: the counters of a card and its picker, for Noticias too.
@@ -25,9 +27,9 @@
 //! - [`aside`]: Celebraciones and Accesos rápidos.
 //! - [`data`]: the read-only server fn only the Muro uses (the viewer).
 //!
-//! Posting, reacting, commenting, editing, pinning, deleting and viewing use
+//! Posting, voting, reacting, commenting, editing, pinning, deleting and viewing use
 //! the server fns of [`crate::comms`]. Controls the artboard shows without a
-//! Nexo feature behind them (attachments, GIF, poll, scheduling, the settings
+//! Nexo feature behind them (attachments, GIF, scheduling, the settings
 //! gear) are not rendered (S5 of `odd/tasks/muro-humand.md`).
 
 mod aside;
@@ -40,6 +42,8 @@ mod feed;
 mod focus;
 mod page;
 pub(crate) mod pages;
+mod poll;
+mod poll_form;
 mod reactions;
 pub(crate) mod readers;
 pub(crate) mod refusal;
