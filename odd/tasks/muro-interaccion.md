@@ -49,7 +49,7 @@ S12 — Valores por defecto del padre (aprobados por el usuario el 27/12, junto 
 - T6 | S11 | worker | hecho (commit f65d679) — Paginado del feed con «Cargar más», en Muro y Noticias. Risk: item 3.
 - T6b | S11 | worker | hecho (commit d2f333e) — Una sola tarjeta para Muro y Noticias, y un cambio guardado que se ve aunque el feed no se pueda volver a leer. Risk: ninguno (solo pantalla).
 - T7 | S5, S10, S11 | worker | hecho (commit 8257f17) — Las seis reacciones y su selector, con migración de los «me gusta», en Muro y Noticias (#76). Risk: item 1, 3 y 4.
-- T8 | S3, S11 | worker | pendiente — Un nivel de respuestas con «Responder» y «Mostrar más», en Muro y Noticias (#74). Risk: item 1 y 3.
+- T8 | S3, S11 | worker | en curso — Un nivel de respuestas con «Responder» y «Mostrar más», en Muro y Noticias (#74). Risk: item 1 y 3.
 - T9 | S4, S9 | worker | pendiente — Registrar vistas, «Visto por N» y la lista de quiénes la vieron, en Muro y Noticias (#75). Risk: item 1, 2 y 4.
 - T10 | S6 | worker | pendiente — Encuestas: crear y votar (#77). Risk: item 1, 3 y 4.
 - T11 | S6 | worker | pendiente — Resultados y cierre de una encuesta (#77). Risk: item 2.
@@ -146,3 +146,12 @@ L19 — Correcciones de L18 como quedaron y su review (28/12). Falta probarlas e
   5. `Pages::new` toma `refresh` de `DeleteUi`, que ya lo tenía, y no lo recibe aparte.
   6. Este registro.
 - Con esto, la suite completa de la biblioteca pasó, con 1971 pruebas.
+
+L20 — T8 como quedó (28/12). Falta su review y probarlo en el navegador.
+- Se sigue el diseño aprobado, y no «las últimas primero» del pedido del padre, que lo confirmó: se ven los tres primeros comentarios y las dos primeras respuestas de cada uno, del más viejo al más nuevo, y «Mostrar N … más», debajo, trae los que siguen. No se responde a una respuesta desde la pantalla; si alguien lo pide igual, el servidor la pone bajo el mismo comentario. El contador de comentarios incluye las respuestas.
+- Diferencia con el artboard: allí «Mostrar N … más» trae todo el resto; acá trae de a 10, y el botón dice cuántos trae esa vez.
+- La migración 0055 agrega a `post_comments` el orden (`seq`, de una secuencia; los que ya existían, por `created_at` y después por `id`) y el comentario al que se responde (`parent_id`). Que haya un solo nivel, en la misma publicación y empresa, lo asegura una clave foránea compuesta con dos columnas generadas, y no un trigger: vale también con dos pedidos a la vez y del lado del comentario que ya tiene respuestas. No borra nada en cascada: eliminar un comentario elimina antes sus respuestas, en la misma transacción, y la confirmación dice cuántas son.
+- El feed trae solo los primeros de cada hilo y cuántos faltan; `more_comments` trae los que siguen a un lugar, con el permiso y la audiencia de la publicación. Al volver a leer el feed, un solo pedido trae cada hilo hasta donde estaba abierto, con un máximo de 100 por hilo: con más, sigue «Mostrar N … más», y de un comentario publicado más abajo que eso se dice «Comentario publicado.».
+- Lo que se escribe en una respuesta vive en el estado de la página, uno por comentario, y se olvida con «Cancelar» o cuando se sabe que su comentario ya no está. «Responder» en otro comentario cierra el que no tiene nada escrito y deja el que tiene. Escape cierra solo si no hay nada escrito.
+- Después de «Mostrar N … más», si el botón se va, el foco pasa al primero que trajo, como en «Cargar más» (L19); el artboard, en las respuestas, lo lleva a «Responder».
+- La suite completa de la biblioteca pasó, con 1999 pruebas.

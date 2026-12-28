@@ -155,6 +155,8 @@ mod tests {
     mod wall_feed_http;
     // The six reactions (T7 of the same).
     mod wall_reaction_http;
+    // The replies to the comments (T8 of the same).
+    mod wall_reply_http;
     // The roles screen (T8 of `odd/tasks/usuarios-roles-ajustes.md`)
     // through HTTP.
     mod roles_http;

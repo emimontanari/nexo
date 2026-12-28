@@ -9,7 +9,8 @@
 //!   comments; the card and the state of the page are those of Noticias too.
 //! - [`reactions`]: the counters of a card and its picker, for Noticias too.
 //! - [`pages`]: the feed in pages and «Cargar más», for Noticias too.
-//! - [`comment`]: the comments of a card, for Noticias too.
+//! - [`comment`]: the comments of a card and their replies, for Noticias too.
+//! - [`thread`]: which of them show, and «Mostrar N … más».
 //! - [`delete`]: the menu of a card or of a comment, which pins the first,
 //!   and the dialog that deletes either, for Noticias too.
 //! - [`edit`]: the editor that takes the place of the text of either, for
@@ -38,6 +39,7 @@ pub(crate) mod pages;
 mod reactions;
 pub(crate) mod refusal;
 pub(crate) mod target;
+mod thread;
 
 pub use data::*;
 pub(crate) use feed::{FeedUi, PostCard};

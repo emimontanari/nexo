@@ -434,7 +434,7 @@ pub(crate) fn CommentEditor(ui: EditUi) -> impl IntoView {
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
-    use crate::comms::{CommentView, FeedPage, PostView, Reaction, ReactionCount};
+    use crate::comms::{CommentView, FeedPage, PostView, Reaction, ReactionCount, Thread};
     use crate::muro::delete::{DeleteDialog, TITLE_ID};
     use crate::muro::feed::{Feed, FeedUi};
     use crate::muro::pages::FeedStale;
@@ -458,7 +458,8 @@ mod tests {
             edited: false,
             reactions: Vec::new(),
             my_reaction: None,
-            comments: Vec::new(),
+            comment_count: 0,
+            comments: Thread::default(),
         }
     }
 
@@ -706,12 +707,15 @@ mod tests {
         Target::Comment {
             comment: CommentView {
                 id: Uuid::from_u128(id),
+                seq: id as i64,
+                parent: None,
                 author_name: "Ana Ríos".into(),
                 body: "Muy\nbien".into(),
                 created_label: "hoy".into(),
                 own: true,
                 editable: true,
                 edited: false,
+                replies: Thread::default(),
             },
             post: Uuid::from_u128(7),
             pinned,
@@ -875,7 +879,7 @@ mod tests {
             };
             let mut other_comment = old.clone();
             other_comment.id = Uuid::from_u128(71);
-            edited.comments = vec![other_comment, old];
+            edited.comments.rows = vec![other_comment, old];
             let mut other = post("post", None);
             other.id = Uuid::from_u128(8);
             feed(news, vec![other, edited], |ui| {
@@ -903,7 +907,13 @@ mod tests {
                 );
                 let texts: Vec<(&str, bool)> = [(edited.body.as_str(), edited.edited)]
                     .into_iter()
-                    .chain(edited.comments.iter().map(|c| (c.body.as_str(), c.edited)))
+                    .chain(
+                        edited
+                            .comments
+                            .rows
+                            .iter()
+                            .map(|c| (c.body.as_str(), c.edited)),
+                    )
                     .collect();
                 let new = ("Son 418 casos", true);
                 let expected = if of_comment {
@@ -942,6 +952,37 @@ mod tests {
                 assert!(ui.pages.latest().unwrap().rows.is_empty());
             });
         }
+    }
+
+    /// A reply, too: it is under its comment.
+    #[test]
+    fn a_saved_reply_is_on_screen_though_the_feed_cannot_be_read_again() {
+        let of = |item: Target| match item {
+            Target::Comment { comment, .. } => comment,
+            Target::Post(_) => unreachable!(),
+        };
+        let mut reply = of(comment(700, false));
+        reply.parent = Some(Uuid::from_u128(70));
+        let mut first = of(comment(70, false));
+        first.replies.rows = vec![reply.clone()];
+        let mut post = post("post", None);
+        post.comments.rows = vec![first];
+        let item = Target::Comment {
+            comment: reply,
+            post: post.id,
+            pinned: false,
+        };
+        feed(false, vec![post], |ui| {
+            ui.editing.open(item);
+            ui.editing.body.set("Excelente".into());
+            assert_eq!(ui.editing.answered(Ok(())), None);
+            not_read_again(ui);
+            let shown = ui.pages.latest().expect("with what was saved");
+            let first = &shown.rows[0].comments.rows[0];
+            let reply = &first.replies.rows[0];
+            assert_eq!((reply.body.as_str(), reply.edited), ("Excelente", true));
+            assert_eq!((first.body.as_str(), first.edited), ("Muy\nbien", false));
+        });
     }
 
     /// Another one is edited, and saved or not, before the feed could be read

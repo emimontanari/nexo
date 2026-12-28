@@ -87,7 +87,7 @@ fn toggle(set: RwSignal<HashSet<Uuid>>, id: Uuid) {
 }
 
 /// "1 comentario", "N comentarios".
-fn comments_label(count: usize) -> String {
+fn comments_label(count: i64) -> String {
     if count == 1 {
         "1 comentario".to_string()
     } else {
@@ -245,7 +245,7 @@ pub(crate) fn PostCard(
     let body_id = format!("post-{id}-cuerpo");
     let comments_id = format!("post-{id}-comentarios");
     let audience = post.audience.text();
-    let comment_count = post.comments.len();
+    let comment_count = post.comment_count;
     let comments_controls = comments_id.clone();
     let comments_controls_count = comments_id.clone();
 
@@ -319,6 +319,7 @@ pub(crate) fn PostCard(
                     {ui.reacts.then(|| view! {
                         <Button
                             variant=ButtonVariant::Text
+                            class="max-sm:h-11"
                             attr:aria-expanded=move || if comments_open() { "true" } else { "false" }
                             attr:aria-controls=comments_controls
                             on:click=move |_| toggle(ui.open_comments, id)
@@ -333,7 +334,7 @@ pub(crate) fn PostCard(
                         aria-expanded=move || if comments_open() { "true" } else { "false" }
                         aria-controls=comments_controls_count
                         on:click=move |_| toggle(ui.open_comments, id)
-                        class="ml-auto inline-flex h-10 items-center rounded-control px-3 text-sm font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
+                        class="ml-auto inline-flex h-10 items-center rounded-control px-3 text-sm font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600 max-sm:h-11"
                     >
                         {comments_label(comment_count)}
                     </button>
@@ -343,8 +344,7 @@ pub(crate) fn PostCard(
                         comments=post.comments
                         post=id
                         pinned=post.pinned
-                        deleting=ui.deleting
-                        editing=ui.editing
+                        ui
                     />
                     {ui.reacts.then(|| view! {
                         <CommentForm post=id author=post.author_name ui=ui.commenting/>
@@ -358,7 +358,7 @@ pub(crate) fn PostCard(
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
-    use crate::comms::CommentView;
+    use crate::comms::{CommentView, Thread};
     use crate::test_support::{attr, open_tags};
 
     fn pinned_post(body: &str) -> PostView {
@@ -378,7 +378,8 @@ mod tests {
             edited: false,
             reactions: Vec::new(),
             my_reaction: None,
-            comments: Vec::new(),
+            comment_count: 0,
+            comments: Thread::default(),
         }
     }
 
@@ -419,15 +420,19 @@ mod tests {
     fn a_comment_is_edited_in_its_place() {
         let comment = |body: &str, own: bool| CommentView {
             id: Uuid::new_v4(),
+            seq: 1,
+            parent: None,
             author_name: if own { "Ana Ríos" } else { "Beto Soto" }.into(),
             body: body.into(),
             created_label: "hoy".into(),
             own,
             editable: own,
             edited: own,
+            replies: Thread::default(),
         };
         let mut post = pinned_post("Hola a todos");
-        post.comments = vec![comment("Muy bien", true), comment("Gracias", false)];
+        post.comments.rows = vec![comment("Muy bien", true), comment("Gracias", false)];
+        post.comment_count = 2;
         let render = |setup: &dyn Fn(FeedUi)| {
             let html = Owner::new().with(|| {
                 let ui = FeedUi::new(false, RwSignal::new(0));
@@ -449,7 +454,7 @@ mod tests {
         assert!(!html.contains("<textarea"), "{html}");
 
         let edited = Target::Comment {
-            comment: post.comments[0].clone(),
+            comment: post.comments.rows[0].clone(),
             post: post.id,
             pinned: true,
         };

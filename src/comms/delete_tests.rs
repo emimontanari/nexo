@@ -82,7 +82,7 @@ impl Fixture {
         as_user!(
             f,
             EmployeeWithReports,
-            add_comment(id.to_string(), "Bien".into())
+            add_comment(id.to_string(), "Bien".into(), None)
         )
         .unwrap();
         as_user!(

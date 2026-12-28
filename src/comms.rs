@@ -15,6 +15,10 @@
 //! Editing asks for what publishing or commenting asks for today. The pinned
 //! ones lead, the last one pinned first (`posts.pin_seq`); the rest, the last
 //! one published first (`posts.seq`), are read in pages ([`FeedPage`]).
+//!
+//! A comment has one level of replies (S3). Both go in the order they were
+//! written (`post_comments.seq`): the feed brings the first ones of each
+//! thread ([`Thread`]) and [`more_comments`] the ones after them.
 //! Timestamps are rendered server-side (`to_char`): the wasm build has no
 //! clock.
 
@@ -43,11 +47,48 @@ pub(crate) const NOT_FOUND: &str = "La publicación no existe.";
 /// not there.
 pub(crate) const COMMENT_NOT_FOUND: &str = "El comentario no existe.";
 
-/// A comment as shown under a post.
+/// How many comments the feed brings of each publication.
+pub const FIRST_COMMENTS: i64 = 3;
+
+/// How many replies come with each comment.
+pub const FIRST_REPLIES: i64 = 2;
+
+/// How many of a thread [`more_comments`] brings.
+pub const MORE_COMMENTS: i64 = crate::people::PAGE_SIZE;
+
+/// The most of a thread that comes when the feed is read again
+/// ([`feed_again`]).
+pub const THREAD_AGAIN_MAX: i64 = 10 * MORE_COMMENTS;
+
+/// The comments of a publication, or the replies to one of them, from one on
+/// and in the order they were written.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Thread {
+    pub rows: Vec<CommentView>,
+    /// How many come after them.
+    pub more: i64,
+    /// Where those start: after the one of this place
+    /// ([`CommentView::seq`]). `None`: there are none.
+    pub next: Option<i64>,
+}
+
+/// How far down a thread is open on the page: every one up to the place
+/// `through` ([`CommentView::seq`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Opened {
+    /// The publication, or the comment for its replies.
+    pub thread: Uuid,
+    pub through: i64,
+}
+
+/// A comment as shown under a post, or a reply as shown under a comment.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
 pub struct CommentView {
     pub id: Uuid,
+    /// Its place among all of them: the last one written has the highest.
+    pub seq: i64,
+    /// The comment it is a reply to; none when it is not one.
+    pub parent: Option<Uuid>,
     pub author_name: String,
     pub body: String,
     pub created_label: String,
@@ -57,6 +98,8 @@ pub struct CommentView {
     pub editable: bool,
     /// Whether its author changed it after writing it.
     pub edited: bool,
+    /// The first ones under it; a reply has none.
+    pub replies: Thread,
 }
 
 impl CommentView {
@@ -170,6 +213,8 @@ pub struct PostView {
     pub created_label: String,
     /// Whether its author changed it after publishing it.
     pub edited: bool,
+    /// How many comments it has, with their replies.
+    pub comment_count: i64,
     // Fetched in a second server-side pass; skipped by the row derive.
     /// Those somebody reacted with, in the order of [`Reaction::ALL`].
     #[cfg_attr(feature = "ssr", sqlx(skip))]
@@ -178,7 +223,7 @@ pub struct PostView {
     #[cfg_attr(feature = "ssr", sqlx(skip))]
     pub my_reaction: Option<Reaction>,
     #[cfg_attr(feature = "ssr", sqlx(skip))]
-    pub comments: Vec<CommentView>,
+    pub comments: Thread,
 }
 
 impl PostView {
@@ -263,9 +308,15 @@ pub async fn news_feed(after: Option<i64>) -> Result<FeedPage, ServerFnError> {
 /// The feed read again, of Noticias (`news`) or of the wall: from the top
 /// down to the publication of the place `down_to` ([`FeedPage::next`]), in
 /// one answer; at least a page, and only the first one when that is more
-/// than [`FEED_AGAIN_MAX`].
+/// than [`FEED_AGAIN_MAX`]. Each thread of `opened` comes down to where it
+/// was open, at most [`THREAD_AGAIN_MAX`] of it.
 #[server]
-pub async fn feed_again(news: bool, down_to: i64) -> Result<FeedPage, ServerFnError> {
+pub async fn feed_again(
+    news: bool,
+    down_to: i64,
+    // An empty one is not sent.
+    #[server(default)] opened: Vec<Opened>,
+) -> Result<FeedPage, ServerFnError> {
     use crate::auth::ssr::pool;
     use crate::comms::ssr as db;
     use crate::permissions::{ssr::signed_in, Permission};
@@ -278,9 +329,34 @@ pub async fn feed_again(news: bool, down_to: i64) -> Result<FeedPage, ServerFnEr
     };
     grants.check(permission)?;
     let pool = pool().await?;
-    let mut page = db::feed_again_for(&pool, &user, kind, down_to).await?;
+    let mut page = db::feed_again_for(&pool, &user, kind, down_to, &opened).await?;
     db::mark_editable(&grants, &mut page.rows);
     Ok(page)
+}
+
+/// The comments of a post after the place `after` ([`Thread::next`]), or,
+/// with `comment_id`, the replies to that one of its comments: the next
+/// [`MORE_COMMENTS`], for whoever reads the post in its feed.
+#[server]
+pub async fn more_comments(
+    post_id: String,
+    comment_id: Option<String>,
+    after: i64,
+) -> Result<Thread, ServerFnError> {
+    use crate::auth::ssr::pool;
+    use crate::comms::ssr as db;
+    use crate::permissions::ssr::signed_in;
+
+    let (user, grants) = signed_in().await?;
+    let pool = pool().await?;
+    let (Ok(post_id), Ok(comment_id)) = (
+        Uuid::parse_str(post_id.trim()),
+        comment_id.map(|id| Uuid::parse_str(id.trim())).transpose(),
+    ) else {
+        return Err(ServerFnError::new("Id inválido."));
+    };
+    let thread = db::more_comments_for(&pool, &user, &grants, post_id, comment_id, after).await;
+    crate::leaves::failures::masked("more_comments", user.tenant_id, thread)
 }
 
 /// Creates a wall post or a news item. News is admin-only; posts come
@@ -352,10 +428,16 @@ pub async fn toggle_reaction(post_id: String, kind: String) -> Result<(), Server
 }
 
 /// Adds a comment to a post: any authenticated user with an active
-/// legajo; the body follows the module-wide non-empty rule. The comment, as
-/// the feed says it to them: the page has it though it cannot read that one.
+/// legajo; the body follows the module-wide non-empty rule. With `parent_id`,
+/// a comment of that post, it is a reply to it; there is one level of them,
+/// so a reply to a reply goes beside that one. The comment, as the feed says
+/// it to them: the page has it though it cannot read that one.
 #[server]
-pub async fn add_comment(post_id: String, body: String) -> Result<CommentView, ServerFnError> {
+pub async fn add_comment(
+    post_id: String,
+    body: String,
+    parent_id: Option<String>,
+) -> Result<CommentView, ServerFnError> {
     use crate::auth::ssr::pool;
     use crate::comms::ssr as db;
     use crate::permissions::{ssr::signed_in, Permission};
@@ -363,10 +445,16 @@ pub async fn add_comment(post_id: String, body: String) -> Result<CommentView, S
     let (user, grants) = signed_in().await?;
     grants.check_own(Permission::WallReact)?;
     let pool = pool().await?;
-    let Some(post_id) = Uuid::parse_str(post_id.trim()).ok() else {
+    let (Ok(post_id), Ok(parent_id)) = (
+        Uuid::parse_str(post_id.trim()),
+        parent_id.map(|id| Uuid::parse_str(id.trim())).transpose(),
+    ) else {
         return Err(ServerFnError::new("Id inválido."));
     };
-    let mut comment = db::add_comment_for(&pool, &user, post_id, &body).await?;
+    let mut comment = match parent_id {
+        None => db::add_comment_for(&pool, &user, post_id, &body).await?,
+        Some(parent) => db::add_reply_for(&pool, &user, post_id, parent, &body).await?,
+    };
     db::mark_comment_editable(&grants, &mut comment);
     Ok(comment)
 }
@@ -449,7 +537,8 @@ pub async fn edit_comment(comment_id: String, body: String) -> Result<(), Server
     crate::leaves::failures::masked("edit_comment", user.tenant_id, edited)
 }
 
-/// Deletes a comment: its author, or whoever holds «Moderar el muro» (S8).
+/// Deletes a comment, with its replies, or a reply: its author, or whoever
+/// holds «Moderar el muro» (S8).
 #[server]
 pub async fn delete_comment(comment_id: String) -> Result<(), ServerFnError> {
     use crate::auth::ssr::pool;
@@ -472,11 +561,12 @@ pub async fn delete_comment(comment_id: String) -> Result<(), ServerFnError> {
 #[cfg(feature = "ssr")]
 pub mod ssr {
     use super::{
-        same_text, Audience, AudienceLabel, CommentView, FeedPage, PostView, Reaction,
-        ReactionCount, COMMENT_NOT_FOUND, FEED_AGAIN_MAX, NOT_FOUND,
+        same_text, Audience, AudienceLabel, CommentView, FeedPage, Opened, PostView, Reaction,
+        ReactionCount, Thread, COMMENT_NOT_FOUND, FEED_AGAIN_MAX, FIRST_COMMENTS, FIRST_REPLIES,
+        MORE_COMMENTS, NOT_FOUND, THREAD_AGAIN_MAX,
     };
     use crate::auth::AuthUser;
-    use crate::leaves::clock::{time_zone, time_zone_in};
+    use crate::leaves::clock::time_zone_in;
     use crate::people::PAGE_SIZE;
     use crate::permissions::roles::DENIED;
     use crate::permissions::ssr::{over_company, AdminOnly, Grants};
@@ -502,7 +592,9 @@ pub mod ssr {
                COALESCE(p.author_id = $2 AND NOT p.automatic, FALSE) AS own, \
                p.pinned, \
                to_char(p.created_at AT TIME ZONE $5, 'DD/MM HH24:MI') AS created_label, \
-               p.edited_at IS NOT NULL AS edited \
+               p.edited_at IS NOT NULL AS edited, \
+               (SELECT count(*) FROM post_comments c \
+                WHERE c.post_id = p.id AND c.tenant_id = p.tenant_id) AS comment_count \
         FROM posts p \
         JOIN employees e ON e.id = p.author_id AND e.tenant_id = p.tenant_id";
 
@@ -541,12 +633,12 @@ pub mod ssr {
         post: PostView,
     }
 
-    /// A comment row with its post id, for grouping (the shared
-    /// `CommentView` deliberately omits the post id).
+    /// A comment as it is read, without its replies.
     #[derive(sqlx::FromRow)]
     struct CommentRow {
-        post_id: Uuid,
         id: Uuid,
+        seq: i64,
+        parent_id: Option<Uuid>,
         author_name: String,
         body: String,
         created_label: String,
@@ -559,22 +651,37 @@ pub mod ssr {
         fn from(row: CommentRow) -> Self {
             CommentView {
                 id: row.id,
+                seq: row.seq,
+                parent: row.parent_id,
                 author_name: row.author_name,
                 body: row.body,
                 created_label: row.created_label,
                 own: row.own,
                 editable: false,
                 edited: row.edited,
+                replies: Thread::default(),
             }
         }
     }
 
+    /// A comment in its thread: the publication, or the comment it is a
+    /// reply to.
+    #[derive(sqlx::FromRow)]
+    struct ThreadRow {
+        thread: Uuid,
+        /// How many there are in it, from where it is read.
+        total: i64,
+        #[sqlx(flatten)]
+        comment: CommentRow,
+    }
+
     /// The [`CommentRow`]s of `comments`, those of the table or some of
-    /// them, as the legajo `$3` reads them, dated in the zone `$4`. The join
-    /// only takes authors of the comment's own tenant.
-    fn select_comments(comments: &str) -> String {
+    /// them, as the legajo `$3` reads them, dated in the zone `$4`; and the
+    /// columns `also` of each. The join only takes authors of the comment's
+    /// own tenant.
+    fn select_comments(comments: &str, also: &str) -> String {
         format!(
-            "SELECT c.post_id, c.id, \
+            "SELECT {also} c.id, c.seq, c.parent_id, \
                     (e.first_name || ' ' || e.last_name) AS author_name, \
                     c.body, \
                     to_char(c.created_at AT TIME ZONE $4, 'DD/MM HH24:MI') AS created_label, \
@@ -594,21 +701,36 @@ pub mod ssr {
         }
     }
 
+    /// What reading the feed of `kind` asks for.
+    fn reading(kind: &str) -> Permission {
+        if kind == "news" {
+            Permission::NewsView
+        } else {
+            Permission::WallView
+        }
+    }
+
     /// Marks what the reader of `posts`, who holds `grants`, may edit, as
     /// [`edit_post_for`] and [`edit_comment_for`] answer: theirs, while they
     /// may publish or comment.
     pub fn mark_editable(grants: &Grants, posts: &mut [PostView]) {
         for post in posts {
             post.editable = post.own && grants.holds(publishing(&post.kind));
-            for comment in &mut post.comments {
-                mark_comment_editable(grants, comment);
-            }
+            mark_thread_editable(grants, &mut post.comments);
         }
     }
 
-    /// [`mark_editable`] of one comment.
+    /// [`mark_editable`] of each comment of a thread.
+    fn mark_thread_editable(grants: &Grants, thread: &mut Thread) {
+        for comment in &mut thread.rows {
+            mark_comment_editable(grants, comment);
+        }
+    }
+
+    /// [`mark_editable`] of one comment, and of its replies.
     pub fn mark_comment_editable(grants: &Grants, comment: &mut CommentView) {
         comment.editable = comment.own && grants.holds(Permission::WallReact);
+        mark_thread_editable(grants, &mut comment.replies);
     }
 
     /// What is read of a feed.
@@ -624,27 +746,29 @@ pub mod ssr {
     /// of the caller's tenant only: every one for Administrador, those they
     /// read ([`reads`]) for anyone else, and so the total. The first one
     /// (without `after`) leads with every pinned one, the last one pinned
-    /// first; no other has any. Comments ride along: they are visible to
-    /// everyone who can see the post. What may be edited is
-    /// [`mark_editable`]'s.
+    /// first; no other has any. The first comments ride along
+    /// ([`attach_comments`]): they are visible to everyone who can see the
+    /// post. What may be edited is [`mark_editable`]'s.
     pub async fn feed_for(
         pool: &PgPool,
         user: &AuthUser,
         kind: &str,
         after: Option<i64>,
     ) -> Result<FeedPage, ServerFnError> {
-        read_feed(pool, user, kind, Part::Page(after)).await
+        read_feed(pool, user, kind, Part::Page(after), &[]).await
     }
 
     /// [`super::feed_again`] for `user`: as the first page of [`feed_for`],
-    /// but down to the place `down_to`.
+    /// but down to the place `down_to`, and each thread of `opened` down to
+    /// its own.
     pub async fn feed_again_for(
         pool: &PgPool,
         user: &AuthUser,
         kind: &str,
         down_to: i64,
+        opened: &[Opened],
     ) -> Result<FeedPage, ServerFnError> {
-        read_feed(pool, user, kind, Part::DownTo(down_to)).await
+        read_feed(pool, user, kind, Part::DownTo(down_to), opened).await
     }
 
     async fn read_feed(
@@ -652,19 +776,16 @@ pub mod ssr {
         user: &AuthUser,
         kind: &str,
         part: Part,
+        opened: &[Opened],
     ) -> Result<FeedPage, ServerFnError> {
-        let permission = if kind == "news" {
-            Permission::NewsView
-        } else {
-            Permission::WallView
-        };
-        let whole = over_company(user, permission);
+        let whole = over_company(user, reading(kind));
         let kept = format!(
             "{POST_SELECT} WHERE p.kind = $1 AND p.tenant_id = $3 AND ($4 OR {})",
             reads("$2")
         );
-        // The pinned ones, the rest and the total of one snapshot: one pinned
-        // or unpinned between two reads is neither twice nor missing.
+        // The pinned ones, the rest, the total and the comments of one
+        // snapshot: one pinned or unpinned between two reads is neither twice
+        // nor missing.
         let mut tx = pool.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *tx)
@@ -728,14 +849,14 @@ pub mod ssr {
             .bind(&zone)
             .fetch_one(&mut *tx)
             .await?;
-        tx.commit().await?;
         let more = rest.len() > size as usize;
         rest.truncate(size as usize);
         let next = rest.last().filter(|_| more).map(|last| last.seq);
         posts.extend(rest.into_iter().map(|row| row.post));
+        attach_comments(&mut tx, user, &zone, opened, &mut posts).await?;
+        tx.commit().await?;
         attach_audiences(pool, user, &mut posts).await?;
         attach_reactions(pool, user, &mut posts).await?;
-        attach_comments(pool, user, &zone, &mut posts).await?;
         Ok(FeedPage {
             rows: posts,
             total: total.max(0) as u64,
@@ -798,40 +919,177 @@ pub mod ssr {
         Ok(())
     }
 
-    /// Attaches each post's comments, oldest first and dated in `zone`, in
-    /// one extra query.
-    /// Only comments (and authors) of `user`'s tenant are taken, so a row
-    /// linked across tenants never surfaces. Those of the same instant go by
-    /// id: an edit, which rewrites the row, does not move it.
+    /// Attaches to each post its first comments, dated in `zone`, and to each
+    /// of those its first replies; of the threads of `opened`, every one down
+    /// to where it was open.
     async fn attach_comments(
-        pool: &PgPool,
+        conn: &mut PgConnection,
         user: &AuthUser,
         zone: &str,
+        opened: &[Opened],
         posts: &mut [PostView],
     ) -> Result<(), ServerFnError> {
-        if posts.is_empty() {
-            return Ok(());
-        }
         let post_ids: Vec<Uuid> = posts.iter().map(|post| post.id).collect();
-        let rows = sqlx::query_as::<_, CommentRow>(&format!(
-            "{} WHERE c.post_id = ANY($1) AND c.tenant_id = $2 \
-             ORDER BY c.post_id, c.created_at, c.id",
-            select_comments("post_comments")
+        let first = Slice {
+            after: None,
+            size: FIRST_COMMENTS,
+            opened,
+        };
+        let mut threads = threads(&mut *conn, user, zone, &post_ids, None, first).await?;
+        attach_replies(conn, user, zone, opened, &post_ids, threads.values_mut()).await?;
+        for post in posts {
+            post.comments = threads.remove(&post.id).unwrap_or_default();
+        }
+        Ok(())
+    }
+
+    /// Attaches to each comment of `threads`, of the publications
+    /// `post_ids`, its first replies, as [`attach_comments`].
+    async fn attach_replies(
+        conn: &mut PgConnection,
+        user: &AuthUser,
+        zone: &str,
+        opened: &[Opened],
+        post_ids: &[Uuid],
+        threads_of: impl Iterator<Item = &mut Thread>,
+    ) -> Result<(), ServerFnError> {
+        let mut comments: Vec<&mut CommentView> =
+            threads_of.flat_map(|thread| &mut thread.rows).collect();
+        let ids: Vec<Uuid> = comments.iter().map(|comment| comment.id).collect();
+        let first = Slice {
+            after: None,
+            size: FIRST_REPLIES,
+            opened,
+        };
+        let mut replies = threads(conn, user, zone, post_ids, Some(&ids), first).await?;
+        for comment in &mut comments {
+            comment.replies = replies.remove(&comment.id).unwrap_or_default();
+        }
+        Ok(())
+    }
+
+    /// What is read of each of some threads.
+    struct Slice<'a> {
+        /// Only those after this place.
+        after: Option<i64>,
+        /// So many.
+        size: i64,
+        /// Or, of one of these, every one down to where it was open, at most
+        /// [`THREAD_AGAIN_MAX`].
+        opened: &'a [Opened],
+    }
+
+    /// A slice of the comments of each of the publications `posts`, or, with
+    /// `comments`, of the replies to each of those that are of one of
+    /// `posts`; without the replies to them. They go by `seq`, never by date:
+    /// an edit, which rewrites the row, does not move one. Only comments (and
+    /// authors) of `user`'s tenant are taken, so a row linked across tenants
+    /// never surfaces. Who may read `posts` is the caller's to know.
+    async fn threads(
+        conn: &mut PgConnection,
+        user: &AuthUser,
+        zone: &str,
+        posts: &[Uuid],
+        comments: Option<&[Uuid]>,
+        slice: Slice<'_>,
+    ) -> Result<BTreeMap<Uuid, Thread>, ServerFnError> {
+        // Said twice, a thread would come twice.
+        let opened: BTreeMap<Uuid, i64> = slice
+            .opened
+            .iter()
+            .map(|of| (of.thread, of.through))
+            .collect();
+        let (opened, through): (Vec<Uuid>, Vec<i64>) = opened.into_iter().unzip();
+        let rows = sqlx::query_as::<_, ThreadRow>(&format!(
+            "WITH placed AS ( \
+                 SELECT c.*, COALESCE(c.parent_id, c.post_id) AS thread, \
+                        row_number() OVER (PARTITION BY COALESCE(c.parent_id, c.post_id) \
+                                           ORDER BY c.seq) AS place, \
+                        count(*) OVER (PARTITION BY COALESCE(c.parent_id, c.post_id)) AS total \
+                 FROM post_comments c \
+                 WHERE c.post_id = ANY($1) AND c.tenant_id = $2 \
+                   AND (($5::uuid[] IS NULL AND c.parent_id IS NULL) OR c.parent_id = ANY($5)) \
+                   AND ($6::bigint IS NULL OR c.seq > $6)) \
+             {} \
+             LEFT JOIN unnest($8::uuid[], $9::bigint[]) AS o (thread, through) \
+                    ON o.thread = c.thread \
+             WHERE c.place <= $7 OR (c.seq <= o.through AND c.place <= $10) \
+             ORDER BY c.seq",
+            select_comments("placed", "c.thread, c.total,")
         ))
-        .bind(&post_ids)
+        .bind(posts)
         .bind(user.tenant_id)
         .bind(user.employee_id)
         .bind(zone)
-        .fetch_all(pool)
+        .bind(comments)
+        .bind(slice.after)
+        .bind(slice.size)
+        .bind(&opened)
+        .bind(&through)
+        .bind(THREAD_AGAIN_MAX)
+        .fetch_all(conn)
         .await?;
-        let mut by_post: BTreeMap<Uuid, Vec<CommentView>> = BTreeMap::new();
+        let mut threads: BTreeMap<Uuid, Thread> = BTreeMap::new();
         for row in rows {
-            by_post.entry(row.post_id).or_default().push(row.into());
+            let thread = threads.entry(row.thread).or_default();
+            thread.rows.push(row.comment.into());
+            thread.more = row.total - thread.rows.len() as i64;
+            let last = thread.rows.last().map(|last| last.seq);
+            thread.next = last.filter(|_| thread.more > 0);
         }
-        for post in posts.iter_mut() {
-            post.comments = by_post.remove(&post.id).unwrap_or_default();
+        Ok(threads)
+    }
+
+    /// [`super::more_comments`] for `user`, who holds `grants`: those of a
+    /// publication they do not see are refused like those of one that does
+    /// not exist. The replies to a comment that is not of that publication
+    /// are none.
+    pub async fn more_comments_for(
+        pool: &PgPool,
+        user: &AuthUser,
+        grants: &Grants,
+        post_id: Uuid,
+        comment_id: Option<Uuid>,
+        after: i64,
+    ) -> Result<Thread, ServerFnError> {
+        let mut conn = pool.acquire().await?;
+        let kind: Option<String> =
+            sqlx::query_scalar(&format!("SELECT p.kind FROM {}", visible_post()))
+                .bind(post_id)
+                .bind(user.tenant_id)
+                .bind(over_company(user, Permission::WallView))
+                .bind(user.employee_id)
+                .fetch_optional(&mut *conn)
+                .await?;
+        let Some(kind) = kind else {
+            return Err(ServerFnError::new(NOT_FOUND));
+        };
+        grants.check(reading(&kind))?;
+        let zone = time_zone_in(&mut conn, user.tenant_id).await?;
+        let next = Slice {
+            after: Some(after),
+            size: MORE_COMMENTS,
+            opened: &[],
+        };
+        let of = comment_id.as_slice();
+        let of = comment_id.is_some().then_some(of);
+        let mut threads = threads(&mut conn, user, &zone, &[post_id], of, next).await?;
+        if comment_id.is_none() {
+            attach_replies(
+                &mut conn,
+                user,
+                &zone,
+                &[],
+                &[post_id],
+                threads.values_mut(),
+            )
+            .await?;
         }
-        Ok(())
+        let mut thread = threads
+            .remove(&comment_id.unwrap_or(post_id))
+            .unwrap_or_default();
+        mark_thread_editable(grants, &mut thread);
+        Ok(thread)
     }
 
     /// Creates a post or news item under the module rules: the news
@@ -995,7 +1253,7 @@ pub mod ssr {
 
     /// [`super::delete_comment`] for `actor`, who holds `grants`: one they
     /// see and may not delete is refused with the permission error, and
-    /// nothing is written.
+    /// nothing is written. Its replies go with it, whoever wrote them.
     pub async fn delete_comment_for(
         pool: &PgPool,
         actor: &AuthUser,
@@ -1007,11 +1265,18 @@ pub mod ssr {
         if !own {
             grants.check(Permission::WallModerate)?;
         }
-        sqlx::query("DELETE FROM post_comments WHERE tenant_id = $1 AND id = $2")
-            .bind(actor.tenant_id)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+        // Its replies first: nothing takes them with it, and none arrives
+        // while it is locked.
+        for delete in [
+            "DELETE FROM post_comments WHERE tenant_id = $1 AND parent_id = $2",
+            "DELETE FROM post_comments WHERE tenant_id = $1 AND id = $2",
+        ] {
+            sqlx::query(delete)
+                .bind(actor.tenant_id)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -1220,27 +1485,80 @@ pub mod ssr {
         post_id: Uuid,
         body: &str,
     ) -> Result<CommentView, ServerFnError> {
+        write_comment(pool, actor, post_id, None, body).await
+    }
+
+    /// Adds a reply to `parent`, a comment of `post_id` or a reply to one,
+    /// beside which it goes, under the rules of [`add_comment_for`]. One that
+    /// is not of that post is refused like one that does not exist.
+    pub async fn add_reply_for(
+        pool: &PgPool,
+        actor: &AuthUser,
+        post_id: Uuid,
+        parent: Uuid,
+        body: &str,
+    ) -> Result<CommentView, ServerFnError> {
+        write_comment(pool, actor, post_id, Some(parent), body).await
+    }
+
+    async fn write_comment(
+        pool: &PgPool,
+        actor: &AuthUser,
+        post_id: Uuid,
+        parent: Option<Uuid>,
+        body: &str,
+    ) -> Result<CommentView, ServerFnError> {
         let author_id = active_employee_id(pool, actor).await?;
         let body = validated_comment_body(body)?;
-        ensure_post_visible(pool, actor, post_id).await?;
-        let zone = time_zone(pool, actor.tenant_id).await?;
+        let mut tx = pool.begin().await?;
+        ensure_post_visible(&mut *tx, actor, post_id).await?;
+        let parent = match parent {
+            None => None,
+            Some(parent) => Some(lock_top(&mut tx, actor, post_id, parent).await?),
+        };
+        let zone = time_zone_in(&mut tx, actor.tenant_id).await?;
         // Written and read at once: one written is never answered as failed
         // because it could not be read.
         let row = sqlx::query_as::<_, CommentRow>(&format!(
             "WITH written AS ( \
-                 INSERT INTO post_comments (tenant_id, post_id, author_id, body) \
-                 VALUES ($2, $1, $3, $5) RETURNING *) \
+                 INSERT INTO post_comments (tenant_id, post_id, author_id, body, parent_id) \
+                 VALUES ($2, $1, $3, $5, $6) RETURNING *) \
              {}",
-            select_comments("written")
+            select_comments("written", "")
         ))
         .bind(post_id)
         .bind(actor.tenant_id)
         .bind(author_id)
         .bind(&zone)
         .bind(&body)
-        .fetch_one(pool)
+        .bind(parent)
+        .fetch_one(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(row.into())
+    }
+
+    /// The comment of `post_id` that a reply to `answered` goes under: that
+    /// one, or the one it is a reply to. It stays locked: it is not deleted
+    /// meanwhile, and its replies take their places one after the other.
+    async fn lock_top(
+        conn: &mut PgConnection,
+        actor: &AuthUser,
+        post_id: Uuid,
+        answered: Uuid,
+    ) -> Result<Uuid, ServerFnError> {
+        let top: Option<Uuid> = sqlx::query_scalar(
+            "SELECT top.id FROM post_comments c \
+             JOIN post_comments top ON top.id = COALESCE(c.parent_id, c.id) \
+             WHERE c.id = $1 AND c.post_id = $2 AND c.tenant_id = $3 \
+             FOR UPDATE OF top",
+        )
+        .bind(answered)
+        .bind(post_id)
+        .bind(actor.tenant_id)
+        .fetch_optional(conn)
+        .await?;
+        top.ok_or_else(|| ServerFnError::new(COMMENT_NOT_FOUND))
     }
 
     /// The caller's linked employee id, requiring an ACTIVE legajo
@@ -1273,21 +1591,24 @@ pub mod ssr {
     /// (the FK would only surface a database message): a missing post,
     /// another tenant's, or, for non-admins, one they do not read
     /// ([`reads`]). Same error for all, so a hidden post's existence never
-    /// leaks.
-    async fn ensure_post_visible(
-        pool: &PgPool,
+    /// leaks. In a transaction it stays there until its end: whoever deletes
+    /// one locks it before its comments, and so does whoever replies to one.
+    async fn ensure_post_visible<'e>(
+        executor: impl PgExecutor<'e>,
         actor: &AuthUser,
         post_id: Uuid,
     ) -> Result<(), ServerFnError> {
-        let (visible,): (bool,) =
-            sqlx::query_as(&format!("SELECT EXISTS (SELECT 1 FROM {})", visible_post()))
-                .bind(post_id)
-                .bind(actor.tenant_id)
-                .bind(over_company(actor, Permission::WallReact))
-                .bind(actor.employee_id)
-                .fetch_one(pool)
-                .await?;
-        if !visible {
+        let visible: Option<Uuid> = sqlx::query_scalar(&format!(
+            "SELECT p.id FROM {} FOR KEY SHARE OF p",
+            visible_post()
+        ))
+        .bind(post_id)
+        .bind(actor.tenant_id)
+        .bind(over_company(actor, Permission::WallReact))
+        .bind(actor.employee_id)
+        .fetch_optional(executor)
+        .await?;
+        if visible.is_none() {
             return Err(ServerFnError::new(NOT_FOUND));
         }
         Ok(())
@@ -1587,6 +1908,8 @@ mod migration_0052_tests;
 mod migration_0053_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod migration_0054_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod migration_0055_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod pin_tests;
 
@@ -2244,7 +2567,7 @@ mod tests {
             .map(|post| {
                 (
                     post.body.clone(),
-                    post.comments.iter().map(|c| c.body.clone()).collect(),
+                    post.comments.rows.iter().map(|c| c.body.clone()).collect(),
                     post.reaction_count(),
                 )
             })
@@ -2318,6 +2641,7 @@ mod tests {
         assert_eq!(
             b_post
                 .comments
+                .rows
                 .iter()
                 .map(|c| c.body.as_str())
                 .collect::<Vec<_>>(),
@@ -2399,6 +2723,7 @@ mod tests {
         assert_eq!(
             b_post
                 .comments
+                .rows
                 .iter()
                 .map(|c| c.body.as_str())
                 .collect::<Vec<_>>(),

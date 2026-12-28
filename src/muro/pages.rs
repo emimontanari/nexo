@@ -29,7 +29,7 @@ use super::focus::{first_in_sight, focus_back};
 use super::reactions::ReactUi;
 use super::refusal::{refused, why};
 use super::target::card_id;
-use crate::comms::{feed_again, news_feed, wall_feed, FeedPage, PostView};
+use crate::comms::{feed_again, news_feed, wall_feed, FeedPage, Opened, PostView};
 use crate::people::PAGE_SIZE;
 use crate::ui::{
     Button, ButtonSize, ButtonVariant, LoadMoreFooter, Page, Paging, Skeleton, SkeletonKind,
@@ -149,7 +149,12 @@ impl Pages {
             let answer = read_down(
                 // The page may be gone meanwhile.
                 move || self.floor.try_get_untracked().unwrap_or(NOT_LOADED),
-                move |down_to| feed_again(self.news, down_to),
+                move |down_to| {
+                    read_opened(
+                        move || self.commenting.threads.opened(),
+                        move |opened| feed_again(self.news, down_to, opened),
+                    )
+                },
             )
             .await;
             self.answered(asked, answer);
@@ -228,11 +233,13 @@ impl Pages {
     fn on_screen(self) -> Option<FeedPage> {
         let paging = self.showing.get_untracked()?;
         let floor = self.floor.get_untracked();
-        paging.try_with_untracked(|paging| FeedPage {
+        let mut page = paging.try_with_untracked(|paging| FeedPage {
             rows: paging.rows().to_vec(),
             total: paging.total(),
             next: (floor != TO_THE_END).then_some(floor),
-        })
+        })?;
+        self.commenting.threads.write_in(&mut page.rows);
+        Some(page)
     }
 
     /// Asks for the page after `after`.
@@ -280,6 +287,26 @@ where
         let down_to = floor();
         let feed = read(down_to).await?;
         if floor() >= down_to {
+            return Ok(feed);
+        }
+    }
+}
+
+/// The feed `read` brings with each thread down to where `opened` says;
+/// once more when more of one came meanwhile, which would be lost. Nothing is
+/// open once the page left.
+async fn read_opened<F>(
+    opened: impl Fn() -> Option<Vec<Opened>>,
+    read: impl Fn(Vec<Opened>) -> F,
+) -> Result<FeedPage, ServerFnError>
+where
+    F: Future<Output = Result<FeedPage, ServerFnError>>,
+{
+    loop {
+        let before = opened();
+        let feed = read(before.clone().unwrap_or_default()).await?;
+        let now = opened();
+        if now.is_none() || now == before {
             return Ok(feed);
         }
     }
@@ -435,6 +462,7 @@ pub(crate) fn FeedEnd(listing: Listing) -> impl IntoView {
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
+    use crate::comms::Thread;
     use crate::muro::FeedUi;
     use crate::segments::audience::AudienceLabel;
     use crate::test_support::{attr, has_class, nesting_violations, open_tags};
@@ -457,7 +485,8 @@ mod tests {
             edited: false,
             reactions: Vec::new(),
             my_reaction: None,
-            comments: Vec::new(),
+            comment_count: 0,
+            comments: Thread::default(),
         }
     }
 
@@ -501,6 +530,41 @@ mod tests {
         let refused = |_| async { Err(ServerFnError::new("Sin conexión")) };
         let failed = read_down(|| 4, refused).await.unwrap_err();
         assert!(failed.to_string().contains("Sin conexión"), "{failed}");
+    }
+
+    /// It asks for each thread down to where it is open; once more when more
+    /// of one came meanwhile.
+    #[tokio::test]
+    async fn read_again_it_asks_for_what_is_open() {
+        use std::cell::{Cell, RefCell};
+        let down_to = |through: i64| {
+            Some(vec![Opened {
+                thread: Uuid::from_u128(7),
+                through,
+            }])
+        };
+        let none = || Some(Vec::new());
+        // What is open, before and after each request.
+        for (states, expected) in [
+            (vec![none(), none()], vec![none()]),
+            (vec![down_to(5), down_to(5)], vec![down_to(5)]),
+            (
+                vec![none(), down_to(5), down_to(5)],
+                vec![none(), down_to(5)],
+            ),
+            // The page left.
+            (vec![down_to(5), None], vec![down_to(5)]),
+        ] {
+            let (done, asked) = (Cell::new(0), RefCell::new(Vec::new()));
+            let read = |opened: Vec<Opened>| {
+                asked.borrow_mut().push(Some(opened));
+                done.set(done.get() + 1);
+                async { Ok(page([9], 1, None)) }
+            };
+            let feed = read_opened(|| states[done.get()].clone(), read).await;
+            assert_eq!(places(&feed.unwrap().rows), [9]);
+            assert_eq!(*asked.borrow(), expected);
+        }
     }
 
     /// When it cannot be read again, what is on screen stays, with its next

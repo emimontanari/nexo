@@ -1475,7 +1475,15 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 || x.as_str() == "posts|seq|bigint"
                 // 0054 (the six reactions, T7 of the same) too: which of
                 // them each one is; its CHECK adds no other column.
-                || x.as_str() == "post_reactions|kind|text"),
+                || x.as_str() == "post_reactions|kind|text"
+                // 0055 (the replies to a comment, T8 of the same) too: the
+                // place of a comment, the one it is a reply to, and the two
+                // columns of its key that say the level of each; its
+                // sequence, unique keys and index add no other column.
+                || x.as_str() == "post_comments|seq|bigint"
+                || x.as_str() == "post_comments|parent_id|uuid"
+                || x.as_str() == "post_comments|is_reply|boolean"
+                || x.as_str() == "post_comments|parent_is_reply|boolean"),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

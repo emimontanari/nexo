@@ -6,6 +6,7 @@ use leptos::prelude::ServerFnError;
 use uuid::Uuid;
 
 use super::refusal::refused;
+use super::thread::Under;
 use crate::comms::{CommentView, PostView, COMMENT_NOT_FOUND, NOT_FOUND};
 
 /// A publication or a comment, as it was when it was chosen.
@@ -73,8 +74,15 @@ impl Target {
                     post.edited = new.edited;
                 }
             }
-            Target::Comment { comment: new, .. } => {
-                let mut comments = posts.iter_mut().flat_map(|post| &mut post.comments);
+            Target::Comment {
+                comment: new, post, ..
+            } => {
+                let under = Under {
+                    post,
+                    comment: new.parent,
+                };
+                let thread = under.thread_in(posts);
+                let mut comments = thread.into_iter().flat_map(|thread| &mut thread.rows);
                 if let Some(comment) = comments.find(|comment| comment.id == new.id) {
                     comment.body = new.body;
                     comment.edited = new.edited;
@@ -96,6 +104,11 @@ impl Target {
             Target::Post(post) => &post.author_name,
             Target::Comment { comment, .. } => &comment.author_name,
         }
+    }
+
+    /// Whether it is a reply to a comment.
+    pub fn is_reply(&self) -> bool {
+        matches!(self, Target::Comment { comment, .. } if comment.parent.is_some())
     }
 
     /// Whether the viewer wrote it.
@@ -126,7 +139,7 @@ impl Target {
     pub fn menu_id(&self) -> String {
         match self {
             Target::Post(post) => format!("post-{}-acciones", post.id),
-            Target::Comment { comment, .. } => format!("comentario-{}-acciones", comment.id),
+            Target::Comment { comment, .. } => format!("{}-acciones", comment_id(comment.id)),
         }
     }
 
@@ -149,6 +162,7 @@ impl Target {
     pub fn already_gone(&self) -> &'static str {
         match self {
             Target::Post(_) => "La publicación ya había sido eliminada.",
+            Target::Comment { .. } if self.is_reply() => "La respuesta ya había sido eliminada.",
             Target::Comment { .. } => "El comentario ya había sido eliminado.",
         }
     }
@@ -157,6 +171,12 @@ impl Target {
 /// Id of the card of `post`, which may take the focus.
 pub(crate) fn card_id(post: Uuid) -> String {
     format!("post-{post}")
+}
+
+/// Id of the comment or the reply `comment` in its card, which may take the
+/// focus.
+pub(super) fn comment_id(comment: Uuid) -> String {
+    format!("comentario-{comment}")
 }
 
 /// Id of the button that opens the comments of `post` and says how many

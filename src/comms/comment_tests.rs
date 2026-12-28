@@ -46,9 +46,20 @@ impl Fixture {
         in_session(&self.pool, token, || delete_comment(id.to_string())).await
     }
 
-    /// The comments of `post`, as `who` reads them.
+    /// The comments of `post`, as `who` reads them: those of the feed and
+    /// the ones after them.
     async fn comments(&self, who: Situation, post: Uuid) -> Vec<CommentView> {
-        self.read(who, post).await.comments
+        let Thread { mut rows, next, .. } = self.read(who, post).await.comments;
+        let (token, mut next) = (&self.w.get(who).token, next);
+        while let Some(after) = next {
+            let more = in_session(&self.pool, token, || {
+                more_comments(post.to_string(), None, after)
+            });
+            let more = more.await.unwrap();
+            rows.extend(more.rows);
+            next = more.next;
+        }
+        rows
     }
 
     /// Every row but the comment `id`, and what an edit leaves of it.
@@ -249,7 +260,7 @@ async fn a_new_comment_is_answered_as_the_feed_says_it(pool: sqlx::PgPool) {
         for who in [ANA, BETO] {
             let token = &f.w.get(who).token;
             let answer = in_session(&pool, token, || {
-                add_comment(post.to_string(), "  Muy\nbien ".into())
+                add_comment(post.to_string(), "  Muy\nbien ".into(), None)
             });
             let answer = to_value(answer.await.unwrap()).unwrap();
             let id = &answer["id"];
@@ -331,7 +342,9 @@ async fn an_edited_comment_is_required_and_has_a_limit(pool: sqlx::PgPool) {
     let whole = f.stored().await;
     let add = |body: String| {
         let token = &f.w.get(BETO).token;
-        in_session(&f.pool, token, move || add_comment(post.to_string(), body))
+        in_session(&f.pool, token, move || {
+            add_comment(post.to_string(), body, None)
+        })
     };
     for (body, why) in [
         (String::new(), "El comentario no puede estar vacío."),
@@ -390,9 +403,11 @@ async fn the_comments_keep_their_order(pool: sqlx::PgPool) {
     let first = f.comment_of(post).await;
     let author = &f.w.get(BETO).token;
     for body in ["Dos", "Tres", "Cuatro", "Cinco"] {
-        in_session(&pool, author, || add_comment(post.to_string(), body.into()))
-            .await
-            .unwrap();
+        in_session(&pool, author, || {
+            add_comment(post.to_string(), body.into(), None)
+        })
+        .await
+        .unwrap();
     }
     sqlx::query(
         "UPDATE post_comments SET created_at = CASE WHEN id = $1 \

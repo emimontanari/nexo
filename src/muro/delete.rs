@@ -49,8 +49,9 @@ pub(crate) struct DeleteUi {
     /// The last one awaited since the feed was read again, for «Reintentar»
     /// ([`Self::awaits_again`]): its card may have been back already.
     acted: RwSignal<Option<(Uuid, String)>>,
-    /// The publications deleted from here, or that the server said are not
-    /// there, since the feed was read again ([`Self::take_gone`]).
+    /// The publications and the comments deleted from here, or that the
+    /// server said are not there, since the feed was read again
+    /// ([`Self::take_gone`]).
     gone: RwSignal<Vec<Uuid>>,
     toasts: Toasts,
     /// Whether the viewer holds «Moderar el muro» (what the shell brought).
@@ -130,25 +131,29 @@ impl DeleteUi {
                 self.is_gone(post.id);
                 self.awaits(item);
             }
-            Target::Comment { post, .. } => self.awaits_in(*post, comments_button_id(*post)),
+            Target::Comment { comment, post, .. } => {
+                self.is_gone(comment.id);
+                self.awaits_in(*post, comments_button_id(*post));
+            }
         }
         self.reload();
         self.say(match item {
             _ if before => item.already_gone(),
             Target::Post(_) => "Publicación eliminada.",
+            Target::Comment { .. } if item.is_reply() => "Respuesta eliminada.",
             Target::Comment { .. } => "Comentario eliminado.",
         });
     }
 
-    /// The publication `post` was deleted, or the server said that it is not
-    /// there.
-    pub(super) fn is_gone(self, post: Uuid) {
-        self.gone.update(|gone| gone.push(post));
+    /// The publication or the comment `id` was deleted, or the server said
+    /// that it is not there.
+    pub(super) fn is_gone(self, id: Uuid) {
+        self.gone.update(|gone| gone.push(id));
     }
 
-    /// The feed was read again: takes the publications known to be gone since
-    /// the last time. Of any other that it does not bring, only its end says
-    /// that it is not below.
+    /// The feed was read again: takes those known to be gone since the last
+    /// time. Of any other that it does not bring, only its end says that it
+    /// is not below.
     pub(super) fn take_gone(self) -> Vec<Uuid> {
         let gone = self.gone.get_untracked();
         self.gone.set(Vec::new());
@@ -304,6 +309,7 @@ pub(crate) fn actions_menu(item: &Target, ui: DeleteUi, editing: EditUi) -> Opti
         let chosen = item.clone();
         let (what, desktop) = match item {
             Target::Post(_) => ("de la publicación", "sm:size-10"),
+            Target::Comment { .. } if item.is_reply() => ("de la respuesta", "sm:size-8"),
             Target::Comment { .. } => ("del comentario", "sm:size-8"),
         };
         view! {
@@ -339,8 +345,14 @@ fn counted(count: i64, one: &str, many: &str) -> Option<String> {
 
 /// What happens to `item`, after naming it.
 fn consequence(item: &Target) -> String {
-    let Target::Post(post) = item else {
-        return " desaparece para todos. No se puede deshacer.".into();
+    let post = match item {
+        Target::Post(post) => post,
+        Target::Comment { comment, .. } => {
+            let replies = comment.replies.rows.len() as i64 + comment.replies.more;
+            let with = counted(replies, "respuesta", "respuestas");
+            let with = with.map_or_else(String::new, |with| format!(", con {with}"));
+            return format!(" desaparece para todos{with}. No se puede deshacer.");
+        }
     };
     let place = if post.kind == "news" {
         "de Noticias"
@@ -348,7 +360,7 @@ fn consequence(item: &Target) -> String {
         "del Muro"
     };
     let with: Vec<String> = [
-        counted(post.comments.len() as i64, "comentario", "comentarios"),
+        counted(post.comment_count, "comentario", "comentarios"),
         counted(post.reaction_count(), "reacción", "reacciones"),
     ]
     .into_iter()
@@ -362,13 +374,14 @@ fn consequence(item: &Target) -> String {
     format!(" desaparece {place} para todos{with}. No se puede deshacer.")
 }
 
-/// "¿Eliminar la publicación?", with what goes with it, or "¿Eliminar el
-/// comentario?", and the message that says it is done.
+/// "¿Eliminar la publicación?", "¿Eliminar el comentario?" or "¿Eliminar la
+/// respuesta?", with what goes with it, and the message that says it is done.
 #[component]
 pub(crate) fn DeleteDialog(ui: DeleteUi) -> impl IntoView {
     let busy = Signal::derive(move || ui.busy.get());
     let title = Signal::derive(move || {
         ui.asking.with(|item| match item {
+            Some(item) if item.is_reply() => "¿Eliminar la respuesta?".to_owned(),
             Some(Target::Comment { .. }) => "¿Eliminar el comentario?".to_owned(),
             _ => "¿Eliminar la publicación?".to_owned(),
         })
@@ -378,6 +391,9 @@ pub(crate) fn DeleteDialog(ui: DeleteUi) -> impl IntoView {
             {move || ui.asking.get().map(|item| {
                 let (yours, whose) = match item {
                     Target::Post(_) => ("Tu publicación", "La publicación de "),
+                    Target::Comment { .. } if item.is_reply() => {
+                        ("Tu respuesta", "La respuesta de ")
+                    }
                     Target::Comment { .. } => ("Tu comentario", "El comentario de "),
                 };
                 view! {
@@ -437,7 +453,7 @@ pub(crate) fn DeleteDialog(ui: DeleteUi) -> impl IntoView {
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
-    use crate::comms::{CommentView, Reaction, ReactionCount};
+    use crate::comms::{CommentView, Reaction, ReactionCount, Thread};
     use crate::test_support::{attr, has_class, nesting_violations, open_tags};
 
     fn post(kind: &str, own: bool, comments: usize, reactions: i64) -> PostView {
@@ -460,17 +476,31 @@ mod tests {
                 count: reactions,
             }],
             my_reaction: None,
-            comments: (0..comments)
-                .map(|n| CommentView {
-                    id: Uuid::from_u128(n as u128),
-                    author_name: "Ana".into(),
-                    body: "Bien".into(),
-                    created_label: "hoy".into(),
-                    own: false,
-                    editable: false,
-                    edited: false,
-                })
-                .collect(),
+            comment_count: comments as i64,
+            comments: thread(
+                (0..comments)
+                    .map(|n| CommentView {
+                        id: Uuid::from_u128(n as u128),
+                        seq: n as i64,
+                        parent: None,
+                        author_name: "Ana".into(),
+                        body: "Bien".into(),
+                        created_label: "hoy".into(),
+                        own: false,
+                        editable: false,
+                        edited: false,
+                        replies: Thread::default(),
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Those and no more.
+    fn thread(rows: Vec<CommentView>) -> Thread {
+        Thread {
+            rows,
+            ..Thread::default()
         }
     }
 
@@ -486,7 +516,7 @@ mod tests {
 
     /// The comment of [`post`] number `n`, theirs or not.
     fn comment(own: bool) -> Target {
-        let mut comment = post("post", false, 1, 0).comments.remove(0);
+        let mut comment = post("post", false, 1, 0).comments.rows.remove(0);
         comment.own = own;
         comment.editable = own;
         Target::Comment {
@@ -570,6 +600,78 @@ mod tests {
             assert!(said.contains(expected), "{expected}: {said}");
             assert!(!said.contains("publicación"), "{said}");
         }
+    }
+
+    /// A comment with `replies`, of which one is not on screen; or, with
+    /// none, a reply; theirs or not.
+    fn with_replies(own: bool, replies: Option<i64>) -> Target {
+        let mut item = comment(own);
+        if let Target::Comment { comment, .. } = &mut item {
+            match replies {
+                Some(count) => {
+                    let one = comment.clone();
+                    comment.replies.rows = (1..count).map(|_| one.clone()).collect();
+                    comment.replies.more = 1;
+                }
+                None => comment.parent = Some(Uuid::from_u128(70)),
+            }
+        }
+        item
+    }
+
+    /// Deleting a comment says how many replies go with it; and a reply is
+    /// called what it is.
+    #[test]
+    fn it_says_how_many_replies_go_and_what_a_reply_is() {
+        for (item, title, expected) in [
+            (
+                with_replies(true, Some(1)),
+                "¿Eliminar el comentario?",
+                "Tu comentario desaparece para todos, con 1 respuesta. No se puede deshacer.",
+            ),
+            (
+                with_replies(false, Some(3)),
+                "¿Eliminar el comentario?",
+                "El comentario de Ana desaparece para todos, con 3 respuestas. \
+                 No se puede deshacer.",
+            ),
+            (
+                with_replies(true, None),
+                "¿Eliminar la respuesta?",
+                "Tu respuesta desaparece para todos. No se puede deshacer.",
+            ),
+            (
+                with_replies(false, None),
+                "¿Eliminar la respuesta?",
+                "La respuesta de Ana desaparece para todos. No se puede deshacer.",
+            ),
+        ] {
+            let html = dialog(item, |_| {});
+            let said = text(&html);
+            assert!(said.contains(title), "{title}: {said}");
+            assert!(said.contains(expected), "{expected}: {said}");
+        }
+        for (answer, said) in [
+            (Ok(()), "Respuesta eliminada."),
+            (
+                Err(ServerFnError::new("El comentario no existe.")),
+                "La respuesta ya había sido eliminada.",
+            ),
+        ] {
+            let html = dialog(with_replies(true, None), |ui| {
+                ui.answered(answer);
+                assert_eq!(ui.refresh.get_untracked(), 1);
+                assert_eq!(ui.take_gone(), [Uuid::from_u128(0)], "known to be gone");
+            });
+            assert!(text(&html).contains(said), "{said}: {html}");
+        }
+        let html = Owner::new().with(|| {
+            let ui = DeleteUi::new(RwSignal::new(0));
+            view! { {actions_menu(&with_replies(true, None), ui, EditUi::new(ui))} }.to_html()
+        });
+        let button = open_tags(&html, r#"aria-haspopup="menu""#)[0];
+        let label = attr(button, "aria-label");
+        assert_eq!(label, Some("Más acciones de la respuesta de Ana"));
     }
 
     /// The menu of a comment, as each viewer finds it.

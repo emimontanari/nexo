@@ -464,7 +464,7 @@ fn Picker(item: Arc<Target>, mine: Option<Reaction>, ui: ReactUi) -> impl IntoVi
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
-    use crate::comms::{FeedPage, ReactionCount, NOT_FOUND};
+    use crate::comms::{FeedPage, ReactionCount, Thread, NOT_FOUND};
     use crate::muro::feed::{Feed, FeedUi};
     use crate::segments::audience::AudienceLabel;
     use crate::test_support::{attr, has_class, nesting_violations, open_tags};
@@ -490,7 +490,8 @@ mod tests {
                 .map(|(kind, count)| ReactionCount { kind, count })
                 .into(),
             my_reaction: mine,
-            comments: Vec::new(),
+            comment_count: 0,
+            comments: Thread::default(),
         }
     }
 

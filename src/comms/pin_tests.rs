@@ -338,10 +338,9 @@ async fn read_again_it_is_all_of_one_moment(pool: sqlx::PgPool) {
             .await
             .unwrap();
         let (other, reader) = (pool.clone(), admin.clone());
-        let read =
-            tokio::spawn(
-                async move { ssr::feed_again_for(&other, &reader, "post", i64::MIN).await },
-            );
+        let read = tokio::spawn(async move {
+            ssr::feed_again_for(&other, &reader, "post", i64::MIN, &[]).await
+        });
         one_waits(&pool).await;
         sqlx::query(
             "UPDATE posts SET pinned = $2, \
@@ -355,7 +354,7 @@ async fn read_again_it_is_all_of_one_moment(pool: sqlx::PgPool) {
         writer.commit().await.unwrap();
 
         let meanwhile = read.await.unwrap().unwrap();
-        let after = ssr::feed_again_for(&pool, &admin, "post", i64::MIN).await;
+        let after = ssr::feed_again_for(&pool, &admin, "post", i64::MIN, &[]).await;
         for (page, pinned) in [(meanwhile, !pinned), (after.unwrap(), pinned)] {
             assert_eq!((page.rows.len(), page.total), (12, 12), "{pinned}");
             let places: Vec<usize> = (0..12).filter(|n| page.rows[*n].id == id).collect();
@@ -375,11 +374,14 @@ async fn read_again_it_is_for_who_reads_it(pool: sqlx::PgPool) {
         (true, "comunicacion.ver_noticias"),
     ] {
         f.grant(SystemRole::Collaborator, key, false).await;
-        let answer = in_session(&pool, token, || feed_again(news, i64::MIN)).await;
+        let answer = in_session(&pool, token, || feed_again(news, i64::MIN, Vec::new())).await;
         assert_eq!(refusal(answer.map(|_| ())), DENIED, "{key}");
-        let other = in_session(&pool, token, || feed_again(!news, i64::MIN)).await;
+        let other = in_session(&pool, token, || feed_again(!news, i64::MIN, Vec::new())).await;
         assert!(other.is_ok(), "{key}");
-        let answer = in_session(&pool, "no-session", || feed_again(news, i64::MIN)).await;
+        let answer = in_session(&pool, "no-session", || {
+            feed_again(news, i64::MIN, Vec::new())
+        })
+        .await;
         assert_eq!(refusal(answer.map(|_| ())), "Necesitás iniciar sesión.");
     }
 }

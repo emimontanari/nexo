@@ -264,6 +264,9 @@ mod tests {
         // one (`pin_seq`), empty: this one is not (below). 0053 adds the
         // place of each in the feed (`seq`), the first for this one (below).
         // 0054 adds which of the six a reaction is (`kind`): 👍 (below).
+        // 0055 adds the place of a comment (`seq`), the first for this one,
+        // and which one it is a reply to (`parent_id` and the two columns of
+        // its key), none (below).
         let fingerprint = |table: &'static str| {
             let pool = pool.clone();
             let row = match table {
@@ -285,7 +288,10 @@ mod tests {
                     "(to_jsonb(t) - 'department_id' - 'audience_id' - 'automatic' - 'edited_at' \
                       - 'pin_seq' - 'seq')"
                 }
-                "post_comments" => "(to_jsonb(t) - 'edited_at')",
+                "post_comments" => {
+                    "(to_jsonb(t) - 'edited_at' - 'seq' - 'parent_id' - 'is_reply' \
+                      - 'parent_is_reply')"
+                }
                 "post_reactions" => "(to_jsonb(t) - 'kind')",
                 // 0033 adds the template's colour and archive trail, 0034
                 // its description; the seeded rows keep every other column.
@@ -503,6 +509,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(kinds, ["like"]);
+        // 0055: the only comment is the first, and a reply to none (the order
+        // of several, in `crate::comms::migration_0055_tests`).
+        let comments: Vec<(i64, Option<Uuid>, bool)> =
+            sqlx::query_as("SELECT seq, parent_id, is_reply FROM post_comments")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(comments, [(1, None, false)]);
         let (openings, cancellations): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM employees WHERE opening_leave_days <> 0), \
                     (SELECT COUNT(*) FROM leave_requests \

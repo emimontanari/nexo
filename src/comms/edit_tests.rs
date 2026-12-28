@@ -162,7 +162,7 @@ async fn its_author_edits_it_and_nobody_else(pool: sqlx::PgPool, kind: &str) {
         assert_eq!(read.own, who == Situation::Plain, "{who:?}");
         assert_eq!(read.editable, read.own, "{who:?}");
         assert_eq!(read.audience, f.read(who, other).await.audience, "{who:?}");
-        assert_eq!((read.comments.len(), read.reaction_count()), (1, 2));
+        assert_eq!((read.comments.rows.len(), read.reaction_count()), (1, 2));
         assert_eq!(read.created_label, before.created_label);
         assert!(!f.read(who, other).await.edited, "only the edited one");
     }
@@ -439,7 +439,8 @@ fn news_item() -> PostView {
         edited: true,
         reactions: Vec::new(),
         my_reaction: None,
-        comments: Vec::new(),
+        comment_count: 0,
+        comments: Thread::default(),
     }
 }
 
@@ -457,17 +458,20 @@ fn news_card(post: PostView, setup: impl FnOnce(EditUi)) -> String {
 #[test]
 fn a_comment_of_a_news_item_is_edited_in_its_place() {
     let mut post = news_item();
-    post.comments = vec![CommentView {
+    post.comments.rows = vec![CommentView {
         id: Uuid::from_u128(70),
+        seq: 1,
+        parent: None,
         author_name: "Ana Ríos".into(),
         body: "Muy bien".into(),
         created_label: "05/12 10:00".into(),
         own: true,
         editable: true,
         edited: false,
+        replies: Thread::default(),
     }];
     let item = Target::Comment {
-        comment: post.comments[0].clone(),
+        comment: post.comments.rows[0].clone(),
         post: post.id,
         pinned: false,
     };

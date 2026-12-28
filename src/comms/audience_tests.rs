@@ -198,14 +198,14 @@ async fn each_one_reads_what_is_addressed_to_them_and_what_they_wrote(pool: sqlx
         as_user!(
             f,
             EmployeeWithReports,
-            add_comment(hidden.clone(), "Hola".into())
+            add_comment(hidden.clone(), "Hola".into(), None)
         )
         .map(drop),
     ] {
         assert_eq!(refusal(answer), "La publicación no existe.");
     }
     as_user!(f, Leader, toggle_reaction(hidden.clone(), "like".into())).unwrap();
-    as_user!(f, Leader, add_comment(hidden, "Mía".into())).unwrap();
+    as_user!(f, Leader, add_comment(hidden, "Mía".into(), None)).unwrap();
 }
 
 #[sqlx::test]
