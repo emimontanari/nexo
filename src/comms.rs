@@ -22,7 +22,7 @@ use crate::attendance::clock::refusal_text;
 use crate::muro::comment::CommentList;
 use crate::muro::delete::{actions_menu, DeleteDialog, DeleteUi, TITLE_ID};
 use crate::muro::edit::{EditUi, PostEditor};
-use crate::muro::pages::{FeedEnd, Pages};
+use crate::muro::pages::{FeedEnd, FeedStale, Pages};
 use crate::muro::target::{comments_button_id, Target};
 use crate::muro::{comments_label, PostAudience};
 use crate::segments::audience::{
@@ -131,7 +131,7 @@ impl PostView {
 pub struct FeedPage {
     /// In the first page every pinned one, the last one pinned first; then,
     /// in each, at most [`crate::people::PAGE_SIZE`] of the rest, the last
-    /// one published first.
+    /// one published first; [`FEED_AGAIN_MAX`] when it is read again.
     pub rows: Vec<PostView>,
     /// Every one its reader reads, the pinned ones too.
     pub total: u64,
@@ -139,6 +139,10 @@ pub struct FeedPage {
     /// (`posts.seq`). `None`: this is the last one.
     pub next: Option<i64>,
 }
+
+/// The most a feed brings when it is read again, besides the pinned ones:
+/// ten pages.
+pub const FEED_AGAIN_MAX: i64 = 10 * crate::people::PAGE_SIZE;
 
 /// Whether `a` and `b` say the same, whatever the spaces around them and
 /// the end of their lines (a form sent before the page is ready ends them
@@ -176,6 +180,29 @@ pub async fn news_feed(after: Option<i64>) -> Result<FeedPage, ServerFnError> {
     grants.check(Permission::NewsView)?;
     let pool = pool().await?;
     let mut page = db::feed_for(&pool, &user, "news", after).await?;
+    db::mark_editable(&grants, &mut page.rows);
+    Ok(page)
+}
+
+/// The feed read again, of Noticias (`news`) or of the wall: from the top
+/// down to the publication of the place `down_to` ([`FeedPage::next`]), in
+/// one answer; at least a page, and only the first one when that is more
+/// than [`FEED_AGAIN_MAX`].
+#[server]
+pub async fn feed_again(news: bool, down_to: i64) -> Result<FeedPage, ServerFnError> {
+    use crate::auth::ssr::pool;
+    use crate::comms::ssr as db;
+    use crate::permissions::{ssr::signed_in, Permission};
+
+    let (user, grants) = signed_in().await?;
+    let (kind, permission) = if news {
+        ("news", Permission::NewsView)
+    } else {
+        ("post", Permission::WallView)
+    };
+    grants.check(permission)?;
+    let pool = pool().await?;
+    let mut page = db::feed_again_for(&pool, &user, kind, down_to).await?;
     db::mark_editable(&grants, &mut page.rows);
     Ok(page)
 }
@@ -362,7 +389,7 @@ pub async fn delete_comment(comment_id: String) -> Result<(), ServerFnError> {
 pub mod ssr {
     use super::{
         same_text, Audience, AudienceLabel, CommentView, FeedPage, PostView, COMMENT_NOT_FOUND,
-        NOT_FOUND,
+        FEED_AGAIN_MAX, NOT_FOUND,
     };
     use crate::auth::AuthUser;
     use crate::leaves::clock::time_zone_in;
@@ -471,6 +498,15 @@ pub mod ssr {
         }
     }
 
+    /// What is read of a feed.
+    #[derive(Clone, Copy)]
+    enum Part {
+        /// The first page, or the one that starts after a place.
+        Page(Option<i64>),
+        /// From the top down to a place.
+        DownTo(i64),
+    }
+
     /// A page of the feed of one kind: `post` (muro) or `news` (noticias),
     /// of the caller's tenant only: every one for Administrador, those they
     /// read ([`reads`]) for anyone else, and so the total. The first one
@@ -483,6 +519,26 @@ pub mod ssr {
         user: &AuthUser,
         kind: &str,
         after: Option<i64>,
+    ) -> Result<FeedPage, ServerFnError> {
+        read_feed(pool, user, kind, Part::Page(after)).await
+    }
+
+    /// [`super::feed_again`] for `user`: as the first page of [`feed_for`],
+    /// but down to the place `down_to`.
+    pub async fn feed_again_for(
+        pool: &PgPool,
+        user: &AuthUser,
+        kind: &str,
+        down_to: i64,
+    ) -> Result<FeedPage, ServerFnError> {
+        read_feed(pool, user, kind, Part::DownTo(down_to)).await
+    }
+
+    async fn read_feed(
+        pool: &PgPool,
+        user: &AuthUser,
+        kind: &str,
+        part: Part,
     ) -> Result<FeedPage, ServerFnError> {
         let permission = if kind == "news" {
             Permission::NewsView
@@ -501,6 +557,30 @@ pub mod ssr {
             .execute(&mut *tx)
             .await?;
         let zone = time_zone_in(&mut tx, user.tenant_id).await?;
+        let (after, size) = match part {
+            Part::Page(after) => (after, PAGE_SIZE),
+            Part::DownTo(floor) => {
+                let loaded: i64 = sqlx::query_scalar(&format!(
+                    "SELECT count(*) FROM \
+                     ({kept} AND NOT p.pinned AND p.seq >= $6 LIMIT $7) loaded"
+                ))
+                .bind(kind)
+                .bind(user.employee_id)
+                .bind(user.tenant_id)
+                .bind(whole)
+                .bind(&zone)
+                .bind(floor)
+                .bind(FEED_AGAIN_MAX + 1)
+                .fetch_one(&mut *tx)
+                .await?;
+                let size = if loaded > FEED_AGAIN_MAX {
+                    PAGE_SIZE
+                } else {
+                    loaded.max(PAGE_SIZE)
+                };
+                (None, size)
+            }
+        };
         let mut posts = Vec::new();
         if after.is_none() {
             let sql = format!("{kept} AND p.pinned ORDER BY p.pin_seq DESC");
@@ -513,7 +593,7 @@ pub mod ssr {
                 .fetch_all(&mut *tx)
                 .await?;
         }
-        // One row more than a page says whether a next page exists.
+        // One row more says whether a next page exists.
         let mut rest = sqlx::query_as::<_, PostRow>(&format!(
             "{kept} AND NOT p.pinned AND ($6::bigint IS NULL OR p.seq < $6) \
              ORDER BY p.seq DESC LIMIT $7"
@@ -524,7 +604,7 @@ pub mod ssr {
         .bind(whole)
         .bind(&zone)
         .bind(after)
-        .bind(PAGE_SIZE + 1)
+        .bind(size + 1)
         .fetch_all(&mut *tx)
         .await?;
         let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM ({kept}) kept"))
@@ -536,8 +616,8 @@ pub mod ssr {
             .fetch_one(&mut *tx)
             .await?;
         tx.commit().await?;
-        let more = rest.len() > PAGE_SIZE as usize;
-        rest.truncate(PAGE_SIZE as usize);
+        let more = rest.len() > size as usize;
+        rest.truncate(size as usize);
         let next = rest.last().filter(|_| more).map(|last| last.seq);
         posts.extend(rest.into_iter().map(|row| row.post));
         attach_audiences(pool, user, &mut posts).await?;
@@ -1121,7 +1201,7 @@ async fn addressing() -> Addressing {
 /// composer with title, pinning and audience.
 #[component]
 pub fn NoticiasPage() -> impl IntoView {
-    // Bumped by every successful write: the resource below re-fetches.
+    // Bumped by every successful write: `pages` reads the feed again.
     let refresh = RwSignal::new(0i64);
     // Resources, not bare server-fn futures: the server streams their value
     // with the HTML, so the client hydrates the same content it received.
@@ -1140,8 +1220,8 @@ pub fn NoticiasPage() -> impl IntoView {
             }
         },
     );
-    let pages = Pages::new(true);
-    let feed = Resource::new(move || refresh.get(), move |_| pages.read());
+    let pages = Pages::new(true, refresh);
+    let feed = Resource::new(|| (), move |_| pages.first());
     let deleting = DeleteUi::new(refresh);
     let editing = EditUi::new(deleting);
     let failure = |err: ServerFnError| {
@@ -1167,18 +1247,26 @@ pub fn NoticiasPage() -> impl IntoView {
                         })}
                     </Suspense>
                 })}
+                <FeedStale pages/>
                 <Transition fallback=move || {
                     view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
                 }>
-                    {move || Suspend::new(async move {
-                        match feed.await {
-                            Ok(page) => view! {
-                                <PostFeed page pages refresh deleting editing news=true/>
+                    {move || {
+                        let latest = pages.latest();
+                        Suspend::new(async move {
+                            let page = match latest {
+                                Some(page) => Ok(page),
+                                None => feed.await,
+                            };
+                            match page {
+                                Ok(page) => view! {
+                                    <PostFeed page pages refresh deleting editing news=true/>
+                                }
+                                .into_any(),
+                                Err(err) => failure(err),
                             }
-                            .into_any(),
-                            Err(err) => failure(err),
-                        }
-                    })}
+                        })
+                    }}
                 </Transition>
             </div>
         </div>

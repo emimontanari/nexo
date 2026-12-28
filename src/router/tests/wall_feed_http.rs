@@ -8,7 +8,9 @@
 use leptos::serde_json::{from_str, Value};
 
 use super::*;
-use crate::comms::{CreatePost, DeletePost, NewsFeed, PinPost, WallFeed};
+use crate::comms::{
+    CreatePost, DeletePost, FeedAgain, NewsFeed, PinPost, WallFeed, FEED_AGAIN_MAX,
+};
 use crate::segments::audience::Audience;
 use crate::segments::{AxisKey, ValueKey};
 
@@ -73,7 +75,19 @@ struct Page {
 
 /// [`ask`], which goes through.
 async fn read(app: &axum::Router, kind: &str, session: &str, after: Option<&str>) -> Page {
-    let (status, text) = ask(app, kind, session, after).await;
+    page_in(ask(app, kind, session, after).await)
+}
+
+/// The feed of `kind` read again down to the place `down_to`.
+async fn again(app: &axum::Router, kind: &str, session: &str, down_to: &str) -> Page {
+    let news = (kind == "news").to_string();
+    let form = form_body(&[("news", &news), ("down_to", down_to)]);
+    let answer = form_post(app.clone(), FeedAgain::PATH, &form, Some(session)).await;
+    page_in((answer.status(), body_text(answer).await))
+}
+
+/// The page in an answer that went through.
+fn page_in((status, text): (StatusCode, String)) -> Page {
     assert_eq!(status, StatusCode::OK, "{text}");
     let page: Value = from_str(&text).unwrap();
     let rows = page["rows"].as_array().expect("a page has rows");
@@ -308,6 +322,113 @@ async fn a_page_goes_on_where_the_other_ended(pool: sqlx::PgPool) {
     }
 }
 
+/// Read again, it comes whole in one answer, from the top down to where it
+/// was loaded, whatever was published, deleted, pinned or unpinned
+/// meanwhile: nothing is missing nor twice, and the next page goes on there.
+#[sqlx::test(migrations = "./migrations")]
+async fn read_again_it_comes_whole_down_to_where_it_was_loaded(pool: sqlx::PgPool) {
+    let author = seed_linked_user(&pool, DEMO_ORG_ID, "admin@nexo.test", "admin").await;
+    let app = test_router(pool.clone());
+    let admin = login(app.clone(), "admin@nexo.test").await;
+    let everything = i64::MIN.to_string();
+    for (kind, _) in PAGES {
+        let nothing = again(&app, kind, &admin, &everything).await;
+        assert_eq!((nothing.bodies.len(), nothing.total), (0, 0), "{kind}");
+        assert_eq!(nothing.next, None, "{kind}");
+        let mut ids = Vec::new();
+        for body in notices(1, 25).iter().rev() {
+            ids.push(insert(&pool, author, kind, body).await.to_string());
+        }
+        // Two pages are loaded: down to the sixth.
+        let first = read(&app, kind, &admin, None).await;
+        let second = read(&app, kind, &admin, first.next.as_deref()).await;
+        let floor = second.next.unwrap();
+
+        let page = again(&app, kind, &admin, &floor).await;
+        assert_eq!(page.bodies, notices(6, 25), "{kind}");
+        assert_eq!((page.total, page.next.as_ref()), (25, Some(&floor)));
+        // Nothing was loaded, or less than a page: the first one.
+        for less in [i64::MAX.to_string(), first.next.clone().unwrap()] {
+            let page = again(&app, kind, &admin, &less).await;
+            assert_eq!(page.bodies, first.bodies, "{kind}: {less}");
+            assert_eq!(page.next, first.next, "{kind}: {less}");
+        }
+        // To the end.
+        let page = again(&app, kind, &admin, &everything).await;
+        assert_eq!(page.bodies, notices(1, 25), "{kind}");
+        assert_eq!((page.total, page.next), (25, None), "{kind}");
+
+        // One of the second page is pinned; it is only at the top.
+        let pin = |n: usize, pinned: &'static str| {
+            let form = [("post_id", ids[n - 1].clone()), ("pinned", pinned.into())];
+            let (app, admin) = (&app, &admin);
+            async move {
+                let form = form.each_ref().map(|(name, value)| (*name, value.as_str()));
+                does(app, PinPost::PATH, admin, &form).await;
+            }
+        };
+        pin(8, "true").await;
+        let page = again(&app, kind, &admin, &floor).await;
+        let mut rest = notices(6, 25);
+        rest.retain(|body| body != "Aviso-08");
+        let expected = [vec!["Aviso-08".to_owned()], rest].concat();
+        assert_eq!(page.bodies, expected, "{kind}");
+        assert_eq!((page.total, page.next.as_ref()), (25, Some(&floor)));
+        // Unpinned, it is back in its place.
+        pin(8, "false").await;
+        let page = again(&app, kind, &admin, &floor).await;
+        assert_eq!(page.bodies, notices(6, 25), "{kind}");
+
+        // The one it was loaded down to is pinned: the next page brings the
+        // rest all the same. Unpinned, it is there again.
+        pin(6, "true").await;
+        let page = again(&app, kind, &admin, &floor).await;
+        let expected = [vec!["Aviso-06".to_owned()], notices(7, 25)].concat();
+        assert_eq!(page.bodies, expected, "{kind}");
+        let below = read(&app, kind, &admin, page.next.as_deref()).await;
+        assert_eq!(below.bodies, notices(1, 5), "{kind}");
+        pin(6, "false").await;
+
+        // One is published, and one of each page is deleted.
+        insert(&pool, author, kind, "Aviso-26").await;
+        for n in [20, 9] {
+            let form = [("post_id", ids[n - 1].as_str())];
+            does(&app, DeletePost::PATH, &admin, &form).await;
+        }
+        let page = again(&app, kind, &admin, &floor).await;
+        let mut expected = notices(6, 26);
+        expected.retain(|body| body != "Aviso-20" && body != "Aviso-09");
+        assert_eq!(page.bodies, expected, "{kind}");
+        assert_eq!((page.total, page.next), (24, Some(floor)), "{kind}");
+    }
+}
+
+/// It never brings more than so many: beyond that, the first page, and the
+/// rest as it was loaded the first time.
+#[sqlx::test(migrations = "./migrations")]
+async fn read_again_it_brings_only_so_many(pool: sqlx::PgPool) {
+    let author = seed_linked_user(&pool, DEMO_ORG_ID, "admin@nexo.test", "admin").await;
+    let app = test_router(pool.clone());
+    let admin = login(app.clone(), "admin@nexo.test").await;
+    let everything = i64::MIN.to_string();
+    for (kind, _) in PAGES {
+        for n in 1..=FEED_AGAIN_MAX {
+            insert(&pool, author, kind, &format!("Aviso {n}")).await;
+        }
+        let page = again(&app, kind, &admin, &everything).await;
+        assert_eq!(page.bodies.len(), FEED_AGAIN_MAX as usize, "{kind}");
+        assert_eq!(page.next, None, "{kind}");
+
+        insert(&pool, author, kind, "Una más").await;
+        let page = again(&app, kind, &admin, &everything).await;
+        let first = read(&app, kind, &admin, None).await;
+        assert_eq!(page.bodies, first.bodies, "{kind}");
+        assert_eq!(page.bodies.len(), 10, "{kind}");
+        assert_eq!(page.total, FEED_AGAIN_MAX as u64 + 1, "{kind}");
+        assert!(page.next.is_some() && page.next == first.next, "{kind}");
+    }
+}
+
 /// Each one reads, page by page, what is addressed to them and what they
 /// wrote, and no count says that there is more; whatever the page says it
 /// starts after, it never brings anything else.
@@ -375,7 +496,12 @@ async fn no_page_has_what_its_reader_does_not_read(pool: sqlx::PgPool) {
             assert_eq!(pages.concat(), *expected, "{kind}");
             assert!(pages[..pages.len() - 1].iter().all(|page| page.len() == 10));
             assert!(totals.iter().all(|total| *total == expected.len() as u64));
+            let page = again(&app, kind, session, &i64::MIN.to_string()).await;
+            assert_eq!(page.bodies, *expected, "{kind}");
+            assert_eq!(page.total, expected.len() as u64, "{kind}");
         }
+        let page = again(&app, kind, &mara, &i64::MIN.to_string()).await;
+        assert_eq!(page.bodies, ["De la otra empresa"; 4], "{kind}");
         let html = screen(&app, path, &ana).await;
         assert_eq!(shown(&html), anas[..10], "{path}");
         assert_eq!(buttons(&html), 1, "{path}");

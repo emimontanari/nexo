@@ -108,3 +108,16 @@ L14 — Verificación en el navegador de T2 a T5 (27/12, sobre 3315d72; Chrome s
 - Falló, en el Muro: al guardar una publicación o un comentario editado, el servidor guardaba el cambio pero la página quedaba muerta hasta recargarla (16 de 16 veces).
 - Falló, a 390 px: los ítems del menú, el botón «…» de una publicación, y los botones del diálogo de eliminar y del editor medían menos de 44 px.
 - Falló, frente al artboard: los avisos de fijar y desfijar, el botón del menú (vertical y azul, sin fondo mientras está abierto) y el diálogo de eliminar (ancho, línea y tamaño del título).
+
+L15 — Correcciones de L14 como quedaron (28/12; commit 739b4ba). Falta probarlas en el navegador.
+- La página que moría al guardar: el Muro armaba las tarjetas nuevas antes de que leptos sacara de la pantalla las anteriores, y las anteriores, al cerrarse el editor, leían señales propias ya eliminadas. Ahora lo que dice si el editor está guardando o puede guardar (`waiting` y `blocked`) vive en `EditUi`, el estado de la página, y si una tarjeta muestra su editor es un `ArcMemo`, que dura lo que dura quien lo lee.
+- A 390 px, 44 px para los ítems del menú (de toda la app), el botón «…» y los botones del diálogo de eliminar y del editor. Los avisos de fijar y desfijar y el botón «…» son los del artboard; el pie del feed dice «Cargando…» y no muestra cantidades ni «Volver arriba». Las horas del Muro y de Noticias son las de la zona horaria de la empresa.
+- La suite completa de la biblioteca pasó, con 1928 pruebas.
+
+L16 — Review de T6 (28/12). `review-0b1c94cd663f33d1` aprobada, con tres lentes y cuatro hallazgos:
+- Después de cada cambio, el feed se volvía a leer con un pedido por página cargada: ahora es uno solo, `feed_again`, que trae desde arriba hasta donde estaba cargado, con un máximo de 100 publicaciones además de las fijadas. Con más que eso, el feed vuelve a la primera página y «Cargar más». Reemplaza el «página por página» de L13.
+- Una publicación fijada por otra persona entre dos de esas páginas desaparecía aunque el total la contara: se cierra con lo anterior, porque las publicaciones, las fijadas y el total se leen en un mismo instante de la base.
+- Si no se podía volver a leer, el error ocupaba el lugar del feed: ahora lo que está en pantalla queda, y un aviso arriba dice por qué no se actualizó, con «Reintentar». Si falla la primera carga, se ve el error como antes.
+- El cursor es `posts.seq` tal cual, de una secuencia que comparten todas las empresas: los saltos entre números dejan estimar cuánto se publica en total, y nada más. No se cambia en esta unidad; queda pendiente un cursor opaco o una secuencia por empresa.
+
+En la misma unidad, el diálogo de eliminar quedó como el artboard (`compact`, en `Dialog`), y las horas de los reconocimientos y de los canjes son las de la zona horaria de la empresa.

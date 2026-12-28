@@ -31,7 +31,7 @@ const LONG_LINES: usize = 5;
 #[derive(Clone, Copy)]
 pub(super) struct FeedUi {
     pub refresh: RwSignal<i64>,
-    /// How far down the feed is loaded.
+    /// The feed read again, and how far down it is loaded.
     pub pages: Pages,
     pub open_comments: RwSignal<HashSet<Uuid>>,
     pub expanded: RwSignal<HashSet<Uuid>>,
@@ -52,7 +52,7 @@ impl FeedUi {
         let editing = EditUi::new(deleting);
         Self {
             refresh,
-            pages: Pages::new(false),
+            pages: Pages::new(false, refresh),
             open_comments: editing.open_comments,
             expanded: RwSignal::new(HashSet::new()),
             show_all_pinned: editing.show_all_pinned,

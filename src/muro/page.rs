@@ -11,6 +11,7 @@ use super::composer::Composer;
 use super::data::muro_viewer;
 use super::delete::{DeleteDialog, TITLE_ID};
 use super::feed::{Feed, FeedUi};
+use super::pages::FeedStale;
 use crate::attendance::clock::refusal_text;
 use crate::comms::{news_feed, PostView};
 use crate::culture::upcoming_celebrations;
@@ -79,9 +80,10 @@ pub fn MuroPage() -> impl IntoView {
         },
     );
     // Open comment lists, expanded bodies, "Ver todas" and how far down it is
-    // loaded survive the feed re-fetch.
+    // loaded survive the feed re-fetch, which `ui.pages` does: this is only
+    // its first page.
     let ui = FeedUi::new(refresh);
-    let feed = Resource::new(move || refresh.get(), move |_| ui.pages.read());
+    let feed = Resource::new(|| (), move |_| ui.pages.first());
 
     view! {
         <div
@@ -123,13 +125,21 @@ pub fn MuroPage() -> impl IntoView {
                         })}
                     </Suspense>
                 })}
+                <FeedStale pages=ui.pages/>
                 <Transition fallback=|| view! { <Skeleton class="mt-4"/> }>
-                    {move || Suspend::new(async move {
-                        match feed.await {
-                            Ok(page) => view! { <Feed page ui/> }.into_any(),
-                            Err(err) => load_error(err).into_any(),
-                        }
-                    })}
+                    {move || {
+                        let latest = ui.pages.latest();
+                        Suspend::new(async move {
+                            let page = match latest {
+                                Some(page) => Ok(page),
+                                None => feed.await,
+                            };
+                            match page {
+                                Ok(page) => view! { <Feed page ui/> }.into_any(),
+                                Err(err) => load_error(err).into_any(),
+                            }
+                        })
+                    }}
                 </Transition>
             </div>
             <div

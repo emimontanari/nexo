@@ -55,6 +55,10 @@ pub fn Dialog(
     /// not) by default; `dialog` for one that asks for data.
     #[prop(default = "alertdialog")]
     role: &'static str,
+    /// A narrower one (28rem), with a line under a smaller title: a short
+    /// question (`design/muro-interaccion/01-tarjeta-y-menu.html`).
+    #[prop(optional)]
+    compact: bool,
     /// The answers.
     dialog_footer: DialogFooter,
     /// What will happen, or why it cannot.
@@ -67,11 +71,26 @@ pub fn Dialog(
     manage_focus_and_scroll(open, panel);
     keys_from_outside(open, panel, on_close);
     let footer = dialog_footer.children;
+    let (size, header, heading, body) = if compact {
+        (
+            "max-w-md rounded-card",
+            "flex items-center justify-between gap-3 min-h-16 border-b border-line py-3 pr-4 pl-6",
+            "text-base font-semibold text-ink",
+            "px-6 py-6 text-base text-ink-muted",
+        )
+    } else {
+        (
+            "max-w-lg rounded-card",
+            "flex items-start justify-between gap-3 pt-5 pr-4 pl-6",
+            "pt-1.5 text-lg font-semibold text-ink",
+            "px-6 pt-2 pb-6 text-base text-ink-muted",
+        )
+    };
     move || {
         open.get().then(|| {
             let content = view! {
-                <header class="flex items-start justify-between gap-3 pt-5 pr-4 pl-6">
-                    <h2 id=title_id.clone() class="pt-1.5 text-lg font-semibold text-ink">
+                <header class=header>
+                    <h2 id=title_id.clone() class=heading>
                         {move || title.get()}
                     </h2>
                     <IconButton
@@ -81,7 +100,7 @@ pub fn Dialog(
                         on:click=move |_| on_close.run(())
                     />
                 </header>
-                <div id=body_id.clone() class="px-6 pt-2 pb-6 text-base text-ink-muted">
+                <div id=body_id.clone() class=body>
                     {children()}
                 </div>
                 <footer class="flex flex-wrap items-center justify-end gap-3 border-t border-line px-6 py-4">
@@ -97,7 +116,7 @@ pub fn Dialog(
                     labelledby: title_id.clone(),
                     describedby: Some(body_id.clone()),
                     wrapper: "p-4",
-                    class: "max-w-lg rounded-card",
+                    class: size,
                 },
                 content.into_any(),
             )
@@ -239,6 +258,58 @@ mod tests {
         // The answers come after the body.
         let body = html.find("Se borra de la lista").unwrap();
         assert!(html.find(">Cancelar<").unwrap() > body, "{html}");
+    }
+
+    /// The classes of the panel, the header, the title and the body.
+    fn look(html: &str) -> [String; 4] {
+        [
+            r#"role="alertdialog""#,
+            "<header",
+            r#"id="prueba-title""#,
+            r#"id="prueba-body""#,
+        ]
+        .map(|mark| {
+            attr(open_tags(html, mark)[0], "class")
+                .unwrap_or_default()
+                .to_owned()
+        })
+    }
+
+    #[test]
+    fn a_compact_dialog_is_narrower_with_a_line_under_its_title() {
+        let html = Owner::new().with(|| {
+            view! {
+                <Dialog
+                    open=Signal::stored(true)
+                    on_close=|()| ()
+                    title="¿Eliminar la publicación?"
+                    id="prueba"
+                    compact=true
+                >
+                    <p>"No se puede deshacer."</p>
+                    <DialogFooter slot>
+                        <Button>"Cancelar"</Button>
+                    </DialogFooter>
+                </Dialog>
+            }
+            .into_view()
+            .to_html()
+        });
+        let compact = [
+            "relative flex w-full flex-col bg-surface shadow-overlay max-w-md rounded-card",
+            "flex items-center justify-between gap-3 min-h-16 border-b border-line py-3 pr-4 pl-6",
+            "text-base font-semibold text-ink",
+            "px-6 py-6 text-base text-ink-muted",
+        ];
+        assert_eq!(look(&html), compact);
+        // Any other is as it was.
+        let normal = [
+            "relative flex w-full flex-col bg-surface shadow-overlay max-w-lg rounded-card",
+            "flex items-start justify-between gap-3 pt-5 pr-4 pl-6",
+            "pt-1.5 text-lg font-semibold text-ink",
+            "px-6 pt-2 pb-6 text-base text-ink-muted",
+        ];
+        assert_eq!(look(&render(true)), normal);
     }
 
     #[test]

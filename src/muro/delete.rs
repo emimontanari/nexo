@@ -43,7 +43,8 @@ pub(crate) struct DeleteUi {
     refresh: RwSignal<i64>,
     /// A publication, and the id of what takes the focus once its card is
     /// back ([`Self::back`]): the button of its comments when one of them is
-    /// gone, that of its menu when it was pinned or unpinned.
+    /// gone; that of the menu of what was pinned, unpinned or edited
+    /// ([`Self::awaits`]).
     awaited: RwSignal<Option<(Uuid, String)>>,
     toasts: Toasts,
     /// Whether the viewer holds «Moderar el muro» (what the shell brought).
@@ -162,7 +163,7 @@ impl DeleteUi {
     ) -> Option<&'static str> {
         match result {
             Ok(()) => {
-                self.awaited.set(Some((item.id(), item.menu_button_id())));
+                self.awaits(item);
                 self.reload();
                 self.say(if pinned {
                     "Publicación fijada: queda primera entre las fijadas."
@@ -177,6 +178,16 @@ impl DeleteUi {
                 None
             }
         }
+    }
+
+    /// Once the card of `item` is back, the button of its menu takes the
+    /// focus.
+    pub(super) fn awaits(self, item: &Target) {
+        let post = match item {
+            Target::Post(post) => post.id,
+            Target::Comment { post, .. } => *post,
+        };
+        self.awaited.set(Some((post, item.menu_button_id())));
     }
 
     /// Reads the feed again.
@@ -197,8 +208,8 @@ impl DeleteUi {
     }
 
     /// For a feed just built with `posts`: the id of what takes the focus
-    /// when the card awaited ([`Self::back`]) is not among them. Unpinned, it
-    /// may be below what is loaded: brought later, it takes nothing.
+    /// when the card awaited ([`Self::back`]) is not among them. It may be
+    /// below what is loaded: brought later, it takes nothing.
     pub(crate) fn not_back(self, posts: &[PostView]) -> Option<&'static str> {
         let away = self.awaited.with_untracked(|awaited| {
             awaited
@@ -365,6 +376,7 @@ pub(crate) fn DeleteDialog(ui: DeleteUi) -> impl IntoView {
             on_close=move |()| ui.close()
             title
             id="publicacion-eliminar"
+            compact=true
         >
             {body}
             // On a phone, equal, as big as a finger and the whole width.
@@ -584,6 +596,8 @@ mod tests {
     #[test]
     fn the_answers_of_the_dialog_take_the_width_of_a_phone() {
         let html = dialog(post("post", true, 0, 0), |_| {});
+        let panel = open_tags(&html, r#"role="alertdialog""#)[0];
+        assert!(has_class(panel, "max-w-md"), "the compact one: {panel}");
         let footer = html.find("<footer").expect("the answers");
         let answers = open_tags(&html[footer..], "<button");
         assert_eq!(answers.len(), 2, "{html}");

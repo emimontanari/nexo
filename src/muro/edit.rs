@@ -86,7 +86,8 @@ impl EditUi {
         // It may run with the card of before still on the page: what this
         // changes, that one reads.
         Effect::new(move |_| {
-            if let Some(button) = self.settled(id).or_else(|| self.page.back(id)) {
+            self.settled(id);
+            if let Some(button) = self.page.back(id) {
                 request_animation_frame(move || focus(&button));
             }
         });
@@ -219,6 +220,7 @@ impl EditUi {
         match result {
             Ok(()) => {
                 self.saved.set(true);
+                self.page.awaits(&item);
                 self.page.reload();
                 // A comment says so by itself, where it is («editado»).
                 if let Target::Post(_) = item {
@@ -238,14 +240,11 @@ impl EditUi {
     }
 
     /// Closes the editor when the card of `id`, just built, is the one that
-    /// was saved: the id of the button of its menu.
-    fn settled(self, id: Uuid) -> Option<String> {
-        if !self.saved.get_untracked() || !untrack(move || self.is(id)) {
-            return None;
+    /// was saved.
+    fn settled(self, id: Uuid) {
+        if self.saved.get_untracked() && untrack(move || self.is(id)) {
+            self.close();
         }
-        let button = self.editing.get_untracked()?.menu_button_id();
-        self.close();
-        Some(button)
     }
 }
 
@@ -579,17 +578,19 @@ mod tests {
             let id = Uuid::from_u128(7);
             ui.open(post("post", None));
             ui.body.set("Son 418 casos".into());
-            assert_eq!(ui.settled(id), None, "not saved yet");
+            ui.settled(id);
+            assert!(ui.is(id), "not saved yet");
             assert_eq!(ui.answered(Ok(())), None);
             assert_eq!(refresh.get_untracked(), 1);
             let html = editor(ui);
             assert!(disabled(&html, "Guardar cambios"), "{html}");
-            assert_eq!(ui.settled(Uuid::from_u128(8)), None, "another card");
+            ui.settled(Uuid::from_u128(8));
             assert!(ui.is(id), "the text of before is not shown again");
-            let button = Target::from(post("post", None)).menu_button_id();
-            assert_eq!(ui.settled(id), Some(button));
+            ui.settled(id);
             assert!(!ui.is(id));
-            assert_eq!(ui.settled(id), None, "only once");
+            let button = Target::from(post("post", None)).menu_button_id();
+            assert_eq!(ui.page.back(id), Some(button));
+            assert_eq!(ui.page.back(id), None, "only once");
             let said = view! { <DeleteDialog ui=ui.page/> }.to_html();
             assert!(said.contains("Cambios guardados."), "{said}");
         });
@@ -638,7 +639,7 @@ mod tests {
                 assert!(open.get());
                 assert_eq!(ui.answered(Ok(())), None);
                 card.cleanup();
-                assert_eq!(ui.settled(id), Some(item.menu_button_id()));
+                ui.settled(id);
                 assert!(!open.get(), "it is closed there too");
                 let html = editor.to_html();
                 assert!(html.contains("Son 418 casos</textarea>"), "{html}");
@@ -761,11 +762,32 @@ mod tests {
             ui.body.set("Excelente".into());
             assert_eq!(ui.answered(Ok(())), None);
             assert_eq!(refresh.get_untracked(), 1);
-            assert_eq!(ui.settled(Uuid::from_u128(7)), None, "its publication");
-            assert!(ui.is(item.id()));
-            assert_eq!(ui.settled(item.id()), Some(item.menu_button_id()));
+            let post = Uuid::from_u128(7);
+            ui.settled(post);
+            assert!(ui.is(item.id()), "its publication");
+            ui.settled(item.id());
             assert!(!ui.is(item.id()));
+            // The card is that of its publication.
+            assert_eq!(ui.page.back(item.id()), None);
+            assert_eq!(ui.page.back(post), Some(item.menu_button_id()));
         });
+    }
+
+    /// Saved, its card may be below what the feed brings when it is read
+    /// again: the title takes the focus, and the card nothing when it comes.
+    #[test]
+    fn one_saved_that_is_not_brought_back_leaves_the_focus() {
+        for item in [Target::from(post("post", None)), comment(70, false)] {
+            page(|ui, _| {
+                ui.open(item.clone());
+                ui.body.set("Otra cosa".into());
+                ui.answered(Ok(()));
+                assert_eq!(ui.page.not_back(&[]), Some(TITLE_ID));
+                ui.settled(item.id());
+                assert!(!ui.is(item.id()));
+                assert_eq!(ui.page.back(Uuid::from_u128(7)), None);
+            });
+        }
     }
 
     #[test]

@@ -6,11 +6,14 @@
 //! The page brings the first one, with every pinned publication
 //! ([`crate::comms::FeedPage`]), and «Cargar más» the next ones
 //! ([`Paging`]). After a change (published, deleted, edited, pinned,
-//! commented, reacted) the feed is read again from the top down to where it
-//! was loaded ([`Pages::read`]): what changed is as the server says, nothing
-//! is there twice, no page loaded is lost and «Cargar más» goes on from
-//! there. One that was unpinned goes back to its place, which may be below:
-//! then it leaves the screen until its page is loaded.
+//! commented, reacted) the feed is read again, in one request, from the top
+//! down to where it was loaded ([`crate::comms::feed_again`]): what changed
+//! is as the server says, nothing is there twice, no page loaded is lost and
+//! «Cargar más» goes on from there. Loaded further than the server brings at
+//! once, it is the first page again. One that was unpinned goes back to its
+//! place, which may be below: then it leaves the screen until its page is
+//! loaded. When it cannot be read again, what is on screen stays and
+//! [`FeedStale`] says why.
 
 use std::future::Future;
 
@@ -19,7 +22,7 @@ use uuid::Uuid;
 
 use super::delete::{focus, DeleteUi};
 use crate::attendance::clock::refusal_text;
-use crate::comms::{news_feed, wall_feed, FeedPage, PostView};
+use crate::comms::{feed_again, news_feed, wall_feed, FeedPage, PostView};
 use crate::people::PAGE_SIZE;
 use crate::ui::{
     Button, ButtonSize, ButtonVariant, LoadMoreFooter, Page, Paging, Skeleton, SkeletonKind,
@@ -38,12 +41,18 @@ impl Page for FeedPage {
     }
 }
 
-/// How far down the feed of a page is loaded: held by the page, outside what
-/// reading the feed again rebuilds.
+/// The feed of a page as it was last read again, and how far down it is
+/// loaded: held by the page, outside what reading the feed again rebuilds.
 #[derive(Clone, Copy)]
 pub(crate) struct Pages {
     /// Whether it is that of Noticias.
     news: bool,
+    /// Bumped by every change: the feed is read again.
+    refresh: RwSignal<i64>,
+    /// The feed as it was last read again (`None`: only the first time).
+    latest: RwSignal<Option<FeedPage>>,
+    /// Why it could not be read again, until it is.
+    stale: RwSignal<Option<String>>,
     /// The lowest place loaded: [`NOT_LOADED`], [`TO_THE_END`] or where the
     /// next page starts.
     floor: RwSignal<i64>,
@@ -62,23 +71,63 @@ pub(crate) struct Listing {
 }
 
 impl Pages {
-    /// Nothing loaded, of Noticias or of the Muro.
-    pub fn new(news: bool) -> Self {
-        Self {
+    /// Nothing loaded, of Noticias or of the Muro; each time `refresh` is
+    /// bumped, it is read again.
+    pub fn new(news: bool, refresh: RwSignal<i64>) -> Self {
+        let pages = Self {
             news,
+            refresh,
+            latest: RwSignal::new(None),
+            stale: RwSignal::new(None),
             floor: RwSignal::new(NOT_LOADED),
-        }
+        };
+        Effect::new(move |before: Option<()>| {
+            let asked = refresh.get();
+            if before.is_some() {
+                pages.read_again(asked);
+            }
+        });
+        pages
     }
 
-    /// Reads the feed from the top: its first page, and down to where it was
-    /// loaded when it is read again.
-    pub async fn read(self) -> Result<FeedPage, ServerFnError> {
-        read_down_to(
-            // The page may be gone meanwhile.
-            move || self.floor.try_get_untracked().unwrap_or(NOT_LOADED),
-            move |after| self.ask(after),
-        )
-        .await
+    /// Reads the first page, for the page to come with it.
+    pub async fn first(self) -> Result<FeedPage, ServerFnError> {
+        self.ask(None).await
+    }
+
+    /// The feed to show: as it was last read again, once it was.
+    pub fn latest(self) -> Option<FeedPage> {
+        self.latest.get()
+    }
+
+    /// Reads the feed again, down to where it is loaded, for the change
+    /// number `asked`.
+    fn read_again(self, asked: i64) {
+        leptos::task::spawn_local(async move {
+            let answer = read_down(
+                // The page may be gone meanwhile.
+                move || self.floor.try_get_untracked().unwrap_or(NOT_LOADED),
+                move |down_to| feed_again(self.news, down_to),
+            )
+            .await;
+            self.answered(asked, answer);
+        });
+    }
+
+    /// Takes the feed read again for the change number `asked`; nothing when
+    /// there was another one since, whose answer is on its way, or the page
+    /// left. A failure changes nothing of what is on screen.
+    fn answered(self, asked: i64, answer: Result<FeedPage, ServerFnError>) {
+        if self.refresh.try_get_untracked() != Some(asked) {
+            return;
+        }
+        match answer {
+            Ok(feed) => {
+                self.stale.set(None);
+                self.latest.set(Some(feed));
+            }
+            Err(err) => self.stale.set(Some(refusal_text(&err))),
+        }
     }
 
     /// Asks for the page after `after`.
@@ -111,27 +160,22 @@ impl Pages {
     }
 }
 
-/// The pages `read` brings, one after the other, as only one that goes down
-/// to `floor`; each publication once.
-async fn read_down_to<F>(
+/// The feed `read` brings down to `floor`: once more when another page was
+/// loaded meanwhile, which would be lost.
+async fn read_down<F>(
     floor: impl Fn() -> i64,
-    read: impl Fn(Option<i64>) -> F,
+    read: impl Fn(i64) -> F,
 ) -> Result<FeedPage, ServerFnError>
 where
     F: Future<Output = Result<FeedPage, ServerFnError>>,
 {
-    let mut feed = read(None).await?;
-    while let Some(after) = feed.next.filter(|next| *next > floor()) {
-        let more = read(Some(after)).await?;
-        for row in more.rows {
-            if feed.rows.iter().all(|seen| seen.id != row.id) {
-                feed.rows.push(row);
-            }
+    loop {
+        let down_to = floor();
+        let feed = read(down_to).await?;
+        if floor() >= down_to {
+            return Ok(feed);
         }
-        feed.total = more.total;
-        feed.next = more.next;
     }
-    Ok(feed)
 }
 
 impl Listing {
@@ -164,6 +208,56 @@ impl Listing {
     }
 }
 
+/// Why the feed could not be read again, over what is on screen and in
+/// sight wherever it was scrolled to, and «Reintentar»; nothing otherwise.
+#[component]
+pub(crate) fn FeedStale(pages: Pages) -> impl IntoView {
+    let what = if pages.news {
+        "las noticias"
+    } else {
+        "las publicaciones"
+    };
+    move || {
+        pages.stale.get().map(|why| {
+            view! {
+                <Refused
+                    message=format!("No pudimos actualizar {what}. {why}")
+                    retry=move |()| pages.refresh.update(|n| *n += 1)
+                    class="sticky top-22 z-20"
+                />
+            }
+        })
+    }
+}
+
+/// Something that could not be read, why, and «Reintentar».
+#[component]
+fn Refused(
+    message: String,
+    #[prop(into)] retry: Callback<()>,
+    #[prop(optional, into)] disabled: Signal<bool>,
+    #[prop(optional)] class: &'static str,
+) -> impl IntoView {
+    view! {
+        <div
+            role="alert"
+            class=format!(
+                "mt-4 flex flex-wrap items-center gap-3 rounded-control bg-danger-subtle px-3 py-2 text-sm text-danger-fg {class}",
+            )
+        >
+            <span class="flex-1">{message}</span>
+            <Button
+                variant=ButtonVariant::Outline
+                size=ButtonSize::Sm
+                disabled
+                on:click=move |_| retry.run(())
+            >
+                "Reintentar"
+            </Button>
+        </div>
+    }
+}
+
 /// The end of the feed: «Cargar más», the page on its way, why it could not
 /// be read, or that there are no more. Nothing when it has only one page.
 #[component]
@@ -185,23 +279,9 @@ pub(crate) fn FeedEnd(listing: Listing) -> impl IntoView {
             paging.has_more() || rest > PAGE_SIZE as usize
         })
     });
-    let end = move || {
-        match failed.get() {
+    let end = move || match failed.get() {
         Some(message) => view! {
-            <div
-                role="alert"
-                class="mt-4 flex flex-wrap items-center gap-3 rounded-control bg-danger-subtle px-3 py-2 text-sm text-danger-fg"
-            >
-                <span class="flex-1">{message}</span>
-                <Button
-                    variant=ButtonVariant::Outline
-                    size=ButtonSize::Sm
-                    disabled=loading
-                    on:click=move |_| listing.load_more()
-                >
-                    "Reintentar"
-                </Button>
-            </div>
+            <Refused message retry=move |()| listing.load_more() disabled=loading/>
         }
         .into_any(),
         None => view! {
@@ -216,7 +296,6 @@ pub(crate) fn FeedEnd(listing: Listing) -> impl IntoView {
             />
         }
         .into_any(),
-    }
     };
     view! {
         {move || loading.get().then(|| view! {
@@ -267,72 +346,104 @@ mod tests {
         rows.iter().map(|row| row.id.as_u128() as i64).collect()
     }
 
-    /// The feed with `stored`, the first one first, read down to `floor` in
-    /// pages of two: its places, and where the next page starts.
-    async fn reads(stored: &[i64], floor: i64) -> (Vec<i64>, Option<i64>) {
-        let read = |after: Option<i64>| {
-            let below: Vec<i64> = stored
-                .iter()
-                .copied()
-                .filter(|n| after.is_none_or(|after| *n < after))
-                .collect();
-            let shown: Vec<i64> = below.iter().copied().take(2).collect();
-            let next = shown.last().copied().filter(|_| below.len() > 2);
-            let total = stored.len() as u64;
-            async move { Ok(page(shown, total, next)) }
-        };
-        let page = read_down_to(|| floor, read).await.unwrap();
-        assert_eq!(page.total, stored.len() as u64);
-        (places(&page.rows), page.next)
-    }
-
-    /// The first time, a page; again, down to where it was loaded, whatever
-    /// was published above or deleted; at its end, whole.
+    /// However far down it is loaded, it is read again with one request;
+    /// with another one when a page was loaded meanwhile. A failure ends it.
     #[tokio::test]
-    async fn read_again_it_goes_down_to_where_it_was_loaded() {
-        let stored = [9, 8, 7, 5, 4, 3, 1];
-        for (floor, expected, next) in [
-            (i64::MAX, vec![9, 8], Some(8)),
-            (8, vec![9, 8], Some(8)),
-            // Loaded down to a place whose publication is gone (6).
-            (6, vec![9, 8, 7, 5], Some(5)),
-            (5, vec![9, 8, 7, 5], Some(5)),
-            (4, vec![9, 8, 7, 5, 4, 3], Some(3)),
-            (i64::MIN, stored.to_vec(), None),
+    async fn read_again_it_asks_once_down_to_where_it_is_loaded() {
+        use std::cell::{Cell, RefCell};
+        // Where it is loaded down to, before and after each request.
+        for (floors, expected) in [
+            (vec![4, 4], vec![4]),
+            (vec![NOT_LOADED, NOT_LOADED], vec![NOT_LOADED]),
+            (vec![4, 2, 2], vec![4, 2]),
+            (vec![4, TO_THE_END, TO_THE_END], vec![4, TO_THE_END]),
+            // The page left.
+            (vec![4, NOT_LOADED], vec![4]),
         ] {
-            assert_eq!(reads(&stored, floor).await, (expected, next), "{floor}");
+            let (done, asked) = (Cell::new(0), RefCell::new(Vec::new()));
+            let read = |down_to: i64| {
+                asked.borrow_mut().push(down_to);
+                done.set(done.get() + 1);
+                async move { Ok(page([9], 1, Some(down_to))) }
+            };
+            let feed = read_down(|| floors[done.get()], read).await.unwrap();
+            assert_eq!(*asked.borrow(), expected, "{floors:?}");
+            assert_eq!(feed.next, expected.last().copied(), "{floors:?}");
         }
-        assert_eq!(reads(&[], i64::MIN).await, (vec![], None));
+        let refused = |_| async { Err(ServerFnError::new("Sin conexión")) };
+        let failed = read_down(|| 4, refused).await.unwrap_err();
+        assert!(failed.to_string().contains("Sin conexión"), "{failed}");
     }
 
-    /// Whatever moves between two of its pages is there once, and a page
-    /// that cannot be read is said, not hidden.
-    #[tokio::test]
-    async fn read_again_nothing_is_there_twice() {
-        let read = |after: Option<i64>| async move {
-            match after {
-                None => {
-                    let mut first = page([7, 9, 8], 5, Some(8));
-                    first.rows[0].pinned = true;
-                    Ok(first)
-                }
-                // Unpinned meanwhile.
-                Some(8) => Ok(page([7, 6], 4, Some(6))),
-                _ => Err(ServerFnError::new("Sin conexión")),
-            }
-        };
-        let again = read_down_to(|| 6, read).await.unwrap();
-        assert_eq!(places(&again.rows), [7, 9, 8, 6]);
-        assert_eq!((again.total, again.next), (4, Some(6)));
-        let failed = read_down_to(|| 5, read).await.unwrap_err();
-        assert!(failed.to_string().contains("Sin conexión"), "{failed}");
+    /// When it cannot be read again, what is on screen stays, with its next
+    /// page, and it is said, with a way to ask again; read again, it takes
+    /// its place and nothing is said.
+    #[test]
+    fn what_is_on_screen_stays_when_it_cannot_be_read_again() {
+        for (news, said) in [
+            (
+                false,
+                "No pudimos actualizar las publicaciones. Sin conexión",
+            ),
+            (true, "No pudimos actualizar las noticias. Sin conexión"),
+        ] {
+            listing(news, page(21..=30, 25, Some(21)), |listing| {
+                let pages = listing.pages;
+                let stale = || {
+                    let html = view! { <FeedStale pages/> }.to_html();
+                    assert_eq!(nesting_violations(&html), Vec::<String>::new());
+                    html
+                };
+                let refused = || Err(ServerFnError::new("Sin conexión"));
+                assert!(!stale().contains("alert"), "{}", stale());
+                pages.refresh.set(1);
+                pages.answered(1, refused());
+                let html = stale();
+                assert_eq!(open_tags(&html, r#"role="alert""#).len(), 1, "{html}");
+                assert!(html.contains(said), "{html}");
+                assert!(html.contains(">Reintentar</button>"), "{html}");
+                // The feed is not another one: its cards are not built again.
+                assert!(pages.latest.with_untracked(Option::is_none));
+                assert_eq!(places(&listing.rows()), Vec::from_iter(21..=30));
+                assert_eq!(pages.floor.get_untracked(), 21);
+                assert!(end(listing).contains(">Cargar más</button>"));
+
+                pages.refresh.set(2);
+                pages.answered(2, Ok(page([31, 30], 26, Some(30))));
+                assert!(!stale().contains("alert"), "{}", stale());
+                let shown = pages.latest.get_untracked().expect("read again");
+                assert_eq!(places(&shown.rows), [31, 30]);
+                // Nor does it go away with a failure that comes later.
+                pages.refresh.set(3);
+                pages.answered(3, refused());
+                let shown = pages.latest.get_untracked().expect("still there");
+                assert_eq!(places(&shown.rows), [31, 30]);
+            });
+        }
+    }
+
+    /// Of two changes, one after the other, the feed is as the last one left
+    /// it, whichever answer comes last.
+    #[test]
+    fn an_answer_to_a_change_before_the_last_one_is_nothing() {
+        listing(false, page([30], 1, None), |listing| {
+            let pages = listing.pages;
+            pages.refresh.set(2);
+            pages.answered(2, Ok(page([32, 31, 30], 3, None)));
+            pages.answered(1, Ok(page([31, 30], 2, None)));
+            pages.answered(1, Err(ServerFnError::new("Sin conexión")));
+            let shown = pages.latest.get_untracked().expect("read again");
+            assert_eq!(places(&shown.rows), [32, 31, 30]);
+            assert!(pages.stale.with_untracked(Option::is_none));
+        });
     }
 
     /// Runs `test` with what is on screen after `first`.
     fn listing(news: bool, first: FeedPage, test: impl FnOnce(Listing)) {
         Owner::new().with(|| {
-            let deleting = DeleteUi::new(RwSignal::new(0));
-            test(Pages::new(news).show(first, deleting));
+            let refresh = RwSignal::new(0);
+            let deleting = DeleteUi::new(refresh);
+            test(Pages::new(news, refresh).show(first, deleting));
         });
     }
 
