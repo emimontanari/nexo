@@ -51,8 +51,8 @@ S12 — Valores por defecto del padre (aprobados por el usuario el 27/12, junto 
 - T7 | S5, S10, S11 | worker | hecho (commit 8257f17) — Las seis reacciones y su selector, con migración de los «me gusta», en Muro y Noticias (#76). Risk: item 1, 3 y 4.
 - T8 | S3, S11 | worker | hecho (commit 0ddf6af) — Un nivel de respuestas con «Responder» y «Mostrar más», en Muro y Noticias (#74). Risk: item 1 y 3.
 - T9 | S4, S9 | worker | hecho (commits a13452e, 788b4e3) — Registrar vistas, «Visto por N» y la lista de quiénes la vieron, en Muro y Noticias (#75). Risk: item 1, 2 y 4.
-- T10 | S6 | worker | en curso — Encuestas: crear y votar (#77). Risk: item 1, 3 y 4.
-- T11 | S6 | worker | pendiente — Resultados y cierre de una encuesta (#77). Risk: item 2.
+- T10 | S6 | worker | hecho (commit 04110e0) — Encuestas: crear y votar (#77). Risk: item 1, 3 y 4.
+- T11 | S6 | worker | en curso — Resultados y cierre de una encuesta (#77). Risk: item 2.
 - T12 | S7 | worker | pendiente — Programar una publicación y la vista «Programadas» (#78). Risk: item 1, 2 y 3.
 
 Ítems de `Risk:` 1 datos, 2 seguridad, 3 contratos, 4 concurrencia, 5 entrega, 6 sin cobertura de tests.
@@ -217,3 +217,21 @@ L26 — Cuarta verificación en el navegador, y T10 (28/12). Falta la review de 
 - Editar: la pregunta y las opciones no se pueden cambiar una vez publicadas, haya votos o no; el editor las muestra y dice por qué. S12 y el artboard dejan editarlas mientras no hay votos: queda pendiente. El texto de la publicación se edita como antes, y con encuesta puede quedar vacío.
 - Quien no puede votar ve las opciones y el total, sin controles, que el artboard no dibuja.
 - La suite completa de la biblioteca pasó, con 2068 pruebas.
+
+L27 — Fin de la cuarta verificación, reviews de T9 y T10, y T11 (28/12). Falta la review de T11 y probarlo en el navegador.
+- La cuarta verificación terminó: la regresión y la comparación con los artboards pasaron a 1440 y a 390 px. Los artboards 01 y 02 quedaron marcados como implementados el 28/12. El salto de la página al eliminar abajo en un hilo se corrigió en `04110e0`; falta comprobarlo en el navegador. T10 quedó como dice L26, en ese mismo commit.
+- Review `review-44014a94a145c627` de `788b4e3`, aprobada, con dos lentes y cuatro hallazgos, corregidos acá:
+  - Una pestaña que se volvía a mostrar justo antes de que terminara el segundo contaba una vista enseguida. Ahora el segundo se corta al ocultar la pestaña y empieza de nuevo al mostrarla.
+  - De una tarjeta más alta que la ventana, la regla podía cumplirse sin que nadie la mirara. Ahora se la mira también al desplazar la página, una vez por cuadro.
+  - En el diálogo de «Visto por», una búsqueda que fallaba borraba los nombres. Ahora quedan, con el motivo y «Reintentar» arriba de ellos y sin «Cargar más», porque no son los de esa búsqueda.
+  - «Reintentar» no decía que estaba pidiendo, y cada clic mandaba otro pedido. Ahora dice «Cargando…» y no hace nada hasta la respuesta, sin perder el foco.
+- De la comparación, el compositor a 390 px: la audiencia y «Alcance» miden 44 px de alto, y «Alcance» empieza donde empieza el nombre.
+- Reviews de T10 (`04110e0`), aprobadas: `review-8dace46e466ab45d`, del código, con tres lentes, y `review-5e1eeeb2458d69ae`, de las pruebas, con una. Tres hallazgos, corregidos acá: `create_post` con título y encuesta descartaba el título y decía que había salido bien (ahora lo rechaza y no escribe nada); la prueba de eliminar no llegaba a eliminar como autor; y la descripción de las pruebas prometía el compositor sin comprobarlo.
+- T11, editar una encuesta: mientras nadie votó y sigue abierta, su autor cambia la pregunta, las opciones y el cierre desde «Editar», con las reglas de una nueva. La publicación queda «editada» y su audiencia no cambia. Con un voto, o cerrada, el servidor lo rechaza («Ya hay votos: la encuesta no se puede cambiar.», «La encuesta ya cerró.») y no escribe nada, tampoco el texto que venía con ella; el editor deja la encuesta como estaba, para leer, y el texto se puede guardar solo.
+- Un voto y una edición a la vez van uno después del otro (la edición bloquea la fila de la publicación, que quien vota también toma): el segundo encuentra lo que hizo el primero y se rechaza.
+- Si cambian la pregunta o alguna opción, todas las opciones son otras: quien tenía elegida una de antes no vota algo que no leyó. Se le dice «La encuesta cambió. Elegí de nuevo.» y vienen las nuevas. Si cambia solo el cierre, son las mismas.
+- Cerrada, los resultados los ve quien lea la publicación, haya votado o no y pueda votar o no, sin nada para apretar. Ya lo hacía T10; se agregaron las pruebas de los empates, de cero votos (todas en 0 %) y de quien no puede votar.
+- Quien modera ve, antes de votar, lo mismo que todos: el total y nada de cada opción. Nadie ve nombres.
+- Lo que el artboard no dibuja y no se hizo: cerrar una encuesta a mano y marcar la opción ganadora. Por eso no hay migración 0058.
+- Decisiones que el diseño dejaba abiertas: el artboard solo muestra el editor con votos (`#editar-con-votos`) y, en su código, sin votos deja editar los textos de las opciones y no la pregunta; acá se editan las dos, como dice S12, y se agregan y se quitan opciones con los controles del compositor. Con votos tampoco se cambia el cierre. Una encuesta que cerró sin votos no se vuelve a abrir. En el editor no está «Quitar encuesta»: la publicación no deja de tenerla.
+- La suite completa de la biblioteca pasó, con 2082 pruebas.

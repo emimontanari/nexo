@@ -1,4 +1,4 @@
-//! Polls (T10 of `odd/tasks/muro-interaccion.md`; S6 and S12): a question
+//! Polls (T10 and T11 of `odd/tasks/muro-interaccion.md`; S6 and S12): a question
 //! and from two to six options in a publication of the wall, never in the
 //! news. Each person votes one option ([`vote_poll`]) and may change it until
 //! it closes, when it has a closing date.
@@ -8,9 +8,14 @@
 //! leave the server ([`PollOption::votes`]). Who voted what is told to
 //! nobody, its author and whoever moderates included.
 //!
+//! While nobody voted and it is open, its author changes the question, the
+//! options and the closing date with the publication
+//! ([`super::edit_post`], [`PollView::editing`]); then, nobody does.
+//!
 //! Whether it is closed is the only thing its date decides, compared with the
 //! instant of the request.
 
+use crate::muro::CompanyClock;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -34,6 +39,13 @@ pub(crate) const POLL_CLOSING_PAST: &str = "El cierre de la encuesta tiene que s
 
 /// What whoever votes once it closed is told.
 pub(crate) const POLL_CLOSED: &str = "La encuesta ya cerró.";
+
+/// What whoever votes an option that is not of the poll is told: it was
+/// edited since they read it.
+pub(crate) const POLL_NO_OPTION: &str = "Esa opción no es de la encuesta.";
+
+/// What its author is told of a poll that somebody voted (S12).
+pub(crate) const POLL_VOTED: &str = "Ya hay votos: la encuesta no se puede cambiar.";
 
 /// A poll as its author writes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +127,28 @@ pub struct PollView {
     pub mine: Option<Uuid>,
     /// How many people voted.
     pub total: i64,
+    /// What its reader needs to edit it ([`super::edit_post`]): only its
+    /// author has it, while nobody voted and it is open.
+    pub editing: Option<PollEditing>,
+}
+
+/// What editing a poll starts from, besides what everybody reads of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollEditing {
+    /// When it closes, as [`NewPoll::closes`].
+    pub closes: Option<String>,
+    pub clock: CompanyClock,
+}
+
+impl PollView {
+    /// It as its author wrote it, while they may edit it.
+    pub fn written(&self) -> Option<NewPoll> {
+        self.editing.as_ref().map(|editing| NewPoll {
+            question: self.question.clone(),
+            options: self.options.iter().map(|of| of.text.clone()).collect(),
+            closes: editing.closes.clone(),
+        })
+    }
 }
 
 /// Votes the option `option_id` of the poll of a post, instead of the one the
@@ -145,7 +179,8 @@ pub async fn vote_poll(post_id: String, option_id: String) -> Result<PollView, S
 #[cfg(feature = "ssr")]
 pub mod ssr {
     use super::{
-        NewPoll, PollOption, PollView, POLL_CLOSED, POLL_CLOSING_MISSING, POLL_CLOSING_PAST,
+        NewPoll, PollEditing, PollOption, PollView, POLL_CLOSED, POLL_CLOSING_MISSING,
+        POLL_CLOSING_PAST, POLL_NO_OPTION, POLL_VOTED,
     };
     use crate::auth::AuthUser;
     use crate::comms::ssr::{
@@ -153,6 +188,7 @@ pub mod ssr {
     };
     use crate::comms::PostView;
     use crate::leaves::clock::time_zone_in;
+    use crate::muro::company_clock;
     use crate::segments::audience::Audience;
     use chrono::{DateTime, NaiveDateTime, Utc};
     use leptos::prelude::*;
@@ -163,8 +199,11 @@ pub mod ssr {
     /// What is said of a news item with a poll.
     pub const IN_NEWS: &str = "Las noticias no llevan encuesta.";
 
-    /// What is said of an option that is not of the poll one votes in.
-    const NO_OPTION: &str = "Esa opción no es de la encuesta.";
+    /// What is said of a title that came with a poll: only the news have one.
+    pub const TITLED: &str = "Las publicaciones con encuesta no llevan título.";
+
+    /// What is said of editing the poll of a publication that has none.
+    const NO_POLL: &str = "La publicación no tiene encuesta.";
 
     /// Publishes `poll` on the wall for `actor`, under the rules of
     /// [`crate::comms::ssr::create_post_for`], at the instant `now`. Its text
@@ -199,6 +238,19 @@ pub mod ssr {
         .bind(closes_at)
         .execute(&mut *tx)
         .await?;
+        write_options(&mut tx, actor, post_id, poll).await?;
+        tx.commit().await?;
+        Ok(post_id)
+    }
+
+    /// Writes the options of `poll`, that of the publication `post_id`, which
+    /// has none.
+    async fn write_options(
+        conn: &mut PgConnection,
+        actor: &AuthUser,
+        post_id: Uuid,
+        poll: &NewPoll,
+    ) -> Result<(), ServerFnError> {
         let options: Vec<&str> = poll.options.iter().map(|option| option.trim()).collect();
         sqlx::query(
             "INSERT INTO poll_options (tenant_id, post_id, position, body) \
@@ -208,10 +260,81 @@ pub mod ssr {
         .bind(actor.tenant_id)
         .bind(post_id)
         .bind(&options)
-        .execute(&mut *tx)
+        .execute(conn)
         .await?;
-        tx.commit().await?;
-        Ok(post_id)
+        Ok(())
+    }
+
+    /// How a poll is, to be edited: its question, its options in order, when
+    /// it closes as [`NewPoll::closes`], whether it did, and whether somebody
+    /// voted.
+    type Written = (String, Vec<String>, Option<String>, bool, bool);
+
+    /// Changes the poll of `post_id` to `poll`, at the instant `now`, in the
+    /// transaction of whoever may edit that publication and has it locked: no
+    /// vote arrives meanwhile ([`ensure_post_visible`]). Whether it changed;
+    /// once somebody voted, or closed, it does not (S12). Its options are
+    /// other ones when they or the question are: nobody votes what they did
+    /// not read.
+    pub async fn edit_poll(
+        conn: &mut PgConnection,
+        actor: &AuthUser,
+        post_id: Uuid,
+        poll: &NewPoll,
+        now: DateTime<Utc>,
+    ) -> Result<bool, ServerFnError> {
+        let zone = time_zone_in(&mut *conn, actor.tenant_id).await?;
+        let written: Option<Written> = sqlx::query_as(
+            "SELECT q.question, \
+                    ARRAY(SELECT o.body FROM poll_options o \
+                          WHERE o.post_id = q.post_id AND o.tenant_id = q.tenant_id \
+                          ORDER BY o.position), \
+                    to_char(q.closes_at AT TIME ZONE $4, 'YYYY-MM-DD\"T\"HH24:MI'), \
+                    COALESCE(q.closes_at <= $3, FALSE), \
+                    EXISTS (SELECT 1 FROM poll_votes v \
+                            WHERE v.post_id = q.post_id AND v.tenant_id = q.tenant_id) \
+             FROM polls q WHERE q.post_id = $1 AND q.tenant_id = $2",
+        )
+        .bind(post_id)
+        .bind(actor.tenant_id)
+        .bind(now)
+        .bind(&zone)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some((question, options, closes, closed, voted)) = written else {
+            return Err(ServerFnError::new(NO_POLL));
+        };
+        let asks_the_same = poll.question.trim() == question
+            && poll.options.iter().map(|option| option.trim()).eq(&options);
+        if asks_the_same && poll.closes == closes {
+            return Ok(false);
+        }
+        if voted {
+            return Err(ServerFnError::new(POLL_VOTED));
+        }
+        if closed {
+            return Err(ServerFnError::new(POLL_CLOSED));
+        }
+        poll.check().map_err(ServerFnError::new)?;
+        let closes_at = closing(&mut *conn, actor, poll, now).await?;
+        sqlx::query(
+            "UPDATE polls SET question = $3, closes_at = $4 WHERE tenant_id = $1 AND post_id = $2",
+        )
+        .bind(actor.tenant_id)
+        .bind(post_id)
+        .bind(poll.question.trim())
+        .bind(closes_at)
+        .execute(&mut *conn)
+        .await?;
+        if !asks_the_same {
+            sqlx::query("DELETE FROM poll_options WHERE tenant_id = $1 AND post_id = $2")
+                .bind(actor.tenant_id)
+                .bind(post_id)
+                .execute(&mut *conn)
+                .await?;
+            write_options(conn, actor, post_id, poll).await?;
+        }
+        Ok(true)
     }
 
     /// The instant `poll` closes, when it does: its day and hour on the clock
@@ -266,7 +389,7 @@ pub mod ssr {
         .fetch_optional(&mut *tx)
         .await?;
         match closed {
-            None => return Err(ServerFnError::new(NO_OPTION)),
+            None => return Err(ServerFnError::new(POLL_NO_OPTION)),
             Some(true) => return Err(ServerFnError::new(POLL_CLOSED)),
             Some(false) => {}
         }
@@ -285,10 +408,10 @@ pub mod ssr {
         .await?;
         // Read before it is written for good: one written is never answered
         // as failed because it could not be read.
-        let poll = polls_of(&mut tx, actor, now, &[post_id])
+        let poll = polls_of(&mut tx, actor, now, &[post_id], &[])
             .await?
             .remove(&post_id)
-            .ok_or_else(|| ServerFnError::new(NO_OPTION))?;
+            .ok_or_else(|| ServerFnError::new(POLL_NO_OPTION))?;
         tx.commit().await?;
         Ok(poll)
     }
@@ -299,6 +422,8 @@ pub mod ssr {
         post_id: Uuid,
         question: String,
         closes: Option<String>,
+        /// The same, as [`NewPoll::closes`].
+        written_closes: Option<String>,
         closed: bool,
         mine: Option<Uuid>,
         id: Uuid,
@@ -308,17 +433,21 @@ pub mod ssr {
 
     /// The polls of the publications `posts`, as `user`, who reads them, may
     /// see each at the instant `now`: how many voted each option, only when
-    /// they voted too or it closed.
-    async fn polls_of(
+    /// they voted too or it closed; and what they need to edit it, only of
+    /// the publications `editable`, which they may edit.
+    pub async fn polls_of(
         conn: &mut PgConnection,
         user: &AuthUser,
         now: DateTime<Utc>,
         posts: &[Uuid],
+        editable: &[Uuid],
     ) -> Result<BTreeMap<Uuid, PollView>, ServerFnError> {
         let zone = time_zone_in(&mut *conn, user.tenant_id).await?;
         let rows = sqlx::query_as::<_, OptionRow>(
             "SELECT q.post_id, q.question, \
                     to_char(q.closes_at AT TIME ZONE $5, 'DD/MM \"a las\" HH24:MI') AS closes, \
+                    to_char(q.closes_at AT TIME ZONE $5, 'YYYY-MM-DD\"T\"HH24:MI') \
+                        AS written_closes, \
                     COALESCE(q.closes_at <= $4, FALSE) AS closed, \
                     (SELECT v.option_id FROM poll_votes v \
                      WHERE v.post_id = q.post_id AND v.tenant_id = q.tenant_id \
@@ -337,11 +466,16 @@ pub mod ssr {
         .bind(user.employee_id)
         .bind(now)
         .bind(&zone)
-        .fetch_all(conn)
+        .fetch_all(&mut *conn)
         .await?;
+        let clock = match editable {
+            [] => None,
+            _ => Some(company_clock(conn, &zone, now).await?),
+        };
         let mut polls: BTreeMap<Uuid, PollView> = BTreeMap::new();
         for row in rows {
             let knows = row.closed || row.mine.is_some();
+            let edits = editable.contains(&row.post_id) && !row.closed;
             let poll = polls.entry(row.post_id).or_insert_with(|| PollView {
                 question: row.question,
                 options: Vec::new(),
@@ -349,8 +483,14 @@ pub mod ssr {
                 closed: row.closed,
                 mine: row.mine,
                 total: 0,
+                editing: clock.clone().filter(|_| edits).map(|clock| PollEditing {
+                    closes: row.written_closes,
+                    clock,
+                }),
             });
             poll.total += row.votes;
+            // Not once somebody voted.
+            poll.editing.take_if(|_| row.votes > 0);
             poll.options.push(PollOption {
                 id: row.id,
                 text: row.body,
@@ -361,7 +501,7 @@ pub mod ssr {
     }
 
     /// Says the poll of each of `posts` that has one, as `user` may see it at
-    /// the instant `now`.
+    /// the instant `now`, and edit it when the publication says they may.
     pub async fn attach_polls(
         pool: &PgPool,
         user: &AuthUser,
@@ -369,8 +509,10 @@ pub mod ssr {
         posts: &mut [PostView],
     ) -> Result<(), ServerFnError> {
         let ids: Vec<Uuid> = posts.iter().map(|post| post.id).collect();
+        let theirs = posts.iter().filter(|post| post.editable);
+        let editable: Vec<Uuid> = theirs.map(|post| post.id).collect();
         let mut conn = pool.acquire().await?;
-        let mut polls = polls_of(&mut conn, user, now, &ids).await?;
+        let mut polls = polls_of(&mut conn, user, now, &ids, &editable).await?;
         for post in posts {
             post.poll = polls.remove(&post.id);
         }

@@ -5,7 +5,7 @@
 //! - [`page`]: the two columns (600 px + 24 px + 400 px from `xl`, one
 //!   600 px column below it), the pinned-news banner and the title.
 //! - [`composer`]: avatar, audience, reach, text, poll and Publicar.
-//! - [`poll_form`]: the poll being written in the composer.
+//! - [`poll_form`]: the poll being written in the composer, or edited.
 //! - [`poll`]: that of a card, to vote and its results.
 //! - [`feed`]: pinned posts and the wall posts, with reactions and
 //!   comments; the card and the state of the page are those of Noticias too.

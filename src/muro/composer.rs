@@ -105,13 +105,17 @@ pub(super) fn Composer(
                                 draft.copy_from(saved);
                                 open.set(true);
                             }
-                            class="mt-0.5 inline-flex min-h-6 max-w-full items-center gap-1 rounded-card border border-brand-100 bg-brand-50 px-2.5 py-0.5 text-left text-xs font-semibold text-brand-700 transition-colors hover:bg-brand-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
+                            class="mt-0.5 inline-flex min-h-6 max-w-full items-center gap-1 rounded-card border border-brand-100 bg-brand-50 px-2.5 py-0.5 text-left text-xs font-semibold text-brand-700 transition-colors hover:bg-brand-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600 max-sm:min-h-11"
                         >
                             <span class="min-w-0 [overflow-wrap:anywhere]">{move || said.get()}</span>
                             <Icon name=IconName::ChevronDown size=14 class="shrink-0"/>
                         </button>
                     </div>
-                    <ReachPill picker=saved id="muro-alcance" asked/>
+                    // On a phone it goes under the name, and starts where it
+                    // does; as big as a finger, as the audience.
+                    <div class="contents max-sm:[&_#muro-alcance]:min-h-11 max-sm:[&_#muro-alcance]:ml-12">
+                        <ReachPill picker=saved id="muro-alcance" asked/>
+                    </div>
                 </div>
                 <label for="muro-texto" class="sr-only">"Escribí tu publicación"</label>
                 <textarea

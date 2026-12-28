@@ -44,7 +44,7 @@ type ReadersPaging = Paging<String, ReadersPage>;
 enum List {
     /// The first answer is on its way.
     Loading,
-    /// The last search could not be read, and why.
+    /// No search could be read, and why the last one was not.
     Failed(String),
     Read(ReadersPaging),
 }
@@ -63,6 +63,9 @@ pub(crate) struct ReadersUi {
     /// Whether a search is on its way: what is on screen is of the one
     /// before.
     searching: RwSignal<bool>,
+    /// Why the last search could not be read, over the names of the one
+    /// before, until one is.
+    unread: RwSignal<Option<String>>,
     /// How many searches were asked for: only the answers to the last one,
     /// of the publication it was asked for, are taken.
     asked: RwSignal<u32>,
@@ -90,6 +93,7 @@ impl ReadersUi {
             everyone: RwSignal::new(0),
             list: RwSignal::new(List::Loading),
             searching: RwSignal::new(false),
+            unread: RwSignal::new(None),
             asked: RwSignal::new(0),
             page,
         }
@@ -101,6 +105,7 @@ impl ReadersUi {
         self.search.set(String::new());
         self.everyone.set(views.max(0) as u64);
         self.list.set(List::Loading);
+        self.unread.set(None);
         self.first()
     }
 
@@ -136,11 +141,20 @@ impl ReadersUi {
         })
     }
 
+    /// «Reintentar», when a search could not be read: nothing while it, or
+    /// another one, is on its way.
+    fn retry(self) -> Option<Ask> {
+        if self.searching.get_untracked() {
+            return None;
+        }
+        self.first()
+    }
+
     /// «Cargar más», or its «Reintentar»: nothing while a page or another
-    /// search is on its way.
+    /// search is on its way, nor when the last one could not be read.
     fn more(self) -> Option<Ask> {
         let post = self.of.get_untracked()?.id();
-        if self.searching.get_untracked() {
+        if self.searching.get_untracked() || self.unread.with_untracked(Option::is_some) {
             return None;
         }
         let ask = |list: &mut List| match list {
@@ -171,7 +185,13 @@ impl ReadersUi {
             let awaited = self.answered(&ask, answer);
             // Once it is in the dialog.
             leptos::task::tick().await;
-            if let Some(Focus::Goes(id)) = next(awaited, held) {
+            let id = match next(awaited, held) {
+                Some(Focus::Goes(id)) => Some(id),
+                // The same one, which may have been built again.
+                Some(Focus::Returns(held)) => held.id,
+                _ => None,
+            };
+            if let Some(id) = id {
                 focus_still(&id);
             }
         });
@@ -201,11 +221,20 @@ impl ReadersUi {
         let answer = answer.map_err(|err| why(&err));
         let Some(after) = ask.after else {
             self.searching.set(false);
-            let (list, id) = match answer {
-                Ok(page) => (List::Read(Paging::new(ask.search.clone(), page)), TITLE_ID),
-                Err(why) => (List::Failed(why), RETRY_ID),
+            let read = |list: &List| matches!(list, List::Read(_));
+            let names = self.list.with_untracked(read);
+            let (list, unread, id) = match answer {
+                Ok(page) => {
+                    let paging = Paging::new(ask.search.clone(), page);
+                    (Some(List::Read(paging)), None, TITLE_ID)
+                }
+                Err(why) if names => (None, Some(why), RETRY_ID),
+                Err(why) => (Some(List::Failed(why)), None, RETRY_ID),
             };
-            self.list.set(list);
+            self.unread.set(unread);
+            if let Some(list) = list {
+                self.list.set(list);
+            }
             return Some(awaited(id.to_owned()));
         };
         let id = self.list.try_update(|list| {
@@ -372,14 +401,19 @@ fn Contents(ui: ReadersUi) -> impl IntoView {
             ui.send(ui.first());
         }
     });
+    let retry = Callback::new(move |()| ui.send(ui.retry()));
+    let searching = Signal::derive(move || ui.searching.get());
+    // Over the names of the search before it.
+    let unread = move || {
+        let why = ui.unread.get();
+        why.map(|why| refused(why, retry, searching))
+    };
     let body = move || match shows.get() {
         Shows::Loading => {
             view! { <Skeleton kind=SkeletonKind::List rows=4 label="Buscando personas…"/> }
                 .into_any()
         }
-        Shows::Failed(message) => {
-            refused(message, Callback::new(move |()| ui.send(ui.first()))).into_any()
-        }
+        Shows::Failed(message) => refused(message, retry, searching).into_any(),
         Shows::Nobody => view! {
             <EmptyState
                 icon=IconName::Eye
@@ -448,13 +482,16 @@ fn Contents(ui: ReadersUi) -> impl IntoView {
             aria-busy=move || ui.searching.get().then_some("true")
             class="min-h-0 flex-1 overflow-y-auto px-4 pb-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-600 max-sm:[&_button]:h-11 sm:px-6 sm:pb-5"
         >
+            {unread}
             {body}
         </div>
     }
 }
 
-/// Why it could not be read, and «Reintentar».
-fn refused(message: String, retry: Callback<()>) -> impl IntoView {
+/// Why it could not be read, and «Reintentar»: while it is `waiting` for the
+/// answer it says so, and `retry` does nothing. It is not disabled, which
+/// would take the focus from it.
+fn refused(message: String, retry: Callback<()>, waiting: Signal<bool>) -> impl IntoView {
     view! {
         <div
             role="alert"
@@ -464,10 +501,12 @@ fn refused(message: String, retry: Callback<()>) -> impl IntoView {
             <Button
                 variant=ButtonVariant::Outline
                 size=ButtonSize::Sm
+                class="aria-disabled:cursor-default aria-disabled:opacity-60"
                 attr:id=RETRY_ID
+                attr:aria-disabled=move || waiting.get().then_some("true")
                 on:click=move |_| retry.run(())
             >
-                "Reintentar"
+                {move || if waiting.get() { "Cargando…" } else { "Reintentar" }}
             </Button>
         </div>
     }
@@ -487,8 +526,11 @@ fn People(ui: ReadersUi) -> impl IntoView {
             .flatten()
     });
     let load_more = Callback::new(move |()| ui.send(ui.more()));
+    // They are not those of the last search: there are no more to bring.
+    let of_before = Memo::new(move |_| ui.unread.with(Option::is_some));
     let end = move || match failed.get() {
-        Some(message) => Some(refused(message, load_more).into_any()),
+        _ if of_before.get() => None,
+        Some(message) => Some(refused(message, load_more, loading).into_any()),
         // Once everybody is there, the count says it.
         None => more.get().then(|| {
             view! {
@@ -768,6 +810,79 @@ mod tests {
             let awaited = ui.readers.answered(&more, Ok(page([11, 12], 12, 12, None)));
             let first_new = reader_id(Uuid::from_u128(11));
             assert_eq!(focused(awaited, Some(RETRY_ID)), Some(first_new));
+            assert!(!dialog(ui).contains("alert"), "{}", dialog(ui));
+        });
+    }
+
+    /// While it is asked again, «Reintentar» says so and does nothing more,
+    /// without losing the focus: of the first names as of a search.
+    #[test]
+    fn asked_again_it_waits_for_the_answer() {
+        let unreached = || Err(ServerFnError::Request("TypeError: Failed to fetch".into()));
+        for loaded in [false, true] {
+            on_page(|ui| {
+                let ask = ui.readers.open(post("post", true, 12).into(), 12).unwrap();
+                if loaded {
+                    let answer = page(1..=10, 12, 12, Some(10));
+                    ui.readers.answered(&ask, Ok(answer));
+                }
+                let ask = ui.readers.first().unwrap();
+                ui.readers.answered(&ask, unreached());
+                for _ in 0..2 {
+                    let button = open_tags(&dialog(ui), RETRY_ID)[0].to_owned();
+                    assert_eq!(attr(&button, "aria-disabled"), None, "{button}");
+                    let again = ui.readers.retry().expect("it asks");
+                    assert_eq!(ui.readers.retry(), None, "once");
+                    let html = dialog(ui);
+                    let button = open_tags(&html, RETRY_ID)[0];
+                    assert_eq!(attr(button, "aria-disabled"), Some("true"), "{html}");
+                    assert!(!button.contains(" disabled"), "it keeps the focus");
+                    assert!(html.contains("Cargando…</button>"), "{html}");
+                    assert!(!html.contains("Reintentar"), "{html}");
+                    ui.readers.answered(&again, unreached());
+                }
+                assert!(dialog(ui).contains("Reintentar</button>"), "{}", dialog(ui));
+            });
+        }
+    }
+
+    /// A search that fails keeps the names of before, which are not what was
+    /// asked for: there are no more of them to bring; read, its own take
+    /// their place.
+    #[test]
+    fn a_search_that_fails_keeps_the_names_of_before() {
+        on_page(|ui| {
+            let ask = ui.readers.open(post("post", true, 12).into(), 12).unwrap();
+            let first = || page(1..=10, 12, 12, Some(10));
+            ui.readers.answered(&ask, Ok(first()));
+            ui.readers.search.set("ana".into());
+            let ask = ui.readers.first().expect("it asks");
+            let failed = Err(ServerFnError::Request("TypeError: Failed to fetch".into()));
+            let awaited = ui.readers.answered(&ask, failed);
+            assert_eq!(focused(awaited.clone(), Some(SEARCH_ID)), None, "typing");
+            assert_eq!(focused(awaited, None).as_deref(), Some(RETRY_ID));
+            let html = dialog(ui);
+            assert_eq!(html.matches("<li").count(), 10, "{html}");
+            assert!(html.contains(">10 de 12<"), "{html}");
+            assert_eq!(open_tags(&html, r#"role="alert""#).len(), 1, "{html}");
+            assert!(html.find("alert") < html.find("<li"), "over them: {html}");
+            assert!(html.contains(">No pudimos conectarnos. "), "{html}");
+            assert!(!html.contains("Cargar más"), "{html}");
+            assert_eq!(ui.readers.more(), None);
+
+            let again = ui.readers.retry().expect("it asks");
+            assert_eq!(again.search, "ana");
+            let awaited = ui.readers.answered(&again, Ok(page([20], 1, 12, None)));
+            assert_eq!(focused(awaited, Some(RETRY_ID)).as_deref(), Some(TITLE_ID));
+            let html = dialog(ui);
+            assert_eq!(html.matches("<li").count(), 1, "{html}");
+            assert!(!html.contains("alert"), "{html}");
+            // Closed with one that failed, it opens without it.
+            let ask = ui.readers.first().unwrap();
+            ui.readers.answered(&ask, Err(ServerFnError::new("No.")));
+            ui.readers.close();
+            let ask = ui.readers.open(post("post", true, 12).into(), 12).unwrap();
+            ui.readers.answered(&ask, Ok(first()));
             assert!(!dialog(ui).contains("alert"), "{}", dialog(ui));
         });
     }

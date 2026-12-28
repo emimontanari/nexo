@@ -445,6 +445,12 @@ async fn muro_renders_two_columns_and_an_idle_composer(pool: sqlx::PgPool) {
         let reach = region(composer, r#"id="muro-alcance""#);
         assert!(reach.contains("Alcance: 2 personas"), "{path}: {reach}");
         assert!(!reach.starts_with("<button"), "{path}: {reach}");
+        // On a phone both are as big as a finger, and the reach, which goes
+        // under the name, starts where it does.
+        assert!(has_class(choose, "max-sm:min-h-11"), "{choose}");
+        for class in ["_#muro-alcance]:min-h-11", "_#muro-alcance]:ml-12"] {
+            assert_eq!(open_tags(composer, class).len(), 1, "{path}: {class}");
+        }
         assert!(!body.contains("¿A quién le llega?"), "{path}");
         let textarea = open_tags(composer, r#"name="body""#)[0];
         assert!(textarea.starts_with("<textarea"), "{textarea}");

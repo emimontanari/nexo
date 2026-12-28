@@ -21,7 +21,7 @@ pub struct Viewer {
 }
 
 /// The day it is in the company and what its zone is called.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompanyClock {
     pub today: NaiveDate,
     /// "Hora de Buenos Aires (GMT-3)".
@@ -43,6 +43,28 @@ fn zone_label(name: &str, minutes: i32) -> String {
     format!("Hora de {city} (GMT{offset})")
 }
 
+/// The clock of a company of the zone `zone` at the instant `at`.
+#[cfg(feature = "ssr")]
+pub(crate) async fn company_clock(
+    conn: &mut sqlx::PgConnection,
+    zone: &str,
+    at: chrono::DateTime<chrono::Utc>,
+) -> Result<CompanyClock, ServerFnError> {
+    let (today, minutes): (NaiveDate, i32) = sqlx::query_as(
+        "SELECT ($1::timestamptz AT TIME ZONE $2)::date, \
+                (extract(epoch FROM ($1::timestamptz AT TIME ZONE $2) \
+                                  - ($1::timestamptz AT TIME ZONE 'UTC')) / 60)::int",
+    )
+    .bind(at)
+    .bind(zone)
+    .fetch_one(conn)
+    .await?;
+    Ok(CompanyClock {
+        today,
+        zone: zone_label(zone, minutes),
+    })
+}
+
 /// The viewer of the Muro: name, role, today's date label and the clock of
 /// the company.
 #[server]
@@ -54,15 +76,8 @@ pub async fn muro_viewer() -> Result<Viewer, ServerFnError> {
     let pool = pool().await?;
     let today = crate::attendance::ssr::db_today(&pool).await?;
     let zone = crate::leaves::clock::time_zone(&pool, user.tenant_id).await?;
-    let (day, minutes): (NaiveDate, i32) = sqlx::query_as(
-        "SELECT ($1::timestamptz AT TIME ZONE $2)::date, \
-                (extract(epoch FROM ($1::timestamptz AT TIME ZONE $2) \
-                                  - ($1::timestamptz AT TIME ZONE 'UTC')) / 60)::int",
-    )
-    .bind(request_instant().await)
-    .bind(&zone)
-    .fetch_one(&pool)
-    .await?;
+    let now = request_instant().await;
+    let clock = company_clock(&mut *pool.acquire().await?, &zone, now).await?;
     Ok(Viewer {
         name: user
             .employee_full_name
@@ -70,10 +85,7 @@ pub async fn muro_viewer() -> Result<Viewer, ServerFnError> {
             .unwrap_or_else(|| user.email.clone()),
         role: user.role,
         today_label: today.format("%d/%m").to_string(),
-        clock: CompanyClock {
-            today: day,
-            zone: zone_label(&zone, minutes),
-        },
+        clock,
     })
 }
 

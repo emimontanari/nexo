@@ -1,8 +1,9 @@
-//! The poll of a card of the Muro (T10 of `odd/tasks/muro-interaccion.md`;
-//! after `design/muro-interaccion/04-encuesta.html`): its options to vote
-//! one, and, once voted or closed, how many voted each ([`Poll`]). Writing
-//! one is [`super::poll_form`]'s, and what each reader may know, the
-//! server's ([`crate::comms::vote_poll`]).
+//! The poll of a card of the Muro (T10 and T11 of
+//! `odd/tasks/muro-interaccion.md`; after
+//! `design/muro-interaccion/04-encuesta.html`): its options to vote one, and,
+//! once voted or closed, how many voted each ([`Poll`]). Writing or editing
+//! one is [`super::poll_form`]'s, and what each reader may know, the server's
+//! ([`crate::comms::vote_poll`]).
 //!
 //! The page holds [`PollUi`], what is chosen and not sent and which vote is
 //! being changed, outside the feed: a re-fetch rebuilds the cards that
@@ -19,7 +20,9 @@ use super::delete::DeleteUi;
 use super::focus::focus;
 use super::refusal::{refused, why};
 use super::target::{card_id, POST_ALREADY_GONE};
-use crate::comms::{vote_poll, PollView, PostView, VotePoll, NOT_FOUND, POLL_CLOSED};
+use crate::comms::{
+    vote_poll, PollView, PostView, VotePoll, NOT_FOUND, POLL_CLOSED, POLL_NO_OPTION,
+};
 use crate::ui::{Button, ButtonVariant, Icon, IconName};
 
 /// What the viewer is voting on the page.
@@ -148,8 +151,9 @@ impl PollUi {
 
     /// Takes the answer to voting in `post`. Voted, the feed is read again
     /// and «Cambiar voto» takes the focus once the card is back; closed
-    /// meanwhile, it is said and its results come; and the card of one that is
-    /// not there any more leaves.
+    /// meanwhile, it is said and its results come; edited, what was chosen is
+    /// not one of its options any more, and the new ones come; and the card of
+    /// one that is not there any more leaves.
     fn answered(self, post: Uuid, result: Result<PollView, ServerFnError>) {
         self.sending.update(|all| {
             all.remove(&post);
@@ -166,6 +170,10 @@ impl PollUi {
             Some(POLL_CLOSED) => {
                 self.close(post);
                 self.reload(post, card_id(post), POLL_CLOSED);
+            }
+            Some(POLL_NO_OPTION) => {
+                self.close(post);
+                self.reload(post, card_id(post), POLL_CHANGED);
             }
             Some(NOT_FOUND) => {
                 self.page.is_gone(post);
@@ -200,6 +208,9 @@ impl PollUi {
         voted
     }
 }
+
+/// What whoever voted an option that is not there any more is told.
+const POLL_CHANGED: &str = "La encuesta cambió. Elegí de nuevo.";
 
 /// Id of the radio button of an option.
 fn option_id(option: Uuid) -> String {
@@ -378,6 +389,12 @@ const SEND: &str = "inline-flex h-10 shrink-0 items-center justify-center rounde
 /// The options of `poll`, to vote one or to change the vote.
 fn ballot(post: Uuid, poll: &PollView, ui: PollUi) -> impl IntoView {
     let mine = poll.mine;
+    // One chosen before the poll was edited is not there any more.
+    let ids: Vec<Uuid> = poll.options.iter().map(|option| option.id).collect();
+    let marks_other = move || {
+        let marked = ui.marked(post, mine).filter(|id| ids.contains(id));
+        marked.is_some() && marked != mine
+    };
     let options = poll.options.clone().into_iter().map(|option| {
         let id = option.id;
         let marked = move || ui.marked(post, mine) == Some(id);
@@ -428,7 +445,7 @@ fn ballot(post: Uuid, poll: &PollView, ui: PollUi) -> impl IntoView {
                 <button
                     type="submit"
                     id=send_id(post)
-                    disabled=move || ui.marked(post, mine) == mine
+                    disabled=move || !marks_other()
                     class=SEND
                 >
                     {send}
@@ -492,6 +509,7 @@ mod tests {
             closed: false,
             mine: mine.map(id),
             total,
+            editing: None,
         }
     }
 
@@ -766,6 +784,23 @@ mod tests {
         });
     }
 
+    /// Edited since one of its options was chosen, that one is not there any
+    /// more: nothing is marked, nor is there anything to vote.
+    #[test]
+    fn an_option_that_was_edited_is_not_chosen_any_more() {
+        page(true, |ui| {
+            ui.voting.choose(POST, id(2));
+            let mut edited = poll(None, 0, None);
+            assert!(!disabled(&shown(ui, edited.clone()), "Votar"));
+            for (at, option) in edited.options.iter_mut().enumerate() {
+                option.id = id(10 + at as u128);
+            }
+            let html = shown(ui, edited);
+            assert_eq!(marked(&html), [false; 3]);
+            assert!(disabled(&html, "Votar"), "{html}");
+        });
+    }
+
     /// How many times the page says `what`.
     fn said(ui: FeedUi, what: &str) -> usize {
         let html = view! { <DeleteDialog ui=ui.deleting/> }.to_html();
@@ -833,6 +868,11 @@ mod tests {
                 ServerFnError::new(POLL_CLOSED),
                 None,
                 Some("La encuesta ya cerró."),
+            ),
+            (
+                ServerFnError::new("Esa opción no es de la encuesta."),
+                None,
+                Some("La encuesta cambió. Elegí de nuevo."),
             ),
             (
                 ServerFnError::new(NOT_FOUND),

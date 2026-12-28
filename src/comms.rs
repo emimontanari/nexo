@@ -396,7 +396,7 @@ pub async fn more_comments(
 /// ([`OLD_FORM`]), never published to the whole company.
 ///
 /// `poll` is a [`NewPoll::to_field`] (none: without one), only of a wall
-/// post, whose `body` may then be blank.
+/// post without a `title`, whose `body` may then be blank.
 #[server]
 pub async fn create_post(
     kind: String,
@@ -437,6 +437,13 @@ pub async fn create_post(
             db::create_post_for(&pool, &user, kind, &body, title, Some(&audience), pinned).await
         }
         Some(_) if kind == "news" => return Err(ServerFnError::new(polls::ssr::IN_NEWS)),
+        Some(_)
+            if title
+                .as_deref()
+                .is_some_and(|title| !title.trim().is_empty()) =>
+        {
+            return Err(ServerFnError::new(polls::ssr::TITLED))
+        }
         Some(poll) => {
             let now = request_instant().await;
             polls::ssr::create_poll_for(&pool, &user, &body, &audience, &poll, now).await
@@ -502,14 +509,21 @@ pub async fn add_comment(
 /// Changes the text of a publication of the wall or of the news, and the
 /// `title` of a news item that has one: only its author (S8), while they may
 /// publish one like it, and never one that announces a recognition (S12). Its
-/// audience, its poll, its place in the feed and the rest stay; with a poll
-/// the text may be left blank. The same text again is not an edit.
+/// audience, its place in the feed and the rest stay; with a poll the text
+/// may be left blank. The same again is not an edit.
+///
+/// `poll` is a [`NewPoll::to_field`] (none: it stays as it is), the poll of
+/// the publication from now on: only while nobody voted and it is open, and
+/// under the rules of a new one. Refused, the text is not changed either.
+/// The poll as the feed says it to its author since, when there is one.
 #[server]
 pub async fn edit_post(
     post_id: String,
     body: String,
     title: Option<String>,
-) -> Result<(), ServerFnError> {
+    poll: Option<String>,
+) -> Result<Option<PollView>, ServerFnError> {
+    use crate::auth::access::ssr::request_instant;
     use crate::auth::ssr::pool;
     use crate::comms::ssr as db;
     use crate::permissions::ssr::signed_in;
@@ -519,7 +533,13 @@ pub async fn edit_post(
     let Some(post_id) = Uuid::parse_str(post_id.trim()).ok() else {
         return Err(ServerFnError::new("Id inválido."));
     };
-    let edited = db::edit_post_for(&pool, &user, &grants, post_id, &body, title.as_deref()).await;
+    let edit = db::Edit {
+        body: &body,
+        title: title.as_deref(),
+        poll: NewPoll::from_field(poll.as_deref()).map_err(ServerFnError::new)?,
+        now: request_instant().await,
+    };
+    let edited = db::edit_post_for(&pool, &user, &grants, post_id, edit).await;
     crate::leaves::failures::masked("edit_post", user.tenant_id, edited)
 }
 
@@ -608,12 +628,15 @@ pub mod ssr {
         MORE_COMMENTS, NOT_FOUND, THREAD_AGAIN_MAX,
     };
     use crate::auth::AuthUser;
+    use crate::comms::polls::ssr::{edit_poll, polls_of};
+    use crate::comms::{NewPoll, PollView};
     use crate::leaves::clock::time_zone_in;
     use crate::people::PAGE_SIZE;
     use crate::permissions::roles::DENIED;
     use crate::permissions::ssr::{over_company, AdminOnly, Grants};
     use crate::permissions::Permission;
     use crate::segments::audience::ssr as audiences;
+    use chrono::{DateTime, Utc};
     use leptos::prelude::*;
     use sqlx::{PgConnection, PgExecutor, PgPool};
     use std::collections::BTreeMap;
@@ -1181,21 +1204,31 @@ pub mod ssr {
         Ok(())
     }
 
+    /// What a publication says from an instant on.
+    pub struct Edit<'a> {
+        pub body: &'a str,
+        /// Only of a news item that has one.
+        pub title: Option<&'a str>,
+        /// None: it stays as it is.
+        pub poll: Option<NewPoll>,
+        pub now: DateTime<Utc>,
+    }
+
     /// [`super::edit_post`] for `actor`, who holds `grants`: one they do not
     /// see is refused like one that does not exist, and one they did not
     /// write, with the permission error, whoever they are; theirs, as
     /// publishing it today would be ([`super::create_post`]). Refused, or
-    /// with the same text, nothing is written.
+    /// with nothing changed, nothing is written.
     pub async fn edit_post_for(
         pool: &PgPool,
         actor: &AuthUser,
         grants: &Grants,
         post_id: Uuid,
-        body: &str,
-        title: Option<&str>,
-    ) -> Result<(), ServerFnError> {
+        edit: Edit<'_>,
+    ) -> Result<Option<PollView>, ServerFnError> {
         let mut tx = pool.begin().await?;
-        // Locked: what is compared is what is written over.
+        // Locked: what is compared is what is written over, and nobody votes
+        // meanwhile.
         let found: Option<(bool, String, Option<String>, String, bool)> = sqlx::query_as(&format!(
             "SELECT {OWN}, p.kind, p.title, p.body, p.has_poll FROM {} FOR UPDATE OF p",
             visible_post()
@@ -1214,10 +1247,10 @@ pub mod ssr {
         }
         grants.check_own(publishing(&kind))?;
         active_employee_id(&mut *tx, actor).await?;
-        let body = validated_text(body, has_poll)?;
+        let body = validated_text(edit.body, has_poll)?;
         let title = match &old_title {
             Some(_) if kind == "news" => {
-                let title = title.unwrap_or_default().trim();
+                let title = edit.title.unwrap_or_default().trim();
                 if title.is_empty() {
                     return Err(ServerFnError::new("El título no puede estar vacío."));
                 }
@@ -1226,21 +1259,29 @@ pub mod ssr {
             _ => old_title.clone(),
         };
         let words = |title: &Option<String>| title.clone().unwrap_or_default();
-        if same_text(&body, &old_body) && same_text(&words(&title), &words(&old_title)) {
-            return Ok(());
+        let asks_other = match &edit.poll {
+            Some(poll) => edit_poll(&mut tx, actor, post_id, poll, edit.now).await?,
+            None => false,
+        };
+        let says_other =
+            !same_text(&body, &old_body) || !same_text(&words(&title), &words(&old_title));
+        if asks_other || says_other {
+            sqlx::query(
+                "UPDATE posts SET title = $3, body = $4, edited_at = now() \
+                 WHERE tenant_id = $1 AND id = $2",
+            )
+            .bind(actor.tenant_id)
+            .bind(post_id)
+            .bind(&title)
+            .bind(&body)
+            .execute(&mut *tx)
+            .await?;
         }
-        sqlx::query(
-            "UPDATE posts SET title = $3, body = $4, edited_at = now() \
-             WHERE tenant_id = $1 AND id = $2",
-        )
-        .bind(actor.tenant_id)
-        .bind(post_id)
-        .bind(&title)
-        .bind(&body)
-        .execute(&mut *tx)
-        .await?;
+        // Read before it is written for good, as [`super::vote_poll`] does.
+        let ids = [post_id];
+        let poll = polls_of(&mut tx, actor, edit.now, &ids, &ids).await?;
         tx.commit().await?;
-        Ok(())
+        Ok(poll.into_values().next())
     }
 
     /// Whether `actor` wrote the comment `id`, and its text; the row stays
