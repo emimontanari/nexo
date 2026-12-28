@@ -122,7 +122,7 @@ pub(super) fn Composer(
                     {move || match result.get() {
                         Some(Err(err)) => view! {
                             <p role="alert" class="mr-auto text-sm text-danger-fg">
-                                {crate::attendance::clock::refusal_text(&err)}
+                                {super::refusal::why(&err)}
                             </p>
                         }
                         .into_any(),

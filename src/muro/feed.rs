@@ -11,14 +11,14 @@ use std::collections::HashSet;
 use leptos::prelude::*;
 use uuid::Uuid;
 
-use super::comment::CommentList;
+use super::comment::{CommentForm, CommentList, CommentUi};
 use super::delete::{actions_menu, DeleteUi};
 use super::edit::{EditUi, PostEditor};
 use super::pages::{FeedEnd, Pages};
 use super::reactions::{ReactUi, Reactions};
-use super::target::{comments_button_id, Target};
-use crate::comms::{AddComment, FeedPage, PostView};
-use crate::ui::{Avatar, AvatarSize, Button, ButtonSize, ButtonType, ButtonVariant, EmptyState};
+use super::target::{card_id, comments_button_id, Target};
+use crate::comms::{FeedPage, PostView};
+use crate::ui::{Avatar, AvatarSize, Button, ButtonSize, ButtonVariant, EmptyState};
 use crate::ui::{Icon, IconName};
 
 /// Bodies longer than this (characters) or than [`LONG_LINES`] lines are
@@ -26,14 +26,12 @@ use crate::ui::{Icon, IconName};
 const LONG_CHARS: usize = 280;
 const LONG_LINES: usize = 5;
 
-/// Page-level feed state: the refresh trigger, which posts have their
-/// comments open or their body expanded, and whether the pinned card
-/// shows every pinned post (all kept across re-fetches; the first and the
-/// last are those of the editor, which opens them to be seen). Of the Muro
-/// or of Noticias.
+/// Page-level feed state: which posts have their comments open or their
+/// body expanded, and whether the pinned card shows every pinned post (all
+/// kept across re-fetches; the first and the last are those of the editor,
+/// which opens them to be seen). Of the Muro or of Noticias.
 #[derive(Clone, Copy)]
 pub(crate) struct FeedUi {
-    pub refresh: RwSignal<i64>,
     /// The feed read again, and how far down it is loaded.
     pub pages: Pages,
     pub open_comments: RwSignal<HashSet<Uuid>>,
@@ -48,6 +46,8 @@ pub(crate) struct FeedUi {
     pub editing: EditUi,
     /// The open picker of reactions, and how the last one went.
     pub reacting: ReactUi,
+    /// The comments written and not sent.
+    pub commenting: CommentUi,
 }
 
 impl FeedUi {
@@ -56,22 +56,19 @@ impl FeedUi {
     pub fn new(news: bool, refresh: RwSignal<i64>) -> Self {
         let deleting = DeleteUi::new(refresh);
         let editing = EditUi::new(deleting);
+        let reacting = ReactUi::new(deleting);
+        let commenting = CommentUi::new(deleting);
         Self {
-            refresh,
-            pages: Pages::new(news, refresh, editing),
+            pages: Pages::new(news, refresh, deleting, editing, reacting, commenting),
             open_comments: editing.open_comments,
             expanded: RwSignal::new(HashSet::new()),
             show_all_pinned: editing.show_all_pinned,
             reacts: crate::permissions::held().has(crate::permissions::Permission::WallReact),
             deleting,
             editing,
-            reacting: ReactUi::new(deleting),
+            reacting,
+            commenting,
         }
-    }
-
-    /// Re-fetches the feed.
-    fn bump(self) {
-        self.refresh.set(self.refresh.get_untracked() + 1);
     }
 }
 
@@ -109,7 +106,7 @@ pub(super) fn Feed(page: FeedPage, ui: FeedUi) -> impl IntoView {
         .filter(|post| post.pinned)
         .cloned()
         .collect();
-    let listing = ui.pages.show(page, ui.deleting);
+    let listing = ui.pages.show(page);
     let rest = move || {
         let mut rows = listing.rows();
         rows.retain(|post| !post.pinned);
@@ -238,17 +235,6 @@ pub(crate) fn PostCard(
     } else {
         ""
     };
-    let comment = ServerAction::<AddComment>::new();
-    let comment_value = comment.value();
-    // A successful write re-fetches the feed (the card remounts with the
-    // new data; open and expanded states live in `ui`).
-    Effect::new(move |_| {
-        if let Some(Ok(_)) = comment_value.get() {
-            comment_value.set(None);
-            ui.bump();
-        }
-    });
-
     let open = ui.editing.card(id);
     let editing = open.clone();
     let shown = post.clone();
@@ -260,15 +246,18 @@ pub(crate) fn PostCard(
     let comments_id = format!("post-{id}-comentarios");
     let audience = post.audience.text();
     let comment_count = post.comments.len();
-    let comment_post_id = id.to_string();
-    let comment_input_id = format!("post-{id}-comentario");
     let comments_controls = comments_id.clone();
     let comments_controls_count = comments_id.clone();
 
     view! {
         <article
+            id=card_id(id)
             data-post=id.to_string()
-            class=format!("rounded-card border border-line bg-surface {rule} {class}")
+            // It takes the focus when what had it is gone.
+            tabindex="-1"
+            class=format!(
+                "rounded-card border border-line bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600 {rule} {class}",
+            )
         >
             <div class="flex items-start gap-2 px-4 pt-4">
                 <Avatar name=post.author_name.clone() size=AvatarSize::Md decorative=true/>
@@ -358,34 +347,8 @@ pub(crate) fn PostCard(
                         editing=ui.editing
                     />
                     {ui.reacts.then(|| view! {
-                    <ActionForm action=comment>
-                        <input type="hidden" name="post_id" value=comment_post_id/>
-                        <div class="flex items-center gap-2">
-                            <label for=comment_input_id.clone() class="sr-only">
-                                {format!("Escribí un comentario para {}", post.author_name)}
-                            </label>
-                            <input
-                                id=comment_input_id
-                                name="body"
-                                required=true
-                                maxlength="2000"
-                                autocomplete="off"
-                                placeholder="Escribí un comentario…"
-                                class="h-10 min-w-0 flex-1 rounded-pill border border-line-strong bg-surface px-4 text-sm text-ink placeholder:text-ink-subtle focus-visible:border-brand-600 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-brand-600"
-                            />
-                            <Button kind=ButtonType::Submit variant=ButtonVariant::Outline size=ButtonSize::Sm>
-                                "Enviar"
-                            </Button>
-                        </div>
-                    </ActionForm>
+                        <CommentForm post=id author=post.author_name ui=ui.commenting/>
                     })}
-                    {move || match comment_value.get() {
-                        Some(Err(err)) => view! {
-                            <p role="alert" class="text-sm text-danger-fg">{err.to_string()}</p>
-                        }
-                        .into_any(),
-                        _ => ().into_any(),
-                    }}
                 </div>
             </div>
         </article>
@@ -531,7 +494,6 @@ mod tests {
             // Expanded, then the feed re-fetches: the card remounts with
             // the new data and keeps the rest open.
             ui.show_all_pinned.set(true);
-            ui.bump();
             assert_eq!(
                 ver_todas_state(ui, posts),
                 ("true".to_string(), false),

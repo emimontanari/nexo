@@ -8,7 +8,7 @@
 //! re-fetch rebuilds the cards and loses none of it. There is one editor at
 //! a time, and one with something not saved stays until it is saved or
 //! cancelled. When the feed cannot be read again after saving, what was saved
-//! goes on screen all the same ([`EditUi::not_read`]). Who may edit what is
+//! goes on screen all the same ([`EditUi::take_unread`]). Who may edit what is
 //! the server's answer ([`crate::comms::edit_post`] and
 //! [`crate::comms::edit_comment`]).
 
@@ -18,9 +18,10 @@ use leptos::prelude::*;
 use leptos::web_sys;
 use uuid::Uuid;
 
-use super::delete::{focus, DeleteUi};
+use super::delete::DeleteUi;
+use super::focus::{focus, focus_back};
+use super::refusal::why;
 use super::target::Target;
-use crate::attendance::clock::refusal_text;
 use crate::comms::{edit_comment, edit_post, same_text};
 use crate::ui::{Button, ButtonSize, ButtonType, ButtonVariant, TextField};
 
@@ -96,7 +97,7 @@ impl EditUi {
         Effect::new(move |_| {
             self.settled(id);
             if let Some(button) = self.page.back(id) {
-                request_animation_frame(move || focus(&button));
+                request_animation_frame(move || focus_back(&button));
             }
         });
         ArcMemo::new(move |_| self.is(id))
@@ -241,10 +242,11 @@ impl EditUi {
             }
             Err(err) if item.is_gone(&err) => {
                 self.close();
-                self.page.gone(&item, true)
+                self.page.gone(&item, true);
+                None
             }
             Err(err) => {
-                self.failed.set(Some(refusal_text(&err)));
+                self.failed.set(Some(why(&err)));
                 Some(TEXT_ID)
             }
         }
@@ -255,13 +257,13 @@ impl EditUi {
         self.unread.set(Vec::new());
     }
 
-    /// The feed could not be read again: what was saved since it was, for
-    /// its cards to be built with it, which closes the editor
+    /// The feed could not be read again: takes what was saved since it was,
+    /// once, for its cards to be built with it, which closes the editor
     /// ([`Self::settled`]). A comment is said to be saved here too: the page
     /// also says that it is not up to date.
-    pub(super) fn not_read(self) -> Vec<Target> {
+    pub(super) fn take_unread(self) -> Vec<Target> {
         let saved = self.unread.get_untracked();
-        self.read();
+        self.unread.set(Vec::new());
         if saved
             .iter()
             .any(|item| matches!(item, Target::Comment { .. }))
@@ -636,9 +638,11 @@ mod tests {
             ui.open(post("post", None));
             ui.body.set("Son 418 casos".into());
             let gone = Err(ServerFnError::new("La publicación no existe."));
-            assert_eq!(ui.answered(gone), Some(TITLE_ID));
+            assert_eq!(ui.answered(gone), None);
             assert!(!ui.is(Uuid::from_u128(7)));
             assert_eq!(refresh.get_untracked(), 1);
+            // Its card does not come back.
+            assert_eq!(ui.page.not_back(&[]), Some(TITLE_ID));
             let said = view! { <DeleteDialog ui=ui.page/> }.to_html();
             assert!(
                 said.contains("La publicación ya había sido eliminada."),
@@ -772,11 +776,21 @@ mod tests {
             assert!(disabled(&html, "Guardar") && disabled(&html, "Cancelar"));
             ui.busy.set(false);
             // Any answer but that it is not there stays here.
-            for why in [
-                "No tenés permisos para esta acción.",
-                "La publicación no existe.",
+            for (answer, why) in [
+                (
+                    ServerFnError::new("No tenés permisos para esta acción."),
+                    "No tenés permisos para esta acción.",
+                ),
+                (
+                    ServerFnError::new("La publicación no existe."),
+                    "La publicación no existe.",
+                ),
+                (
+                    ServerFnError::Request("TypeError: Failed to fetch".into()),
+                    ">No pudimos conectarnos. Revisá tu conexión y volvé a intentar.<",
+                ),
             ] {
-                let answer = Err(ServerFnError::new(why));
+                let answer = Err(answer);
                 assert_eq!(ui.answered(answer), Some(TEXT_ID));
                 let html = render();
                 let alert = html.find(r#"role="alert""#).expect("the failure");
@@ -812,7 +826,7 @@ mod tests {
     fn feed(news: bool, rows: Vec<PostView>, test: impl FnOnce(FeedUi)) {
         Owner::new().with(|| {
             let ui = FeedUi::new(news, RwSignal::new(0));
-            ui.pages.show(on_screen(rows), ui.deleting);
+            ui.pages.show(on_screen(rows));
             test(ui);
         });
     }
@@ -827,7 +841,7 @@ mod tests {
 
     /// The feed could not be read again after the last change.
     fn not_read_again(ui: FeedUi) {
-        let asked = ui.refresh.get_untracked();
+        let asked = ui.deleting.refresh.get_untracked();
         let refused = Err(ServerFnError::new("Sin conexión"));
         ui.pages.answered(asked, refused);
     }
@@ -913,17 +927,17 @@ mod tests {
 
                 // Asked again without luck, it stays; read again, it is as
                 // the server says.
-                ui.refresh.set(2);
+                ui.deleting.refresh.set(2);
                 not_read_again(ui);
                 let shown = ui.pages.latest().unwrap();
                 assert_eq!(shown.rows.len(), 2);
                 assert_eq!(said_saved(ui), 1);
-                ui.refresh.set(3);
+                ui.deleting.refresh.set(3);
                 ui.pages.answered(3, Ok(on_screen(Vec::new())));
                 assert!(ui.pages.latest().unwrap().rows.is_empty());
                 assert!(!stale().contains("alert"), "{}", stale());
                 // Nor is it put back over what the server says.
-                ui.refresh.set(4);
+                ui.deleting.refresh.set(4);
                 not_read_again(ui);
                 assert!(ui.pages.latest().unwrap().rows.is_empty());
             });

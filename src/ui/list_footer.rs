@@ -163,8 +163,9 @@ pub fn LoadMoreFooter(
     /// when absent).
     #[prop(optional, into)]
     top_id: Option<String>,
-    /// Only the button, which says "Cargando…" while a page is loading, and
-    /// the end of the list: neither "N de M" nor "Volver arriba".
+    /// Only the button, which says "Cargando…" while a page is loading and is
+    /// as big as a finger on a phone, and the end of the list: neither "N de
+    /// M" nor "Volver arriba".
     #[prop(optional)]
     brief: bool,
 ) -> impl IntoView {
@@ -178,6 +179,7 @@ pub fn LoadMoreFooter(
                 <Button
                     variant=ButtonVariant::Outline
                     disabled=loading
+                    class=if brief { "max-sm:h-11" } else { "" }
                     on:click=move |_| on_load_more.run(())
                 >
                     {move || if brief && loading.get() { "Cargando…" } else { "Cargar más" }}
@@ -454,6 +456,14 @@ mod tests {
             assert!(!html.contains("Volver arriba"), "{html}");
         }
         assert!(!brief(20, true).contains("Cargar más"));
+        // As big as a finger on a phone; the other lists keep theirs.
+        let other = render(|| {
+            view! { <LoadMoreFooter shown=20usize total=57usize on_load_more=|()| {}/> }
+        });
+        for (html, big) in [(brief(20, false), true), (other, false)] {
+            let button = tags_with(&html, "<button")[0];
+            assert_eq!(button.contains("max-sm:h-11"), big, "{button}");
+        }
     }
 
     /// A list whose server says whether a next page exists: that decides

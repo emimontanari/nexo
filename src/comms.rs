@@ -18,9 +18,9 @@
 //! Timestamps are rendered server-side (`to_char`): the wasm build has no
 //! clock.
 
-use crate::attendance::clock::refusal_text;
 use crate::muro::delete::{DeleteDialog, TITLE_ID};
 use crate::muro::pages::{FeedEnd, FeedStale};
+use crate::muro::refusal::why;
 use crate::muro::{FeedUi, PostCard};
 use crate::segments::audience::{
     audience_options, audience_reach, Audience, AudienceAxis, AudienceLabel,
@@ -1312,7 +1312,7 @@ type Addressing = (Option<Vec<AudienceAxis>>, Result<u64, String>);
 async fn addressing() -> Addressing {
     let everyone = audience_reach(Audience::Everyone)
         .await
-        .map_err(|err| refusal_text(&err));
+        .map_err(|err| why(&err));
     (audience_options().await.ok(), everyone)
 }
 
@@ -1343,7 +1343,7 @@ pub fn NoticiasPage() -> impl IntoView {
     let feed = Resource::new(|| (), move |_| ui.pages.first());
     let failure = |err: ServerFnError| {
         view! {
-            <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">{refusal_text(&err)}</p>
+            <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">{why(&err)}</p>
         }
         .into_any()
     };
@@ -1428,7 +1428,7 @@ fn NewsComposer(
         body.with(|text| text.trim().is_empty()) || pending.get() || !picker.ready()
     });
     let named = axes.clone();
-    let why = move || match picker.shown() {
+    let missing = move || match picker.shown() {
         Shown::Nothing => Some("Falta elegir a quién le llega."),
         Shown::Count(0) => Some("No se puede publicar: no le llega a nadie."),
         _ => None,
@@ -1482,13 +1482,13 @@ fn NewsComposer(
                         {move || match create_value.get() {
                             Some(Err(ref err)) => view! {
                                 <p role="alert" class="mr-auto text-sm text-danger-fg">
-                                    {refusal_text(err)}
+                                    {why(err)}
                                 </p>
                             }
                             .into_any(),
                             _ => ().into_any(),
                         }}
-                        <p class="text-right text-sm text-ink-muted">{why}</p>
+                        <p class="text-right text-sm text-ink-muted">{missing}</p>
                         <Button kind=ButtonType::Submit disabled=blocked>"Publicar noticia"</Button>
                     </div>
                 </div>
@@ -1505,7 +1505,7 @@ fn NewsComposer(
 #[component]
 fn NewsList(page: FeedPage, ui: FeedUi) -> impl IntoView {
     let empty = page.rows.is_empty();
-    let listing = ui.pages.show(page, ui.deleting);
+    let listing = ui.pages.show(page);
     view! {
         {if empty {
             view! {
@@ -1516,12 +1516,15 @@ fn NewsList(page: FeedPage, ui: FeedUi) -> impl IntoView {
             .into_any()
         } else {
             view! {
-                <ul class="space-y-4">
-                    <For each=move || listing.rows() key=|post| post.id let:post>
-                        <li><PostCard post ui/></li>
-                    </For>
-                </ul>
-                <FeedEnd listing/>
+                // One box: the page spaces it from the rest, not its end.
+                <div>
+                    <ul class="space-y-4">
+                        <For each=move || listing.rows() key=|post| post.id let:post>
+                            <li><PostCard post ui/></li>
+                        </For>
+                    </ul>
+                    <FeedEnd listing/>
+                </div>
             }
             .into_any()
         }}

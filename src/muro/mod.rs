@@ -15,6 +15,8 @@
 //! - [`edit`]: the editor that takes the place of the text of either, for
 //!   Noticias too.
 //! - [`target`]: the publication or the comment those two act on.
+//! - [`focus`]: where the focus goes once what had it is gone.
+//! - [`refusal`]: what is said when a server function fails.
 //! - [`aside`]: Celebraciones and Accesos rápidos.
 //! - [`data`]: the read-only server fn only the Muro uses (the viewer).
 //!
@@ -30,9 +32,11 @@ mod data;
 pub(crate) mod delete;
 pub(crate) mod edit;
 mod feed;
+mod focus;
 mod page;
 pub(crate) mod pages;
 mod reactions;
+pub(crate) mod refusal;
 pub(crate) mod target;
 
 pub use data::*;

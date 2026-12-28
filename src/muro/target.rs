@@ -5,7 +5,7 @@
 use leptos::prelude::ServerFnError;
 use uuid::Uuid;
 
-use crate::attendance::clock::refusal_text;
+use super::refusal::refused;
 use crate::comms::{CommentView, PostView, COMMENT_NOT_FOUND, NOT_FOUND};
 
 /// A publication or a comment, as it was when it was chosen.
@@ -137,11 +137,11 @@ impl Target {
 
     /// Whether `err`, an answer about it, says that it is not there.
     pub fn is_gone(&self, err: &ServerFnError) -> bool {
-        refusal_text(err)
-            == match self {
-                Target::Post(_) => NOT_FOUND,
-                Target::Comment { .. } => COMMENT_NOT_FOUND,
-            }
+        let gone = match self {
+            Target::Post(_) => NOT_FOUND,
+            Target::Comment { .. } => COMMENT_NOT_FOUND,
+        };
+        refused(err).as_deref() == Some(gone)
     }
 
     /// What is said when it was no longer there: somebody else, or another
@@ -152,6 +152,11 @@ impl Target {
             Target::Comment { .. } => "El comentario ya había sido eliminado.",
         }
     }
+}
+
+/// Id of the card of `post`, which may take the focus.
+pub(crate) fn card_id(post: Uuid) -> String {
+    format!("post-{post}")
 }
 
 /// Id of the button that opens the comments of `post` and says how many

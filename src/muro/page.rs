@@ -12,7 +12,7 @@ use super::data::muro_viewer;
 use super::delete::{DeleteDialog, TITLE_ID};
 use super::feed::{Feed, FeedUi};
 use super::pages::FeedStale;
-use crate::attendance::clock::refusal_text;
+use super::refusal::why;
 use crate::comms::{news_feed, PostView};
 use crate::culture::upcoming_celebrations;
 use crate::permissions::Permission;
@@ -51,7 +51,7 @@ pub fn MuroPage() -> impl IntoView {
             if posts {
                 let everyone = audience_reach(Audience::Everyone)
                     .await
-                    .map_err(|err| refusal_text(&err));
+                    .map_err(|err| why(&err));
                 Some((audience_options().await.ok(), everyone))
             } else {
                 None
@@ -253,7 +253,7 @@ fn NoticeBanner(posts: Vec<PostView>) -> impl IntoView {
 pub(super) fn load_error(err: ServerFnError) -> impl IntoView {
     view! {
         <p class="mt-4 rounded-card bg-danger-subtle px-4 py-3 text-sm text-danger-fg">
-            {err.to_string()}
+            {why(&err)}
         </p>
     }
 }

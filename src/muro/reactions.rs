@@ -8,7 +8,8 @@
 //!
 //! The page holds [`ReactUi`], which picker is open and how it went, outside
 //! the feed: a re-fetch rebuilds the cards, and nothing here is of a card
-//! that is gone.
+//! that is gone. When the feed cannot be read again after reacting, the
+//! reaction goes on screen all the same ([`ReactUi::take_unread`]).
 
 use std::sync::Arc;
 
@@ -17,10 +18,11 @@ use leptos::wasm_bindgen::JsCast;
 use leptos::web_sys;
 use uuid::Uuid;
 
-use super::delete::{focus, DeleteUi};
+use super::delete::DeleteUi;
+use super::focus::focus;
+use super::refusal::why;
 use super::target::Target;
-use crate::attendance::clock::refusal_text;
-use crate::comms::{toggle_reaction, PostView, Reaction};
+use crate::comms::{toggle_reaction, PostView, Reaction, ReactionCount};
 use crate::ui::{Icon, IconName};
 
 /// The open picker and how the last reaction went.
@@ -33,8 +35,44 @@ pub(crate) struct ReactUi {
     named: RwSignal<Option<Reaction>>,
     /// The publication whose last reaction did not go through, and why.
     failed: RwSignal<Option<(Uuid, String)>>,
+    /// Those on their way and those saved that the feed does not say yet:
+    /// until it does, another press on their publications is nothing.
+    unread: RwSignal<Vec<Reacted>>,
     /// Re-reads the feed and says what happened.
     page: DeleteUi,
+}
+
+/// What the viewer did to a publication.
+#[derive(Clone, Copy)]
+pub(super) struct Reacted {
+    post: Uuid,
+    /// Their reaction since; none when they removed it.
+    now: Option<Reaction>,
+    /// Whether the server saved it.
+    saved: bool,
+}
+
+impl Reacted {
+    /// Puts it in its place among `posts`; nothing when it is not there.
+    pub fn write_in(self, posts: &mut [PostView]) {
+        let Some(post) = posts.iter_mut().find(|post| post.id == self.post) else {
+            return;
+        };
+        let before = std::mem::replace(&mut post.my_reaction, self.now);
+        let count = |kind| {
+            let of = post.reactions.iter().find(|of| of.kind == kind);
+            of.map_or(0, |of| of.count) + i64::from(self.now == Some(kind))
+                - i64::from(before == Some(kind))
+        };
+        post.reactions = Reaction::ALL
+            .into_iter()
+            .map(|kind| ReactionCount {
+                kind,
+                count: count(kind),
+            })
+            .filter(|of| of.count > 0)
+            .collect();
+    }
 }
 
 impl ReactUi {
@@ -44,6 +82,7 @@ impl ReactUi {
             picking: RwSignal::new(None),
             named: RwSignal::new(None),
             failed: RwSignal::new(None),
+            unread: RwSignal::new(Vec::new()),
             page,
         };
         ui.close_on_outside_click();
@@ -83,37 +122,81 @@ impl ReactUi {
         });
     }
 
-    /// Reacts to `post` with `kind`, or stops when it is theirs.
-    fn react(self, post: Arc<Target>, kind: Reaction) {
+    /// Reacts to `post` with `kind`, or stops when it is theirs, as `mine`
+    /// says.
+    fn react(self, post: Arc<Target>, kind: Reaction, mine: Option<Reaction>) {
         self.picking.set(None);
-        self.failed.set(None);
+        if !self.begins(post.id(), kind, mine) {
+            return;
+        }
         leptos::task::spawn_local(async move {
             let result = toggle_reaction(post.id().to_string(), kind.key().to_owned()).await;
             // The page may be gone when the answer arrives.
-            if self.failed.try_get_untracked().is_none() {
-                return;
-            }
-            if let Some(id) = self.answered(&post, result) {
-                request_animation_frame(move || focus(id));
+            if self.failed.try_get_untracked().is_some() {
+                self.answered(&post, result);
             }
         });
     }
 
-    /// Takes the answer to reacting to `post`; the id of what gets the focus,
-    /// unless its card does when it is back, or never lost it.
-    fn answered(self, post: &Target, result: Result<(), ServerFnError>) -> Option<&'static str> {
+    /// Whether a press on `kind` in the card of `post`, which says `mine`, is
+    /// to be asked: not while the one before it is not on screen yet.
+    fn begins(self, post: Uuid, kind: Reaction, mine: Option<Reaction>) -> bool {
+        if self
+            .unread
+            .with_untracked(|all| all.iter().any(|one| one.post == post))
+        {
+            return false;
+        }
+        self.failed.set(None);
+        self.unread.update(|all| {
+            all.push(Reacted {
+                post,
+                now: (mine != Some(kind)).then_some(kind),
+                saved: false,
+            });
+        });
+        true
+    }
+
+    /// Takes the answer to reacting to `post`.
+    fn answered(self, post: &Target, result: Result<(), ServerFnError>) {
+        let id = post.id();
         match result {
             Ok(()) => {
-                self.page.awaits_in(post.id(), button_id(post.id()));
+                self.unread.update(|all| {
+                    for one in all.iter_mut().filter(|one| one.post == id) {
+                        one.saved = true;
+                    }
+                });
+                self.page.awaits_in(id, button_id(id));
                 self.page.reload();
-                None
             }
-            Err(err) if post.is_gone(&err) => self.page.gone(post, true),
             Err(err) => {
-                self.failed.set(Some((post.id(), refusal_text(&err))));
-                None
+                self.unread.update(|all| all.retain(|one| one.post != id));
+                if post.is_gone(&err) {
+                    self.page.gone(post, true);
+                } else {
+                    self.failed.set(Some((id, why(&err))));
+                }
             }
         }
+    }
+
+    /// The feed was read again: it has every one saved.
+    pub(super) fn read(self) {
+        self.unread.update(|all| all.retain(|one| !one.saved));
+    }
+
+    /// The feed could not be read again: takes those saved since it was,
+    /// once, for its cards to be built with them.
+    pub(super) fn take_unread(self) -> Vec<Reacted> {
+        let (saved, sent) = self
+            .unread
+            .get_untracked()
+            .into_iter()
+            .partition(|one| one.saved);
+        self.unread.set(sent);
+        saved
     }
 }
 
@@ -258,7 +341,12 @@ pub(super) fn Reactions(
                             aria-label=label
                             title=name
                             class=format!("{PILL} {PRESSABLE} {colors}")
-                            on:click=move |_| ui.react(item.clone(), kind)
+                            on:click=move |ev| {
+                                // Of a double click, only the first.
+                                if ev.detail() <= 1 {
+                                    ui.react(item.clone(), kind, mine);
+                                }
+                            }
                         >
                             <span aria-hidden="true">{kind.emoji()}</span>
                             <span aria-hidden="true">{of.count}</span>
@@ -334,7 +422,7 @@ fn Picker(item: Arc<Target>, mine: Option<Reaction>, ui: ReactUi) -> impl IntoVi
                                 )
                                 on:click=move |_| {
                                     focus(&button_id(id));
-                                    ui.react(item.clone(), kind);
+                                    ui.react(item.clone(), kind, mine);
                                 }
                                 on:focus=move |_| ui.named.set(Some(kind))
                                 on:mouseenter=move |_| ui.named.set(Some(kind))
@@ -516,9 +604,9 @@ mod tests {
             let ui = page(false);
             let posts = [post(7, "post", None), post(8, "post", None)];
             let item = Target::from(posts[0].clone());
-            let read = || ui.refresh.get_untracked();
+            let read = || ui.deleting.refresh.get_untracked();
 
-            assert_eq!(ui.reacting.answered(&item, Ok(())), None);
+            ui.reacting.answered(&item, Ok(()));
             assert_eq!(read(), 1);
             assert_eq!(ui.deleting.back(posts[1].id), None);
             let back = ui.deleting.back(posts[0].id);
@@ -526,7 +614,7 @@ mod tests {
             assert!(!feed(ui, &posts).contains(r#"role="alert""#));
 
             let refused = Err(ServerFnError::new("Sin conexión."));
-            assert_eq!(ui.reacting.answered(&item, refused), None);
+            ui.reacting.answered(&item, refused);
             assert_eq!(read(), 1);
             let html = feed(ui, &posts);
             assert_eq!(html.matches(">Sin conexión.</p>").count(), 1, "{html}");
@@ -536,11 +624,131 @@ mod tests {
             );
             assert!(said < next, "in its card: {html}");
 
-            let gone = ui
-                .reacting
-                .answered(&item, Err(ServerFnError::new(NOT_FOUND)));
-            assert_eq!(gone, Some(crate::muro::delete::TITLE_ID));
+            let gone = Err(ServerFnError::new(NOT_FOUND));
+            ui.reacting.answered(&item, gone);
             assert_eq!(read(), 2);
+            // Its card does not come back.
+            let title = Some(crate::muro::delete::TITLE_ID);
+            assert_eq!(ui.deleting.not_back(&[]), title);
+        });
+    }
+
+    /// Without a connection, the card says it in Spanish, in the wall and in
+    /// the news.
+    #[test]
+    fn a_reaction_without_a_connection_says_so_in_its_card() {
+        for kind in ["post", "news"] {
+            Owner::new().with(|| {
+                let ui = page(kind == "news");
+                let posts = [post(7, kind, None), post(8, kind, None)];
+                let unreached = ServerFnError::Request("TypeError: Failed to fetch".into());
+                ui.reacting
+                    .answered(&posts[1].clone().into(), Err(unreached));
+                let html = feed(ui, &posts);
+                let said = ">No pudimos conectarnos. Revisá tu conexión y volvé a intentar.</p>";
+                assert_eq!(html.matches(said).count(), 1, "{kind}: {html}");
+                let card = html.find(&posts[1].id.to_string());
+                assert!(card < html.find(said), "in its card: {html}");
+                assert!(!html.contains("fetch"), "{kind}: {html}");
+            });
+        }
+    }
+
+    /// Saved, but the feed cannot be read again: the card has the reaction,
+    /// as the server left it, so the same emoji again is not a surprise.
+    #[test]
+    fn one_saved_is_on_screen_though_the_feed_cannot_be_read_again() {
+        use Reaction::{Clap, Like, Love, Party};
+        for (mine, pressed, now, counts) in [
+            (None, Like, Some(Like), vec![(Like, 15), (Clap, 9)]),
+            (
+                None,
+                Love,
+                Some(Love),
+                vec![(Like, 14), (Love, 1), (Clap, 9)],
+            ),
+            (Some(Clap), Clap, None, vec![(Like, 14), (Clap, 8)]),
+            (Some(Clap), Like, Some(Like), vec![(Like, 15), (Clap, 8)]),
+        ] {
+            Owner::new().with(|| {
+                let ui = page(false);
+                let posts = [post(8, "post", None), post(7, "post", mine)];
+                feed(ui, &posts);
+                assert!(ui.reacting.begins(posts[1].id, pressed, mine));
+                ui.reacting.answered(&posts[1].clone().into(), Ok(()));
+                let refused = || Err(ServerFnError::new("Sin conexión"));
+                ui.pages.answered(1, refused());
+                let shown = ui.pages.latest().expect("with what was saved").rows;
+                let told = |post: &PostView| {
+                    let all = post.reactions.iter().map(|of| (of.kind, of.count));
+                    (post.my_reaction, all.collect::<Vec<_>>())
+                };
+                assert_eq!(told(&shown[0]), told(&posts[0]), "the other one");
+                assert_eq!(told(&shown[1]), (now, counts), "{mine:?} {pressed:?}");
+
+                // Once: asked again without luck, it is not counted twice.
+                feed(ui, &shown);
+                ui.deleting.refresh.set(2);
+                ui.pages.answered(2, refused());
+                let again = ui.pages.latest().unwrap().rows;
+                assert_eq!(told(&again[1]), told(&shown[1]));
+                // And the card can be pressed.
+                assert!(ui.reacting.begins(posts[1].id, Party, now));
+            });
+        }
+    }
+
+    /// The last one of somebody leaves no counter.
+    #[test]
+    fn a_reaction_removed_leaves_no_empty_counter() {
+        let mut alone = post(7, "post", Some(Reaction::Love));
+        alone.reactions = vec![ReactionCount {
+            kind: Reaction::Love,
+            count: 1,
+        }];
+        let mut posts = [alone];
+        let removed = Reacted {
+            post: posts[0].id,
+            now: None,
+            saved: true,
+        };
+        removed.write_in(&mut posts);
+        assert_eq!(posts[0].reactions, []);
+        assert_eq!(posts[0].my_reaction, None);
+    }
+
+    /// A second press before the first one is on screen is nothing: neither
+    /// while it is on its way nor until the feed says it. Refused, or read,
+    /// it can be pressed again; the other cards always.
+    #[test]
+    fn a_second_press_before_the_first_is_on_screen_is_nothing() {
+        use Reaction::{Like, Love};
+        Owner::new().with(|| {
+            let ui = page(false);
+            let posts = [post(7, "post", None), post(8, "post", None)];
+            let (it, other) = (posts[0].id, posts[1].id);
+            let item = Target::from(posts[0].clone());
+            let reacting = ui.reacting;
+            assert!(reacting.begins(it, Like, None));
+            assert!(!reacting.begins(it, Like, None), "on its way");
+            assert!(!reacting.begins(it, Love, None));
+            assert!(reacting.begins(other, Like, None));
+
+            reacting.answered(&item, Err(ServerFnError::new("Probá de nuevo.")));
+            assert!(feed(ui, &posts).contains("Probá de nuevo."));
+            assert!(reacting.begins(it, Like, None), "refused");
+            assert!(!feed(ui, &posts).contains("Probá de nuevo."));
+
+            reacting.answered(&item, Ok(()));
+            assert!(!reacting.begins(it, Like, None), "not on screen yet");
+            let read = FeedPage {
+                rows: posts.to_vec(),
+                total: 2,
+                next: None,
+            };
+            ui.pages.answered(1, Ok(read));
+            assert!(reacting.begins(it, Like, Some(Like)));
+            assert!(!reacting.begins(other, Like, None), "still on its way");
         });
     }
 }
