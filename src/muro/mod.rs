@@ -7,6 +7,7 @@
 //! - [`composer`]: avatar, audience, reach, text and Publicar.
 //! - [`feed`]: pinned posts and the wall posts, with reactions and
 //!   comments; the card and the state of the page are those of Noticias too.
+//! - [`reactions`]: the counters of a card and its picker, for Noticias too.
 //! - [`pages`]: the feed in pages and «Cargar más», for Noticias too.
 //! - [`comment`]: the comments of a card, for Noticias too.
 //! - [`delete`]: the menu of a card or of a comment, which pins the first,
@@ -31,6 +32,7 @@ pub(crate) mod edit;
 mod feed;
 mod page;
 pub(crate) mod pages;
+mod reactions;
 pub(crate) mod target;
 
 pub use data::*;

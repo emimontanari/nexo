@@ -432,7 +432,7 @@ pub(crate) fn CommentEditor(ui: EditUi) -> impl IntoView {
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
-    use crate::comms::{CommentView, FeedPage, PostView};
+    use crate::comms::{CommentView, FeedPage, PostView, Reaction, ReactionCount};
     use crate::muro::delete::{DeleteDialog, TITLE_ID};
     use crate::muro::feed::{Feed, FeedUi};
     use crate::muro::pages::FeedStale;
@@ -454,8 +454,8 @@ mod tests {
             pinned: false,
             created_label: "hoy".into(),
             edited: false,
-            reaction_count: 0,
-            reacted_by_me: false,
+            reactions: Vec::new(),
+            my_reaction: None,
             comments: Vec::new(),
         }
     }
@@ -852,7 +852,10 @@ mod tests {
             let news = item.title().is_some();
             let mut edited = post(if news { "news" } else { "post" }, item.title());
             // Newer than when its editor opened.
-            edited.reaction_count = 3;
+            edited.reactions = vec![ReactionCount {
+                kind: Reaction::Like,
+                count: 3,
+            }];
             let Target::Comment { comment: old, .. } = comment(70, false) else {
                 unreachable!()
             };
@@ -880,7 +883,10 @@ mod tests {
                     (other.body.as_str(), other.edited),
                     ("Son 412\ncasos", false)
                 );
-                assert_eq!((edited.id, edited.reaction_count), (Uuid::from_u128(7), 3));
+                assert_eq!(
+                    (edited.id, edited.reaction_count()),
+                    (Uuid::from_u128(7), 3)
+                );
                 let texts: Vec<(&str, bool)> = [(edited.body.as_str(), edited.edited)]
                     .into_iter()
                     .chain(edited.comments.iter().map(|c| (c.body.as_str(), c.edited)))

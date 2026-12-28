@@ -70,6 +70,77 @@ impl CommentView {
     }
 }
 
+/// The six reactions to a publication, one per person (S10 of
+/// `odd/tasks/muro-interaccion.md`), in the order they are shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reaction {
+    Like,
+    Love,
+    Clap,
+    Party,
+    Laugh,
+    Wow,
+}
+
+impl Reaction {
+    pub const ALL: [Self; 6] = [
+        Self::Like,
+        Self::Love,
+        Self::Clap,
+        Self::Party,
+        Self::Laugh,
+        Self::Wow,
+    ];
+
+    /// How it is stored and asked for (`post_reactions.kind`).
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Like => "like",
+            Self::Love => "love",
+            Self::Clap => "clap",
+            Self::Party => "party",
+            Self::Laugh => "laugh",
+            Self::Wow => "wow",
+        }
+    }
+
+    pub fn emoji(self) -> &'static str {
+        match self {
+            Self::Like => "👍",
+            Self::Love => "❤️",
+            Self::Clap => "👏",
+            Self::Party => "🎉",
+            Self::Laugh => "😂",
+            Self::Wow => "😮",
+        }
+    }
+
+    /// What it is called, for who does not see the emoji.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Like => "Me gusta",
+            Self::Love => "Me encanta",
+            Self::Clap => "Aplausos",
+            Self::Party => "Festejo",
+            Self::Laugh => "Me divierte",
+            Self::Wow => "Me asombra",
+        }
+    }
+
+    /// The one of that [`Self::key`].
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.key() == key)
+    }
+}
+
+/// How many people reacted to a publication with `kind`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReactionCount {
+    pub kind: Reaction,
+    pub count: i64,
+}
+
 /// A wall post or news item as shown in a feed, with its comments.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
@@ -99,9 +170,13 @@ pub struct PostView {
     pub created_label: String,
     /// Whether its author changed it after publishing it.
     pub edited: bool,
-    pub reaction_count: i64,
-    pub reacted_by_me: bool,
     // Fetched in a second server-side pass; skipped by the row derive.
+    /// Those somebody reacted with, in the order of [`Reaction::ALL`].
+    #[cfg_attr(feature = "ssr", sqlx(skip))]
+    pub reactions: Vec<ReactionCount>,
+    /// Its reader's.
+    #[cfg_attr(feature = "ssr", sqlx(skip))]
+    pub my_reaction: Option<Reaction>,
     #[cfg_attr(feature = "ssr", sqlx(skip))]
     pub comments: Vec<CommentView>,
 }
@@ -114,6 +189,11 @@ impl PostView {
         } else {
             self.created_label.clone()
         }
+    }
+
+    /// How many people reacted to it.
+    pub(crate) fn reaction_count(&self) -> i64 {
+        self.reactions.iter().map(|of| of.count).sum()
     }
 
     /// The title an edit may change: a news item's, when it has one.
@@ -249,10 +329,11 @@ pub async fn create_post(
     crate::leaves::failures::masked("create_post", user.tenant_id, created)
 }
 
-/// Toggles the signed-in employee's reaction on a post: insert when
-/// absent, delete when present (one reaction per employee per post).
+/// Reacts to a post with `kind`, one of the six ([`Reaction::key`]): it
+/// replaces the reaction the signed-in employee had, and the same one again
+/// removes it (one reaction per employee per post).
 #[server]
-pub async fn toggle_reaction(post_id: String) -> Result<(), ServerFnError> {
+pub async fn toggle_reaction(post_id: String, kind: String) -> Result<(), ServerFnError> {
     use crate::auth::ssr::pool;
     use crate::comms::ssr as db;
     use crate::permissions::{ssr::signed_in, Permission};
@@ -263,7 +344,11 @@ pub async fn toggle_reaction(post_id: String) -> Result<(), ServerFnError> {
     let Some(post_id) = Uuid::parse_str(post_id.trim()).ok() else {
         return Err(ServerFnError::new("Id inválido."));
     };
-    db::toggle_reaction_for(&pool, &user, post_id).await
+    let Some(kind) = Reaction::from_key(&kind) else {
+        return Err(ServerFnError::new("Esa reacción no existe."));
+    };
+    let reacted = db::toggle_reaction_for(&pool, &user, post_id, kind).await;
+    crate::leaves::failures::masked("toggle_reaction", user.tenant_id, reacted)
 }
 
 /// Adds a comment to a post: any authenticated user with an active
@@ -384,8 +469,8 @@ pub async fn delete_comment(comment_id: String) -> Result<(), ServerFnError> {
 #[cfg(feature = "ssr")]
 pub mod ssr {
     use super::{
-        same_text, Audience, AudienceLabel, CommentView, FeedPage, PostView, COMMENT_NOT_FOUND,
-        FEED_AGAIN_MAX, NOT_FOUND,
+        same_text, Audience, AudienceLabel, CommentView, FeedPage, PostView, Reaction,
+        ReactionCount, COMMENT_NOT_FOUND, FEED_AGAIN_MAX, NOT_FOUND,
     };
     use crate::auth::AuthUser;
     use crate::leaves::clock::time_zone_in;
@@ -403,9 +488,9 @@ pub mod ssr {
     /// author's department). Timestamps are rendered server-side (the wasm
     /// build has no clock), in the zone `$5`: the company's.
     ///
-    /// Tenant isolation: callers filter `p.tenant_id`; joins and reaction
-    /// counts only take rows of the post's own tenant (no composite FK
-    /// prevents a cross-tenant link, so the query must not rely on it).
+    /// Tenant isolation: callers filter `p.tenant_id`; joins only take rows
+    /// of the post's own tenant (no composite FK prevents a cross-tenant
+    /// link, so the query must not rely on it).
     const POST_SELECT: &str = "\
         SELECT p.id, p.seq, p.kind, p.title, p.body, \
                (e.first_name || ' ' || e.last_name) AS author_name, \
@@ -414,14 +499,7 @@ pub mod ssr {
                COALESCE(p.author_id = $2 AND NOT p.automatic, FALSE) AS own, \
                p.pinned, \
                to_char(p.created_at AT TIME ZONE $5, 'DD/MM HH24:MI') AS created_label, \
-               p.edited_at IS NOT NULL AS edited, \
-               (SELECT COUNT(*) FROM post_reactions pr \
-                WHERE pr.post_id = p.id \
-                  AND pr.tenant_id = p.tenant_id)::bigint AS reaction_count, \
-               EXISTS(SELECT 1 FROM post_reactions pr \
-                      WHERE pr.post_id = p.id AND pr.employee_id = $2 \
-                        AND pr.tenant_id = p.tenant_id) \
-                   AS reacted_by_me \
+               p.edited_at IS NOT NULL AS edited \
         FROM posts p \
         JOIN employees e ON e.id = p.author_id AND e.tenant_id = p.tenant_id";
 
@@ -617,6 +695,7 @@ pub mod ssr {
         let next = rest.last().filter(|_| more).map(|last| last.seq);
         posts.extend(rest.into_iter().map(|row| row.post));
         attach_audiences(pool, user, &mut posts).await?;
+        attach_reactions(pool, user, &mut posts).await?;
         attach_comments(pool, user, &zone, &mut posts).await?;
         Ok(FeedPage {
             rows: posts,
@@ -639,6 +718,43 @@ pub mod ssr {
                 None => AudienceLabel::Everyone,
                 Some(id) => labels.remove(&id).unwrap_or_default(),
             };
+        }
+        Ok(())
+    }
+
+    /// Says how many people reacted to each post with each of the six, and
+    /// which one is `user`'s, in one extra query. Only reactions of their
+    /// tenant are taken, as [`attach_comments`] does.
+    async fn attach_reactions(
+        pool: &PgPool,
+        user: &AuthUser,
+        posts: &mut [PostView],
+    ) -> Result<(), ServerFnError> {
+        let post_ids: Vec<Uuid> = posts.iter().map(|post| post.id).collect();
+        let rows: Vec<(Uuid, String, i64, bool)> = sqlx::query_as(
+            "SELECT post_id, kind, COUNT(*), COALESCE(bool_or(employee_id = $3), FALSE) \
+             FROM post_reactions \
+             WHERE post_id = ANY($1) AND tenant_id = $2 \
+             GROUP BY post_id, kind",
+        )
+        .bind(&post_ids)
+        .bind(user.tenant_id)
+        .bind(user.employee_id)
+        .fetch_all(pool)
+        .await?;
+        let mut by_post: BTreeMap<(Uuid, &str), (i64, bool)> = BTreeMap::new();
+        for (post_id, kind, count, mine) in &rows {
+            by_post.insert((*post_id, kind), (*count, *mine));
+        }
+        for post in posts {
+            for kind in Reaction::ALL {
+                if let Some((count, mine)) = by_post.remove(&(post.id, kind.key())) {
+                    post.reactions.push(ReactionCount { kind, count });
+                    if mine {
+                        post.my_reaction = Some(kind);
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -1024,30 +1140,36 @@ pub mod ssr {
         Ok(id)
     }
 
-    /// Toggles the caller's reaction on a post: insert when absent,
-    /// delete when present (the (post, employee) primary key makes
-    /// duplicates impossible). A post the actor cannot see (another
-    /// tenant's, or for an audience they are not in) is rejected exactly
-    /// like a nonexistent one, so the reaction always carries the post's tenant
-    /// (= the actor's).
+    /// [`super::toggle_reaction`] for `actor`, with an active legajo as for
+    /// commenting (the (post, employee) primary key makes duplicates
+    /// impossible). A post the actor cannot see (another tenant's, or for an
+    /// audience they are not in) is rejected exactly like a nonexistent one,
+    /// so the reaction always carries the post's tenant (= the actor's).
     pub async fn toggle_reaction_for(
         pool: &PgPool,
         actor: &AuthUser,
         post_id: Uuid,
+        kind: Reaction,
     ) -> Result<(), ServerFnError> {
-        // Reactions belong to employees: the column requires the legajo.
-        let employee_id = crate::leaves::ssr::linked_employee_id(actor)?;
+        let employee_id = active_employee_id(pool, actor).await?;
         ensure_post_visible(pool, actor, post_id).await?;
-        let insert = sqlx::query(
-            "INSERT INTO post_reactions (tenant_id, post_id, employee_id) \
-             VALUES ($1, $2, $3) ON CONFLICT (post_id, employee_id) DO NOTHING",
+        // The reaction they had stays locked, even when it is this one and
+        // nothing is written: of two requests at once, one goes after the
+        // other.
+        let mut tx = pool.begin().await?;
+        let set = sqlx::query(
+            "INSERT INTO post_reactions AS r (tenant_id, post_id, employee_id, kind) \
+             VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (post_id, employee_id) DO UPDATE SET kind = EXCLUDED.kind \
+             WHERE r.kind <> EXCLUDED.kind",
         )
         .bind(actor.tenant_id)
         .bind(post_id)
         .bind(employee_id)
-        .execute(pool)
+        .bind(kind.key())
+        .execute(&mut *tx)
         .await?;
-        if insert.rows_affected() == 0 {
+        if set.rows_affected() == 0 {
             sqlx::query(
                 "DELETE FROM post_reactions \
                  WHERE post_id = $1 AND employee_id = $2 AND tenant_id = $3",
@@ -1055,9 +1177,10 @@ pub mod ssr {
             .bind(post_id)
             .bind(employee_id)
             .bind(actor.tenant_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
         }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -1428,11 +1551,13 @@ mod migration_0052_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod migration_0053_tests;
 #[cfg(all(test, feature = "ssr"))]
+mod migration_0054_tests;
+#[cfg(all(test, feature = "ssr"))]
 mod pin_tests;
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
-    use super::ssr;
+    use super::{ssr, Reaction};
     use crate::auth::{AuthUser, Role};
     use crate::employees::ssr as legajo;
     use crate::employees::EmployeeInput;
@@ -1626,7 +1751,7 @@ mod tests {
         .unwrap();
 
         // First toggle: one reaction row, reflected in the feed.
-        ssr::toggle_reaction_for(&pool, &user, post_id)
+        ssr::toggle_reaction_for(&pool, &user, post_id, Reaction::Like)
             .await
             .unwrap();
         let reactions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM post_reactions")
@@ -1639,12 +1764,16 @@ mod tests {
             .unwrap()
             .rows;
         assert_eq!(feed.len(), 1);
-        assert_eq!(feed[0].reaction_count, 1);
-        assert!(feed[0].reacted_by_me, "the caller sees their own reaction");
+        assert_eq!(feed[0].reaction_count(), 1);
+        assert_eq!(
+            feed[0].my_reaction,
+            Some(Reaction::Like),
+            "the caller sees their own reaction"
+        );
 
         // Second toggle on the same post: the row is removed instead of
         // duplicated, and the feed count follows.
-        ssr::toggle_reaction_for(&pool, &user, post_id)
+        ssr::toggle_reaction_for(&pool, &user, post_id, Reaction::Like)
             .await
             .unwrap();
         let reactions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM post_reactions")
@@ -1656,8 +1785,8 @@ mod tests {
             .await
             .unwrap()
             .rows;
-        assert_eq!(feed[0].reaction_count, 0);
-        assert!(!feed[0].reacted_by_me);
+        assert_eq!(feed[0].reaction_count(), 0);
+        assert_eq!(feed[0].my_reaction, None);
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1853,7 +1982,8 @@ mod tests {
         // Ventas cannot see a Tecnología post: reacting to or commenting on
         // it fails exactly like on a nonexistent post, and writes nothing.
         for post_id in [post, Uuid::new_v4()] {
-            let reaction = ssr::toggle_reaction_for(&pool, ventas_user, post_id).await;
+            let reaction =
+                ssr::toggle_reaction_for(&pool, ventas_user, post_id, Reaction::Like).await;
             let comment = ssr::add_comment_for(&pool, ventas_user, post_id, "Hola").await;
             for result in [reaction, comment] {
                 let message = result.expect_err("invisible post").to_string();
@@ -1865,13 +1995,29 @@ mod tests {
 
         // Its own department and admins can.
         for user in [tec_user, admin] {
-            ssr::toggle_reaction_for(&pool, user, post).await.unwrap();
+            ssr::toggle_reaction_for(&pool, user, post, Reaction::Like)
+                .await
+                .unwrap();
             ssr::add_comment_for(&pool, user, post, "Bien")
                 .await
                 .unwrap();
         }
         assert_eq!(count("SELECT COUNT(*) FROM post_reactions").await, 2);
         assert_eq!(count("SELECT COUNT(*) FROM post_comments").await, 2);
+
+        // A legajo closed halfway neither changes its reaction nor removes it.
+        sqlx::query("UPDATE employees SET status = 'inactive' WHERE id = $1")
+            .bind(tec_user.employee_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for kind in [Reaction::Love, Reaction::Like] {
+            let refused = ssr::toggle_reaction_for(&pool, tec_user, post, kind).await;
+            let message = refused.expect_err("an inactive legajo").to_string();
+            assert!(message.contains("Tu legajo no está activo."), "{message}");
+        }
+        let likes = "SELECT COUNT(*) FROM post_reactions WHERE kind = 'like'";
+        assert_eq!(count(likes).await, 2);
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -2016,7 +2162,7 @@ mod tests {
         ssr::add_comment_for(pool, &employee, post_id, "Comentario de B")
             .await
             .unwrap();
-        ssr::toggle_reaction_for(pool, &employee, post_id)
+        ssr::toggle_reaction_for(pool, &employee, post_id, Reaction::Like)
             .await
             .unwrap();
         OrgB {
@@ -2064,7 +2210,7 @@ mod tests {
                 (
                     post.body.clone(),
                     post.comments.iter().map(|c| c.body.clone()).collect(),
-                    post.reaction_count,
+                    post.reaction_count(),
                 )
             })
             .collect()
@@ -2102,7 +2248,8 @@ mod tests {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO post_reactions (tenant_id, post_id, employee_id) VALUES ($1, $2, $3)",
+            "INSERT INTO post_reactions (tenant_id, post_id, employee_id, kind) \
+             VALUES ($1, $2, $3, 'like')",
         )
         .bind(b.tenant_id)
         .bind(a_post)
@@ -2118,7 +2265,7 @@ mod tests {
         for user in [&a_admin, &a_employee] {
             let wall = ssr::feed_for(&pool, user, "post", None).await.unwrap().rows;
             assert_eq!(summary(&wall), a_wall, "A's wall for {}", user.email);
-            assert!(!wall[0].reacted_by_me);
+            assert_eq!(wall[0].my_reaction, None);
             let news = ssr::feed_for(&pool, user, "news", None).await.unwrap().rows;
             assert_eq!(summary(&news), a_news, "A's news for {}", user.email);
         }
@@ -2141,8 +2288,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["Comentario de B"]
         );
-        assert_eq!(b_post.reaction_count, 1);
-        assert!(b_post.reacted_by_me);
+        assert_eq!(b_post.reaction_count(), 1);
+        assert_eq!(b_post.my_reaction, Some(Reaction::Like));
         let b_news = ssr::feed_for(&pool, &b.admin, "news", None)
             .await
             .unwrap()
@@ -2161,11 +2308,11 @@ mod tests {
         let b = create_org_b(&pool).await;
         let (_, a_employee) = create_org_a(&pool).await;
 
-        let missing = ssr::toggle_reaction_for(&pool, &a_employee, Uuid::new_v4())
+        let missing = ssr::toggle_reaction_for(&pool, &a_employee, Uuid::new_v4(), Reaction::Like)
             .await
             .expect_err("a nonexistent post is rejected")
             .to_string();
-        let foreign = ssr::toggle_reaction_for(&pool, &a_employee, b.post_id)
+        let foreign = ssr::toggle_reaction_for(&pool, &a_employee, b.post_id, Reaction::Like)
             .await
             .expect_err("another tenant's post must be rejected")
             .to_string();
@@ -2183,8 +2330,8 @@ mod tests {
             .unwrap()
             .rows;
         let b_post = b_wall.iter().find(|post| post.id == b.post_id).unwrap();
-        assert_eq!(b_post.reaction_count, 1);
-        assert!(b_post.reacted_by_me);
+        assert_eq!(b_post.reaction_count(), 1);
+        assert_eq!(b_post.my_reaction, Some(Reaction::Like));
     }
 
     #[sqlx::test(migrations = "./migrations")]

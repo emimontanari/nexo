@@ -1472,7 +1472,10 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 // 0053 (the feed in pages, T6 of the same) too: the place
                 // of a publication in the feed; its sequence, unique key and
                 // index add no other column.
-                || x.as_str() == "posts|seq|bigint"),
+                || x.as_str() == "posts|seq|bigint"
+                // 0054 (the six reactions, T7 of the same) too: which of
+                // them each one is; its CHECK adds no other column.
+                || x.as_str() == "post_reactions|kind|text"),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

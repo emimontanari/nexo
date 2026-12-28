@@ -1,7 +1,7 @@
 //! The wall feed: the pinned-posts card and one card per post, with its
-//! menu ([`super::delete`]), its editor ([`super::edit`]), the reaction
-//! toggle and the comments ([`super::comment`]). Noticias has the same card
-//! ([`PostCard`]) and state ([`FeedUi`]), in its own list.
+//! menu ([`super::delete`]), its editor ([`super::edit`]), its reactions
+//! ([`super::reactions`]) and the comments ([`super::comment`]). Noticias has
+//! the same card ([`PostCard`]) and state ([`FeedUi`]), in its own list.
 //!
 //! No stats button: posts have no such action in Nexo today (S5 of
 //! `odd/tasks/muro-humand.md`).
@@ -15,8 +15,9 @@ use super::comment::CommentList;
 use super::delete::{actions_menu, DeleteUi};
 use super::edit::{EditUi, PostEditor};
 use super::pages::{FeedEnd, Pages};
+use super::reactions::{ReactUi, Reactions};
 use super::target::{comments_button_id, Target};
-use crate::comms::{AddComment, FeedPage, PostView, ToggleReaction};
+use crate::comms::{AddComment, FeedPage, PostView};
 use crate::ui::{Avatar, AvatarSize, Button, ButtonSize, ButtonType, ButtonVariant, EmptyState};
 use crate::ui::{Icon, IconName};
 
@@ -45,6 +46,8 @@ pub(crate) struct FeedUi {
     pub deleting: DeleteUi,
     /// The post or the comment being edited, and what is written of it.
     pub editing: EditUi,
+    /// The open picker of reactions, and how the last one went.
+    pub reacting: ReactUi,
 }
 
 impl FeedUi {
@@ -62,6 +65,7 @@ impl FeedUi {
             reacts: crate::permissions::held().has(crate::permissions::Permission::WallReact),
             deleting,
             editing,
+            reacting: ReactUi::new(deleting),
         }
     }
 
@@ -218,7 +222,7 @@ fn PostAudience(text: String) -> impl IntoView {
 }
 
 /// One post, of the wall or of Noticias: author, date, audience and its
-/// menu; the body (clamped when long) or its editor; the reaction toggle; the
+/// menu; the body (clamped when long) or its editor; its reactions; the
 /// collapsible comments with their form. A news item has a blue rule and,
 /// pinned, says so beside its date: it has no block of its own.
 #[component]
@@ -234,18 +238,10 @@ pub(crate) fn PostCard(
     } else {
         ""
     };
-    let react = ServerAction::<ToggleReaction>::new();
-    let react_value = react.value();
     let comment = ServerAction::<AddComment>::new();
     let comment_value = comment.value();
     // A successful write re-fetches the feed (the card remounts with the
     // new data; open and expanded states live in `ui`).
-    Effect::new(move |_| {
-        if let Some(Ok(_)) = react_value.get() {
-            react_value.set(None);
-            ui.bump();
-        }
-    });
     Effect::new(move |_| {
         if let Some(Ok(_)) = comment_value.get() {
             comment_value.set(None);
@@ -263,19 +259,7 @@ pub(crate) fn PostCard(
     let body_id = format!("post-{id}-cuerpo");
     let comments_id = format!("post-{id}-comentarios");
     let audience = post.audience.text();
-    let reaction_label = if post.reacted_by_me {
-        format!("Me gusta, {}. Reaccionaste", post.reaction_count)
-    } else {
-        format!("Me gusta, {}", post.reaction_count)
-    };
-    let pressed = if post.reacted_by_me { "true" } else { "false" };
-    let reaction_class = if post.reacted_by_me {
-        "border-brand-600 bg-brand-50 text-brand-700"
-    } else {
-        "border-line-strong bg-surface text-ink-muted hover:bg-surface-muted"
-    };
     let comment_count = post.comments.len();
-    let post_id = id.to_string();
     let comment_post_id = id.to_string();
     let comment_input_id = format!("post-{id}-comentario");
     let comments_controls = comments_id.clone();
@@ -341,46 +325,7 @@ pub(crate) fn PostCard(
                 .into_any()
             }}
             <div class="px-4 pt-3 pb-4">
-                <div class="flex items-center gap-2">
-                    {if ui.reacts {
-                        view! {
-                    <ActionForm action=react>
-                        <input type="hidden" name="post_id" value=post_id/>
-                        <button
-                            type="submit"
-                            aria-pressed=pressed
-                            aria-label=reaction_label
-                            class=format!(
-                                "inline-flex h-8 items-center gap-1.5 rounded-pill border px-2.5 text-sm font-semibold tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600 {reaction_class}",
-                            )
-                        >
-                            <Icon name=IconName::ThumbsUp size=16 class="shrink-0"/>
-                            <span aria-hidden="true">{post.reaction_count}</span>
-                        </button>
-                    </ActionForm>
-                        }
-                        .into_any()
-                    } else {
-                        // The count alone, for who does not react.
-                        view! {
-                            <span
-                                aria-label=reaction_label.clone()
-                                class="inline-flex h-8 items-center gap-1.5 px-2.5 text-sm font-semibold tabular-nums text-ink-muted"
-                            >
-                                <Icon name=IconName::ThumbsUp size=16 class="shrink-0"/>
-                                <span aria-hidden="true">{post.reaction_count}</span>
-                            </span>
-                        }
-                        .into_any()
-                    }}
-                    {move || match react_value.get() {
-                        Some(Err(err)) => view! {
-                            <span role="alert" class="text-sm text-danger-fg">{err.to_string()}</span>
-                        }
-                        .into_any(),
-                        _ => ().into_any(),
-                    }}
-                </div>
+                <Reactions post=post.clone() ui=ui.reacting reacts=ui.reacts/>
                 <div class="mt-3 flex items-center gap-2 border-t border-line pt-2">
                     {ui.reacts.then(|| view! {
                         <Button
@@ -468,8 +413,8 @@ mod tests {
             pinned: true,
             created_label: "hoy".into(),
             edited: false,
-            reaction_count: 0,
-            reacted_by_me: false,
+            reactions: Vec::new(),
+            my_reaction: None,
             comments: Vec::new(),
         }
     }

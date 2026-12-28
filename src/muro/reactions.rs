@@ -1,0 +1,546 @@
+//! The reactions of a card, in the Muro and in Noticias (T7 of
+//! `odd/tasks/muro-interaccion.md`; after
+//! `design/muro-interaccion/02-reacciones-y-respuestas.html`): a counter per
+//! emoji, which sets that one or removes it when it is the viewer's, and the
+//! button that opens the picker with the six ([`Reaction`]). One per person:
+//! another one replaces it, which is the server's doing
+//! ([`crate::comms::toggle_reaction`]).
+//!
+//! The page holds [`ReactUi`], which picker is open and how it went, outside
+//! the feed: a re-fetch rebuilds the cards, and nothing here is of a card
+//! that is gone.
+
+use std::sync::Arc;
+
+use leptos::prelude::*;
+use leptos::wasm_bindgen::JsCast;
+use leptos::web_sys;
+use uuid::Uuid;
+
+use super::delete::{focus, DeleteUi};
+use super::target::Target;
+use crate::attendance::clock::refusal_text;
+use crate::comms::{toggle_reaction, PostView, Reaction};
+use crate::ui::{Icon, IconName};
+
+/// The open picker and how the last reaction went.
+#[derive(Clone, Copy)]
+pub(crate) struct ReactUi {
+    /// The publication whose picker is open.
+    picking: RwSignal<Option<Uuid>>,
+    /// The one the picker names: that under the pointer or with the focus;
+    /// as it opens, the viewer's.
+    named: RwSignal<Option<Reaction>>,
+    /// The publication whose last reaction did not go through, and why.
+    failed: RwSignal<Option<(Uuid, String)>>,
+    /// Re-reads the feed and says what happened.
+    page: DeleteUi,
+}
+
+impl ReactUi {
+    /// Nothing open, on the page of `page`.
+    pub fn new(page: DeleteUi) -> Self {
+        let ui = Self {
+            picking: RwSignal::new(None),
+            named: RwSignal::new(None),
+            failed: RwSignal::new(None),
+            page,
+        };
+        ui.close_on_outside_click();
+        ui
+    }
+
+    fn is_picking(self, post: Uuid) -> bool {
+        self.picking.get() == Some(post)
+    }
+
+    /// Opens the picker of `post`, to which the viewer reacted with `mine`,
+    /// or closes it.
+    fn toggle(self, post: Uuid, mine: Option<Reaction>) {
+        let open = self.picking.get_untracked() == Some(post);
+        self.named.set(mine);
+        self.picking.set((!open).then_some(post));
+    }
+
+    /// Closes the picker on a press outside the reactions of its card.
+    /// Installed from an effect, so it only runs in the browser.
+    fn close_on_outside_click(self) {
+        Effect::new(move |_| {
+            let handle = window_event_listener(leptos::ev::pointerdown, move |ev| {
+                let Some(post) = self.picking.get_untracked() else {
+                    return;
+                };
+                let inside = ev
+                    .target()
+                    .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+                    .and_then(|target| target.closest(&format!("#{}", group_id(post))).ok())
+                    .flatten();
+                if inside.is_none() {
+                    self.picking.set(None);
+                }
+            });
+            on_cleanup(move || handle.remove());
+        });
+    }
+
+    /// Reacts to `post` with `kind`, or stops when it is theirs.
+    fn react(self, post: Arc<Target>, kind: Reaction) {
+        self.picking.set(None);
+        self.failed.set(None);
+        leptos::task::spawn_local(async move {
+            let result = toggle_reaction(post.id().to_string(), kind.key().to_owned()).await;
+            // The page may be gone when the answer arrives.
+            if self.failed.try_get_untracked().is_none() {
+                return;
+            }
+            if let Some(id) = self.answered(&post, result) {
+                request_animation_frame(move || focus(id));
+            }
+        });
+    }
+
+    /// Takes the answer to reacting to `post`; the id of what gets the focus,
+    /// unless its card does when it is back, or never lost it.
+    fn answered(self, post: &Target, result: Result<(), ServerFnError>) -> Option<&'static str> {
+        match result {
+            Ok(()) => {
+                self.page.awaits_in(post.id(), button_id(post.id()));
+                self.page.reload();
+                None
+            }
+            Err(err) if post.is_gone(&err) => self.page.gone(post, true),
+            Err(err) => {
+                self.failed.set(Some((post.id(), refusal_text(&err))));
+                None
+            }
+        }
+    }
+}
+
+/// Id of the counters, the button and the picker of `post`.
+fn group_id(post: Uuid) -> String {
+    format!("post-{post}-reacciones")
+}
+
+/// Id of the button that opens the picker of `post`.
+fn button_id(post: Uuid) -> String {
+    format!("post-{post}-reaccionar")
+}
+
+/// Id of `kind` in the picker of `post`.
+fn option_id(post: Uuid, kind: Reaction) -> String {
+    format!("post-{post}-reaccion-{}", kind.key())
+}
+
+/// Where `key` moves the focus from `kind` in the picker, going round.
+fn moved(key: &str, kind: Reaction) -> Option<Reaction> {
+    let all = Reaction::ALL;
+    let at = all.iter().position(|other| *other == kind)?;
+    let to = match key {
+        "ArrowRight" | "ArrowDown" => at + 1,
+        "ArrowLeft" | "ArrowUp" => at + all.len() - 1,
+        "Home" => 0,
+        "End" => all.len() - 1,
+        _ => return None,
+    };
+    Some(all[to % all.len()])
+}
+
+/// "1 reacción", "N reacciones".
+fn total_label(count: i64) -> String {
+    if count == 1 {
+        "1 reacción".to_string()
+    } else {
+        format!("{count} reacciones")
+    }
+}
+
+fn pressed(yes: bool) -> &'static str {
+    if yes {
+        "true"
+    } else {
+        "false"
+    }
+}
+
+/// A counter or the button: a pill, as big as a finger on a phone.
+const PILL: &str = "inline-flex h-8 min-w-8 items-center justify-center gap-1.5 rounded-pill \
+    border px-2.5 text-sm font-semibold tabular-nums max-sm:h-11 max-sm:min-w-11";
+
+/// What is pressed, with the focus ring of the kit.
+const PRESSABLE: &str = "transition-colors focus-visible:outline-2 \
+    focus-visible:outline-offset-2 focus-visible:outline-brand-600";
+
+/// The counters of `post`, one per emoji it has, and the button with its
+/// picker; the counters alone for who does not react.
+#[component]
+pub(super) fn Reactions(
+    post: PostView,
+    ui: ReactUi,
+    /// Whether the viewer reacts.
+    reacts: bool,
+) -> impl IntoView {
+    let id = post.id;
+    let mine = post.my_reaction;
+    let total = total_label(post.reaction_count());
+    let counts = post.reactions.clone();
+    if !reacts {
+        return (!counts.is_empty())
+            .then(|| {
+                view! {
+                    <div role="group" aria-label=total class="flex flex-wrap items-center gap-2">
+                        {counts
+                            .into_iter()
+                            .map(|of| {
+                                let name = of.kind.label();
+                                view! {
+                                    <span
+                                        role="img"
+                                        aria-label=format!("{name}, {}", of.count)
+                                        title=name
+                                        class=format!("{PILL} border-line-strong text-ink-muted")
+                                    >
+                                        <span aria-hidden="true">{of.kind.emoji()}</span>
+                                        <span aria-hidden="true">{of.count}</span>
+                                    </span>
+                                }
+                            })
+                            .collect_view()}
+                    </div>
+                }
+            })
+            .into_any();
+    }
+    let item = Arc::new(Target::from(post));
+    let of_counters = item.clone();
+    let none = counts.is_empty();
+    let button_label = match mine {
+        Some(kind) => format!("Cambiar tu reacción, {}", kind.label()),
+        None => "Reaccionar".to_string(),
+    };
+    // Only that of this card closes, not whatever it is in.
+    let on_keydown = move |ev: web_sys::KeyboardEvent| {
+        if ev.key() == "Escape" && ui.picking.get_untracked() == Some(id) {
+            ev.prevent_default();
+            ev.stop_propagation();
+            ui.picking.set(None);
+            focus(&button_id(id));
+        }
+    };
+    view! {
+        <div
+            id=group_id(id)
+            role="group"
+            aria-label=total
+            class="relative flex flex-wrap items-center gap-2"
+            on:keydown=on_keydown
+        >
+            {counts
+                .into_iter()
+                .map(|of| {
+                    let (kind, name) = (of.kind, of.kind.label());
+                    let own = mine == Some(kind);
+                    let label = if own {
+                        format!("{name}, {}. Es tu reacción: tocá para quitarla", of.count)
+                    } else {
+                        format!("{name}, {}", of.count)
+                    };
+                    let colors = if own {
+                        "border-brand-600 bg-brand-50 text-brand-700"
+                    } else {
+                        "border-line-strong bg-surface text-ink-muted hover:bg-surface-muted"
+                    };
+                    let item = of_counters.clone();
+                    view! {
+                        <button
+                            type="button"
+                            aria-pressed=pressed(own)
+                            aria-label=label
+                            title=name
+                            class=format!("{PILL} {PRESSABLE} {colors}")
+                            on:click=move |_| ui.react(item.clone(), kind)
+                        >
+                            <span aria-hidden="true">{kind.emoji()}</span>
+                            <span aria-hidden="true">{of.count}</span>
+                        </button>
+                    }
+                })
+                .collect_view()}
+            <button
+                type="button"
+                id=button_id(id)
+                aria-haspopup="true"
+                aria-expanded=move || pressed(ui.is_picking(id))
+                aria-label=button_label
+                class=format!(
+                    "{PILL} {PRESSABLE} border-line-strong bg-surface text-ink hover:bg-surface-muted aria-expanded:bg-surface-muted",
+                )
+                on:click=move |_| ui.toggle(id, mine)
+            >
+                <Icon name=IconName::SmilePlus size=16 class="shrink-0"/>
+                {none.then(|| view! { <span aria-hidden="true">"Reaccionar"</span> })}
+            </button>
+            {move || ui.is_picking(id).then(|| view! { <Picker item=item.clone() mine ui/> })}
+        </div>
+        {move || {
+            let failed = ui.failed.get().filter(|(of, _)| *of == id);
+            failed.map(|(_, why)| view! {
+                <p role="alert" class="mt-2 text-sm text-danger-fg">{why}</p>
+            })
+        }}
+    }
+    .into_any()
+}
+
+/// The six, under the button, and the name of the one being looked at. The
+/// focus goes to the viewer's, or to the first; the arrows move it, Escape
+/// closes and so does Tab.
+#[component]
+fn Picker(item: Arc<Target>, mine: Option<Reaction>, ui: ReactUi) -> impl IntoView {
+    let id = item.id();
+    let first = option_id(id, mine.unwrap_or(Reaction::ALL[0]));
+    // Once it is in the card; also when a re-fetch builds the card again.
+    Effect::new(move |_| {
+        let first = first.clone();
+        request_animation_frame(move || focus(&first));
+    });
+    view! {
+        <div
+            role="group"
+            aria-label="Elegí una reacción"
+            class="absolute top-full left-0 z-40 mt-1 rounded-card border border-line bg-surface px-2 py-1.5 shadow-overlay"
+        >
+            <div class="flex">
+                {Reaction::ALL
+                    .into_iter()
+                    .map(|kind| {
+                        let own = mine == Some(kind);
+                        let colors = if own {
+                            "border-brand-600 bg-brand-50"
+                        } else {
+                            "border-transparent hover:bg-surface-muted focus-visible:bg-surface-muted"
+                        };
+                        let item = item.clone();
+                        view! {
+                            <button
+                                type="button"
+                                id=option_id(id, kind)
+                                tabindex="-1"
+                                aria-label=kind.label()
+                                title=kind.label()
+                                aria-pressed=pressed(own)
+                                class=format!(
+                                    "inline-flex size-11 shrink-0 items-center justify-center rounded-pill border-2 text-2xl leading-none {PRESSABLE} {colors}",
+                                )
+                                on:click=move |_| {
+                                    focus(&button_id(id));
+                                    ui.react(item.clone(), kind);
+                                }
+                                on:focus=move |_| ui.named.set(Some(kind))
+                                on:mouseenter=move |_| ui.named.set(Some(kind))
+                                on:keydown=move |ev| {
+                                    let key = ev.key();
+                                    if key == "Tab" {
+                                        ui.picking.set(None);
+                                    } else if let Some(to) = moved(&key, kind) {
+                                        ev.prevent_default();
+                                        focus(&option_id(id, to));
+                                    }
+                                }
+                            >
+                                <span aria-hidden="true">{kind.emoji()}</span>
+                            </button>
+                        }
+                    })
+                    .collect_view()}
+            </div>
+            <p
+                aria-hidden="true"
+                class="pt-0.5 pb-1 text-center text-xs font-semibold text-ink-muted"
+            >
+                {move || ui.named.get().map_or("Elegí una reacción", Reaction::label)}
+            </p>
+        </div>
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use super::*;
+    use crate::comms::{FeedPage, ReactionCount, NOT_FOUND};
+    use crate::muro::feed::{Feed, FeedUi};
+    use crate::segments::audience::AudienceLabel;
+    use crate::test_support::{attr, has_class, nesting_violations, open_tags};
+
+    /// A publication with 14 👍 and 9 👏, one of them the viewer's when it is
+    /// `mine`.
+    fn post(n: u128, kind: &str, mine: Option<Reaction>) -> PostView {
+        PostView {
+            id: Uuid::from_u128(n),
+            kind: kind.into(),
+            title: None,
+            body: "Hola".into(),
+            author_name: "Paula Prueba".into(),
+            author_department: None,
+            audience_id: None,
+            audience: AudienceLabel::Everyone,
+            own: false,
+            editable: false,
+            pinned: false,
+            created_label: "hoy".into(),
+            edited: false,
+            reactions: [(Reaction::Like, 14), (Reaction::Clap, 9)]
+                .map(|(kind, count)| ReactionCount { kind, count })
+                .into(),
+            my_reaction: mine,
+            comments: Vec::new(),
+        }
+    }
+
+    /// The page with those `posts`, as `ui` has it.
+    fn feed(ui: FeedUi, posts: &[PostView]) -> String {
+        let page = FeedPage {
+            rows: posts.to_vec(),
+            total: posts.len() as u64,
+            next: None,
+        };
+        let html = view! { <Feed page ui/> }.to_html();
+        assert_eq!(nesting_violations(&html), Vec::<String>::new());
+        html
+    }
+
+    /// The page state of who reacts.
+    fn page(news: bool) -> FeedUi {
+        let mut ui = FeedUi::new(news, RwSignal::new(0));
+        ui.reacts = true;
+        ui
+    }
+
+    /// What the picker offers in `html`: the name of each and whether it is
+    /// pressed.
+    fn options(html: &str) -> Vec<(&str, &str)> {
+        open_tags(html, "-reaccion-")
+            .into_iter()
+            .map(|tag| {
+                assert!(tag.starts_with("<button"), "{tag}");
+                assert!(has_class(tag, "size-11"), "{tag}");
+                let of = |name| attr(tag, name).unwrap();
+                (of("aria-label"), of("aria-pressed"))
+            })
+            .collect()
+    }
+
+    const NAMES: [&str; 6] = [
+        "Me gusta",
+        "Me encanta",
+        "Aplausos",
+        "Festejo",
+        "Me divierte",
+        "Me asombra",
+    ];
+
+    /// The picker of one card, in the wall and in the news: the six with
+    /// their names, the viewer's pressed, and the card built again by a
+    /// re-fetch keeps it open.
+    #[test]
+    fn the_button_opens_the_six_in_its_card() {
+        for (kind, mine, says) in [
+            ("post", None, "Elegí una reacción"),
+            ("news", Some(Reaction::Clap), "Aplausos"),
+        ] {
+            Owner::new().with(|| {
+                let ui = page(kind == "news");
+                let posts = [post(7, kind, mine), post(8, kind, None)];
+                let (it, other) = (posts[0].id, posts[1].id);
+                assert_eq!(options(&feed(ui, &posts)), []);
+
+                ui.reacting.toggle(it, mine);
+                for _ in 0..2 {
+                    let html = feed(ui, &posts);
+                    let expected = NAMES.map(|name| {
+                        let own = mine.is_some_and(|mine| mine.label() == name);
+                        (name, if own { "true" } else { "false" })
+                    });
+                    assert_eq!(options(&html), expected, "{kind}");
+                    for emoji in ["👍", "❤️", "👏", "🎉", "😂", "😮"] {
+                        let shown = format!(r#"<span aria-hidden="true">{emoji}</span>"#);
+                        assert!(html.contains(&shown), "{emoji}: {html}");
+                    }
+                    let group = open_tags(&html, r#"aria-label="Elegí una reacción""#);
+                    assert_eq!(group.len(), 1, "{html}");
+                    assert_eq!(attr(group[0], "role"), Some("group"));
+                    assert!(html.contains(&format!(">{says}</p>")), "{html}");
+                    for (post, open) in [(it, "true"), (other, "false")] {
+                        let button = open_tags(&html, &button_id(post))[0];
+                        assert_eq!(attr(button, "aria-expanded"), Some(open), "{button}");
+                        assert!(has_class(button, "max-sm:h-11"), "{button}");
+                        assert!(has_class(button, "max-sm:min-w-11"), "{button}");
+                    }
+                }
+                // One at a time, and the button closes it.
+                ui.reacting.toggle(other, None);
+                let html = feed(ui, &posts);
+                assert_eq!(options(&html).len(), 6);
+                assert!(html.contains(&option_id(other, Reaction::Wow)), "{html}");
+                ui.reacting.toggle(other, None);
+                assert_eq!(options(&feed(ui, &posts)), []);
+            });
+        }
+    }
+
+    /// The arrows go round the six; Home and End, to the ends.
+    #[test]
+    fn the_arrows_move_in_the_picker() {
+        use Reaction::{Clap, Laugh, Like, Love, Wow};
+        for (key, from, to) in [
+            ("ArrowRight", Like, Some(Love)),
+            ("ArrowRight", Wow, Some(Like)),
+            ("ArrowDown", Love, Some(Clap)),
+            ("ArrowLeft", Like, Some(Wow)),
+            ("ArrowUp", Wow, Some(Laugh)),
+            ("Home", Laugh, Some(Like)),
+            ("End", Love, Some(Wow)),
+            ("Enter", Love, None),
+            ("a", Love, None),
+        ] {
+            assert_eq!(moved(key, from), to, "{key}");
+        }
+    }
+
+    /// Saved, the feed is read again once and the button of the card takes
+    /// the focus; refused, its card says why and nothing is read; and one
+    /// that was deleted leaves.
+    #[test]
+    fn what_follows_a_reaction() {
+        Owner::new().with(|| {
+            let ui = page(false);
+            let posts = [post(7, "post", None), post(8, "post", None)];
+            let item = Target::from(posts[0].clone());
+            let read = || ui.refresh.get_untracked();
+
+            assert_eq!(ui.reacting.answered(&item, Ok(())), None);
+            assert_eq!(read(), 1);
+            assert_eq!(ui.deleting.back(posts[1].id), None);
+            let back = ui.deleting.back(posts[0].id);
+            assert_eq!(back, Some(button_id(posts[0].id)));
+            assert!(!feed(ui, &posts).contains(r#"role="alert""#));
+
+            let refused = Err(ServerFnError::new("Sin conexión."));
+            assert_eq!(ui.reacting.answered(&item, refused), None);
+            assert_eq!(read(), 1);
+            let html = feed(ui, &posts);
+            assert_eq!(html.matches(">Sin conexión.</p>").count(), 1, "{html}");
+            let (said, next) = (
+                html.find("Sin conexión."),
+                html.find(&posts[1].id.to_string()),
+            );
+            assert!(said < next, "in its card: {html}");
+
+            let gone = ui
+                .reacting
+                .answered(&item, Err(ServerFnError::new(NOT_FOUND)));
+            assert_eq!(gone, Some(crate::muro::delete::TITLE_ID));
+            assert_eq!(read(), 2);
+        });
+    }
+}

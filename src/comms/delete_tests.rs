@@ -85,8 +85,13 @@ impl Fixture {
             add_comment(id.to_string(), "Bien".into())
         )
         .unwrap();
-        as_user!(f, EmployeeWithReports, toggle_reaction(id.to_string())).unwrap();
-        as_user!(f, Plain, toggle_reaction(id.to_string())).unwrap();
+        as_user!(
+            f,
+            EmployeeWithReports,
+            toggle_reaction(id.to_string(), "love".into())
+        )
+        .unwrap();
+        as_user!(f, Plain, toggle_reaction(id.to_string(), "like".into())).unwrap();
         id
     }
 

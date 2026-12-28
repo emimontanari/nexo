@@ -44,7 +44,7 @@ pub(crate) struct DeleteUi {
     /// A publication, and the id of what takes the focus once its card is
     /// back ([`Self::back`]): the button of its comments when one of them is
     /// gone; that of the menu of what was pinned, unpinned or edited
-    /// ([`Self::awaits`]).
+    /// ([`Self::awaits`]); that of the picker after reacting.
     awaited: RwSignal<Option<(Uuid, String)>>,
     toasts: Toasts,
     /// Whether the viewer holds «Moderar el muro» (what the shell brought).
@@ -125,7 +125,7 @@ impl DeleteUi {
         let focus = match item {
             Target::Post(_) => Some(TITLE_ID),
             Target::Comment { post, .. } => {
-                self.awaited.set(Some((*post, comments_button_id(*post))));
+                self.awaits_in(*post, comments_button_id(*post));
                 None
             }
         };
@@ -187,7 +187,13 @@ impl DeleteUi {
             Target::Post(post) => post.id,
             Target::Comment { post, .. } => *post,
         };
-        self.awaited.set(Some((post, item.menu_button_id())));
+        self.awaits_in(post, item.menu_button_id());
+    }
+
+    /// Once the card of `post` is back, the element `id` of it takes the
+    /// focus.
+    pub(super) fn awaits_in(self, post: Uuid, id: String) {
+        self.awaited.set(Some((post, id)));
     }
 
     /// Reads the feed again.
@@ -319,7 +325,7 @@ fn consequence(item: &Target) -> String {
     };
     let with: Vec<String> = [
         counted(post.comments.len() as i64, "comentario", "comentarios"),
-        counted(post.reaction_count, "reacción", "reacciones"),
+        counted(post.reaction_count(), "reacción", "reacciones"),
     ]
     .into_iter()
     .flatten()
@@ -407,7 +413,7 @@ pub(crate) fn DeleteDialog(ui: DeleteUi) -> impl IntoView {
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
-    use crate::comms::CommentView;
+    use crate::comms::{CommentView, Reaction, ReactionCount};
     use crate::test_support::{attr, has_class, nesting_violations, open_tags};
 
     fn post(kind: &str, own: bool, comments: usize, reactions: i64) -> PostView {
@@ -425,8 +431,11 @@ mod tests {
             pinned: false,
             created_label: "hoy".into(),
             edited: false,
-            reaction_count: reactions,
-            reacted_by_me: false,
+            reactions: vec![ReactionCount {
+                kind: Reaction::Like,
+                count: reactions,
+            }],
+            my_reaction: None,
             comments: (0..comments)
                 .map(|n| CommentView {
                     id: Uuid::from_u128(n as u128),

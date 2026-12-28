@@ -190,7 +190,11 @@ async fn each_one_reads_what_is_addressed_to_them_and_what_they_wrote(pool: sqlx
     };
     let hidden = id("a norte").await;
     for answer in [
-        as_user!(f, EmployeeWithReports, toggle_reaction(hidden.clone())),
+        as_user!(
+            f,
+            EmployeeWithReports,
+            toggle_reaction(hidden.clone(), "like".into())
+        ),
         as_user!(
             f,
             EmployeeWithReports,
@@ -199,7 +203,7 @@ async fn each_one_reads_what_is_addressed_to_them_and_what_they_wrote(pool: sqlx
     ] {
         assert_eq!(refusal(answer), "La publicación no existe.");
     }
-    as_user!(f, Leader, toggle_reaction(hidden.clone())).unwrap();
+    as_user!(f, Leader, toggle_reaction(hidden.clone(), "like".into())).unwrap();
     as_user!(f, Leader, add_comment(hidden, "Mía".into())).unwrap();
 }
 

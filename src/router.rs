@@ -153,6 +153,8 @@ mod tests {
     mod wall_pin_http;
     // The feed in pages (T6 of the same).
     mod wall_feed_http;
+    // The six reactions (T7 of the same).
+    mod wall_reaction_http;
     // The roles screen (T8 of `odd/tasks/usuarios-roles-ajustes.md`)
     // through HTTP.
     mod roles_http;

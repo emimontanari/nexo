@@ -162,7 +162,7 @@ async fn its_author_edits_it_and_nobody_else(pool: sqlx::PgPool, kind: &str) {
         assert_eq!(read.own, who == Situation::Plain, "{who:?}");
         assert_eq!(read.editable, read.own, "{who:?}");
         assert_eq!(read.audience, f.read(who, other).await.audience, "{who:?}");
-        assert_eq!((read.comments.len(), read.reaction_count), (1, 2));
+        assert_eq!((read.comments.len(), read.reaction_count()), (1, 2));
         assert_eq!(read.created_label, before.created_label);
         assert!(!f.read(who, other).await.edited, "only the edited one");
     }
@@ -437,8 +437,8 @@ fn news_item() -> PostView {
         pinned: false,
         created_label: "04/12 11:05".into(),
         edited: true,
-        reaction_count: 0,
-        reacted_by_me: false,
+        reactions: Vec::new(),
+        my_reaction: None,
         comments: Vec::new(),
     }
 }

@@ -47,8 +47,8 @@ S12 — Valores por defecto del padre (aprobados por el usuario el 27/12, junto 
 - T4 | S11 | worker | hecho (commit 4940452) — Editar y eliminar comentarios, en Muro y Noticias. Risk: item 1 y 2.
 - T5 | S2, S8 | worker | hecho (commit 3315d72) — Fijar y desfijar desde el menú, en Muro y Noticias (#73). Risk: item 1, 2 y 4.
 - T6 | S11 | worker | hecho (commit f65d679) — Paginado del feed con «Cargar más», en Muro y Noticias. Risk: item 3.
-- T6b | S11 | worker | en curso — Una sola tarjeta para Muro y Noticias, y un cambio guardado que se ve aunque el feed no se pueda volver a leer. Risk: ninguno (solo pantalla).
-- T7 | S5, S10, S11 | worker | pendiente — Las seis reacciones y su selector, con migración de los «me gusta», en Muro y Noticias (#76). Risk: item 1, 3 y 4.
+- T6b | S11 | worker | hecho (commit d2f333e) — Una sola tarjeta para Muro y Noticias, y un cambio guardado que se ve aunque el feed no se pueda volver a leer. Risk: ninguno (solo pantalla).
+- T7 | S5, S10, S11 | worker | en curso — Las seis reacciones y su selector, con migración de los «me gusta», en Muro y Noticias (#76). Risk: item 1, 3 y 4.
 - T8 | S3, S11 | worker | pendiente — Un nivel de respuestas con «Responder» y «Mostrar más», en Muro y Noticias (#74). Risk: item 1 y 3.
 - T9 | S4, S9 | worker | pendiente — Registrar vistas, «Visto por N» y la lista de quiénes la vieron, en Muro y Noticias (#75). Risk: item 1, 2 y 4.
 - T10 | S6 | worker | pendiente — Encuestas: crear y votar (#77). Risk: item 1, 3 y 4.

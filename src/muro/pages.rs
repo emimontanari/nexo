@@ -362,8 +362,8 @@ mod tests {
             pinned,
             created_label: "hoy".into(),
             edited: false,
-            reaction_count: 0,
-            reacted_by_me: false,
+            reactions: Vec::new(),
+            my_reaction: None,
             comments: Vec::new(),
         }
     }

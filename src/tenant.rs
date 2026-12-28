@@ -263,6 +263,7 @@ mod tests {
         // and 0051 the same of a comment. 0052 adds the place of a pinned
         // one (`pin_seq`), empty: this one is not (below). 0053 adds the
         // place of each in the feed (`seq`), the first for this one (below).
+        // 0054 adds which of the six a reaction is (`kind`): 👍 (below).
         let fingerprint = |table: &'static str| {
             let pool = pool.clone();
             let row = match table {
@@ -285,6 +286,7 @@ mod tests {
                       - 'pin_seq' - 'seq')"
                 }
                 "post_comments" => "(to_jsonb(t) - 'edited_at')",
+                "post_reactions" => "(to_jsonb(t) - 'kind')",
                 // 0033 adds the template's colour and archive trail, 0034
                 // its description; the seeded rows keep every other column.
                 "shifts" => "(to_jsonb(t) - 'color' - 'archived_at' - 'description')",
@@ -495,6 +497,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(places, [1]);
+        // 0054: the only reaction was a «me gusta».
+        let kinds: Vec<String> = sqlx::query_scalar("SELECT kind FROM post_reactions")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(kinds, ["like"]);
         let (openings, cancellations): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM employees WHERE opening_leave_days <> 0), \
                     (SELECT COUNT(*) FROM leave_requests \

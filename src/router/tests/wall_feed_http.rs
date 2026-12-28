@@ -275,7 +275,8 @@ async fn the_wall_and_the_news_have_the_same_card(pool: sqlx::PgPool) {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO post_reactions (tenant_id, post_id, employee_id) VALUES ($1, $2, $3)",
+            "INSERT INTO post_reactions (tenant_id, post_id, employee_id, kind) \
+             VALUES ($1, $2, $3, 'like')",
         )
         .bind(DEMO_ORG_ID)
         .bind(id)

@@ -588,13 +588,16 @@ async fn posts_render_reactions_comments_and_ver_mas(pool: sqlx::PgPool) {
     let short = insert_post(&pool, author, "post", None, "post-corto", false).await;
     let long_body = format!("post-largo {}", "palabra ".repeat(80));
     insert_post(&pool, author, "post", None, long_body.trim(), false).await;
-    sqlx::query("INSERT INTO post_reactions (tenant_id, post_id, employee_id) VALUES ($1, $2, $3)")
-        .bind(DEMO_ORG_ID)
-        .bind(short)
-        .bind(author)
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO post_reactions (tenant_id, post_id, employee_id, kind) \
+         VALUES ($1, $2, $3, 'like')",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(short)
+    .bind(author)
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query(
         "INSERT INTO post_comments (tenant_id, post_id, author_id, body) \
          VALUES ($1, $2, $3, 'comentario-uno')",
@@ -616,22 +619,19 @@ async fn posts_render_reactions_comments_and_ver_mas(pool: sqlx::PgPool) {
     let audience = region(short_card, "data-audience");
     assert!(audience.contains("Audiencia. "), "{audience}");
     assert!(audience.contains("Toda la empresa"), "{audience}");
-    // The reaction toggle: pressed (the viewer reacted), with its count.
+    // The counter of 👍: pressed (the viewer reacted), with its count.
     let reaction = open_tags(short_card, "aria-pressed")[0];
     assert!(reaction.starts_with("<button"), "{reaction}");
     assert_eq!(attr(reaction, "aria-pressed"), Some("true"));
-    assert_eq!(attr(reaction, "type"), Some("submit"));
+    assert_eq!(attr(reaction, "type"), Some("button"));
     assert_eq!(
         attr(reaction, "aria-label"),
-        Some("Me gusta, 1. Reaccionaste"),
+        Some("Me gusta, 1. Es tu reacción: tocá para quitarla"),
         "{reaction}"
     );
-    // A chip with the thumbs-up icon and the count, as in the artboard.
+    // A pill with the emoji and the count, as in the artboard.
     let reaction_html = region(short_card, "aria-pressed");
-    assert!(
-        reaction_html.contains(r#"data-icon="thumbs-up""#),
-        "{reaction_html}"
-    );
+    assert!(reaction_html.contains(">👍</span>"), "{reaction_html}");
     assert!(reaction_html.contains(">1</span>"), "{reaction_html}");
     assert!(!reaction_html.contains(">Me gusta<"), "{reaction_html}");
     // Comments: a collapsed list with its count, and the comment form.
