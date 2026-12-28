@@ -52,8 +52,8 @@ S12 — Valores por defecto del padre (aprobados por el usuario el 27/12, junto 
 - T8 | S3, S11 | worker | hecho (commit 0ddf6af) — Un nivel de respuestas con «Responder» y «Mostrar más», en Muro y Noticias (#74). Risk: item 1 y 3.
 - T9 | S4, S9 | worker | hecho (commits a13452e, 788b4e3) — Registrar vistas, «Visto por N» y la lista de quiénes la vieron, en Muro y Noticias (#75). Risk: item 1, 2 y 4.
 - T10 | S6 | worker | hecho (commit 04110e0) — Encuestas: crear y votar (#77). Risk: item 1, 3 y 4.
-- T11 | S6 | worker | en curso — Resultados y cierre de una encuesta (#77). Risk: item 2.
-- T12 | S7 | worker | pendiente — Programar una publicación y la vista «Programadas» (#78). Risk: item 1, 2 y 3.
+- T11 | S6 | worker | hecho (commit 04dfdae) — Resultados y cierre de una encuesta (#77). Risk: item 2.
+- T12 | S7 | worker | en curso — Programar una publicación y la vista «Programadas» (#78). Risk: item 1, 2 y 3.
 
 Ítems de `Risk:` 1 datos, 2 seguridad, 3 contratos, 4 concurrencia, 5 entrega, 6 sin cobertura de tests.
 
@@ -235,3 +235,16 @@ L27 — Fin de la cuarta verificación, reviews de T9 y T10, y T11 (28/12). Falt
 - Lo que el artboard no dibuja y no se hizo: cerrar una encuesta a mano y marcar la opción ganadora. Por eso no hay migración 0058.
 - Decisiones que el diseño dejaba abiertas: el artboard solo muestra el editor con votos (`#editar-con-votos`) y, en su código, sin votos deja editar los textos de las opciones y no la pregunta; acá se editan las dos, como dice S12, y se agregan y se quitan opciones con los controles del compositor. Con votos tampoco se cambia el cierre. Una encuesta que cerró sin votos no se vuelve a abrir. En el editor no está «Quitar encuesta»: la publicación no deja de tenerla.
 - La suite completa de la biblioteca pasó, con 2082 pruebas.
+
+L28 — T12 en dos partes: el servidor (28/12). Falta su review; T12 sigue en curso.
+- Se partió en dos después de que un worker se cortara por inactividad, sin dejar informe. Esta parte es el servidor, con lo que él había escrito; «Programar» en el compositor y la pantalla «Programadas» son la parte siguiente. Hasta entonces nada programa desde la página. Su borrador del diálogo (`src/muro/schedule_form.rs`) queda fuera del módulo, sin compilar.
+- La migración 0058 agrega `posts.publish_at` (vacío: se publicó al crearla) y deja `posts.seq` vacío mientras la publicación no salió. No tener lugar en el feed es lo único que dice que está pendiente. La base rechaza programar una noticia o la publicación de un reconocimiento, y fijar una pendiente.
+- Cómo sale: sin tareas en segundo plano, el primer pedido que lee el Muro o «Programadas», o que publica en el Muro, después de su hora le da el lugar siguiente de `posts_seq` (`come_out`). Queda arriba de lo que se publicó antes y abajo de lo de después, y las que salen juntas van por su hora y después por `id`. Es una sola sentencia que bloquea sus filas: de dos lectores a la vez, el segundo espera y no encuentra nada para hacer. Los lugares ya dados no cambian, así que una página pedida antes sigue donde quedó. La hora solo se compara con la del pedido; el feed nunca se ordena por ella.
+- Por qué así y no solo al leer: si además no lo hiciera quien publica (y quien da un reconocimiento), una de las 9:00 que nadie leyó quedaría arriba de otra publicada a las 9:10. La tarjeta lleva la fecha para la que se programó.
+- Hasta que sale, no existe para nadie fuera de «Programadas», tampoco para quien modera, para Administrador ni para su propio autor: la regla está en una sola función (`sees`), que usan el feed y todo lo que recibe el id de una publicación o de un comentario.
+- `create_post` recibe `publish_at`, un día y una hora de la zona de la empresa. Se rechaza lo que no es posterior al momento del pedido y una encuesta que cierra antes de publicarse. `scheduled_posts` lista las propias por su hora; `edit_scheduled` y `cancel_scheduled` las cambian y las cancelan, solo su autor. Cancelar no pide el permiso de publicar.
+- La audiencia de una pendiente se puede cambiar: el artboard lo permite y vale sobre el pedido del padre, que decía que no. Al guardar se valida otra vez, también la que ya tenía: si un valor se archivó o ya no hay nadie, hay que elegir otra. Una vez publicada, ni la audiencia ni la fecha cambian. Editar una pendiente no la deja «editada»: nadie la había leído.
+- Una pendiente cuenta como uso de los valores de su audiencia en Ajustes y Segmentación, porque impide eliminarlos: el número puede ser mayor que lo que se ve en el Muro. Y sale igual aunque su autor ya no pueda publicar o se desactive su legajo; ni S12 ni el diseño dicen otra cosa.
+- Para la parte siguiente quedó aprobado el enlace «Ver programadas» del aviso, que dibuja el artboard: un enlace opcional en `Toast` (`src/ui/feedback.rs`).
+- Review `review-a8b70a4dc8e53f72` de `04dfdae`, aprobada, con dos lentes y sin hallazgos.
+- La suite completa de la biblioteca pasó, con 2094 pruebas.

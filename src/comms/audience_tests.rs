@@ -132,6 +132,7 @@ macro_rules! publish {
                 field(&$to),
                 None,
                 None,
+                None,
                 None
             )
         )
@@ -148,6 +149,7 @@ async fn each_one_reads_what_is_addressed_to_them_and_what_they_wrote(pool: sqlx
         create_post(
             "post".into(),
             "a todos".into(),
+            None,
             None,
             None,
             None,
@@ -237,6 +239,7 @@ async fn news_are_addressed_the_same_way(pool: sqlx::PgPool) {
             None,
             None,
             None,
+            None,
         );
         as_user!(f, Admin, news).unwrap();
     }
@@ -288,6 +291,7 @@ async fn a_refused_audience_writes_nothing(pool: sqlx::PgPool) {
             "x".into(),
             None,
             Some(bad.into()),
+            None,
             None,
             None,
             None,

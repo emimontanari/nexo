@@ -183,6 +183,7 @@ pub mod ssr {
         POLL_CLOSING_PAST, POLL_NO_OPTION, POLL_VOTED,
     };
     use crate::auth::AuthUser;
+    use crate::comms::schedule::ssr::instant_there;
     use crate::comms::ssr::{
         active_employee_id, ensure_post_visible, insert_post, validated_text, NewPost,
     };
@@ -190,7 +191,7 @@ pub mod ssr {
     use crate::leaves::clock::time_zone_in;
     use crate::muro::company_clock;
     use crate::segments::audience::Audience;
-    use chrono::{DateTime, NaiveDateTime, Utc};
+    use chrono::{DateTime, Utc};
     use leptos::prelude::*;
     use sqlx::{PgConnection, PgPool};
     use std::collections::BTreeMap;
@@ -219,16 +220,41 @@ pub mod ssr {
         let mut tx = pool.begin().await?;
         let author_id = active_employee_id(&mut *tx, actor).await?;
         let body = validated_text(body, true)?;
-        poll.check().map_err(ServerFnError::new)?;
-        let closes_at = closing(&mut tx, actor, poll, now).await?;
+        let closes_at = checked(&mut tx, actor, poll, now).await?;
         let post = NewPost {
             author_id,
             kind: "post",
             title: None,
             body: &body,
             has_poll: true,
+            publish_at: None,
         };
         let post_id = insert_post(&mut tx, actor, post, Some(audience)).await?;
+        write_poll(&mut tx, actor, post_id, poll, closes_at).await?;
+        tx.commit().await?;
+        Ok(post_id)
+    }
+
+    /// When `poll` closes ([`closing`]), once it is right to be written.
+    pub async fn checked(
+        conn: &mut PgConnection,
+        actor: &AuthUser,
+        poll: &NewPoll,
+        now: DateTime<Utc>,
+    ) -> Result<Option<DateTime<Utc>>, ServerFnError> {
+        poll.check().map_err(ServerFnError::new)?;
+        closing(conn, actor, poll, now).await
+    }
+
+    /// Writes `poll`, [`checked`], as that of the publication `post_id`,
+    /// which says that it has one.
+    pub async fn write_poll(
+        conn: &mut PgConnection,
+        actor: &AuthUser,
+        post_id: Uuid,
+        poll: &NewPoll,
+        closes_at: Option<DateTime<Utc>>,
+    ) -> Result<(), ServerFnError> {
         sqlx::query(
             "INSERT INTO polls (tenant_id, post_id, question, closes_at) VALUES ($1, $2, $3, $4)",
         )
@@ -236,11 +262,9 @@ pub mod ssr {
         .bind(post_id)
         .bind(poll.question.trim())
         .bind(closes_at)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
-        write_options(&mut tx, actor, post_id, poll).await?;
-        tx.commit().await?;
-        Ok(post_id)
+        write_options(conn, actor, post_id, poll).await
     }
 
     /// Writes the options of `poll`, that of the publication `post_id`, which
@@ -315,8 +339,7 @@ pub mod ssr {
         if closed {
             return Err(ServerFnError::new(POLL_CLOSED));
         }
-        poll.check().map_err(ServerFnError::new)?;
-        let closes_at = closing(&mut *conn, actor, poll, now).await?;
+        let closes_at = checked(&mut *conn, actor, poll, now).await?;
         sqlx::query(
             "UPDATE polls SET question = $3, closes_at = $4 WHERE tenant_id = $1 AND post_id = $2",
         )
@@ -348,14 +371,8 @@ pub mod ssr {
         let Some(closes) = &poll.closes else {
             return Ok(None);
         };
-        let there = NaiveDateTime::parse_from_str(closes, "%Y-%m-%dT%H:%M")
-            .map_err(|_| ServerFnError::new(POLL_CLOSING_MISSING))?;
-        let zone = time_zone_in(&mut *conn, actor.tenant_id).await?;
-        let at: DateTime<Utc> = sqlx::query_scalar("SELECT $1::timestamp AT TIME ZONE $2")
-            .bind(there)
-            .bind(&zone)
-            .fetch_one(conn)
-            .await?;
+        let at = instant_there(conn, actor.tenant_id, closes).await?;
+        let at = at.ok_or_else(|| ServerFnError::new(POLL_CLOSING_MISSING))?;
         if at <= now {
             return Err(ServerFnError::new(POLL_CLOSING_PAST));
         }

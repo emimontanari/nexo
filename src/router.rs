@@ -161,6 +161,8 @@ mod tests {
     mod wall_view_http;
     // Polls: publishing one and voting (T10 of the same).
     mod wall_poll_http;
+    // Scheduling a publication and «Programadas» (T12 of the same).
+    mod wall_schedule_http;
     // The roles screen (T8 of `odd/tasks/usuarios-roles-ajustes.md`)
     // through HTTP.
     mod roles_http;

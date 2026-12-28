@@ -101,7 +101,7 @@ pub async fn post_readers(
 pub mod ssr {
     use super::{Reader, ReadersPage};
     use crate::auth::AuthUser;
-    use crate::comms::ssr::{reading, reads, visible_post};
+    use crate::comms::ssr::{reading, sees, visible_post};
     use crate::comms::NOT_FOUND;
     use crate::employees::users::ssr::literal;
     use crate::employees::users::{MAX_SEARCH_CHARS, SEARCH_TOO_LONG};
@@ -136,11 +136,11 @@ pub mod ssr {
              JOIN employees v ON v.id = $4 AND v.tenant_id = p.tenant_id \
                              AND v.status = 'active' \
              WHERE p.id = ANY($1) AND p.tenant_id = $2 AND p.kind = ANY($5) \
-               AND p.author_id <> v.id AND ($3 OR {}) \
+               AND p.author_id <> v.id AND {} \
              ORDER BY p.id \
              FOR NO KEY UPDATE OF p \
              ON CONFLICT (post_id, employee_id) DO NOTHING",
-            reads("$4")
+            sees("$3", "$4")
         ))
         .bind(posts)
         .bind(actor.tenant_id)
