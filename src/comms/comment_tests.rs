@@ -232,6 +232,40 @@ async fn whoever_moderates_deletes_the_comments_of_others(pool: sqlx::PgPool) {
     }
 }
 
+/// Whoever comments is told the comment as the feed says it to them: the
+/// page shows it when the feed cannot be read again.
+#[sqlx::test]
+async fn a_new_comment_is_answered_as_the_feed_says_it(pool: sqlx::PgPool) {
+    use leptos::serde_json::to_value;
+    let f = Fixture::new(&pool).await;
+    // Whatever the hour, it is not that of the database.
+    sqlx::query("UPDATE organizations SET time_zone = 'Pacific/Kiritimati' WHERE id = $1")
+        .bind(f.w.a)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for kind in ["post", "news"] {
+        let post = f.publication(kind, false).await;
+        for who in [ANA, BETO] {
+            let token = &f.w.get(who).token;
+            let answer = in_session(&pool, token, || {
+                add_comment(post.to_string(), "  Muy\nbien ".into())
+            });
+            let answer = to_value(answer.await.unwrap()).unwrap();
+            let id = &answer["id"];
+            let read = to_value(f.comments(who, post).await).unwrap();
+            let read = read.as_array().unwrap();
+            let same: Vec<_> = read.iter().filter(|one| one["id"] == *id).collect();
+            assert_eq!(same, [&answer], "{kind}: {read:?}");
+            assert_eq!(answer["body"], "Muy\nbien", "{kind}");
+            assert_eq!(
+                (&answer["own"], &answer["editable"]),
+                (&true.into(), &true.into())
+            );
+        }
+    }
+}
+
 /// Editing asks for what commenting asks for today; deleting one's own asks
 /// for nothing.
 #[sqlx::test]

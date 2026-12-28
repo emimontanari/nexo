@@ -6,7 +6,9 @@
 //! ([`CommentForm`]).
 //!
 //! The page holds [`CommentUi`], what is written and not sent, outside the
-//! feed: a re-fetch rebuilds the cards and loses none of it.
+//! feed: a re-fetch rebuilds the cards and loses none of it. When the feed
+//! cannot be read again after publishing one, it goes on screen all the same
+//! ([`CommentUi::take_unread`]).
 
 use std::collections::HashMap;
 
@@ -16,17 +18,41 @@ use uuid::Uuid;
 
 use super::delete::{actions_menu, DeleteUi};
 use super::edit::{CommentEditor, EditUi};
-use super::refusal::why;
+use super::refusal::{refused, why};
 use super::target::Target;
-use crate::comms::{add_comment, AddComment, CommentView};
+use crate::comms::{add_comment, AddComment, CommentView, FeedPage, PostView, NOT_FOUND};
 use crate::ui::{Avatar, AvatarSize, Button, ButtonSize, ButtonType, ButtonVariant};
 
-/// The comments being written, by the publication they are for.
+/// The comments being written, by the publication they are for: at most one
+/// for each that somebody wrote under since the page was opened, so nothing
+/// bounds them but that.
 #[derive(Clone, Copy)]
 pub(crate) struct CommentUi {
     drafts: RwSignal<HashMap<Uuid, Draft>>,
-    /// Re-reads the feed.
+    /// Those published since the feed was last read.
+    unread: RwSignal<Vec<Published>>,
+    /// Re-reads the feed and says what happened.
     page: DeleteUi,
+}
+
+/// A comment just published, as the server says it.
+#[derive(Clone)]
+pub(super) struct Published {
+    /// The publication it is for.
+    post: Uuid,
+    comment: CommentView,
+}
+
+impl Published {
+    /// Puts it after the others of its publication, among `posts`; nothing
+    /// when that one is not there, or has it already.
+    pub fn write_in(self, posts: &mut [PostView]) {
+        if let Some(post) = posts.iter_mut().find(|post| post.id == self.post) {
+            if post.comments.iter().all(|of| of.id != self.comment.id) {
+                post.comments.push(self.comment);
+            }
+        }
+    }
 }
 
 /// A comment that is not published yet.
@@ -44,6 +70,7 @@ impl CommentUi {
     pub fn new(page: DeleteUi) -> Self {
         Self {
             drafts: RwSignal::new(HashMap::new()),
+            unread: RwSignal::new(Vec::new()),
             page,
         }
     }
@@ -63,11 +90,30 @@ impl CommentUi {
             .update(|all| all.entry(post).or_default().text = text);
     }
 
-    /// Forgets what is written for a publication that is not among `posts`:
-    /// it left the feed.
-    pub(super) fn keep(self, posts: &[Uuid]) {
-        self.drafts
-            .update(|all| all.retain(|post, _| posts.contains(post)));
+    /// The feed was read again: it has every one published. Forgets what is written for a publication that
+    /// it does not have and that is not below it either: it was read to its
+    /// end, or the publication is one of `gone`. For any other it stays, until
+    /// «Cargar más» brings its card back.
+    pub(super) fn read(self, feed: &FeedPage, gone: &[Uuid]) {
+        self.unread.set(Vec::new());
+        let whole = feed.next.is_none();
+        self.drafts.update(|all| {
+            all.retain(|post, _| {
+                feed.rows.iter().any(|row| row.id == *post) || !(whole || gone.contains(post))
+            });
+        });
+    }
+
+    /// The feed could not be read again: takes those published since it was,
+    /// once, for its cards to be built with them, and says that they were:
+    /// the page also says that it is not up to date.
+    pub(super) fn take_unread(self) -> Vec<Published> {
+        let published = self.unread.get_untracked();
+        self.unread.set(Vec::new());
+        if !published.is_empty() {
+            self.page.say("Comentario publicado.");
+        }
+        published
     }
 
     /// Publishes what is written for `post`.
@@ -101,23 +147,30 @@ impl CommentUi {
     /// Takes the answer to publishing `sent` for `post`: published, it is
     /// not a draft any more, unless something else was written meanwhile,
     /// and the field takes the focus once the card is back.
-    fn answered(self, post: Uuid, sent: &str, result: Result<(), ServerFnError>) {
+    fn answered(self, post: Uuid, sent: &str, result: Result<CommentView, ServerFnError>) {
         self.drafts.update(|all| {
             let Some(draft) = all.get_mut(&post) else {
                 return;
             };
             draft.sending = false;
             match &result {
-                Ok(()) if draft.text == sent => {
+                Ok(_) if draft.text == sent => {
                     all.remove(&post);
                 }
-                Ok(()) => {}
+                Ok(_) => {}
                 Err(err) => draft.failed = Some(why(err)),
             }
         });
-        if result.is_ok() {
-            self.page.awaits_in(post, field_id(post));
-            self.page.reload();
+        match result {
+            Ok(comment) => {
+                self.unread
+                    .update(|all| all.push(Published { post, comment }));
+                self.page.awaits_in(post, field_id(post));
+                self.page.reload();
+            }
+            // Its text stays on its card, while that one does.
+            Err(err) if refused(&err).as_deref() == Some(NOT_FOUND) => self.page.is_gone(post),
+            Err(_) => {}
         }
     }
 }
@@ -240,8 +293,9 @@ fn CommentItem(
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
-    use crate::comms::{FeedPage, PostView};
+    use crate::muro::delete::DeleteDialog;
     use crate::muro::feed::{Feed, FeedUi};
+    use crate::muro::pages::FeedStale;
     use crate::segments::audience::AudienceLabel;
     use crate::test_support::{attr, nesting_violations, open_tags};
 
@@ -263,6 +317,19 @@ mod tests {
             reactions: Vec::new(),
             my_reaction: None,
             comments: Vec::new(),
+        }
+    }
+
+    /// The comment `n`, of the viewer.
+    fn comment(n: u128, body: &str) -> CommentView {
+        CommentView {
+            id: Uuid::from_u128(n),
+            author_name: "Ana Prueba".into(),
+            body: body.into(),
+            created_label: "hoy".into(),
+            own: true,
+            editable: true,
+            edited: false,
         }
     }
 
@@ -343,6 +410,71 @@ mod tests {
         });
     }
 
+    /// Read again as far down as it was loaded, the feed may go on below, and
+    /// one that is not there may be there: an old one, unpinned. What was
+    /// written for it comes back with its card.
+    #[test]
+    fn what_is_written_for_one_that_went_below_comes_back_with_it() {
+        commenting(|ui| {
+            let it = Uuid::from_u128(3);
+            let mut first = page(&[3, 9, 8], Some(8));
+            first.rows[0].pinned = true;
+            cards(ui, first);
+            ui.commenting.write(it, "Muy bi".into());
+            ui.deleting.reload();
+            ui.pages.answered(1, Ok(page(&[9, 8], Some(8))));
+            assert_eq!(ui.commenting.text(it), "Muy bi");
+            // «Cargar más».
+            let html = cards(ui, page(&[9, 8, 3], None));
+            assert_eq!(written(&html, 3), "Muy bi");
+            // Read to its end without it, it is gone.
+            ui.deleting.reload();
+            ui.pages.answered(2, Ok(page(&[9, 8], None)));
+            assert_eq!(ui.commenting.text(it), "");
+        });
+    }
+
+    /// One deleted from here, or that the server says is not there, takes
+    /// what was written for it with it, however much there is below; not
+    /// while its card stays, nor when what is gone is one of its comments.
+    #[test]
+    fn what_is_written_for_one_deleted_goes_with_it() {
+        let gone = |ui: FeedUi| ui.deleting.gone(&post(7).into(), false);
+        let not_there = |ui: FeedUi| {
+            let it = Uuid::from_u128(7);
+            ui.commenting.begins(it);
+            let said = Err(ServerFnError::new(crate::comms::NOT_FOUND));
+            ui.commenting.answered(it, "Muy bi", said);
+            ui.deleting.reload();
+        };
+        let its_comment = |ui: FeedUi| {
+            let item = Target::Comment {
+                comment: comment(70, "Hola"),
+                post: Uuid::from_u128(7),
+                pinned: false,
+            };
+            ui.deleting.gone(&item, false);
+        };
+        let cases: [(&dyn Fn(FeedUi), &str); 3] =
+            [(&gone, ""), (&not_there, ""), (&its_comment, "Muy bi")];
+        for (at, (happens, left)) in cases.into_iter().enumerate() {
+            commenting(|ui| {
+                let (it, other) = (Uuid::from_u128(7), Uuid::from_u128(8));
+                cards(ui, page(&[9, 8, 7], Some(7)));
+                ui.commenting.write(it, "Muy bi".into());
+                ui.commenting.write(other, "Gracias".into());
+                happens(ui);
+                let unreached = ServerFnError::Request("TypeError: Failed to fetch".into());
+                ui.pages.answered(1, Err(unreached));
+                assert_eq!(ui.commenting.text(it), "Muy bi", "{at}: its card stays");
+                ui.deleting.reload();
+                ui.pages.answered(2, Ok(page(&[9], Some(6))));
+                assert_eq!(ui.commenting.text(it), left, "{at}");
+                assert_eq!(ui.commenting.text(other), "Gracias", "{at}: below");
+            });
+        }
+    }
+
     /// Published, the field is empty, the feed is read again and the field
     /// takes the focus once its card is back; sent once, however many times
     /// it is asked.
@@ -354,7 +486,8 @@ mod tests {
             assert_eq!(ui.commenting.begins(it).as_deref(), Some("Muy bien"));
             assert_eq!(ui.commenting.begins(it), None, "on its way");
             assert_eq!(ui.commenting.text(it), "Muy bien");
-            ui.commenting.answered(it, "Muy bien", Ok(()));
+            ui.commenting
+                .answered(it, "Muy bien", Ok(comment(70, "Muy bien")));
             assert_eq!(ui.commenting.text(it), "");
             assert_eq!(ui.deleting.refresh.get_untracked(), 1);
             assert_eq!(ui.deleting.back(it), Some(field_id(it)));
@@ -363,9 +496,87 @@ mod tests {
             ui.commenting.write(it, "Otra".into());
             ui.commenting.begins(it);
             ui.commenting.write(it, "Otra cosa".into());
-            ui.commenting.answered(it, "Otra", Ok(()));
+            ui.commenting.answered(it, "Otra", Ok(comment(71, "Otra")));
             assert_eq!(ui.commenting.text(it), "Otra cosa");
             assert_eq!(ui.commenting.begins(it).as_deref(), Some("Otra cosa"));
+        });
+    }
+
+    /// Published, but the feed cannot be read again: its card has it, after
+    /// the others, and the page says both things, so nobody publishes it
+    /// twice. Read again, it is as the server says.
+    #[test]
+    fn one_published_is_on_screen_though_the_feed_cannot_be_read_again() {
+        commenting(|ui| {
+            let it = Uuid::from_u128(7);
+            let not_read_again = || {
+                let asked = ui.deleting.refresh.get_untracked();
+                let unreached = ServerFnError::Request("TypeError: Failed to fetch".into());
+                ui.pages.answered(asked, Err(unreached));
+            };
+            let publish = |n: u128, body: &str| {
+                ui.commenting.write(it, body.into());
+                assert_eq!(ui.commenting.begins(it).as_deref(), Some(body));
+                ui.commenting.answered(it, body, Ok(comment(n, body)));
+            };
+            let said = || {
+                let html = view! { <DeleteDialog ui=ui.deleting/> }.to_html();
+                html.matches("Comentario publicado.").count()
+            };
+            let stale = || view! { <FeedStale pages=ui.pages/> }.to_html();
+            let bodies = |feed: &FeedPage| -> Vec<Vec<String>> {
+                let of = |row: &PostView| row.comments.iter().map(|c| c.body.clone()).collect();
+                feed.rows.iter().map(of).collect()
+            };
+            let none = Vec::<String>::new();
+
+            let mut first = page(&[8, 7], Some(7));
+            first.rows[1].comments = vec![comment(70, "Primero")];
+            cards(ui, first);
+            publish(71, "Muy bien");
+            // Until then, the card says it.
+            assert_eq!(said(), 0);
+            not_read_again();
+            let shown = ui.pages.latest().expect("with what was published");
+            assert_eq!((shown.total, shown.next), (2, Some(7)));
+            assert_eq!(
+                bodies(&shown),
+                [none.clone(), vec!["Primero".into(), "Muy bien".into()]]
+            );
+            let html = cards(ui, shown);
+            assert_eq!(written(&html, 7), "");
+            assert_eq!(html.matches(">Muy bien</p>").count(), 1, "{html}");
+            assert!(html.contains(">2 comentarios<"), "{html}");
+            assert_eq!(said(), 1);
+            assert!(stale().contains(">Reintentar</button>"), "{}", stale());
+
+            // Asked again without luck, it is there once, and said once (only
+            // the last message is on the page); and so is another.
+            ui.deleting.say("Otro aviso.");
+            ui.deleting.reload();
+            not_read_again();
+            assert_eq!(said(), 0);
+            publish(72, "Gracias");
+            // A page that came meanwhile may have it already.
+            let mut brought = ui.pages.latest().unwrap();
+            brought.rows[1].comments.push(comment(72, "Gracias"));
+            cards(ui, brought);
+            not_read_again();
+            let all = ["Primero", "Muy bien", "Gracias"]
+                .map(String::from)
+                .to_vec();
+            assert_eq!(bodies(&ui.pages.latest().unwrap()), [none.clone(), all]);
+            assert_eq!(said(), 1);
+
+            // Read again, nothing is put back over what the server says.
+            publish(73, "Otra");
+            let asked = ui.deleting.refresh.get_untracked();
+            ui.pages.answered(asked, Ok(page(&[8, 7], Some(7))));
+            assert!(!stale().contains("alert"), "{}", stale());
+            cards(ui, ui.pages.latest().unwrap());
+            ui.deleting.reload();
+            not_read_again();
+            assert_eq!(bodies(&ui.pages.latest().unwrap()), [none.clone(), none]);
         });
     }
 

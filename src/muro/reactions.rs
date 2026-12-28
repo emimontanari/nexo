@@ -35,9 +35,9 @@ pub(crate) struct ReactUi {
     named: RwSignal<Option<Reaction>>,
     /// The publication whose last reaction did not go through, and why.
     failed: RwSignal<Option<(Uuid, String)>>,
-    /// Those on their way and those saved that the feed does not say yet:
-    /// until it does, another press on their publications is nothing.
-    unread: RwSignal<Vec<Reacted>>,
+    /// Those the feed does not say yet, in either [`Stage`]: until it does,
+    /// another press on their publications is nothing.
+    pending: RwSignal<Vec<Reacted>>,
     /// Re-reads the feed and says what happened.
     page: DeleteUi,
 }
@@ -48,8 +48,16 @@ pub(super) struct Reacted {
     post: Uuid,
     /// Their reaction since; none when they removed it.
     now: Option<Reaction>,
-    /// Whether the server saved it.
-    saved: bool,
+    stage: Stage,
+}
+
+/// How far a reaction that the feed does not say yet has got.
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    /// Asked of the server, which has not answered.
+    OnItsWay,
+    /// Saved by the server; the feed was not read again since.
+    SavedNotRead,
 }
 
 impl Reacted {
@@ -82,7 +90,7 @@ impl ReactUi {
             picking: RwSignal::new(None),
             named: RwSignal::new(None),
             failed: RwSignal::new(None),
-            unread: RwSignal::new(Vec::new()),
+            pending: RwSignal::new(Vec::new()),
             page,
         };
         ui.close_on_outside_click();
@@ -142,17 +150,17 @@ impl ReactUi {
     /// to be asked: not while the one before it is not on screen yet.
     fn begins(self, post: Uuid, kind: Reaction, mine: Option<Reaction>) -> bool {
         if self
-            .unread
+            .pending
             .with_untracked(|all| all.iter().any(|one| one.post == post))
         {
             return false;
         }
         self.failed.set(None);
-        self.unread.update(|all| {
+        self.pending.update(|all| {
             all.push(Reacted {
                 post,
                 now: (mine != Some(kind)).then_some(kind),
-                saved: false,
+                stage: Stage::OnItsWay,
             });
         });
         true
@@ -163,16 +171,16 @@ impl ReactUi {
         let id = post.id();
         match result {
             Ok(()) => {
-                self.unread.update(|all| {
+                self.pending.update(|all| {
                     for one in all.iter_mut().filter(|one| one.post == id) {
-                        one.saved = true;
+                        one.stage = Stage::SavedNotRead;
                     }
                 });
                 self.page.awaits_in(id, button_id(id));
                 self.page.reload();
             }
             Err(err) => {
-                self.unread.update(|all| all.retain(|one| one.post != id));
+                self.pending.update(|all| all.retain(|one| one.post != id));
                 if post.is_gone(&err) {
                     self.page.gone(post, true);
                 } else {
@@ -184,18 +192,19 @@ impl ReactUi {
 
     /// The feed was read again: it has every one saved.
     pub(super) fn read(self) {
-        self.unread.update(|all| all.retain(|one| !one.saved));
+        self.pending
+            .update(|all| all.retain(|one| one.stage == Stage::OnItsWay));
     }
 
     /// The feed could not be read again: takes those saved since it was,
     /// once, for its cards to be built with them.
     pub(super) fn take_unread(self) -> Vec<Reacted> {
         let (saved, sent) = self
-            .unread
+            .pending
             .get_untracked()
             .into_iter()
-            .partition(|one| one.saved);
-        self.unread.set(sent);
+            .partition(|one| one.stage == Stage::SavedNotRead);
+        self.pending.set(sent);
         saved
     }
 }
@@ -710,7 +719,7 @@ mod tests {
         let removed = Reacted {
             post: posts[0].id,
             now: None,
-            saved: true,
+            stage: Stage::SavedNotRead,
         };
         removed.write_in(&mut posts);
         assert_eq!(posts[0].reactions, []);

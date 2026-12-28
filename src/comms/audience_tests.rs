@@ -199,7 +199,8 @@ async fn each_one_reads_what_is_addressed_to_them_and_what_they_wrote(pool: sqlx
             f,
             EmployeeWithReports,
             add_comment(hidden.clone(), "Hola".into())
-        ),
+        )
+        .map(drop),
     ] {
         assert_eq!(refusal(answer), "La publicación no existe.");
     }

@@ -49,6 +49,9 @@ pub(crate) struct DeleteUi {
     /// The last one awaited since the feed was read again, for «Reintentar»
     /// ([`Self::awaits_again`]): its card may have been back already.
     acted: RwSignal<Option<(Uuid, String)>>,
+    /// The publications deleted from here, or that the server said are not
+    /// there, since the feed was read again ([`Self::take_gone`]).
+    gone: RwSignal<Vec<Uuid>>,
     toasts: Toasts,
     /// Whether the viewer holds «Moderar el muro» (what the shell brought).
     moderates: bool,
@@ -64,6 +67,7 @@ impl DeleteUi {
             refresh,
             awaited: RwSignal::new(None),
             acted: RwSignal::new(None),
+            gone: RwSignal::new(Vec::new()),
             toasts: Toasts::new(),
             moderates: held().has(Permission::WallModerate),
         }
@@ -122,7 +126,10 @@ impl DeleteUi {
     /// ([`Self::settled`]), or to the comments of that of a comment.
     pub(super) fn gone(self, item: &Target, before: bool) {
         match item {
-            Target::Post(_) => self.awaits(item),
+            Target::Post(post) => {
+                self.is_gone(post.id);
+                self.awaits(item);
+            }
             Target::Comment { post, .. } => self.awaits_in(*post, comments_button_id(*post)),
         }
         self.reload();
@@ -131,6 +138,21 @@ impl DeleteUi {
             Target::Post(_) => "Publicación eliminada.",
             Target::Comment { .. } => "Comentario eliminado.",
         });
+    }
+
+    /// The publication `post` was deleted, or the server said that it is not
+    /// there.
+    pub(super) fn is_gone(self, post: Uuid) {
+        self.gone.update(|gone| gone.push(post));
+    }
+
+    /// The feed was read again: takes the publications known to be gone since
+    /// the last time. Of any other that it does not bring, only its end says
+    /// that it is not below.
+    pub(super) fn take_gone(self) -> Vec<Uuid> {
+        let gone = self.gone.get_untracked();
+        self.gone.set(Vec::new());
+        gone
     }
 
     /// Pins `item`, a publication, or unpins the one that is.

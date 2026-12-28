@@ -13,9 +13,9 @@
 //! once, it is the first page again. One that was unpinned goes back to its
 //! place, which may be below: then it leaves the screen until its page is
 //! loaded. When it cannot be read again, what is on screen stays, with what
-//! was saved of it ([`super::edit`], [`super::reactions`]), and
-//! [`FeedStale`] says why. The reader stays where they were
-//! ([`super::focus`]).
+//! was saved of it ([`super::edit`], [`super::reactions`],
+//! [`super::comment`]), and [`FeedStale`] says why. The reader stays where
+//! they were ([`super::focus`]).
 
 use std::future::Future;
 
@@ -64,7 +64,8 @@ pub(crate) struct Pages {
     /// What was saved, which may not be read again.
     editing: EditUi,
     reacting: ReactUi,
-    /// What is written and not sent, while its publication is there.
+    /// What is written and not sent, and what was published and may not be
+    /// read again.
     commenting: CommentUi,
     /// What takes the focus once the cards are built again.
     page: DeleteUi,
@@ -92,16 +93,16 @@ pub(crate) struct Listing {
 
 impl Pages {
     /// Nothing loaded, of Noticias or of the Muro, where `page` deletes and
-    /// the others edit, react and comment; each time `refresh` is bumped, it
-    /// is read again.
+    /// the others edit, react and comment; each time `page` asks for it
+    /// ([`DeleteUi::reload`]), it is read again.
     pub fn new(
         news: bool,
-        refresh: RwSignal<i64>,
         page: DeleteUi,
         editing: EditUi,
         reacting: ReactUi,
         commenting: CommentUi,
     ) -> Self {
+        let refresh = page.refresh;
         let pages = Self {
             news,
             refresh,
@@ -168,11 +169,7 @@ impl Pages {
                 self.stale.set(None);
                 self.editing.read();
                 self.reacting.read();
-                // Shorter than what was loaded, those below are not gone.
-                if feed.next.unwrap_or(TO_THE_END) <= self.floor.get_untracked() {
-                    let all: Vec<Uuid> = feed.rows.iter().map(|post| post.id).collect();
-                    self.commenting.keep(&all);
-                }
+                self.commenting.read(&feed, &self.page.take_gone());
                 self.page.settled(&self.cards(), &self.shown(&feed.rows));
                 self.latest.set(Some(feed));
             }
@@ -183,7 +180,8 @@ impl Pages {
                     None => format!("No pudimos actualizar {what}."),
                 }));
                 let (edited, reacted) = (self.editing.take_unread(), self.reacting.take_unread());
-                if edited.is_empty() && reacted.is_empty() {
+                let commented = self.commenting.take_unread();
+                if edited.is_empty() && reacted.is_empty() && commented.is_empty() {
                     return;
                 }
                 if let Some(mut feed) = self.on_screen() {
@@ -191,6 +189,9 @@ impl Pages {
                         item.write_in(&mut feed.rows);
                     }
                     for one in reacted {
+                        one.write_in(&mut feed.rows);
+                    }
+                    for one in commented {
                         one.write_in(&mut feed.rows);
                     }
                     self.latest.set(Some(feed));

@@ -59,7 +59,7 @@ impl FeedUi {
         let reacting = ReactUi::new(deleting);
         let commenting = CommentUi::new(deleting);
         Self {
-            pages: Pages::new(news, refresh, deleting, editing, reacting, commenting),
+            pages: Pages::new(news, deleting, editing, reacting, commenting),
             open_comments: editing.open_comments,
             expanded: RwSignal::new(HashSet::new()),
             show_all_pinned: editing.show_all_pinned,

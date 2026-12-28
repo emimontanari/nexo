@@ -352,9 +352,10 @@ pub async fn toggle_reaction(post_id: String, kind: String) -> Result<(), Server
 }
 
 /// Adds a comment to a post: any authenticated user with an active
-/// legajo; the body follows the module-wide non-empty rule.
+/// legajo; the body follows the module-wide non-empty rule. The comment, as
+/// the feed says it to them: the page has it though it cannot read that one.
 #[server]
-pub async fn add_comment(post_id: String, body: String) -> Result<(), ServerFnError> {
+pub async fn add_comment(post_id: String, body: String) -> Result<CommentView, ServerFnError> {
     use crate::auth::ssr::pool;
     use crate::comms::ssr as db;
     use crate::permissions::{ssr::signed_in, Permission};
@@ -365,7 +366,9 @@ pub async fn add_comment(post_id: String, body: String) -> Result<(), ServerFnEr
     let Some(post_id) = Uuid::parse_str(post_id.trim()).ok() else {
         return Err(ServerFnError::new("Id inválido."));
     };
-    db::add_comment_for(&pool, &user, post_id, &body).await
+    let mut comment = db::add_comment_for(&pool, &user, post_id, &body).await?;
+    db::mark_comment_editable(&grants, &mut comment);
+    Ok(comment)
 }
 
 /// Changes the text of a publication of the wall or of the news, and the
@@ -473,7 +476,7 @@ pub mod ssr {
         ReactionCount, COMMENT_NOT_FOUND, FEED_AGAIN_MAX, NOT_FOUND,
     };
     use crate::auth::AuthUser;
-    use crate::leaves::clock::time_zone_in;
+    use crate::leaves::clock::{time_zone, time_zone_in};
     use crate::people::PAGE_SIZE;
     use crate::permissions::roles::DENIED;
     use crate::permissions::ssr::{over_company, AdminOnly, Grants};
@@ -551,6 +554,37 @@ pub mod ssr {
         edited: bool,
     }
 
+    impl From<CommentRow> for CommentView {
+        /// What may be edited is [`mark_comment_editable`]'s.
+        fn from(row: CommentRow) -> Self {
+            CommentView {
+                id: row.id,
+                author_name: row.author_name,
+                body: row.body,
+                created_label: row.created_label,
+                own: row.own,
+                editable: false,
+                edited: row.edited,
+            }
+        }
+    }
+
+    /// The [`CommentRow`]s of `comments`, those of the table or some of
+    /// them, as the legajo `$3` reads them, dated in the zone `$4`. The join
+    /// only takes authors of the comment's own tenant.
+    fn select_comments(comments: &str) -> String {
+        format!(
+            "SELECT c.post_id, c.id, \
+                    (e.first_name || ' ' || e.last_name) AS author_name, \
+                    c.body, \
+                    to_char(c.created_at AT TIME ZONE $4, 'DD/MM HH24:MI') AS created_label, \
+                    COALESCE(c.author_id = $3, FALSE) AS own, \
+                    c.edited_at IS NOT NULL AS edited \
+             FROM {comments} c \
+             JOIN employees e ON e.id = c.author_id AND e.tenant_id = c.tenant_id"
+        )
+    }
+
     /// What publishing one of `kind` asks for, and so editing it.
     fn publishing(kind: &str) -> Permission {
         if kind == "news" {
@@ -567,9 +601,14 @@ pub mod ssr {
         for post in posts {
             post.editable = post.own && grants.holds(publishing(&post.kind));
             for comment in &mut post.comments {
-                comment.editable = comment.own && grants.holds(Permission::WallReact);
+                mark_comment_editable(grants, comment);
             }
         }
+    }
+
+    /// [`mark_editable`] of one comment.
+    pub fn mark_comment_editable(grants: &Grants, comment: &mut CommentView) {
+        comment.editable = comment.own && grants.holds(Permission::WallReact);
     }
 
     /// What is read of a feed.
@@ -774,18 +813,11 @@ pub mod ssr {
             return Ok(());
         }
         let post_ids: Vec<Uuid> = posts.iter().map(|post| post.id).collect();
-        let rows = sqlx::query_as::<_, CommentRow>(
-            "SELECT c.post_id, c.id, \
-                    (e.first_name || ' ' || e.last_name) AS author_name, \
-                    c.body, \
-                    to_char(c.created_at AT TIME ZONE $4, 'DD/MM HH24:MI') AS created_label, \
-                    COALESCE(c.author_id = $3, FALSE) AS own, \
-                    c.edited_at IS NOT NULL AS edited \
-             FROM post_comments c \
-             JOIN employees e ON e.id = c.author_id AND e.tenant_id = c.tenant_id \
-             WHERE c.post_id = ANY($1) AND c.tenant_id = $2 \
+        let rows = sqlx::query_as::<_, CommentRow>(&format!(
+            "{} WHERE c.post_id = ANY($1) AND c.tenant_id = $2 \
              ORDER BY c.post_id, c.created_at, c.id",
-        )
+            select_comments("post_comments")
+        ))
         .bind(&post_ids)
         .bind(user.tenant_id)
         .bind(user.employee_id)
@@ -794,15 +826,7 @@ pub mod ssr {
         .await?;
         let mut by_post: BTreeMap<Uuid, Vec<CommentView>> = BTreeMap::new();
         for row in rows {
-            by_post.entry(row.post_id).or_default().push(CommentView {
-                id: row.id,
-                author_name: row.author_name,
-                body: row.body,
-                created_label: row.created_label,
-                own: row.own,
-                editable: false,
-                edited: row.edited,
-            });
+            by_post.entry(row.post_id).or_default().push(row.into());
         }
         for post in posts.iter_mut() {
             post.comments = by_post.remove(&post.id).unwrap_or_default();
@@ -1188,27 +1212,35 @@ pub mod ssr {
     /// legajo; bodies follow the module-wide non-empty rule. A post the
     /// actor cannot see (another tenant's, or for an audience they are not
     /// in) is rejected exactly like a nonexistent one, so the comment always
-    /// carries the post's tenant (= the actor's).
+    /// carries the post's tenant (= the actor's). The comment, as they read
+    /// it; whether they may edit it is [`mark_comment_editable`]'s.
     pub async fn add_comment_for(
         pool: &PgPool,
         actor: &AuthUser,
         post_id: Uuid,
         body: &str,
-    ) -> Result<(), ServerFnError> {
+    ) -> Result<CommentView, ServerFnError> {
         let author_id = active_employee_id(pool, actor).await?;
         let body = validated_comment_body(body)?;
         ensure_post_visible(pool, actor, post_id).await?;
-        sqlx::query(
-            "INSERT INTO post_comments (tenant_id, post_id, author_id, body) \
-             VALUES ($1, $2, $3, $4)",
-        )
-        .bind(actor.tenant_id)
+        let zone = time_zone(pool, actor.tenant_id).await?;
+        // Written and read at once: one written is never answered as failed
+        // because it could not be read.
+        let row = sqlx::query_as::<_, CommentRow>(&format!(
+            "WITH written AS ( \
+                 INSERT INTO post_comments (tenant_id, post_id, author_id, body) \
+                 VALUES ($2, $1, $3, $5) RETURNING *) \
+             {}",
+            select_comments("written")
+        ))
         .bind(post_id)
+        .bind(actor.tenant_id)
         .bind(author_id)
+        .bind(&zone)
         .bind(&body)
-        .execute(pool)
+        .fetch_one(pool)
         .await?;
-        Ok(())
+        Ok(row.into())
     }
 
     /// The caller's linked employee id, requiring an ACTIVE legajo
@@ -1988,7 +2020,7 @@ mod tests {
             let reaction =
                 ssr::toggle_reaction_for(&pool, ventas_user, post_id, Reaction::Like).await;
             let comment = ssr::add_comment_for(&pool, ventas_user, post_id, "Hola").await;
-            for result in [reaction, comment] {
+            for result in [reaction, comment.map(drop)] {
                 let message = result.expect_err("invisible post").to_string();
                 assert!(message.contains("La publicación no existe."), "{message}");
             }
