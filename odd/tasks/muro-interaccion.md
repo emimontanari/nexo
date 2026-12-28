@@ -54,7 +54,7 @@ S12 — Valores por defecto del padre (aprobados por el usuario el 27/12, junto 
 - T9 | S4, S9 | worker | hecho (commits a13452e, 788b4e3) — Registrar vistas, «Visto por N» y la lista de quiénes la vieron, en Muro y Noticias (#75). Risk: item 1, 2 y 4.
 - T10 | S6 | worker | hecho (commit 04110e0) — Encuestas: crear y votar (#77). Risk: item 1, 3 y 4.
 - T11 | S6 | worker | hecho (commit 04dfdae) — Resultados y cierre de una encuesta (#77). Risk: item 2.
-- T12 | S7, S12 | worker | hecho — Programar una publicación y la vista «Programadas» (#78). Risk: item 1, 2 y 3.
+- T12 | S7, S12 | worker | hecho (commits 5e178a1, 02512b7) — Programar una publicación y la vista «Programadas» (#78). Risk: item 1, 2 y 3.
 
 Ítems de `Risk:` 1 datos, 2 seguridad, 3 contratos, 4 concurrencia, 5 entrega, 6 sin cobertura de tests.
 
@@ -262,3 +262,13 @@ L29 — T12, las pantallas, y una decisión del usuario sobre las que no salen (
   - Editar y cancelar guardaban y después leían la lista con otra conexión: si esa lectura fallaba, se respondía un error por algo que ya estaba hecho. Ahora se lee en la misma transacción, antes de confirmarla (`labels`, de `src/segments/audience/ssr.rs`, recibe cualquier conexión): si falla, no se guarda nada y se puede volver a intentar.
   - Aceptada, sin cambios: volver a un binario anterior a la migración 0058 mostraría las pendientes. Nexo nunca corrió en producción y cada despliegue detiene todo.
 - La suite completa de la biblioteca pasó, con 2112 pruebas.
+
+L30 — Cierre de T12: review de las pantallas y dos diferencias con el artboard (28/12). Falta la review de esto y probarlo en el navegador.
+- `02512b7` quedó como dice L29: «Programar» en el compositor, la página «Programadas» y la decisión sobre las que no salen, que está textual en S12.
+- La suite completa del padre sobre `02512b7`: 2112 + 5 + 6 pasaron, 1 sin correr, 0 fallaron.
+- Review `review-22221669a4e0fb2e` de `02512b7`, aprobada, con tres lentes y dos sugerencias, hechas acá:
+  - Cada carga del Muro pedía la lista entera de las programadas (`scheduled_posts`) solo para contarlas. Ahora pide la cantidad (`scheduled_count`): las propias, con la misma regla que la lista, sin leer nada más y sin escribir. No le da su lugar a ninguna: eso lo sigue haciendo el feed. Una cuya hora llegó y que puede salir ya no se cuenta, la haya leído alguien o no; una que no sale, sí. La condición de cuáles salen está escrita una sola vez, para `come_out` y para la cantidad.
+  - Nada probaba lo que hace el compositor después de programar. Eso pasó a una función (`sent`, en `src/muro/composer.rs`), con su prueba: vacía el texto, la encuesta y la fecha, dice «Programada para el …» con «Ver programadas», vuelve a pedir la cantidad y no vuelve a leer el feed. Sin fecha, al revés: vuelve a leer el feed y no dice nada.
+- Al llegar a «Programadas», el foco va a su título, como en el artboard, sin mover la página. Si para entonces quien lee ya está en otro control, se queda ahí.
+- Diferencia con el artboard que queda: después de cancelar una, el artboard lleva el foco siempre al título; acá va a la publicación de al lado, para no perder el lugar en la lista, igual que al eliminar en el Muro (L18), y al título solo cuando no queda ninguna.
+- La suite completa de la biblioteca pasó, con 2116 pruebas.

@@ -7,7 +7,7 @@
 
 use std::iter::successors;
 
-use leptos::prelude::{document, request_animation_frame, window};
+use leptos::prelude::{document, request_animation_frame, window, Effect};
 use leptos::wasm_bindgen::{JsCast, JsValue};
 use leptos::web_sys::js_sys::{Array, Function, Object, Reflect};
 use leptos::web_sys::{Element, HtmlElement};
@@ -57,6 +57,15 @@ pub(super) enum Focus {
     Returns(Held),
     /// The element of this id.
     Goes(String),
+    /// The title of this id, of the page the reader arrived at, which does
+    /// not move.
+    Arrives(String),
+}
+
+/// Who has the focus on arriving at a page whose title is `title`, found in
+/// `held` (none: nowhere, as what took the reader there is gone).
+fn arriving(title: &str, held: Option<Held>) -> Option<Focus> {
+    held.is_none().then(|| Focus::Arrives(title.to_owned()))
 }
 
 /// Who has the focus after an action that gives it to `awaited`, when its
@@ -101,8 +110,18 @@ pub(super) fn give(to: Option<Focus>) {
         }),
         Some(Focus::Returns(held)) => restore(&held, focus_in_sight),
         Some(Focus::Goes(id)) => focus(&id),
+        Some(Focus::Arrives(id)) => focus_still(&id),
         None => {}
     }
+}
+
+/// Gives the focus to `title`, the id of that of the page being built, once
+/// it is there ([`arriving`]).
+pub(super) fn arrive(title: &'static str) {
+    // Only the browser runs it.
+    Effect::new(move |_| {
+        request_animation_frame(move || give(arriving(title, held())));
+    });
 }
 
 /// Gives the focus back, as `focus` does, to what had it, when it was built
@@ -295,6 +314,16 @@ mod tests {
         let returns = Some(Focus::Returns(there.clone()));
         assert_eq!(next(awaited(Some(counter)), Some(there)), returns);
         assert_eq!(next(None, None), None);
+    }
+
+    /// The title takes it from nowhere, and the page stays where it is;
+    /// whoever is in a control by then stays there.
+    #[test]
+    fn the_title_takes_the_focus_on_arriving() {
+        let title = Some(Focus::Arrives("titulo".into()));
+        assert_eq!(arriving("titulo", None), title);
+        let menu = held(Some("menu"), "barra", None);
+        assert_eq!(arriving("titulo", Some(menu)), None);
     }
 
     /// The picker, of 84 px, opens under its button as the design draws it,

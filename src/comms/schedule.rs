@@ -77,6 +77,20 @@ pub async fn scheduled_posts() -> Result<Scheduled, ServerFnError> {
     crate::leaves::failures::masked("scheduled_posts", user.tenant_id, listed)
 }
 
+/// How many [`scheduled_posts`] would list for the signed-in person, without
+/// reading them: what the wall says beside its title.
+#[server]
+pub async fn scheduled_count() -> Result<usize, ServerFnError> {
+    use crate::auth::access::ssr::request_instant;
+    use crate::auth::ssr::pool;
+    use crate::permissions::ssr::signed_in;
+
+    let (user, _) = signed_in().await?;
+    let pool = pool().await?;
+    let count = ssr::count_for(&pool, &user, request_instant().await).await;
+    crate::leaves::failures::masked("scheduled_count", user.tenant_id, count)
+}
+
 /// Changes one that has not come out: its text, when it comes out
 /// (`publish_at`), whom it is for (`audience`) and its `poll`, when it has
 /// one, each as [`super::create_post`] takes it; without either of the last
@@ -168,6 +182,21 @@ pub mod ssr {
         pub now: DateTime<Utc>,
     }
 
+    /// Which `p`, of the company `$1`, come out by the instant `$2`, `$3` and
+    /// `$4` being Colaborador and the permission to publish on the wall
+    /// ([`come_out`]).
+    const COMES_OUT: &str = "\
+        p.tenant_id = $1 AND p.seq IS NULL AND p.publish_at <= $2 \
+        AND EXISTS ( \
+            SELECT 1 FROM employees e \
+            JOIN users u ON u.tenant_id = e.tenant_id AND u.employee_id = e.id \
+            WHERE e.tenant_id = p.tenant_id AND e.id = p.author_id \
+              AND e.status = 'active' \
+              AND (u.role = 'admin' OR EXISTS ( \
+                  SELECT 1 FROM role_permissions g \
+                  WHERE g.tenant_id = e.tenant_id \
+                    AND g.role = $3 AND g.permission = $4)))";
+
     /// Gives its place in the feed to each publication of `tenant_id` whose
     /// time came by the instant `now`, in the order they were for: whoever
     /// reads the feed, or publishes in it, does it first.
@@ -186,25 +215,15 @@ pub mod ssr {
         tenant_id: Uuid,
         now: DateTime<Utc>,
     ) -> Result<(), ServerFnError> {
-        sqlx::query(
+        sqlx::query(&format!(
             "WITH due AS MATERIALIZED ( \
-                 SELECT p.id FROM posts p \
-                 WHERE p.tenant_id = $1 AND p.seq IS NULL AND p.publish_at <= $2 \
-                   AND EXISTS ( \
-                       SELECT 1 FROM employees e \
-                       JOIN users u ON u.tenant_id = e.tenant_id AND u.employee_id = e.id \
-                       WHERE e.tenant_id = p.tenant_id AND e.id = p.author_id \
-                         AND e.status = 'active' \
-                         AND (u.role = 'admin' OR EXISTS ( \
-                             SELECT 1 FROM role_permissions g \
-                             WHERE g.tenant_id = e.tenant_id \
-                               AND g.role = $3 AND g.permission = $4))) \
+                 SELECT p.id FROM posts p WHERE {COMES_OUT} \
                  ORDER BY p.publish_at, p.id \
                  FOR UPDATE OF p), \
              placed AS MATERIALIZED (SELECT id, nextval('posts_seq') AS seq FROM due) \
              UPDATE posts p SET seq = placed.seq FROM placed \
              WHERE p.tenant_id = $1 AND p.id = placed.id",
-        )
+        ))
         .bind(tenant_id)
         .bind(now)
         .bind(SystemRole::Collaborator.key())
@@ -340,6 +359,29 @@ pub mod ssr {
         let mut conn = pool.acquire().await?;
         come_out(&mut conn, actor.tenant_id, now).await?;
         list_in(&mut conn, actor, now).await
+    }
+
+    /// [`super::scheduled_count`] for `actor`, at the instant `now`. It
+    /// brings none out, which whoever reads the feed does: one that comes out
+    /// by now is not counted, whether somebody read it already or not.
+    pub async fn count_for(
+        pool: &PgPool,
+        actor: &AuthUser,
+        now: DateTime<Utc>,
+    ) -> Result<usize, ServerFnError> {
+        let count: i64 = sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM posts p \
+             WHERE p.tenant_id = $1 AND p.author_id = $5 AND p.seq IS NULL \
+               AND NOT ({COMES_OUT})",
+        ))
+        .bind(actor.tenant_id)
+        .bind(now)
+        .bind(SystemRole::Collaborator.key())
+        .bind(Permission::WallPost.key())
+        .bind(actor.employee_id)
+        .fetch_one(pool)
+        .await?;
+        Ok(usize::try_from(count).unwrap_or_default())
     }
 
     /// Those of `actor` that wait at the instant `now`, once the others came

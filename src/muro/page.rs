@@ -15,7 +15,7 @@ use super::pages::FeedStale;
 use super::readers::ReadersDialog;
 use super::refusal::why;
 use super::schedule::ScheduledEntry;
-use crate::comms::{news_feed, scheduled_posts, PostView};
+use crate::comms::{news_feed, scheduled_count, PostView};
 use crate::culture::upcoming_celebrations;
 use crate::permissions::Permission;
 use crate::segments::audience::{audience_options, audience_reach, Audience, AudienceAxis};
@@ -63,10 +63,7 @@ pub fn MuroPage() -> impl IntoView {
     // What the composer needs, where it starts.
     let audiences = Resource::new(|| (), move |_| offered_to(posts));
     // How many the viewer scheduled; read again once they schedule another.
-    let scheduled = Resource::new(
-        || (),
-        |_| async { scheduled_posts().await.map(|listed| listed.rows.len()) },
-    );
+    let scheduled = Resource::new(|| (), |_| scheduled_count());
     let news = Resource::new(
         || (),
         move |_| async move {

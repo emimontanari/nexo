@@ -29,6 +29,32 @@ use crate::ui::{Avatar, Button, ButtonType, ButtonVariant, Icon, IconName};
 const TEXT_ID: &str = "muro-texto";
 const PUBLISH_ID: &str = "muro-publicar";
 
+/// What was written was sent: its fields are empty again. Published, the feed
+/// is read again (`refresh`); scheduled, it is not in it: `page` says for
+/// when, `on_scheduled` is called, and the id of what takes the focus.
+fn sent(
+    body: RwSignal<String>,
+    poll: PollDraft,
+    schedule: ScheduleUi,
+    refresh: RwSignal<i64>,
+    page: DeleteUi,
+    on_scheduled: Callback<()>,
+) -> Option<&'static str> {
+    body.set(String::new());
+    poll.reset();
+    let Some(said) = schedule.sent() else {
+        refresh.set(refresh.get_untracked() + 1);
+        return None;
+    };
+    let link = ToastLink {
+        label: "Ver programadas".to_owned(),
+        href: HREF.to_owned(),
+    };
+    page.say_with_link(format!("Programada para el {said}."), link);
+    on_scheduled.run(());
+    Some(TEXT_ID)
+}
+
 /// The composer card. Publishes `kind=post` through the existing
 /// `create_post`, then clears the text and the poll (the audience stays, said
 /// on its button) and bumps `refresh`; scheduled, `page` says for when, and
@@ -64,24 +90,13 @@ pub(super) fn Composer(
     // The audience whose people are asked for.
     let asked = RwSignal::new(None::<Audience>);
 
-    // On success: empty the fields, re-fetch the feed, forget the result so
-    // it does not fire again.
+    // On success, forget the result so it does not fire again.
     Effect::new(move |_| {
         if let Some(Ok(_)) = result.get() {
             result.set(None);
-            body.set(String::new());
-            poll.reset();
-            let Some(said) = schedule.sent() else {
-                refresh.set(refresh.get_untracked() + 1);
-                return;
-            };
-            let link = ToastLink {
-                label: "Ver programadas".to_owned(),
-                href: HREF.to_owned(),
-            };
-            page.say_with_link(format!("Programada para el {said}."), link);
-            on_scheduled.run(());
-            request_animation_frame(|| focus_back(TEXT_ID));
+            if let Some(id) = sent(body, poll, schedule, refresh, page, on_scheduled) {
+                request_animation_frame(move || focus_back(id));
+            }
         }
     });
 
@@ -236,5 +251,56 @@ pub(super) fn AudienceButton(
             <span class="min-w-0 [overflow-wrap:anywhere]">{move || said.get()}</span>
             <Icon name=IconName::ChevronDown size=14 class="shrink-0"/>
         </button>
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use super::*;
+    use crate::comms::NewPoll;
+    use crate::muro::delete::DeleteDialog;
+    use chrono::NaiveDateTime;
+
+    /// Sent, with a date or without one, nothing written is left. Scheduled,
+    /// the page says for when, with the way to see it, how many there are is
+    /// asked again and the feed is not, since it is not in it; published, the
+    /// feed is, and nothing is said.
+    #[test]
+    fn once_sent_it_is_empty_and_only_what_changed_is_read_again() {
+        let now: NaiveDateTime = "2026-12-28T11:00:00".parse().unwrap();
+        for (at, feeds, counts, focus) in [
+            (Some("2026-12-29T09:00:00"), 0, 1, Some(TEXT_ID)),
+            (None, 1, 0, None),
+        ] {
+            Owner::new().with(|| {
+                let body = RwSignal::new("Hola".to_owned());
+                let poll = PollDraft::new(now.date());
+                let asked = NewPoll {
+                    question: "¿Dónde?".into(),
+                    options: vec!["Terraza".into(), "Bar".into()],
+                    closes: None,
+                };
+                poll.load(asked, now.date());
+                let schedule = ScheduleUi::new(now);
+                schedule.at.set(at.map(|at| at.parse().unwrap()));
+                let (refresh, counted) = (RwSignal::new(0), RwSignal::new(0));
+                let page = DeleteUi::new(refresh);
+                let again = Callback::new(move |()| counted.update(|n| *n += 1));
+
+                let next = sent(body, poll, schedule, refresh, page, again);
+                assert_eq!(next, focus, "{at:?}");
+                let left = [body.get(), poll.field(), schedule.field()];
+                assert_eq!(left, ["", "", ""], "{at:?}");
+                assert_eq!((refresh.get(), counted.get()), (feeds, counts), "{at:?}");
+                let html = view! { <DeleteDialog ui=page/> }.to_html();
+                for said in [
+                    "Programada para el martes 29 de diciembre, 09:00.",
+                    r#"href="/panel/muro/programadas""#,
+                    "Ver programadas",
+                ] {
+                    assert_eq!(html.contains(said), at.is_some(), "{said}: {html}");
+                }
+            });
+        }
     }
 }

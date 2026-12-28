@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use super::composer::AudienceButton;
 use super::feed::PostAudience;
-use super::focus::{after_drawn, focus, focus_back};
+use super::focus::{after_drawn, arrive, focus, focus_back};
 use super::page::{load_error, offered_to, Offered};
 use super::poll_form::{PollDraft, PollFields};
 use super::refusal::{refused, why};
@@ -46,7 +46,8 @@ const WALL_HREF: &str = "/panel/muro";
 /// The longest text, as the composer has it.
 const MAX_BODY: usize = 2000;
 
-/// Id of its title, which takes the focus when nothing else is left to.
+/// Id of its title, which takes the focus on arriving, and when nothing else
+/// is left to.
 const TITLE_ID: &str = "programadas-titulo";
 /// That of the text of the editor (there is one at a time), and what those of
 /// its date start with.
@@ -773,6 +774,7 @@ pub fn ScheduledPage() -> impl IntoView {
     let pending = Resource::new(|| (), |_| scheduled_posts());
     let offered = Resource::new(|| (), move |_| offered_to(posts));
     let ui = ScheduledUi::new();
+    arrive(TITLE_ID);
     view! {
         <div data-muro="programadas" class="flex justify-center pt-6 pb-10">
             <div class="flex w-full min-w-0 max-w-150 flex-col">

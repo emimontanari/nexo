@@ -12,8 +12,8 @@ use super::permissions_http::save_collaborator;
 use super::*;
 use crate::comms::{
     AddComment, CancelScheduled, CreatePost, DeleteComment, DeletePost, EditComment, EditPost,
-    EditScheduled, FeedAgain, MoreComments, PinPost, PostReaders, RecordViews, ScheduledPosts,
-    ToggleReaction, VotePoll, WallFeed,
+    EditScheduled, FeedAgain, MoreComments, PinPost, PostReaders, RecordViews, ScheduledCount,
+    ScheduledPosts, ToggleReaction, VotePoll, WallFeed,
 };
 use crate::culture::CreateRecognition;
 use crate::permissions::roles::DENIED;
@@ -1006,6 +1006,55 @@ async fn the_way_to_programadas_says_how_many_there_are(pool: sqlx::PgPool) {
     }
 }
 
+/// How many each one has: their own, and nobody else's. One whose time came
+/// is not among them though nobody read the feed since, unless it did not
+/// come out; counting writes nothing.
+#[sqlx::test(migrations = "./migrations")]
+async fn each_one_is_told_how_many_they_have(pool: sqlx::PgPool) {
+    let c = Company::new(pool).await;
+    let count = ScheduledCount::PATH;
+    publishes(&c.app, &c.ana, NOW, "Ahora", &[]).await;
+    for at in [TIME, "2027-01-04T08:30"] {
+        publishes(&c.app, &c.ana, NOW, "Una", &[("publish_at", at)]).await;
+    }
+    let written = stored(&c.pool).await;
+    for (session, now, expected) in [
+        (&c.ana, NOW, 2),
+        (&c.ana, BEFORE, 2),
+        (&c.ana, DUE, 1),
+        (&c.beto, NOW, 0),
+        (&c.admin, NOW, 0),
+        (&c.eva, NOW, 0),
+    ] {
+        let told = does(&c.app, count, session, now, &[]).await;
+        assert_eq!(told, json!(expected), "{now}");
+    }
+    assert_eq!(stored(&c.pool).await, written);
+    let session = "Necesitás iniciar sesión.";
+    refused(&c, count, None, NOW, &[], session).await;
+    // It does not come out: it is still hers, as in the list.
+    c.collaborators(&[], &[Permission::WallPost]).await;
+    assert_eq!(does(&c.app, count, &c.ana, DUE, &[]).await, json!(2));
+    let listed = pending(&c.app, &c.ana, DUE).await;
+    assert_eq!(bodies(&listed).len(), 2);
+}
+
+/// The wall says how many there are without asking for the list: what only
+/// the list reads is not there.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_wall_does_not_read_the_list(pool: sqlx::PgPool) {
+    let c = Company::new(pool).await;
+    let to = area(c.ventas);
+    let also = [("publish_at", TIME), ("audience", to.as_str())];
+    publishes(&c.app, &c.ana, NOW, "Una", &also).await;
+    let broken = "ALTER TABLE segment_values RENAME TO no_values";
+    sqlx::query(broken).execute(&c.pool).await.unwrap();
+    let (status, _) = ask(&c.app, ScheduledPosts::PATH, Some(&c.ana), NOW, &[]).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let html = page(&c.app, MURO, &c.ana, NOW).await;
+    assert!(html.contains(">1 pendiente<"), "{html}");
+}
+
 /// Its page, loaded whole: the viewer's own by when each comes out, until its
 /// time; and what it says without any.
 #[sqlx::test(migrations = "./migrations")]
@@ -1023,6 +1072,10 @@ async fn the_page_of_programadas_has_the_viewers_own(pool: sqlx::PgPool) {
     for said in [">Programadas</h1>", zone, "Volver al Muro"] {
         assert!(html.contains(said), "{said}: {html}");
     }
+    // It takes the focus on arriving.
+    let title = open_tags(&html, "<h1")[0];
+    assert_eq!(attr(title, "id"), Some("programadas-titulo"), "{title}");
+    assert_eq!(attr(title, "tabindex"), Some("-1"), "{title}");
     // In the place of the wall, which its way back goes to.
     assert!(!html.contains(r#"data-muro="columns""#), "{html}");
     assert!(!html.contains("No se publicó"), "{html}");
