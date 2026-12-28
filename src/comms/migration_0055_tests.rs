@@ -20,12 +20,22 @@ async fn run(pool: &sqlx::PgPool, sql: &str) {
         .unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
 
-/// Why `sql` is refused.
-async fn refused(pool: &sqlx::PgPool, sql: &str) -> String {
-    match sqlx::raw_sql(sql).execute(pool).await {
+/// Why `sql` is refused: the SQLSTATE, and the constraint or, without one,
+/// the column that it names.
+async fn refused(pool: &sqlx::PgPool, sql: &str) -> (String, String) {
+    let why = match sqlx::raw_sql(sql).execute(pool).await {
         Ok(_) => panic!("it goes through: {sql}"),
-        Err(why) => why.to_string(),
-    }
+        Err(sqlx::Error::Database(why)) => why,
+        Err(why) => panic!("not refused by the database: {sql}: {why}"),
+    };
+    let why = why.downcast_ref::<sqlx::postgres::PgDatabaseError>();
+    let of = why.constraint().or(why.column()).unwrap_or_default();
+    (why.code().to_owned(), of.to_owned())
+}
+
+/// What [`refused`] says.
+fn because(code: &str, of: &str) -> (String, String) {
+    (code.to_owned(), of.to_owned())
 }
 
 async fn rows(pool: &sqlx::PgPool, sql: &str) -> Vec<String> {
@@ -128,12 +138,19 @@ async fn migration_0055_keeps_the_order_of_the_comments(pool: sqlx::PgPool) {
     run(&pool, &comment(0x36, false, 0x11, "created_at", old)).await;
     assert_eq!(order(&pool).await.last(), Some(&id(0x36)));
     // No two have the same place, and each has one.
-    for seq in ["(SELECT max(seq) FROM post_comments)", "NULL"] {
+    for (seq, code, of) in [
+        (
+            "(SELECT max(seq) FROM post_comments)",
+            "23505",
+            "post_comments_seq_key",
+        ),
+        ("NULL", "23502", "seq"),
+    ] {
         let sql = format!(
             "UPDATE post_comments SET seq = {seq} WHERE id = '{}'",
             id(0x33)
         );
-        refused(&pool, &sql).await;
+        assert_eq!(refused(&pool, &sql).await, because(code, of), "{seq}");
     }
 }
 
@@ -156,7 +173,12 @@ async fn migration_0055_starts_the_order_when_there_is_nothing(pool: sqlx::PgPoo
 async fn migration_0055_has_one_level_of_replies(pool: sqlx::PgPool) {
     migrate(&pool, 1, 55).await;
     publications(&pool).await;
-    for (n, b, post) in [(0x31, false, 0x11), (0x32, false, 0x12), (0x41, true, 0x21)] {
+    for (n, b, post) in [
+        (0x31, false, 0x11),
+        (0x32, false, 0x12),
+        (0x33, false, 0x11),
+        (0x41, true, 0x21),
+    ] {
         run(&pool, &comment(n, b, post, "parent_id", "NULL")).await;
     }
     run(&pool, &reply(0x51, false, 0x11, 0x31)).await;
@@ -164,7 +186,7 @@ async fn migration_0055_has_one_level_of_replies(pool: sqlx::PgPool) {
     let whole = "SELECT to_jsonb(c)::text FROM post_comments c ORDER BY 1";
     let before = rows(&pool, whole).await;
 
-    const FOREIGN_KEY: &str = "post_comments_parent_fkey";
+    let foreign_key = because("23503", "post_comments_parent_fkey");
     let moved = |set: &str, n: u128| {
         let id = id(n);
         format!("UPDATE post_comments SET {set} WHERE id = '{id}'")
@@ -177,10 +199,16 @@ async fn migration_0055_has_one_level_of_replies(pool: sqlx::PgPool) {
         // The same publication, said to be of the other company.
         ("as another company", reply(0x61, true, 0x11, 0x31)),
         ("to nothing", reply(0x61, false, 0x11, 0x99)),
-        // One with replies does not become a reply, nor moves without them.
+        // One with replies does not become a reply, though it would be under
+        // a comment of its publication; nor moves without them.
         (
             "a comment with replies",
-            moved(&format!("parent_id = '{}'", id(0x32)), 0x31),
+            moved(&format!("parent_id = '{}'", id(0x33)), 0x31),
+        ),
+        // One without them does, but not of another publication.
+        (
+            "a comment, under one of another publication",
+            moved(&format!("parent_id = '{}'", id(0x32)), 0x33),
         ),
         (
             "to another publication",
@@ -192,14 +220,14 @@ async fn migration_0055_has_one_level_of_replies(pool: sqlx::PgPool) {
             format!("DELETE FROM post_comments WHERE id = '{}'", id(0x31)),
         ),
     ] {
-        let why = refused(&pool, &sql).await;
-        assert!(why.contains(FOREIGN_KEY), "{what}: {why}");
+        assert_eq!(refused(&pool, &sql).await, foreign_key, "{what}");
         assert_eq!(rows(&pool, whole).await, before, "{what}");
     }
     // Which level it is is not said by whoever writes it.
-    let said = moved("is_reply = FALSE", 0x51);
-    refused(&pool, &said).await;
-    refused(&pool, &moved("parent_is_reply = TRUE", 0x51)).await;
+    for said in ["is_reply = FALSE", "parent_is_reply = TRUE"] {
+        let why = refused(&pool, &moved(said, 0x51)).await;
+        assert_eq!(why, because("428C9", ""), "{said}");
+    }
 
     // Its replies first, or all of the publication at once.
     let of = id(0x31);
@@ -220,5 +248,5 @@ async fn migration_0055_has_one_level_of_replies(pool: sqlx::PgPool) {
         &format!("DELETE FROM post_comments WHERE post_id = '{post}'"),
     )
     .await;
-    assert_eq!(order(&pool).await, [id(0x32)]);
+    assert_eq!(order(&pool).await, [id(0x32), id(0x33)]);
 }

@@ -822,29 +822,118 @@ async fn the_card_has_the_replies_under_their_comment(pool: sqlx::PgPool) {
     }
 }
 
-/// A reply and the deletion of its comment at once: one goes after the other,
-/// so either the reply goes with it or it is told that it is not there.
+/// Locks the comment `id` until the returned transaction ends.
+async fn hold(pool: &sqlx::PgPool, id: Uuid) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM post_comments WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .fetch_one(&mut *held)
+        .await
+        .unwrap();
+    held
+}
+
+/// Asks for `path` with `form` while the test goes on, and comes back once
+/// `n` wait for a lock, this one the last: they get it in the order they
+/// came.
+async fn queue(
+    c: &Company,
+    n: i64,
+    path: &'static str,
+    session: &str,
+    form: Vec<(&'static str, String)>,
+) -> tokio::task::JoinHandle<(StatusCode, String)> {
+    let (app, session) = (c.app.clone(), session.to_owned());
+    let task = tokio::spawn(async move {
+        let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        ask(&app, path, Some(&session), &form).await
+    });
+    let mut waiting = 0;
+    for _ in 0..1_500 {
+        waiting = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+        if waiting >= n {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(waiting, n, "{path} waits");
+    task
+}
+
+/// What one of [`queue`] is answered, which does not take forever.
+async fn answer(task: tokio::task::JoinHandle<(StatusCode, String)>) -> (StatusCode, String) {
+    let ended = tokio::time::timeout(Duration::from_secs(30), task).await;
+    ended.expect("it is answered in time").unwrap()
+}
+
+/// A reply being written when its comment is deleted: the deletion waits for
+/// it, and takes it too.
 #[sqlx::test(migrations = "./migrations")]
-async fn a_reply_to_one_being_deleted_goes_with_it_or_is_refused(pool: sqlx::PgPool) {
+async fn a_reply_that_comes_before_the_deletion_goes_with_its_comment(pool: sqlx::PgPool) {
     let c = Company::new(pool).await;
     let post = insert(&c.pool, c.ana_id, "post").await;
-    for _ in 0..15 {
-        let one = says(&c.pool, c.beto_id, post, None, "Uno").await;
-        let first = says(&c.pool, c.beto_id, post, Some(one), "Sí").await;
-        let (post_id, to) = (post.to_string(), first.to_string());
-        let reply = [
-            ("post_id", post_id.as_str()),
-            ("parent_id", to.as_str()),
-            ("body", "Hola"),
-        ];
-        let id = one.to_string();
-        let delete = [("comment_id", id.as_str())];
-        let ((replied, text), (deleted, why)) = tokio::join!(
-            ask(&c.app, AddComment::PATH, Some(&c.ana), &reply),
-            ask(&c.app, DeleteComment::PATH, Some(&c.beto), &delete),
-        );
-        assert_eq!(deleted, StatusCode::OK, "{why}");
-        assert!(replied == StatusCode::OK || text.contains(GONE), "{text}");
-        assert_eq!(stored(&c.pool).await, Vec::<String>::new());
-    }
+    let one = says(&c.pool, c.beto_id, post, None, "Uno").await;
+    let first = says(&c.pool, c.beto_id, post, Some(one), "Sí").await;
+
+    let held = hold(&c.pool, one).await;
+    // Stops the deletion once the comment is its own, to see what there is.
+    let held_reply = hold(&c.pool, first).await;
+    let reply = vec![
+        ("post_id", post.to_string()),
+        ("parent_id", first.to_string()),
+        ("body", "Hola".to_owned()),
+    ];
+    let reply = queue(&c, 1, AddComment::PATH, &c.ana, reply).await;
+    let delete = vec![("comment_id", one.to_string())];
+    let delete = queue(&c, 2, DeleteComment::PATH, &c.beto, delete).await;
+    held.rollback().await.unwrap();
+
+    let (status, text) = answer(reply).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let written: Value = from_str(&text).unwrap();
+    assert_eq!(written["parent"], json!(one));
+    let there: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM post_comments ORDER BY seq")
+        .fetch_all(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(there, [one, first, id_of(&written)]);
+
+    held_reply.rollback().await.unwrap();
+    let (status, text) = answer(delete).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(stored(&c.pool).await, Vec::<String>::new());
+}
+
+/// A reply to a comment being deleted: it waits, and is told that the comment
+/// is not there; nothing is written.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_reply_that_comes_after_the_deletion_is_refused(pool: sqlx::PgPool) {
+    let c = Company::new(pool).await;
+    let post = insert(&c.pool, c.ana_id, "post").await;
+    let one = says(&c.pool, c.beto_id, post, None, "Uno").await;
+    let first = says(&c.pool, c.beto_id, post, Some(one), "Sí").await;
+
+    let held = hold(&c.pool, one).await;
+    let delete = vec![("comment_id", one.to_string())];
+    let delete = queue(&c, 1, DeleteComment::PATH, &c.beto, delete).await;
+    let reply = vec![
+        ("post_id", post.to_string()),
+        ("parent_id", first.to_string()),
+        ("body", "Hola".to_owned()),
+    ];
+    let reply = queue(&c, 2, AddComment::PATH, &c.ana, reply).await;
+    held.rollback().await.unwrap();
+
+    let (status, text) = answer(delete).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let (status, text) = answer(reply).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert!(text.contains(GONE), "{text}");
+    assert_eq!(stored(&c.pool).await, Vec::<String>::new());
 }

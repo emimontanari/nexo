@@ -174,3 +174,11 @@ L22 — Correcciones de L21 como quedaron (28/12). Falta su review y probarlas e
 - De los 44 px, T8 ya había corregido «Enviar», el campo, «Comentar» y el contador; faltaban «Ver más» y «Ver todas».
 - Comentar o responder en una publicación eliminada en otro lado saca la tarjeta y dice «La publicación ya había sido eliminada.»; y el diálogo de eliminar tiene 16 px a los costados en el teléfono.
 - La suite completa de la biblioteca pasó, con 2010 pruebas.
+
+L23 — Review de T8 y tres pruebas más estrictas (28/12). Solo cambian pruebas.
+- T8 se revisó en dos partes, las dos aprobadas: el código, `review-c7f3b065055c9345`, con tres lentes; y las pruebas nuevas, `review-8c1fda91cf788d5c`, con una lente y tres hallazgos, que esta unidad cierra:
+  1. La prueba de que un comentario con respuestas no pasa a ser una respuesta lo ponía bajo uno de otra publicación, que ya se rechaza por eso solo. Ahora lo pone bajo otro de la misma publicación, y el caso de otra publicación va aparte, con un comentario sin respuestas.
+  2. Las pruebas de que `seq` no se repite ni falta aceptaban cualquier error de la base. Ahora cada rechazo de la 0055 se compara con su código y con la restricción o la columna que nombra: 23505, 23502, 23503 y, en las columnas generadas, 428C9.
+  3. La prueba de responder a un comentario mientras se elimina hacía 15 vueltas sin decidir cuál iba primero, y aceptaba los dos finales. Ahora son dos pruebas, una por orden, que lo deciden con el bloqueo de la fila y tienen un tiempo máximo: si la respuesta llega antes, queda guardada y se va con su comentario; si llega después, se rechaza y no se escribe nada.
+- Se comprobó en una copia aparte, con las reglas rotas a propósito: las pruebas nuevas fallan donde las anteriores de la migración pasaban, y las dos del orden fallan sin los bloqueos de `src/comms.rs`.
+- `89db438` (L22) quedó como dice L22: la suite completa de la biblioteca pasó, con 2010 pruebas, y falta probarlo en el navegador.
