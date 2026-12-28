@@ -19,20 +19,16 @@
 //! clock.
 
 use crate::attendance::clock::refusal_text;
-use crate::muro::comment::CommentList;
-use crate::muro::delete::{actions_menu, DeleteDialog, DeleteUi, TITLE_ID};
-use crate::muro::edit::{EditUi, PostEditor};
-use crate::muro::pages::{FeedEnd, FeedStale, Pages};
-use crate::muro::target::{comments_button_id, Target};
-use crate::muro::{comments_label, PostAudience};
+use crate::muro::delete::{DeleteDialog, TITLE_ID};
+use crate::muro::pages::{FeedEnd, FeedStale};
+use crate::muro::{FeedUi, PostCard};
 use crate::segments::audience::{
     audience_options, audience_reach, Audience, AudienceAxis, AudienceLabel,
 };
 use crate::segments::audience_picker::{AudiencePicker, Picker, ReachedDialog, Shown};
-use crate::ui::{Button, ButtonType, Icon, IconName, Skeleton, SkeletonKind};
+use crate::ui::{Button, ButtonType, Skeleton, SkeletonKind};
 use crate::ui::{TextAreaField, TextField};
 use leptos::prelude::*;
-use leptos::web_sys;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -1201,7 +1197,7 @@ async fn addressing() -> Addressing {
 /// composer with title, pinning and audience.
 #[component]
 pub fn NoticiasPage() -> impl IntoView {
-    // Bumped by every successful write: `pages` reads the feed again.
+    // Bumped by every successful write: `ui.pages` reads the feed again.
     let refresh = RwSignal::new(0i64);
     // Resources, not bare server-fn futures: the server streams their value
     // with the HTML, so the client hydrates the same content it received.
@@ -1220,10 +1216,8 @@ pub fn NoticiasPage() -> impl IntoView {
             }
         },
     );
-    let pages = Pages::new(true, refresh);
-    let feed = Resource::new(|| (), move |_| pages.first());
-    let deleting = DeleteUi::new(refresh);
-    let editing = EditUi::new(deleting);
+    let ui = FeedUi::new(true, refresh);
+    let feed = Resource::new(|| (), move |_| ui.pages.first());
     let failure = |err: ServerFnError| {
         view! {
             <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">{refusal_text(&err)}</p>
@@ -1247,22 +1241,19 @@ pub fn NoticiasPage() -> impl IntoView {
                         })}
                     </Suspense>
                 })}
-                <FeedStale pages/>
+                <FeedStale pages=ui.pages/>
                 <Transition fallback=move || {
                     view! { <p class="text-sm text-slate-500">"Cargando…"</p> }
                 }>
                     {move || {
-                        let latest = pages.latest();
+                        let latest = ui.pages.latest();
                         Suspend::new(async move {
                             let page = match latest {
                                 Some(page) => Ok(page),
                                 None => feed.await,
                             };
                             match page {
-                                Ok(page) => view! {
-                                    <PostFeed page pages refresh deleting editing news=true/>
-                                }
-                                .into_any(),
+                                Ok(page) => view! { <NewsList page ui/> }.into_any(),
                                 Err(err) => failure(err),
                             }
                         })
@@ -1270,7 +1261,7 @@ pub fn NoticiasPage() -> impl IntoView {
                 </Transition>
             </div>
         </div>
-        <DeleteDialog ui=deleting/>
+        <DeleteDialog ui=ui.deleting/>
     }
 }
 
@@ -1385,25 +1376,18 @@ fn NewsComposer(
     }
 }
 
-/// The feed: one card per post of `page`, and those «Cargar más» adds. The
-/// news channel renders the same cards with institutional styling (pinned
-/// news already lead — the server orders them).
+/// The news: one card ([`PostCard`], that of the wall) per item of `page`,
+/// and those «Cargar más» adds. The pinned ones already lead: the server
+/// orders them.
 #[component]
-fn PostFeed(
-    page: FeedPage,
-    pages: Pages,
-    refresh: RwSignal<i64>,
-    deleting: DeleteUi,
-    editing: EditUi,
-    news: bool,
-) -> impl IntoView {
+fn NewsList(page: FeedPage, ui: FeedUi) -> impl IntoView {
     let empty = page.rows.is_empty();
-    let listing = pages.show(page, deleting);
+    let listing = ui.pages.show(page, ui.deleting);
     view! {
         {if empty {
             view! {
                 <p class="rounded-xl border border-slate-200 bg-white px-5 py-4 text-sm text-slate-500">
-                    {if news { "Todavía no hay noticias." } else { "Todavía no hay publicaciones." }}
+                    "Todavía no hay noticias."
                 </p>
             }
             .into_any()
@@ -1411,178 +1395,13 @@ fn PostFeed(
             view! {
                 <ul class="space-y-4">
                     <For each=move || listing.rows() key=|post| post.id let:post>
-                        <li><PostCard post refresh deleting editing news/></li>
+                        <li><PostCard post ui/></li>
                     </For>
                 </ul>
                 <FeedEnd listing/>
             }
             .into_any()
         }}
-    }
-}
-
-/// One post: author + timestamp and its menu, its audience, the body (or
-/// its editor), the reaction toggle, and expandable comments with their own
-/// form.
-#[component]
-fn PostCard(
-    post: PostView,
-    refresh: RwSignal<i64>,
-    deleting: DeleteUi,
-    editing: EditUi,
-    news: bool,
-) -> impl IntoView {
-    // Reacting and commenting, for who holds
-    // `comunicacion.reaccionar_y_comentar` (what the shell brought).
-    let reacts = crate::permissions::held().has(crate::permissions::Permission::WallReact);
-    // Reaction toggle: one form per card, posting the post id.
-    let react_action = ServerAction::<ToggleReaction>::new();
-    let react_value = react_action.value();
-
-    // A successful toggle re-fetches the feed: the card remounts with the
-    // new count and button state.
-    Effect::new(move |_| {
-        if let Some(Ok(_)) = react_value.get() {
-            react_value.set(None);
-            refresh.set(refresh.get_untracked() + 1);
-        }
-    });
-
-    // Comment form: same refresh contract.
-    let comment_action = ServerAction::<AddComment>::new();
-    let comment_value = comment_action.value();
-    Effect::new(move |_| {
-        if let Some(Ok(_)) = comment_value.get() {
-            comment_value.set(None);
-            refresh.set(refresh.get_untracked() + 1);
-        }
-    });
-
-    let open = editing.card(post.id);
-    let edited = open.clone();
-    let shown = post.clone();
-    let menu_of = Target::from(post.clone());
-    // Whether the comments are open is the page's, so a re-fetch, which
-    // rebuilds the card, leaves them as they were.
-    let id = post.id;
-    let on_toggle = move |ev: leptos::ev::Event| {
-        let opened = event_target::<web_sys::Element>(&ev).has_attribute("open");
-        editing.open_comments.update(|open| {
-            if opened {
-                open.insert(id);
-            } else {
-                open.remove(&id);
-            }
-        });
-    };
-    // Each form owns its post-id string (the view macro moves attribute
-    // values into per-branch closures).
-    let react_id = post.id.to_string();
-    let comment_id = post.id.to_string();
-    // The institutional channel gets a distinct, blue-ruled card.
-    let card_class = if news {
-        "rounded-xl border border-slate-200 border-l-4 border-l-blue-600 bg-blue-50/50 px-5 py-4"
-    } else {
-        "rounded-xl border border-slate-200 bg-white px-5 py-4"
-    };
-    let reaction_class = if post.reacted_by_me {
-        "rounded-full bg-red-100 text-red-700 text-sm px-3 py-1 font-medium hover:bg-red-200 transition-colors"
-    } else {
-        "rounded-full bg-slate-100 text-slate-600 text-sm px-3 py-1 hover:bg-slate-200 transition-colors"
-    };
-    let comment_count = post.comments.len();
-
-    view! {
-        <article class=card_class>
-            <div class="flex items-start gap-2">
-                <div class="min-w-0 flex-1">
-                    <header class="flex flex-wrap items-center gap-2">
-                        <span class="font-medium text-slate-900">{post.author_name.clone()}</span>
-                        <span class="text-xs text-slate-400">{post.dated()}</span>
-                        {(news && post.pinned).then(|| view! {
-                            <span class="inline-flex items-center gap-1 whitespace-nowrap rounded-pill bg-brand-50 px-2.5 py-0.5 text-xs font-semibold text-brand-700">
-                                <Icon name=IconName::Pin size=14 class="shrink-0"/>
-                                <span>"Fijada"</span>
-                            </span>
-                        })}
-                    </header>
-                    <PostAudience text=post.audience.text()/>
-                </div>
-                {move || (!open.get()).then(|| actions_menu(&menu_of, deleting, editing))}
-            </div>
-            {move || if edited.get() {
-                view! { <div class="mt-4"><PostEditor ui=editing/></div> }.into_any()
-            } else {
-                view! {
-                    {shown.title.clone().map(|title| view! {
-                        <h3 class="mt-1 font-semibold text-slate-900">{title}</h3>
-                    })}
-                    <p class="mt-2 text-sm text-slate-700 whitespace-pre-line">{shown.body.clone()}</p>
-                }
-                .into_any()
-            }}
-            <div class="mt-3 flex items-center gap-3">
-                {if reacts {
-                    view! {
-                        <ActionForm action=react_action>
-                            <input type="hidden" name="post_id" value=react_id/>
-                            <button type="submit" class=reaction_class>
-                                "❤️ " {post.reaction_count}
-                            </button>
-                        </ActionForm>
-                    }
-                    .into_any()
-                } else {
-                    view! {
-                        <span class="text-sm text-slate-600">"❤️ " {post.reaction_count}</span>
-                    }
-                    .into_any()
-                }}
-            </div>
-            <details
-                class="mt-2"
-                open=move || editing.open_comments.with(|open| open.contains(&id))
-                on:toggle=on_toggle
-            >
-                <summary
-                    id=comments_button_id(id)
-                    class="text-sm text-slate-500 cursor-pointer select-none"
-                >
-                    {comments_label(comment_count)}
-                </summary>
-                <div class="mt-2">
-                    <CommentList comments=post.comments post=id pinned=post.pinned deleting editing/>
-                </div>
-                {reacts.then(|| view! {
-                <div class="mt-2">
-                    <ActionForm action=comment_action>
-                        <div class="flex flex-wrap items-center gap-2">
-                            <input type="hidden" name="post_id" value=comment_id/>
-                            <input
-                                name="body"
-                                required=true
-                                placeholder="Escribí un comentario…"
-                                class="flex-1 min-w-40 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                            />
-                            <button
-                                type="submit"
-                                class="rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-100 text-sm font-semibold px-3 py-2 transition-colors"
-                            >
-                                "Comentar"
-                            </button>
-                        </div>
-                    </ActionForm>
-                </div>
-                })}
-                {move || match comment_value.get() {
-                    Some(Err(ref err)) => view! {
-                        <p class="mt-1 text-sm text-red-600">{err.to_string()}</p>
-                    }
-                    .into_any(),
-                    _ => ().into_any(),
-                }}
-            </details>
-        </article>
     }
 }
 

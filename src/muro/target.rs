@@ -41,6 +41,48 @@ impl Target {
         }
     }
 
+    /// It, once edited to say `title`, if it has one to edit, and `body`, as
+    /// the server keeps them.
+    pub fn saying(mut self, title: &str, body: &str) -> Self {
+        let titled = self.title().is_some();
+        let body = body.trim().to_owned();
+        match &mut self {
+            Target::Post(post) => {
+                if titled {
+                    post.title = Some(title.trim().to_owned());
+                }
+                post.body = body;
+                post.edited = true;
+            }
+            Target::Comment { comment, .. } => {
+                comment.body = body;
+                comment.edited = true;
+            }
+        }
+        self
+    }
+
+    /// Puts what it says in its place among `posts`, which may know more of
+    /// the rest of it; nothing when it is not there.
+    pub fn write_in(self, posts: &mut [PostView]) {
+        match self {
+            Target::Post(new) => {
+                if let Some(post) = posts.iter_mut().find(|post| post.id == new.id) {
+                    post.title = new.title;
+                    post.body = new.body;
+                    post.edited = new.edited;
+                }
+            }
+            Target::Comment { comment: new, .. } => {
+                let mut comments = posts.iter_mut().flat_map(|post| &mut post.comments);
+                if let Some(comment) = comments.find(|comment| comment.id == new.id) {
+                    comment.body = new.body;
+                    comment.edited = new.edited;
+                }
+            }
+        }
+    }
+
     /// The title an edit may change ([`PostView::news_title`]).
     pub fn title(&self) -> Option<&str> {
         match self {

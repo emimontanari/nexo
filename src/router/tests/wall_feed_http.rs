@@ -237,6 +237,105 @@ async fn the_dates_are_those_of_the_company(pool: sqlx::PgPool) {
     }
 }
 
+/// The tag of the card of the publication `id` and what is in it, without
+/// the ids of `without`.
+fn card(html: &str, id: Uuid, without: &[Uuid]) -> (String, String) {
+    let tag = open_tags(html, &format!(r#"data-post="{id}""#))
+        .into_iter()
+        .find(|tag| tag.starts_with("<article"))
+        .unwrap_or_else(|| panic!("no card of the wall: {html}"));
+    let inside = &html[html.find(tag).unwrap() + tag.len()..];
+    let mut inside = inside[..inside.find("</article>").unwrap()].to_owned();
+    for id in without {
+        inside = inside.replace(&id.to_string(), "ID");
+    }
+    (tag.to_owned(), inside)
+}
+
+/// Noticias has the card of the Muro: the same publication reads the same in
+/// both, for who moderates and for who does not. Only a news item has the
+/// blue rule and, pinned, says so in its card.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_wall_and_the_news_have_the_same_card(pool: sqlx::PgPool) {
+    let author = seed_linked_user(&pool, DEMO_ORG_ID, "admin@nexo.test", "admin").await;
+    let ana_id = seed_linked_user(&pool, DEMO_ORG_ID, "ana@nexo.test", "employee").await;
+    let app = test_router(pool.clone());
+    let admin = login(app.clone(), "admin@nexo.test").await;
+    let ana = login(app.clone(), "ana@nexo.test").await;
+    let long = "Hola a todos. ".repeat(30);
+    let mut ids = Vec::new();
+    for (kind, _) in PAGES {
+        let id = insert(&pool, author, kind, long.trim()).await;
+        sqlx::query(
+            "UPDATE posts SET title = 'Horarios', created_at = '2026-12-04 11:05-03' \
+             WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO post_reactions (tenant_id, post_id, employee_id) VALUES ($1, $2, $3)",
+        )
+        .bind(DEMO_ORG_ID)
+        .bind(id)
+        .bind(ana_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let comment: Uuid = sqlx::query_scalar(
+            "INSERT INTO post_comments (tenant_id, post_id, author_id, body, created_at) \
+             VALUES ($1, $2, $3, 'Muy bien', '2026-12-05 10:00-03') RETURNING id",
+        )
+        .bind(DEMO_ORG_ID)
+        .bind(id)
+        .bind(ana_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        ids.push([id, comment]);
+    }
+    // Who reads it, whether they reacted, and the menus they find.
+    for (session, pressed, menus) in [(&admin, "false", 2), (&ana, "true", 1)] {
+        let mut cards = Vec::new();
+        for ((_, path), ids) in PAGES.iter().zip(&ids) {
+            cards.push(card(&screen(&app, path, session).await, ids[0], ids));
+        }
+        let [(wall_tag, wall), (news_tag, news)] = &cards[..] else {
+            panic!("two cards");
+        };
+        assert_eq!(news, wall);
+        assert!(has_class(news_tag, "border-l-brand-600"), "{news_tag}");
+        assert!(!has_class(wall_tag, "border-l-brand-600"), "{wall_tag}");
+        for text in [
+            ">Test Prueba<",
+            ">04/12 11:05<",
+            ">Horarios</h3>",
+            ">Ver más</button>",
+            ">Comentar</button>",
+            ">1 comentario<",
+            ">Muy bien<",
+            ">Enviar</button>",
+        ] {
+            assert!(news.contains(text), "{text}: {news}");
+        }
+        let reaction = open_tags(news, "aria-pressed")[0];
+        assert_eq!(attr(reaction, "aria-pressed"), Some(pressed), "{news}");
+        let found = open_tags(news, r#"aria-haspopup="menu""#).len();
+        assert_eq!(found, menus, "{news}");
+        for old in ["<details", "❤️"] {
+            assert!(!news.contains(old), "{old}: {news}");
+        }
+    }
+    for ((_, path), [id, _]) in PAGES.iter().zip(&ids) {
+        let form = [("post_id", &*id.to_string()), ("pinned", "true")];
+        does(&app, PinPost::PATH, &admin, &form).await;
+        let (_, card) = card(&screen(&app, path, &ana).await, *id, &[]);
+        let marks = card.matches(">Fijada<").count();
+        assert_eq!(marks, usize::from(*path == "/panel/noticias"), "{card}");
+    }
+}
+
 /// Without more than a page there is nothing to load, and nothing says so.
 #[sqlx::test(migrations = "./migrations")]
 async fn there_is_a_button_only_when_there_is_more(pool: sqlx::PgPool) {

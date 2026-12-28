@@ -82,7 +82,7 @@ pub fn MuroPage() -> impl IntoView {
     // Open comment lists, expanded bodies, "Ver todas" and how far down it is
     // loaded survive the feed re-fetch, which `ui.pages` does: this is only
     // its first page.
-    let ui = FeedUi::new(refresh);
+    let ui = FeedUi::new(false, refresh);
     let feed = Resource::new(|| (), move |_| ui.pages.first());
 
     view! {

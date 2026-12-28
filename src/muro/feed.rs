@@ -1,6 +1,7 @@
 //! The wall feed: the pinned-posts card and one card per post, with its
 //! menu ([`super::delete`]), its editor ([`super::edit`]), the reaction
-//! toggle and the comments ([`super::comment`]).
+//! toggle and the comments ([`super::comment`]). Noticias has the same card
+//! ([`PostCard`]) and state ([`FeedUi`]), in its own list.
 //!
 //! No stats button: posts have no such action in Nexo today (S5 of
 //! `odd/tasks/muro-humand.md`).
@@ -27,9 +28,10 @@ const LONG_LINES: usize = 5;
 /// Page-level feed state: the refresh trigger, which posts have their
 /// comments open or their body expanded, and whether the pinned card
 /// shows every pinned post (all kept across re-fetches; the first and the
-/// last are those of the editor, which opens them to be seen).
+/// last are those of the editor, which opens them to be seen). Of the Muro
+/// or of Noticias.
 #[derive(Clone, Copy)]
-pub(super) struct FeedUi {
+pub(crate) struct FeedUi {
     pub refresh: RwSignal<i64>,
     /// The feed read again, and how far down it is loaded.
     pub pages: Pages,
@@ -46,13 +48,14 @@ pub(super) struct FeedUi {
 }
 
 impl FeedUi {
-    /// Everything collapsed; `refresh` re-fetches the feed.
-    pub fn new(refresh: RwSignal<i64>) -> Self {
+    /// Everything collapsed, of Noticias (`news`) or of the Muro; `refresh`
+    /// re-fetches the feed.
+    pub fn new(news: bool, refresh: RwSignal<i64>) -> Self {
         let deleting = DeleteUi::new(refresh);
         let editing = EditUi::new(deleting);
         Self {
             refresh,
-            pages: Pages::new(false, refresh),
+            pages: Pages::new(news, refresh, editing),
             open_comments: editing.open_comments,
             expanded: RwSignal::new(HashSet::new()),
             show_all_pinned: editing.show_all_pinned,
@@ -82,8 +85,8 @@ fn toggle(set: RwSignal<HashSet<Uuid>>, id: Uuid) {
     });
 }
 
-/// "1 comentario", "N comentarios" (Noticias too).
-pub(crate) fn comments_label(count: usize) -> String {
+/// "1 comentario", "N comentarios".
+fn comments_label(count: usize) -> String {
     if count == 1 {
         "1 comentario".to_string()
     } else {
@@ -197,9 +200,9 @@ fn PinnedCard(posts: Vec<PostView>, ui: FeedUi) -> impl IntoView {
     }
 }
 
-/// Whom a post is addressed to, under its author (Noticias too).
+/// Whom a post is addressed to, under its author.
 #[component]
-pub(crate) fn PostAudience(text: String) -> impl IntoView {
+fn PostAudience(text: String) -> impl IntoView {
     view! {
         <p
             data-audience=""
@@ -214,12 +217,23 @@ pub(crate) fn PostAudience(text: String) -> impl IntoView {
     }
 }
 
-/// One post: author, date, audience and its menu; the body (clamped when
-/// long) or its editor; the reaction toggle; the collapsible comments with
-/// their form.
+/// One post, of the wall or of Noticias: author, date, audience and its
+/// menu; the body (clamped when long) or its editor; the reaction toggle; the
+/// collapsible comments with their form. A news item has a blue rule and,
+/// pinned, says so beside its date: it has no block of its own.
 #[component]
-fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl IntoView {
+pub(crate) fn PostCard(
+    post: PostView,
+    ui: FeedUi,
+    #[prop(optional, into)] class: String,
+) -> impl IntoView {
     let id = post.id;
+    let news = post.kind == "news";
+    let rule = if news {
+        "border-l-4 border-l-brand-600"
+    } else {
+        ""
+    };
     let react = ServerAction::<ToggleReaction>::new();
     let react_value = react.value();
     let comment = ServerAction::<AddComment>::new();
@@ -270,13 +284,22 @@ fn PostCard(post: PostView, ui: FeedUi, #[prop(into)] class: String) -> impl Int
     view! {
         <article
             data-post=id.to_string()
-            class=format!("rounded-card border border-line bg-surface {class}")
+            class=format!("rounded-card border border-line bg-surface {rule} {class}")
         >
             <div class="flex items-start gap-2 px-4 pt-4">
                 <Avatar name=post.author_name.clone() size=AvatarSize::Md decorative=true/>
                 <div class="min-w-0 flex-1">
                     <p class="text-base leading-5 font-semibold text-ink">{post.author_name.clone()}</p>
-                    <p class="mt-0.5 text-sm text-ink-muted">{post.dated()}</p>
+                    <p class="mt-0.5 text-sm text-ink-muted">
+                        {post.dated()}
+                        {(news && post.pinned).then(|| view! {
+                            " · "
+                            <span class="inline-flex items-center gap-1 whitespace-nowrap rounded-pill bg-brand-50 px-2.5 py-0.5 text-xs font-semibold text-brand-700">
+                                <Icon name=IconName::Pin size=14 class="shrink-0"/>
+                                <span>"Fijada"</span>
+                            </span>
+                        })}
+                    </p>
                     <PostAudience text=audience/>
                 </div>
                 {move || (!open.get()).then(|| actions_menu(&menu_of, ui.deleting, ui.editing))}
@@ -461,7 +484,7 @@ mod tests {
         let other = pinned_post("De otra persona");
         for open in [false, true] {
             let html = Owner::new().with(|| {
-                let ui = FeedUi::new(RwSignal::new(0));
+                let ui = FeedUi::new(false, RwSignal::new(0));
                 if open {
                     ui.editing.open(post.clone());
                 }
@@ -499,7 +522,7 @@ mod tests {
         post.comments = vec![comment("Muy bien", true), comment("Gracias", false)];
         let render = |setup: &dyn Fn(FeedUi)| {
             let html = Owner::new().with(|| {
-                let ui = FeedUi::new(RwSignal::new(0));
+                let ui = FeedUi::new(false, RwSignal::new(0));
                 setup(ui);
                 view! { <PinnedCard posts=vec![post.clone()] ui/> }.to_html()
             });
@@ -552,7 +575,7 @@ mod tests {
     #[test]
     fn ver_todas_state_lives_in_feed_ui_and_survives_a_refresh() {
         Owner::new().with(|| {
-            let ui = FeedUi::new(RwSignal::new(0));
+            let ui = FeedUi::new(false, RwSignal::new(0));
             let posts = vec![pinned_post("fijada-uno"), pinned_post("fijada-dos")];
 
             assert_eq!(

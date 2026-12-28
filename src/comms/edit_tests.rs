@@ -7,11 +7,12 @@ use uuid::Uuid;
 
 use super::delete_tests::Fixture;
 use super::*;
-use crate::muro::delete::DeleteUi;
+use crate::muro::edit::EditUi;
+use crate::muro::target::Target;
 use crate::permissions::roles::DENIED;
 use crate::permissions::tests::{account, in_session, refusal, Situation};
 use crate::permissions::{Permission, SystemRole};
-use crate::test_support::{nesting_violations, open_tags};
+use crate::test_support::{attr, nesting_violations, open_tags};
 
 const GONE: &str = "La publicación no existe.";
 const SIGNED_OUT: &str = "Necesitás iniciar sesión.";
@@ -445,11 +446,9 @@ fn news_item() -> PostView {
 /// The card of `post` in Noticias, after `setup`.
 fn news_card(post: PostView, setup: impl FnOnce(EditUi)) -> String {
     Owner::new().with(|| {
-        let refresh = RwSignal::new(0);
-        let deleting = DeleteUi::new(refresh);
-        let editing = EditUi::new(deleting);
-        setup(editing);
-        view! { <PostCard post refresh deleting editing news=true/> }.to_html()
+        let ui = FeedUi::new(true, RwSignal::new(0));
+        setup(ui.editing);
+        view! { <PostCard post ui/> }.to_html()
     })
 }
 
@@ -485,8 +484,12 @@ fn a_comment_of_a_news_item_is_edited_in_its_place() {
         assert_eq!(html.contains(">Muy bien</p>"), !open, "{html}");
         assert_eq!(html.contains("Muy bien</textarea>"), open, "{html}");
         assert!(html.contains(">Hola a todos</p>"), "{html}");
-        let details = open_tags(&html, "<details")[0];
-        assert_eq!(details.contains(" open"), open, "{details}");
+        let comments = format!(r#"id="post-{}-comentarios""#, post.id);
+        let comments = open_tags(&html, &comments)[0];
+        assert_eq!(comments.contains(" hidden"), !open, "{comments}");
+        let button = open_tags(&html, r#"data-muro="comentarios""#)[0];
+        let expanded = if open { "true" } else { "false" };
+        assert_eq!(attr(button, "aria-expanded"), Some(expanded), "{button}");
         // The menu of the publication, and that of the comment.
         let menus = open_tags(&html, r#"aria-haspopup="menu""#).len();
         assert_eq!(menus, if open { 1 } else { 2 }, "{html}");

@@ -47,6 +47,7 @@ S12 — Valores por defecto del padre (aprobados por el usuario el 27/12, junto 
 - T4 | S11 | worker | hecho (commit 4940452) — Editar y eliminar comentarios, en Muro y Noticias. Risk: item 1 y 2.
 - T5 | S2, S8 | worker | hecho (commit 3315d72) — Fijar y desfijar desde el menú, en Muro y Noticias (#73). Risk: item 1, 2 y 4.
 - T6 | S11 | worker | hecho (commit f65d679) — Paginado del feed con «Cargar más», en Muro y Noticias. Risk: item 3.
+- T6b | S11 | worker | en curso — Una sola tarjeta para Muro y Noticias, y un cambio guardado que se ve aunque el feed no se pueda volver a leer. Risk: ninguno (solo pantalla).
 - T7 | S5, S10, S11 | worker | pendiente — Las seis reacciones y su selector, con migración de los «me gusta», en Muro y Noticias (#76). Risk: item 1, 3 y 4.
 - T8 | S3, S11 | worker | pendiente — Un nivel de respuestas con «Responder» y «Mostrar más», en Muro y Noticias (#74). Risk: item 1 y 3.
 - T9 | S4, S9 | worker | pendiente — Registrar vistas, «Visto por N» y la lista de quiénes la vieron, en Muro y Noticias (#75). Risk: item 1, 2 y 4.
@@ -121,3 +122,9 @@ L16 — Review de T6 (28/12). `review-0b1c94cd663f33d1` aprobada, con tres lente
 - El cursor es `posts.seq` tal cual, de una secuencia que comparten todas las empresas: los saltos entre números dejan estimar cuánto se publica en total, y nada más. No se cambia en esta unidad; queda pendiente un cursor opaco o una secuencia por empresa.
 
 En la misma unidad, el diálogo de eliminar quedó como el artboard (`compact`, en `Dialog`), y las horas de los reconocimientos y de los canjes son las de la zona horaria de la empresa.
+
+L17 — Una sola tarjeta y review de L16 (28/12, T6b). Falta probarlo en el navegador.
+- Noticias tenía su propia tarjeta, con el aspecto viejo (sin avatar, con fondo de color, la reacción ❤️ y los comentarios en un `<details>`), y la verificación en el navegador la marcó como diferencia con el diseño aprobado, que dibuja la misma tarjeta en los dos lados. Ahora es la del Muro (`PostCard` en `src/muro/feed.rs`), con el mismo estado de página (`FeedUi`), y la vieja se eliminó: las reacciones, las respuestas y las vistas (T7 a T9) se hacen una sola vez. Reemplaza lo que dice L2 de los dos componentes.
+- Lo propio de una noticia es lo que dibuja el diseño: la línea azul a la izquierda y «Fijada» junto a la fecha. Los textos del menú y del diálogo ya eran los de Noticias. La página conserva su título, su editor y su estado vacío. Con la tarjeta del Muro, una noticia larga se muestra recortada con «Ver más», y su comentario se escribe con hasta 2000 caracteres, que es lo que el servidor ya aceptaba.
+- Review `review-da2714d2627711c5` de `0971d04`, aprobada, con tres lentes y dos advertencias de lo mismo: si un cambio se guardaba pero el feed no se podía volver a leer, el editor quedaba bloqueado en pantalla hasta que «Reintentar» funcionara o se recargara la página, y de un comentario nada decía que se había guardado.
+- Corrección: en ese caso, lo que está en pantalla, hasta donde estaba cargado, se vuelve a armar con el texto guardado y su «editada» o «editado», el editor se cierra, y el aviso con «Reintentar» queda. «Cambios guardados.» se dice también de un comentario, solo en ese caso: cuando el feed se vuelve a leer, el diseño no lo dice. Vale para todo lo guardado desde la última lectura, aunque ya se esté editando otra cosa.

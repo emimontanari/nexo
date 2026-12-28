@@ -7,8 +7,10 @@
 //! The page holds [`EditUi`], what is being written, outside the feed: a
 //! re-fetch rebuilds the cards and loses none of it. There is one editor at
 //! a time, and one with something not saved stays until it is saved or
-//! cancelled. Who may edit what is the server's answer
-//! ([`crate::comms::edit_post`] and [`crate::comms::edit_comment`]).
+//! cancelled. When the feed cannot be read again after saving, what was saved
+//! goes on screen all the same ([`EditUi::not_read`]). Who may edit what is
+//! the server's answer ([`crate::comms::edit_post`] and
+//! [`crate::comms::edit_comment`]).
 
 use std::collections::HashSet;
 
@@ -28,6 +30,9 @@ const TEXT_ID: &str = "publicacion-editar-texto";
 /// The longest text of a publication or a comment, as the composers have it.
 const MAX_BODY: usize = 2000;
 
+/// What is said once saved.
+const SAVED: &str = "Cambios guardados.";
+
 /// The publication or the comment being edited and how it goes.
 #[derive(Clone, Copy)]
 pub(crate) struct EditUi {
@@ -39,6 +44,8 @@ pub(crate) struct EditUi {
     /// Saved: the editor stays until the feed brings the card with the new
     /// text ([`Self::settled`]), so the old one is not seen again.
     saved: RwSignal<bool>,
+    /// What was saved since the feed was last read, as it says now.
+    unread: RwSignal<Vec<Target>>,
     /// Why the last attempt did not go through.
     failed: RwSignal<Option<String>>,
     /// Whether what is written is being saved, or already is; and whether it
@@ -66,6 +73,7 @@ impl EditUi {
             body: RwSignal::new(String::new()),
             busy,
             saved,
+            unread: RwSignal::new(Vec::new()),
             failed: RwSignal::new(None),
             waiting,
             blocked: waiting,
@@ -220,11 +228,14 @@ impl EditUi {
         match result {
             Ok(()) => {
                 self.saved.set(true);
+                let (title, body) = (self.title.get_untracked(), self.body.get_untracked());
+                let now = item.clone().saying(&title, &body);
+                self.unread.update(|unread| unread.push(now));
                 self.page.awaits(&item);
                 self.page.reload();
                 // A comment says so by itself, where it is («editado»).
                 if let Target::Post(_) = item {
-                    self.page.say("Cambios guardados.");
+                    self.page.say(SAVED);
                 }
                 None
             }
@@ -237,6 +248,27 @@ impl EditUi {
                 Some(TEXT_ID)
             }
         }
+    }
+
+    /// The feed was read again: it has everything saved.
+    pub(super) fn read(self) {
+        self.unread.set(Vec::new());
+    }
+
+    /// The feed could not be read again: what was saved since it was, for
+    /// its cards to be built with it, which closes the editor
+    /// ([`Self::settled`]). A comment is said to be saved here too: the page
+    /// also says that it is not up to date.
+    pub(super) fn not_read(self) -> Vec<Target> {
+        let saved = self.unread.get_untracked();
+        self.read();
+        if saved
+            .iter()
+            .any(|item| matches!(item, Target::Comment { .. }))
+        {
+            self.page.say(SAVED);
+        }
+        saved
     }
 
     /// Closes the editor when the card of `id`, just built, is the one that
@@ -400,8 +432,10 @@ pub(crate) fn CommentEditor(ui: EditUi) -> impl IntoView {
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
-    use crate::comms::{CommentView, PostView};
+    use crate::comms::{CommentView, FeedPage, PostView};
     use crate::muro::delete::{DeleteDialog, TITLE_ID};
+    use crate::muro::feed::{Feed, FeedUi};
+    use crate::muro::pages::FeedStale;
     use crate::muro::target::comments_button_id;
     use crate::test_support::{has_class, nesting_violations, open_tags};
 
@@ -771,6 +805,156 @@ mod tests {
             assert_eq!(ui.page.back(item.id()), None);
             assert_eq!(ui.page.back(post), Some(item.menu_button_id()));
         });
+    }
+
+    /// The Muro, or Noticias (`news`), with `rows` on screen and a page more
+    /// below them.
+    fn feed(news: bool, rows: Vec<PostView>, test: impl FnOnce(FeedUi)) {
+        Owner::new().with(|| {
+            let ui = FeedUi::new(news, RwSignal::new(0));
+            ui.pages.show(on_screen(rows), ui.deleting);
+            test(ui);
+        });
+    }
+
+    fn on_screen(rows: Vec<PostView>) -> FeedPage {
+        FeedPage {
+            rows,
+            total: 25,
+            next: Some(4),
+        }
+    }
+
+    /// The feed could not be read again after the last change.
+    fn not_read_again(ui: FeedUi) {
+        let asked = ui.refresh.get_untracked();
+        let refused = Err(ServerFnError::new("Sin conexión"));
+        ui.pages.answered(asked, refused);
+    }
+
+    /// How many times the page says that the changes were saved.
+    fn said_saved(ui: FeedUi) -> usize {
+        let html = view! { <DeleteDialog ui=ui.deleting/> }.to_html();
+        html.matches("Cambios guardados.").count()
+    }
+
+    /// Saved, but the feed cannot be read again: its card is back with the
+    /// new text and without the editor, the rest stays as it was on screen,
+    /// and the page says both things.
+    #[test]
+    fn one_saved_is_on_screen_though_the_feed_cannot_be_read_again() {
+        for item in [
+            Target::from(post("post", None)),
+            post("news", Some("Horarios")).into(),
+            comment(70, false),
+        ] {
+            let of_comment = matches!(item, Target::Comment { .. });
+            let news = item.title().is_some();
+            let mut edited = post(if news { "news" } else { "post" }, item.title());
+            // Newer than when its editor opened.
+            edited.reaction_count = 3;
+            let Target::Comment { comment: old, .. } = comment(70, false) else {
+                unreachable!()
+            };
+            let mut other_comment = old.clone();
+            other_comment.id = Uuid::from_u128(71);
+            edited.comments = vec![other_comment, old];
+            let mut other = post("post", None);
+            other.id = Uuid::from_u128(8);
+            feed(news, vec![other, edited], |ui| {
+                ui.editing.open(item.clone());
+                ui.editing.title.set(" Turnos ".into());
+                ui.editing.body.set(" Son 418 casos\n".into());
+                assert_eq!(ui.editing.answered(Ok(())), None);
+                // Until then, a comment says it only where it is.
+                assert_eq!(said_saved(ui), usize::from(!of_comment));
+                not_read_again(ui);
+
+                let shown = ui.pages.latest().expect("with what was saved");
+                assert_eq!((shown.total, shown.next), (25, Some(4)));
+                let [other, edited] = &shown.rows[..] else {
+                    panic!("{:?}", shown.rows);
+                };
+                assert_eq!(other.id, Uuid::from_u128(8));
+                assert_eq!(
+                    (other.body.as_str(), other.edited),
+                    ("Son 412\ncasos", false)
+                );
+                assert_eq!((edited.id, edited.reaction_count), (Uuid::from_u128(7), 3));
+                let texts: Vec<(&str, bool)> = [(edited.body.as_str(), edited.edited)]
+                    .into_iter()
+                    .chain(edited.comments.iter().map(|c| (c.body.as_str(), c.edited)))
+                    .collect();
+                let new = ("Son 418 casos", true);
+                let expected = if of_comment {
+                    [("Son 412\ncasos", false), ("Muy\nbien", false), new]
+                } else {
+                    [new, ("Muy\nbien", false), ("Muy\nbien", false)]
+                };
+                assert_eq!(texts, expected);
+                assert_eq!(edited.title.as_deref(), news.then_some("Turnos"));
+
+                // Its card, built again.
+                ui.editing.settled(item.id());
+                let html = view! { <Feed page=shown ui/> }.to_html();
+                assert_eq!(nesting_violations(&html), Vec::<String>::new());
+                assert!(!html.contains("<textarea"), "{html}");
+                assert!(html.contains(">Son 418 casos<"), "{html}");
+                assert_eq!(said_saved(ui), 1);
+                let stale = || view! { <FeedStale pages=ui.pages/> }.to_html();
+                assert!(stale().contains("Sin conexión"), "{}", stale());
+                assert!(stale().contains(">Reintentar</button>"), "{}", stale());
+
+                // Asked again without luck, it stays; read again, it is as
+                // the server says.
+                ui.refresh.set(2);
+                not_read_again(ui);
+                let shown = ui.pages.latest().unwrap();
+                assert_eq!(shown.rows.len(), 2);
+                assert_eq!(said_saved(ui), 1);
+                ui.refresh.set(3);
+                ui.pages.answered(3, Ok(on_screen(Vec::new())));
+                assert!(ui.pages.latest().unwrap().rows.is_empty());
+                assert!(!stale().contains("alert"), "{}", stale());
+                // Nor is it put back over what the server says.
+                ui.refresh.set(4);
+                not_read_again(ui);
+                assert!(ui.pages.latest().unwrap().rows.is_empty());
+            });
+        }
+    }
+
+    /// Another one is edited, and saved or not, before the feed could be read
+    /// again: nothing saved reads as before, and the open editor stays.
+    #[test]
+    fn every_one_saved_is_on_screen_though_the_feed_cannot_be_read_again() {
+        for saved in [false, true] {
+            let mut other = post("post", None);
+            other.id = Uuid::from_u128(8);
+            let rows = vec![other.clone(), post("post", None)];
+            feed(false, rows, |ui| {
+                ui.editing.open(post("post", None));
+                ui.editing.body.set("Son 418 casos".into());
+                ui.editing.answered(Ok(()));
+                ui.editing.open(other.clone());
+                ui.editing.body.set("Hasta mañana".into());
+                if saved {
+                    ui.editing.answered(Ok(()));
+                }
+                not_read_again(ui);
+                let shown = ui.pages.latest().expect("with what was saved");
+                let texts: Vec<&str> = shown.rows.iter().map(|row| row.body.as_str()).collect();
+                let second = if saved {
+                    "Hasta mañana"
+                } else {
+                    "Son 412\ncasos"
+                };
+                assert_eq!(texts, [second, "Son 418 casos"]);
+                ui.editing.settled(other.id);
+                assert_eq!(ui.editing.is(other.id), !saved);
+                assert_eq!(ui.editing.body.get_untracked(), "Hasta mañana");
+            });
+        }
     }
 
     /// Saved, its card may be below what the feed brings when it is read

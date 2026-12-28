@@ -6,7 +6,7 @@
 //!   600 px column below it), the pinned-news banner and the title.
 //! - [`composer`]: avatar, audience, reach, text and Publicar.
 //! - [`feed`]: pinned posts and the wall posts, with reactions and
-//!   comments.
+//!   comments; the card and the state of the page are those of Noticias too.
 //! - [`pages`]: the feed in pages and «Cargar más», for Noticias too.
 //! - [`comment`]: the comments of a card, for Noticias too.
 //! - [`delete`]: the menu of a card or of a comment, which pins the first,
@@ -34,7 +34,7 @@ pub(crate) mod pages;
 pub(crate) mod target;
 
 pub use data::*;
-pub(crate) use feed::{comments_label, PostAudience};
+pub(crate) use feed::{FeedUi, PostCard};
 pub use page::MuroPage;
 
 #[cfg(all(test, feature = "ssr"))]

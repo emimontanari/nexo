@@ -12,8 +12,8 @@
 //! «Cargar más» goes on from there. Loaded further than the server brings at
 //! once, it is the first page again. One that was unpinned goes back to its
 //! place, which may be below: then it leaves the screen until its page is
-//! loaded. When it cannot be read again, what is on screen stays and
-//! [`FeedStale`] says why.
+//! loaded. When it cannot be read again, what is on screen stays, with what
+//! was saved of it ([`super::edit`]), and [`FeedStale`] says why.
 
 use std::future::Future;
 
@@ -21,6 +21,7 @@ use leptos::prelude::*;
 use uuid::Uuid;
 
 use super::delete::{focus, DeleteUi};
+use super::edit::EditUi;
 use crate::attendance::clock::refusal_text;
 use crate::comms::{feed_again, news_feed, wall_feed, FeedPage, PostView};
 use crate::people::PAGE_SIZE;
@@ -49,8 +50,13 @@ pub(crate) struct Pages {
     news: bool,
     /// Bumped by every change: the feed is read again.
     refresh: RwSignal<i64>,
-    /// The feed as it was last read again (`None`: only the first time).
+    /// The feed as it was last read again, or as it was on screen with what
+    /// was saved since (`None`: as it was read the first time).
     latest: RwSignal<Option<FeedPage>>,
+    /// What is on screen: that of the last [`Listing`], gone with it.
+    showing: RwSignal<Option<RwSignal<Paging<(), FeedPage>>>>,
+    /// What was saved, which may not be read again.
+    editing: EditUi,
     /// Why it could not be read again, until it is.
     stale: RwSignal<Option<String>>,
     /// The lowest place loaded: [`NOT_LOADED`], [`TO_THE_END`] or where the
@@ -71,13 +77,15 @@ pub(crate) struct Listing {
 }
 
 impl Pages {
-    /// Nothing loaded, of Noticias or of the Muro; each time `refresh` is
-    /// bumped, it is read again.
-    pub fn new(news: bool, refresh: RwSignal<i64>) -> Self {
+    /// Nothing loaded, of Noticias or of the Muro, where `editing` edits;
+    /// each time `refresh` is bumped, it is read again.
+    pub fn new(news: bool, refresh: RwSignal<i64>, editing: EditUi) -> Self {
         let pages = Self {
             news,
             refresh,
             latest: RwSignal::new(None),
+            showing: RwSignal::new(None),
+            editing,
             stale: RwSignal::new(None),
             floor: RwSignal::new(NOT_LOADED),
         };
@@ -95,7 +103,7 @@ impl Pages {
         self.ask(None).await
     }
 
-    /// The feed to show: as it was last read again, once it was.
+    /// The feed to show instead of the first page, once there is another.
     pub fn latest(self) -> Option<FeedPage> {
         self.latest.get()
     }
@@ -116,18 +124,43 @@ impl Pages {
 
     /// Takes the feed read again for the change number `asked`; nothing when
     /// there was another one since, whose answer is on its way, or the page
-    /// left. A failure changes nothing of what is on screen.
-    fn answered(self, asked: i64, answer: Result<FeedPage, ServerFnError>) {
+    /// left. A failure changes nothing of what is on screen, but what was
+    /// saved: it says so.
+    pub(super) fn answered(self, asked: i64, answer: Result<FeedPage, ServerFnError>) {
         if self.refresh.try_get_untracked() != Some(asked) {
             return;
         }
         match answer {
             Ok(feed) => {
                 self.stale.set(None);
+                self.editing.read();
                 self.latest.set(Some(feed));
             }
-            Err(err) => self.stale.set(Some(refusal_text(&err))),
+            Err(err) => {
+                self.stale.set(Some(refusal_text(&err)));
+                let saved = self.editing.not_read();
+                if saved.is_empty() {
+                    return;
+                }
+                if let Some(mut feed) = self.on_screen() {
+                    for item in saved {
+                        item.write_in(&mut feed.rows);
+                    }
+                    self.latest.set(Some(feed));
+                }
+            }
         }
+    }
+
+    /// Everything on screen, as one page.
+    fn on_screen(self) -> Option<FeedPage> {
+        let paging = self.showing.get_untracked()?;
+        let floor = self.floor.get_untracked();
+        paging.try_with_untracked(|paging| FeedPage {
+            rows: paging.rows().to_vec(),
+            total: paging.total(),
+            next: (floor != TO_THE_END).then_some(floor),
+        })
     }
 
     /// Asks for the page after `after`.
@@ -148,9 +181,11 @@ impl Pages {
                 request_animation_frame(move || focus(id));
             }
         });
+        let paging = RwSignal::new(Paging::new((), feed));
+        self.showing.set(Some(paging));
         Listing {
             pages: self,
-            paging: RwSignal::new(Paging::new((), feed)),
+            paging,
         }
     }
 
@@ -443,7 +478,8 @@ mod tests {
         Owner::new().with(|| {
             let refresh = RwSignal::new(0);
             let deleting = DeleteUi::new(refresh);
-            test(Pages::new(news, refresh).show(first, deleting));
+            let editing = EditUi::new(deleting);
+            test(Pages::new(news, refresh, editing).show(first, deleting));
         });
     }
 
@@ -494,10 +530,16 @@ mod tests {
                 assert_eq!(places(&listing.rows()), expected);
                 assert_eq!(floor.get_untracked(), 19);
                 assert!(end(listing).contains(">Cargar más</button>"));
+                // What a saved edit is put in, when it cannot be read again.
+                let all = listing.pages.on_screen().expect("on screen");
+                assert_eq!(places(&all.rows), expected);
+                assert_eq!((all.total, all.next), (24, Some(19)));
 
                 assert_eq!(asks(listing), Some(19));
                 listing.answered(19, Ok(page([3], 13, None)));
                 assert_eq!(floor.get_untracked(), i64::MIN);
+                let all = listing.pages.on_screen().expect("on screen");
+                assert_eq!((all.rows.len(), all.next), (13, None));
                 let html = end(listing);
                 assert!(html.contains(last), "{html}");
                 assert!(!html.contains("Cargar más"), "{html}");
