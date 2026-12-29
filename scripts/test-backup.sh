@@ -160,7 +160,9 @@ EOF
 # like a refused key (counted in s3.fails); STUB_S3_CORRUPT: \`check\` finds
 # a difference; STUB_RIVAL: another pass puts its own good copy under the
 # final name while this one is at \`check\`; STUB_DELETE_FAIL=PATTERN: deleting
-# a matching object is refused.
+# a matching object is refused; STUB_S3_DENY=PATTERN: uploads of matching
+# files are always refused; STUB_S3_LATE_FAIL: the upload is stored, but rclone
+# reports a failure (connection lost before the answer).
 cat >"$stubs/rclone" <<EOF
 #!/bin/sh
 echo "rclone \$*" >>"$state/tools.log"
@@ -177,6 +179,8 @@ case "\$1" in
     lsf) cd "\$STUB_REMOTE" && for f in *; do [ -f "\$f" ] && echo "\$f \$(wc -c <"\$f" | tr -d ' ')"; done; exit 0 ;;
     copyto)
         case "\$src" in "\$STUB_REMOTE"/*) [ -n "\${keep:-}" ] && [ -e "\$dst" ] || cp "\$src" "\$dst"; exit ;; esac
+        # shellcheck disable=SC2254 # a pattern on purpose
+        case "\$dst" in \${STUB_S3_DENY:-none}) echo "stub rclone: QuotaExceeded" >&2; exit 1 ;; esac
         fails="\$(cat "$state/s3.fails" 2>/dev/null || echo 0)"
         if [ "\$fails" -lt "\${STUB_S3_FAIL:-0}" ]; then
             echo "\$((fails + 1))" >"$state/s3.fails"
@@ -184,6 +188,7 @@ case "\$1" in
             exit 1
         fi
         cp "\$src" "\$dst"
+        [ -z "\${STUB_S3_LATE_FAIL:-}" ] || { echo "stub rclone: connection reset" >&2; exit 1; }
         ;;
     check)
         for f in "\$src"/*; do
@@ -947,7 +952,38 @@ left="$(in_remote)"
 check "offsite-sync: the next pass uploads it again, and removes .part objects older than a day only" \
     test "$status:$left" = "0:$a1.age $a1.age.0123456789abcdef.part "
 
-# The service's healthcheck, from the mark the loop leaves on a good pass.
+new_remote sweepfirst
+put "$a1"
+put_remote nexo-auto-20251201T000000Z.dump.age.0123456789abcdef.part
+touch -t 202601010000 "$remote"/*
+STUB_S3_DENY='*' offsite offsite-sync
+check "offsite-sync: old .part objects are removed before uploading, even if the upload then fails (bucket full)" \
+    test "$status:$(in_remote)" = "1:"
+new_remote latefail
+put "$a1"
+STUB_S3_LATE_FAIL=1 offsite offsite-sync
+check "offsite-sync: an upload that fails after being stored -> its own .part is deleted, exit 1" \
+    test "$status:$(in_remote)" = "1:"
+
+# Neither the upload nor its cleanup work: no new object on every retry.
+new_remote bounded
+put "$a1"
+for _ in 1 2 3; do STUB_S3_CORRUPT=1 STUB_DELETE_FAIL='*' offsite offsite-sync; done
+if [ "$status" = 1 ] && [ "$(ls_dir "$remote" | wc -l | tr -d ' ')" = 1 ] &&
+    contains "$work/err" "FAILED removing the unfinished upload of an earlier try, not adding another: $a1.age."; then
+    ok "offsite-sync: failing uploads that cannot be removed -> one .part per backup, not one per retry"
+else
+    ko "offsite-sync: failing uploads that cannot be removed -> one .part" "status $status" "remote: $(in_remote)" "err: $(tr '\n' '|' <"$work/err")"
+fi
+put nexo-auto-20260105T000000Z.dump
+STUB_DELETE_FAIL='*' offsite offsite-sync
+check "offsite-sync: that does not hold back a newer backup" test -f "$remote/nexo-auto-20260105T000000Z.dump.age"
+offsite offsite-sync
+check "offsite-sync: once deletions work, it is removed and the backup uploaded" \
+    test "$status:$(ls_dir "$remote" | grep -c "^$a1")" = 0:1
+
+# The service's healthcheck, from the mark the loop leaves on a good pass or
+# a verified upload.
 marker="$work/nexo-offsite-ok"
 offsite offsite-check-fresh
 no_pass() { [ "$status" = 1 ] && contains "$work/out" "no good pass yet" && [ ! -e "$marker" ]; }
@@ -974,6 +1010,23 @@ touch -t 202601010000 "$marker"
 offsite offsite-check-fresh
 is_stale() { [ "$status" = 1 ] && contains "$work/out" "stale: last good pass" && contains "$work/out" "limit 1800s"; }
 check "offsite-check-fresh: last good pass older than 6 x 300 s -> exit 1" is_stale
+
+# Catching up: the newest is stored, an older one keeps failing, so no pass
+# ever completes. The upload counts as progress; the failing passes do not.
+new_remote progress
+put "$a1" nexo-auto-20260105T000000Z.dump
+STUB_S3_DENY="*$a1*" NEXO_OFFSITE_POLL=1 offsite_exec offsite-loop &
+pid=$!
+wait_for 8 contains "$work/err" "FAILED off-host copy $a1.age"
+offsite_age() { find "$marker" -mtime -1 | grep -q .; }
+check "offsite-loop: a verified upload renews the mark although the pass does not complete" offsite_age
+touch -t 202601010000 "$marker"
+tries() { [ "$(grep -c "FAILED off-host copy $a1.age" "$work/err")" -ge "$1" ]; }
+wait_for 8 tries 3
+old_mark() { tries 3 && ! offsite_age; }
+check "offsite-loop: passes with no verified upload that do not complete leave the mark old" old_mark
+kill -TERM "$pid" 2>/dev/null
+wait "$pid"
 
 # --- backup.sh --offsite-* ---------------------------------------------------
 

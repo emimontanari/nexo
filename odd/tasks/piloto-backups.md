@@ -33,9 +33,18 @@ Nota de T5 (S2) de `odd/tasks/piloto.md`, sobre `be5b209` (29/12). El padre la i
 
 En una cosa el README se aparta de lo que pedía el review: no recomienda una clave de solo escritura, porque el servicio tiene que leer para verificar y borrar para podar. Recomienda versionado o bloqueo de objetos, con una clave que no pueda borrar versiones.
 
+## Review de `afdd661` y lo que se corrigió
+
+`review-31849b690eb69206`, aprobado, 2 lentes, dos observaciones. Las dos están corregidas:
+
+1. **Una pasada larga que avanzaba se veía `unhealthy`.** La marca del healthcheck se renueva también con cada copia subida y verificada, no solo al terminar la pasada. Sin una cosa ni la otra en 30 minutos, sigue siendo `unhealthy`.
+2. **Los `.part` viejos podían llenar el bucket y trabar todo.** Ahora se borran antes de subir. Además, al revisar «cada pasada borra su propio `.part`» aparecieron dos huecos, también cerrados:
+   - Si `rclone` informaba un error pero el objeto había quedado guardado, no se intentaba borrar.
+   - Si tampoco se podía borrar, cada reintento sumaba otro del tamaño del backup. Ahora queda uno por backup como máximo: no se vuelve a subir hasta borrar el anterior. Los backups más nuevos no esperan por eso. El registro vive en el contenedor, así que recrearlo permite uno más.
+
 ## Resultado observado
 
-- `bash scripts/test-backup.sh`: antes de implementar, 83 pasan y 21 fallan; después, 104 y 0. Con los tests del review, 98 y 19 antes de corregir (dos de esas fallas eran esperas de 5 s vencidas por la carga de la máquina, y no se repitieron); después, 123 y 0, en macOS y en Debian. `shellcheck scripts/*.sh`: sin observaciones.
+- `bash scripts/test-backup.sh`: antes de implementar, 83 pasan y 21 fallan; después, 104 y 0. Con los tests del review, 98 y 19 antes de corregir (dos de esas fallas eran esperas de 5 s vencidas por la carga de la máquina, y no se repitieron); después, 123 y 0, en macOS y en Debian. Con los del segundo review, 125 y 5 antes; después, 130 y 0. `shellcheck scripts/*.sh`: sin observaciones.
 - `bash scripts/drill-offsite.sh`: 14 pasan, 0 fallan, cerca de 55 s. Con 54 tablas y 2142 filas, después de destruir el stack y sus volúmenes, la base restaurada tiene las mismas filas y el mismo checksum en cada tabla. También probó: credencial incorrecta (sale con 1, el backup local queda), otra clave privada y copia cortada (rechazadas, sin dejar archivo), poda, y ningún secreto en los logs. Desde el review, también: cuatro pasadas a la vez dejan una sola copia buena y ningún `.part`, y una copia puesta con otro nombre da el aviso.
 - El simulacro falló una vez, por su propia red: con dos redes, un contenedor cada tanto no resolvía el nombre del S3 local. Ahora usa una sola, como producción. También daba por bueno cualquier rechazo; ahora exige el motivo correcto. Con eso, cinco corridas seguidas pasaron.
 - Una corrida del simulacro matada con `SIGKILL` no llega a limpiar. Cada corrida borra primero lo que dejaron las anteriores cuyo proceso ya no existe, y nunca lo de una viva. Probado: una matada a mitad, y después dos a la vez.

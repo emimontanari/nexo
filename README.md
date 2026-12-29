@@ -236,19 +236,20 @@ scripts/backup.sh --offsite-sync                           # subir ahora lo que 
 
 Si al servicio le falta una variable o tiene una inválida (también una clave pública cortada o mal copiada), termina diciendo cuál en el log y `ps` lo muestra reiniciándose.
 
-**Cómo ver si anda**: `docker compose -f docker-compose.prod.yml ps offsite`. Está `healthy` mientras la última pasada que salió bien tenga menos de 30 minutos (son seis pasadas), y pasa a `unhealthy` si las copias dejan de salir: clave revocada, bucket lleno, proveedor caído o una sola subida que tarda más que eso. Si nunca salió bien ninguna, lo marca a los 12 minutos de arrancar. El motivo está en las líneas `FAILED` del log. Vigilalo como a `app` y `backup`: todavía nadie te avisa.
+**Cómo ver si anda**: `docker compose -f docker-compose.prod.yml ps offsite`. Está `healthy` mientras en los últimos 30 minutos (seis pasadas) haya terminado bien una pasada o haya subido y verificado alguna copia: la primera vez, o al ponerse al día después de un corte, una pasada larga que avanza está sana. Pasa a `unhealthy` si no hubo ninguna de las dos cosas: clave revocada, bucket lleno, proveedor caído o una sola subida que tarda más que eso. Si no hubo ninguna desde que arrancó, lo marca a los 12 minutos. El motivo está en las líneas `FAILED` del log. Vigilalo como a `app` y `backup`: todavía nadie te avisa.
 
 **Qué hace en cada pasada:**
 
 - **Cifrar y subir**: cifra el dump a un archivo temporal con `age`, lo sube con `rclone` con un nombre provisorio (`<nombre>.dump.age.<azar>.part`) y lo compara con lo que mandó (tamaño y, si el proveedor lo da, checksum). Recién entonces lo copia, dentro del bucket, a `<nombre>.dump.age`, salvo que ya exista, y borra el provisorio. Así, todo lo que tiene nombre definitivo está completo y verificado.
 - **Si falla**: deja `nexo-backup: FAILED …` en el log y reintenta a los 5 minutos. El backup local no se toca y los siguientes salen igual: es otro contenedor, que lee los backups en solo lectura y no tiene la contraseña de la base.
 - **Dos pasadas a la vez** (el servicio y un `--offsite-sync`): la segunda espera a la primera. Aunque se pisaran, ninguna borra ni reemplaza una copia definitiva por una falla propia.
-- **Retención**: conserva la copia más nueva de cada uno de los últimos 7 días y de cada una de las últimas 4 semanas (de lunes a domingo) que tengan alguna, y aparte las 7 manuales más nuevas. En cada pasada borra las demás, y los provisorios de más de un día, solo si no quedó nada sin subir, y nunca la más nueva. No toca archivos del bucket que no sean suyos.
+- **Retención**: conserva la copia más nueva de cada uno de los últimos 7 días y de cada una de las últimas 4 semanas (de lunes a domingo) que tengan alguna, y aparte las 7 manuales más nuevas. En cada pasada borra las demás, solo si no quedó nada sin subir, y nunca la más nueva. No toca archivos del bucket que no sean suyos.
+- **Provisorios**: cada subida borra el suyo, también si falló. Los que igual hayan quedado se borran al día siguiente, antes de subir nada, para que no llenen el bucket. Si uno de una subida fallida no se puede borrar, ese backup no se vuelve a subir hasta que se pueda, para no sumar otro en cada intento.
 
 **Proteger el bucket.** La clave de acceso del servidor puede borrar y reemplazar copias, y el servicio necesita esos permisos (sube, lee para verificar y borra las viejas): con una clave de solo escritura no funciona. Para que quien entre al servidor no pueda destruir los backups:
 
 - Activá en el bucket el versionado o el bloqueo de objetos, y no le des a esa clave permiso para borrar versiones ni para cambiar la configuración del bucket. Así, lo borrado o reemplazado se puede recuperar.
-- Con versionado, poné una regla del proveedor que elimine las versiones viejas pasado un tiempo (por ejemplo, 60 días): Nexo no las borra.
+- Con versionado, poné una regla del proveedor que elimine las versiones viejas pasado un tiempo (por ejemplo, 60 días): Nexo no las borra. Si el proveedor lo permite, sumá otra que descarte las subidas en partes que quedaron incompletas.
 - Para restaurar alcanza con otra clave de solo lectura.
 
 **Restaurar desde el bucket.** Hacen falta el repositorio, Docker, las variables del stack (con las `NEXO_OFFSITE_*`, salvo la clave pública) y el archivo de la clave privada. En un servidor nuevo, levantá **solo la base**: con el stack entero, la base vacía empezaría a subirse como si fuera un backup.

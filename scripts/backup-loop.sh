@@ -26,8 +26,8 @@
 #                               an S3-compatible bucket (the service's command)
 #   nexo-backup offsite-sync    one pass now; exit 1 if any copy failed
 #   nexo-backup offsite-check-fresh
-#                               exit 0 while offsite-loop's last good pass is
-#                               younger than 6 x NEXO_OFFSITE_POLL; the
+#                               exit 0 while offsite-loop's last good pass or
+#                               verified upload is younger than 6 x NEXO_OFFSITE_POLL; the
 #                               service's healthcheck
 #   nexo-backup offsite-list    copies in the bucket, newest first
 #   nexo-backup offsite-fetch NAME
@@ -370,8 +370,10 @@ offsite_config() {
     # The default (10, each wait twice the last) keeps an unreachable bucket
     # out of the log for minutes; the next pass retries anyway.
     export RCLONE_LOW_LEVEL_RETRIES=3
-    # Written by offsite-loop after each good pass, for its healthcheck.
+    # Renewed by offsite-loop on progress, for its healthcheck.
     MARKER="${TMPDIR:-/tmp}/nexo-offsite-ok"
+    # .part objects of failed uploads that could not be deleted either.
+    LEFT="${TMPDIR:-/tmp}/nexo-offsite-left"
 }
 
 # Lists, ciphertext and tool errors; emptied first, a killed run may have left
@@ -425,23 +427,37 @@ retention() {
 # complete or not at all).
 offsite_upload() {
     start="$(date +%s)"
+    # An earlier try of this backup left its .part behind: that goes first, or
+    # every retry would add another. Known to be ours, so whatever its age.
+    if [ -f "$LEFT" ]; then
+        while read -r left; do
+            case "$left" in "$1.age."*) ;; *) continue ;; esac
+            grep -qF "$left " "$work/lsf" || continue
+            interruptible rclone deletefile "$REMOTE/$left" 2>"$work/err" ||
+                offsite_failed "removing the unfinished upload of an earlier try, not adding another: $left" || return 1
+        done <"$LEFT"
+    fi
     rm -rf "$work/up"
     mkdir "$work/up" || return 1
     random="$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
     part="$1.age.$random.part"
     interruptible age -r "$NEXO_OFFSITE_RECIPIENT" -o "$work/up/$part" "$DIR/$1" 2>"$work/err" ||
         offsite_failed "off-host copy $1.age" || return 1
-    interruptible rclone copyto "$work/up/$part" "$REMOTE/$part" 2>"$work/err" ||
-        offsite_failed "off-host copy $1.age" || return 1
-    # --ignore-checksum: that check, after the copy, deletes the final object
-    # if another pass has just stored its own (encrypted anew, so different).
+    # --ignore-checksum: that check, after the second copy, deletes the final
+    # object if another pass has just stored its own (encrypted anew, so
+    # different).
     up_rc=0
-    { interruptible rclone check --one-way "$work/up" "$REMOTE" &&
+    { interruptible rclone copyto "$work/up/$part" "$REMOTE/$part" &&
+        interruptible rclone check --one-way "$work/up" "$REMOTE" &&
         interruptible rclone copyto --ignore-existing --ignore-checksum "$REMOTE/$part" "$REMOTE/$1.age"; } \
         >/dev/null 2>"$work/err" || { up_rc=1; offsite_failed "off-host copy $1.age" || true; }
-    # Best effort: offsite_sweep removes what is left.
-    interruptible rclone deletefile "$REMOTE/$part" 2>/dev/null || log "warning: could not remove the temporary $part"
+    # Always, even if the upload failed: it may have been stored all the same.
+    # If it was not, there is nothing to delete, and nothing to report.
+    if ! interruptible rclone deletefile "$REMOTE/$part" 2>/dev/null; then
+        if [ "$up_rc" = 0 ]; then log "warning: could not remove the temporary $part"; else echo "$part" >>"$LEFT"; fi
+    fi
     [ "$up_rc" = 0 ] || return 1
+    [ -z "$in_loop" ] || : >"$MARKER"
     log "ok off-host copy $1.age ($(wc -c <"$work/up/$part" | tr -d ' ') bytes, $(($(date +%s) - start))s, $REMOTE)"
     rm -rf "$work/up"
 }
@@ -451,16 +467,20 @@ offsite_upload() {
 offsite_sweep() {
     grep -qE "^$BACKUP_NAME\.age\.[0-9a-f]+\.part " "$work/lsf" || return 0
     interruptible rclone delete --max-depth 1 --min-age 1d --include '/nexo-*.dump.age.*.part' "$REMOTE" 2>"$work/err" ||
-        offsite_failed "removing old unfinished uploads"
+        offsite_failed "removing old unfinished uploads" || return 1
+    offsite_ls
 }
 
-# Upload the stored backups that retention keeps and the bucket lacks, newest
-# first; only once all are there, delete the copies retention drops and old
-# unfinished uploads. The bucket itself is the record of what is done, so
-# whatever failed is simply retried by the next call. Local backups are only
-# read.
+# Remove old unfinished uploads (first: they may be what fills the bucket);
+# upload the stored backups that retention keeps and the bucket lacks, newest
+# first; only once all are there, delete the copies retention drops. The
+# bucket itself is the record of what is done, so whatever failed is simply
+# retried by the next call. Local backups are only read.
 offsite_sync() {
     offsite_ls || return 1
+    # A failure here does not hold back the uploads, only the final result.
+    sweep_failed=
+    offsite_sweep || sweep_failed=1
     sed 's/\.age .*//' "$work/remote" >"$work/have"
     { names "" | grep -E "^$BACKUP_NAME\$" || true; cat "$work/have"; } |
         LC_ALL=C sort -u | LC_ALL=C sort -r -t- -k3 | retention >"$work/plan" || return 1
@@ -480,8 +500,8 @@ offsite_sync() {
             offsite_failed "pruning the off-host copy $name.age" || return 1
         pruned=$((pruned + 1))
     done <"$work/plan"
-    offsite_sweep || return 1
     [ "$uploaded$pruned" = 00 ] || log "off-host: uploaded $uploaded, pruned $pruned (keeping $KEEP_DAILY daily, $KEEP_WEEKLY weekly, $KEEP_DAILY manual)"
+    [ -z "$sweep_failed" ]
 }
 
 # One pass at a time on this host: the service and `backup.sh --offsite-sync`
@@ -501,7 +521,9 @@ offsite_pass() {
     return "$pass_rc"
 }
 
+in_loop= # set in offsite-loop: only its progress counts for the healthcheck
 offsite_loop() {
+    in_loop=1
     log "off-host copies to $REMOTE at $NEXO_OFFSITE_ENDPOINT, looking for new backups every ${POLL}s"
     while :; do
         if offsite_pass; then
@@ -513,19 +535,20 @@ offsite_loop() {
     done
 }
 
-# Healthcheck of the offsite service: fails when no pass of the loop has
-# succeeded for 6 x NEXO_OFFSITE_POLL (30 minutes): key revoked, bucket full
-# or unreachable, or one upload taking longer than that. With invalid settings
+# Healthcheck of the offsite service: fails when, for 6 x NEXO_OFFSITE_POLL
+# (30 minutes), the loop has neither completed a pass nor stored a verified
+# copy: key revoked, bucket full or unreachable, or one single upload taking
+# longer than that. A long pass that keeps storing copies is healthy. With invalid settings
 # offsite_config has already failed. Prints one line for `docker inspect`.
 offsite_check_fresh() {
     limit=$((6 * POLL))
-    [ -f "$MARKER" ] || { echo "no good pass yet; see the FAILED lines in the log"; return 1; }
+    [ -f "$MARKER" ] || { echo "no good pass yet, nor a verified upload; see the FAILED lines in the log"; return 1; }
     age=$(($(date +%s) - $(stat -c %Y "$MARKER")))
     if [ "$age" -gt "$limit" ]; then
-        echo "stale: last good pass ${age}s ago (limit ${limit}s = 6 x NEXO_OFFSITE_POLL); see the FAILED lines in the log"
+        echo "stale: last good pass or verified upload ${age}s ago (limit ${limit}s = 6 x NEXO_OFFSITE_POLL); see the FAILED lines in the log"
         return 1
     fi
-    echo "ok: last good pass ${age}s ago (limit ${limit}s)"
+    echo "ok: last good pass or verified upload ${age}s ago (limit ${limit}s)"
 }
 
 # offsite_fetch NAME: the decrypted dump on stdout; the private key comes on
