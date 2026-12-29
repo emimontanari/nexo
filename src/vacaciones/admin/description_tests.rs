@@ -92,7 +92,7 @@ async fn only_an_admin_saves_a_description(pool: sqlx::PgPool) {
     ]);
     let leader = login(&app, "lider@nexo.test").await;
     let (status, _, text) = post(&app, UpdateLeaveType::PATH, &body, Some(&leader)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(
         text.contains("No tenés permisos para esta acción."),
         "{text}"

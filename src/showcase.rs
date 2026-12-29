@@ -1760,7 +1760,7 @@ mod tests {
                 Some(&session),
             )
             .await;
-            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
             let text = body_text(response).await;
             assert!(text.contains(DENIED), "{email}: role guard, got {text}");
         }
@@ -1777,7 +1777,7 @@ mod tests {
         assert!(!body.contains(">Componentes</h1>"));
 
         let response = form_post(app.clone(), ComponentsAccess::PATH, String::new(), None).await;
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         let text = body_text(response).await;
         assert!(text.contains("Necesitás iniciar sesión."), "got {text}");
 

@@ -60,7 +60,11 @@ async fn only_admins_preview_and_import_and_the_confirm_writes(pool: sqlx::PgPoo
     ] {
         for (path, body) in [(PreviewSheet::PATH, &preview), (ImportSheet::PATH, &import)] {
             let (status, text) = post_json(&app, path, body, session).await;
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}: {text}");
+            assert_eq!(
+                status,
+                crate::refusals::status_of(expected),
+                "{path}: {text}"
+            );
             assert!(text.contains(expected), "{path} as {session:?}: {text}");
         }
     }
@@ -98,7 +102,7 @@ async fn a_file_up_to_one_megabyte_reaches_the_check(pool: sqlx::PgPool) {
     content.push(' ');
     let body = leptos::serde_json::json!({"kind": "Balances", "content": content});
     let (status, text) = post_json(&app, PreviewSheet::PATH, &body, Some(&admin)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(text.contains(FILE_TOO_BIG), "{text}");
 }
 

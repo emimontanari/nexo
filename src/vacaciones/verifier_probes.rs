@@ -131,7 +131,7 @@ async fn http_only_the_owner_cancels_a_pending_request(pool: sqlx::PgPool) {
     ] {
         let session = login(&app, email).await;
         let (status, text) = cancel_over(&app, &session, &id.to_string()).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{email}: {text}");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{email}: {text}");
         assert!(text.contains(CANNOT_CANCEL), "{email}: {text}");
         assert_eq!(audit(&pool, id).await, untouched, "{email} wrote nothing");
     }
@@ -167,7 +167,7 @@ async fn http_only_the_owner_cancels_a_pending_request(pool: sqlx::PgPool) {
 
     // Twice: no longer pending, denied like any resolved request.
     let (status, text) = cancel_over(&app, &rita, &id.to_string()).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert!(text.contains(CANNOT_CANCEL), "{text}");
 
     // Unknown, malformed and other-tenant ids: one generic not-found
@@ -176,7 +176,7 @@ async fn http_only_the_owner_cancels_a_pending_request(pool: sqlx::PgPool) {
     let (_, other_tenant) = org_b_request(&pool).await;
     for raw in ["no-es-un-uuid", unknown.as_str(), &other_tenant.to_string()] {
         let (status, text) = cancel_over(&app, &rita, raw).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{raw}: {text}");
+        assert_eq!(status, StatusCode::NOT_FOUND, "{raw}: {text}");
         assert!(text.contains(NOT_FOUND), "{raw}: {text}");
         assert!(!text.contains(CANNOT_CANCEL), "{raw}: {text}");
     }
@@ -211,7 +211,7 @@ async fn http_resolved_requests_survive_and_never_overwrite_a_cancel(pool: sqlx:
         .await;
         let before = audit(&pool, id).await;
         let (code, text) = cancel_over(&app, &rita, &id.to_string()).await;
-        assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR, "{status}: {text}");
+        assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{status}: {text}");
         assert!(text.contains(CANNOT_CANCEL), "{status}: {text}");
         assert_eq!(audit(&pool, id).await, before, "{status}: nothing written");
     }
@@ -224,7 +224,7 @@ async fn http_resolved_requests_survive_and_never_overwrite_a_cancel(pool: sqlx:
     let lidia = login(&app, "lidia@nexo.test").await;
     let body = form_body(&[("id", &id.to_string()), ("approve", "true")]);
     let (code, _, text) = post(&app, DecideLeave::PATH, &body, Some(&lidia)).await;
-    assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert!(text.contains("La solicitud ya fue resuelta."), "{text}");
     assert_eq!(status_of(&pool, id).await, "cancelled", "the cancel stands");
 }

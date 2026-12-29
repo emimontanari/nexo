@@ -646,11 +646,7 @@ async fn zz_s3_request_rules(pool: sqlx::PgPool) {
                 )
                 .await;
                 if level == "block" {
-                    assert_eq!(
-                        st,
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "{rule} {who}: {body}"
-                    );
+                    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{rule} {who}: {body}");
                     let expected = format!("No se puede pedir: {text}");
                     assert!(
                         body.contains(&expected),
@@ -706,7 +702,7 @@ async fn zz_s3_request_rules(pool: sqlx::PgPool) {
             Some(session),
         )
         .await;
-        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
         assert!(body.contains(&all_text), "{who}: {body}\n{all_text}");
         assert_eq!(request_count(&pool).await, before);
         report.push(format!("all4 {who}: {body}"));
@@ -954,7 +950,7 @@ async fn zz_auth_and_validation(pool: sqlx::PgPool) {
     ] {
         for (path, body) in &calls {
             let (st, _, text) = post(&app, path, body, session).await;
-            assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{path}");
+            assert_eq!(st, crate::refusals::status_of(expected), "{path}");
             assert!(text.contains(expected), "{path} {session:?}: {text}");
             assert!(
                 !text.contains("block") && !text.contains("45"),
@@ -1064,7 +1060,7 @@ async fn zz_auth_and_validation(pool: sqlx::PgPool) {
         let (st, _, text) = post(&app, path, body, Some(&admin)).await;
         assert_eq!(
             st,
-            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::UNPROCESSABLE_ENTITY,
             "{path} {body}: {text}"
         );
         assert!(text.contains(msg), "{path} {body}: {text}");
