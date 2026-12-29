@@ -55,7 +55,7 @@ mod tests {
 
     /// Every data table created after 0010, which therefore holds no
     /// legacy row.
-    const LATER_DATA_TABLES: [&str; 15] = [
+    const LATER_DATA_TABLES: [&str; 19] = [
         "shift_patterns",
         "shift_pattern_days",
         // 0036: the schedule of a person (manual entries and pattern
@@ -80,6 +80,12 @@ mod tests {
         // 0048: whom a publication is addressed to.
         "audiences",
         "audience_values",
+        // 0056: who viewed each publication.
+        "post_views",
+        // 0057: the polls of the publications, their options and votes.
+        "polls",
+        "poll_options",
+        "poll_votes",
     ];
 
     /// Rows written the pre-0010 way (no tenant_id), one or more per data
@@ -259,6 +265,16 @@ mod tests {
         // a publication is addressed to from its área (`department_id`) to
         // its audience (`audience_id`): checked below. 0049 adds whether it
         // announces a recognition (`automatic`), false for this one (below).
+        // 0050 adds when it was last edited (`edited_at`), empty (below),
+        // and 0051 the same of a comment. 0052 adds the place of a pinned
+        // one (`pin_seq`), empty: this one is not (below). 0053 adds the
+        // place of each in the feed (`seq`), the first for this one (below).
+        // 0054 adds which of the six a reaction is (`kind`): 👍 (below).
+        // 0055 adds the place of a comment (`seq`), the first for this one,
+        // and which one it is a reply to (`parent_id` and the two columns of
+        // its key), none (below). 0057 adds whether a publication has a poll
+        // (`has_poll`), false for this one (below), and 0058 when a scheduled
+        // one comes out (`publish_at`), empty (below).
         let fingerprint = |table: &'static str| {
             let pool = pool.clone();
             let row = match table {
@@ -276,7 +292,15 @@ mod tests {
                 }
                 "departments" => "(to_jsonb(t) - 'max_absent' - 'description')",
                 "attendance_events" => "(to_jsonb(t) - 'workplace' - 'voided_at')",
-                "posts" => "(to_jsonb(t) - 'department_id' - 'audience_id' - 'automatic')",
+                "posts" => {
+                    "(to_jsonb(t) - 'department_id' - 'audience_id' - 'automatic' - 'edited_at' \
+                      - 'pin_seq' - 'seq' - 'has_poll' - 'publish_at')"
+                }
+                "post_comments" => {
+                    "(to_jsonb(t) - 'edited_at' - 'seq' - 'parent_id' - 'is_reply' \
+                      - 'parent_is_reply')"
+                }
+                "post_reactions" => "(to_jsonb(t) - 'kind')",
                 // 0033 adds the template's colour and archive trail, 0034
                 // its description; the seeded rows keep every other column.
                 "shifts" => "(to_jsonb(t) - 'color' - 'archived_at' - 'description')",
@@ -463,6 +487,59 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(automatic, 0);
+        // 0050 and 0051: nothing could be edited before them.
+        let edited: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM posts WHERE edited_at IS NOT NULL), \
+                    (SELECT COUNT(*) FROM post_comments WHERE edited_at IS NOT NULL)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(edited, (0, 0));
+        // 0052: nothing was pinned (those that were, in
+        // `crate::comms::migration_0052_tests`).
+        let pinned: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM posts WHERE pin_seq IS NOT NULL")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(pinned, 0);
+        // 0053: the only one is the first (the order of several, in
+        // `crate::comms::migration_0053_tests`).
+        let places: Vec<i64> = sqlx::query_scalar("SELECT seq FROM posts")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(places, [1]);
+        // 0054: the only reaction was a «me gusta».
+        let kinds: Vec<String> = sqlx::query_scalar("SELECT kind FROM post_reactions")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(kinds, ["like"]);
+        // 0055: the only comment is the first, and a reply to none (the order
+        // of several, in `crate::comms::migration_0055_tests`).
+        let comments: Vec<(i64, Option<Uuid>, bool)> =
+            sqlx::query_as("SELECT seq, parent_id, is_reply FROM post_comments")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(comments, [(1, None, false)]);
+        // 0057: nothing had a poll before it.
+        let polls: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM posts WHERE has_poll), (SELECT COUNT(*) FROM polls)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(polls, (0, 0));
+        // 0058: nothing was scheduled before it (`places`, above: it has one).
+        let scheduled: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM posts WHERE publish_at IS NOT NULL")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(scheduled, 0);
         let (openings, cancellations): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM employees WHERE opening_leave_days <> 0), \
                     (SELECT COUNT(*) FROM leave_requests \

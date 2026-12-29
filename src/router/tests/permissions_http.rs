@@ -21,7 +21,7 @@ use crate::turnos::assignment::ScheduleWeek;
 use crate::vacaciones::absences::AreaAbsences;
 
 /// Saves Colaborador's permissions as the roles screen does (JSON).
-async fn save_collaborator(app: axum::Router, session: &str, granted: &[Permission]) {
+pub(super) async fn save_collaborator(app: axum::Router, session: &str, granted: &[Permission]) {
     let keys: Vec<String> = granted
         .iter()
         .map(|permission| format!("\"{}\"", Permission::key(*permission)))
@@ -123,7 +123,7 @@ async fn a_revoked_permission_leaves_the_collaborators_screens_until_granted_bac
             "/panel/muro",
             ">Comentar<",
             ToggleReaction::PATH,
-            "post_id=no-existe",
+            "post_id=no-existe&kind=like",
         ),
         (
             Permission::Celebrations,

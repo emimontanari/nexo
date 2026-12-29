@@ -6,7 +6,7 @@
 use uuid::Uuid;
 
 /// Applies the migrations from `first` to `last` on the database of `pool`.
-async fn migrate(pool: &sqlx::PgPool, first: i64, last: i64) {
+pub(super) async fn migrate(pool: &sqlx::PgPool, first: i64, last: i64) {
     let migrator = sqlx::migrate!("./migrations");
     let mut applied = 0;
     for migration in migrator

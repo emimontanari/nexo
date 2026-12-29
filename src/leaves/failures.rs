@@ -17,7 +17,9 @@ use uuid::Uuid;
 /// permisos…", "Saldo insuficiente…"); the text of a database or internal
 /// error starts in lower case ("error returned from database…", "pool
 /// timed out…", "internal: …"), and the other kinds of error are
-/// transport failures.
+/// transport failures. The browser tells them apart the same way
+/// (`crate::muro::refusal::refused`), where this module does not exist; its
+/// tests check that both agree.
 pub fn is_refusal(err: &ServerFnError) -> bool {
     match err {
         ServerFnError::ServerError(message) => {

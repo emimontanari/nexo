@@ -1458,7 +1458,46 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 || x.as_str() == "posts|audience_id|uuid"
                 // 0049 (moderating the wall, T2 of `muro-interaccion`) too:
                 // whether a publication announces a recognition.
-                || x.as_str() == "posts|automatic|boolean"),
+                || x.as_str() == "posts|automatic|boolean"
+                // 0050 (editing a publication, T3 of the same) too: when it
+                // was last edited.
+                || x.as_str() == "posts|edited_at|timestamp with time zone"
+                // 0051 (editing a comment, T4 of the same) too: when it was
+                // last edited.
+                || x.as_str() == "post_comments|edited_at|timestamp with time zone"
+                // 0052 (pinning a publication, T5 of the same) too: its
+                // place among the pinned ones; its sequence and CHECK add no
+                // other column.
+                || x.as_str() == "posts|pin_seq|bigint"
+                // 0053 (the feed in pages, T6 of the same) too: the place
+                // of a publication in the feed; its sequence, unique key and
+                // index add no other column.
+                || x.as_str() == "posts|seq|bigint"
+                // 0054 (the six reactions, T7 of the same) too: which of
+                // them each one is; its CHECK adds no other column.
+                || x.as_str() == "post_reactions|kind|text"
+                // 0055 (the replies to a comment, T8 of the same) too: the
+                // place of a comment, the one it is a reply to, and the two
+                // columns of its key that say the level of each; its
+                // sequence, unique keys and index add no other column.
+                || x.as_str() == "post_comments|seq|bigint"
+                || x.as_str() == "post_comments|parent_id|uuid"
+                || x.as_str() == "post_comments|is_reply|boolean"
+                || x.as_str() == "post_comments|parent_is_reply|boolean"
+                // 0056 (who viewed each publication, T9 of the same) too:
+                // its table; the unique key it needs in `posts` adds no
+                // other column.
+                || x.starts_with("post_views|")
+                // 0057 (the polls, T10 of the same) too: whether a
+                // publication has one, and its three tables; its keys and
+                // CHECKs add no other column.
+                || x.as_str() == "posts|has_poll|boolean"
+                || x.starts_with("polls|")
+                || x.starts_with("poll_options|")
+                || x.starts_with("poll_votes|")
+                // 0058 (scheduling a publication, T12 of the same) too: when
+                // it comes out; its CHECKs and index add no other column.
+                || x.as_str() == "posts|publish_at|timestamp with time zone"),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).

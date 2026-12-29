@@ -29,14 +29,14 @@ macro_rules! as_user {
 /// Company A of [`World`], where Norte (of an axis everybody sees) has ana
 /// ("Plain") and beto ("EmployeeWithReports"): lucas, the leader, does not
 /// read what is addressed to it.
-struct Fixture {
-    pool: sqlx::PgPool,
-    w: World,
+pub(super) struct Fixture {
+    pub(super) pool: sqlx::PgPool,
+    pub(super) w: World,
     norte: ValueKey,
 }
 
 impl Fixture {
-    async fn new(pool: &sqlx::PgPool) -> Self {
+    pub(super) async fn new(pool: &sqlx::PgPool) -> Self {
         let w = World::build(pool).await;
         let token = &w.get(Situation::Admin).token;
         let axis = in_session(pool, token, || {
@@ -61,14 +61,23 @@ impl Fixture {
     }
 
     /// A publication of `kind` by ana, to Norte or to the whole company,
-    /// with a comment of beto and the reactions of ana and beto.
-    async fn publication(&self, kind: &str, to_norte: bool) -> Uuid {
+    /// with a comment of beto, the reactions of ana and beto, and his view.
+    pub(super) async fn publication(&self, kind: &str, to_norte: bool) -> Uuid {
         let f = self;
         let audience = to_norte.then(|| Audience::of(vec![f.norte]).to_field());
         let id = as_user!(
             f,
             Admin,
-            create_post(kind.into(), "Hola".into(), None, audience, None, None)
+            create_post(
+                kind.into(),
+                "Hola".into(),
+                None,
+                audience,
+                None,
+                None,
+                None,
+                None
+            )
         )
         .unwrap();
         // Only Administrador publishes news; whoever stops being one keeps
@@ -82,20 +91,27 @@ impl Fixture {
         as_user!(
             f,
             EmployeeWithReports,
-            add_comment(id.to_string(), "Bien".into())
+            add_comment(id.to_string(), "Bien".into(), None)
         )
         .unwrap();
-        as_user!(f, EmployeeWithReports, toggle_reaction(id.to_string())).unwrap();
-        as_user!(f, Plain, toggle_reaction(id.to_string())).unwrap();
+        as_user!(
+            f,
+            EmployeeWithReports,
+            toggle_reaction(id.to_string(), "love".into())
+        )
+        .unwrap();
+        as_user!(f, Plain, toggle_reaction(id.to_string(), "like".into())).unwrap();
+        as_user!(f, EmployeeWithReports, record_views(vec![id])).unwrap();
         id
     }
 
     /// Every row a publication is made of, as stored.
-    async fn stored(&self) -> Vec<String> {
+    pub(super) async fn stored(&self) -> Vec<String> {
         sqlx::query_scalar(
             "SELECT 'post ' || to_jsonb(p)::text FROM posts p \
              UNION ALL SELECT 'comment ' || to_jsonb(c)::text FROM post_comments c \
              UNION ALL SELECT 'reaction ' || to_jsonb(r)::text FROM post_reactions r \
+             UNION ALL SELECT 'view ' || to_jsonb(v)::text FROM post_views v \
              UNION ALL SELECT 'audience ' || to_jsonb(a)::text FROM audiences a \
              UNION ALL SELECT 'value ' || to_jsonb(v)::text FROM audience_values v \
              ORDER BY 1",
@@ -109,25 +125,37 @@ impl Fixture {
     async fn reads(&self, who: Situation, kind: &str) -> Vec<Uuid> {
         let token = &self.w.get(who).token;
         let feed = if kind == "news" {
-            in_session(&self.pool, token, news_feed).await
+            in_session(&self.pool, token, || news_feed(None)).await
         } else {
-            in_session(&self.pool, token, wall_feed).await
+            in_session(&self.pool, token, || wall_feed(None)).await
         };
-        feed.unwrap().into_iter().map(|post| post.id).collect()
+        feed.unwrap().rows.into_iter().map(|post| post.id).collect()
     }
 
     /// Gives `role` its defaults and «Moderar el muro», or only its
     /// defaults, as the roles screen does.
-    async fn moderation(&self, role: SystemRole, granted: bool) {
+    pub(super) async fn moderation(&self, role: SystemRole, granted: bool) {
+        self.grant(role, MODERATE, granted).await;
+    }
+
+    /// Gives `role` its defaults, with the permission `key` or without it,
+    /// as the roles screen does.
+    pub(super) async fn grant(&self, role: SystemRole, key: &str, granted: bool) {
         let f = self;
         let mut keys: Vec<String> = Permission::all()
-            .filter(|p| p.default_for(role))
+            .filter(|p| p.default_for(role) && p.key() != key)
             .map(|p| p.key().to_owned())
             .collect();
         if granted {
-            keys.push(MODERATE.into());
+            keys.push(key.into());
         }
         as_user!(f, Admin, save_role_permissions(role, keys)).unwrap();
+    }
+
+    /// Takes `person` out of Norte.
+    pub(super) async fn leaves_norte(&self, person: Uuid) {
+        let f = self;
+        as_user!(f, Admin, remove_person(f.norte, person)).unwrap();
     }
 }
 
@@ -142,12 +170,12 @@ async fn its_author_deletes_it_and_nobody_else(pool: sqlx::PgPool, kind: &str) {
     let rest = f.stored().await;
     assert_eq!(
         rest.len(),
-        6,
-        "a post, a comment, two reactions, an audience and its value: {rest:?}"
+        7,
+        "a post, a comment, two reactions, a view, an audience and its value: {rest:?}"
     );
     let id = f.publication(kind, true).await;
     let whole = f.stored().await;
-    assert_eq!(whole.len(), 12);
+    assert_eq!(whole.len(), 14);
 
     // Beto reads it, but it is not theirs. Who does not read it is told
     // the same as of one that does not exist: lucas, an account without a
@@ -302,6 +330,8 @@ async fn the_post_of_a_recognition_is_deleted_only_by_moderators(pool: sqlx::PgP
         create_post(
             "post".into(),
             "🏆 Felicitaciones".into(),
+            None,
+            None,
             None,
             None,
             None,
