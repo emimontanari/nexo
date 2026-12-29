@@ -37,6 +37,9 @@ pub mod vacaciones;
 pub mod router;
 
 #[cfg(feature = "ssr")]
+pub mod security_headers;
+
+#[cfg(feature = "ssr")]
 pub mod seed;
 
 #[cfg(feature = "hydrate")]

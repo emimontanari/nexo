@@ -25,6 +25,9 @@ use leptos_router::{
 };
 
 pub fn shell(options: LeptosOptions) -> impl IntoView {
+    #[cfg(feature = "ssr")]
+    crate::security_headers::protect_page();
+
     view! {
         <!DOCTYPE html>
         <html lang="es">

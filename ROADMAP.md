@@ -21,21 +21,23 @@ marca de dónde salió la idea. Este documento es el backlog vivo del proyecto; 
 
 ## Hardening de seguridad (de las revisiones nativas) → [Issue #2](https://github.com/emimontanari/nexo/issues/2)
 
-- [ ] Cookie de sesión con flag `Secure` (tras servir tras HTTPS en el deploy real).
-- [ ] Equalizar timing del login: verificar contra un hash dummy cuando el email
+Lo que falta de seguridad para el piloto está en [`odd/tasks/piloto.md`](odd/tasks/piloto.md).
+
+- [x] Cookie de sesión con flag `Secure` (tras servir tras HTTPS en el deploy real).
+- [x] Equalizar timing del login: verificar contra un hash dummy cuando el email
       no existe (hoy responde más rápido → enumera usuarios).
-- [ ] Rate-limit en `/api/login` (protección de fuerza bruta).
-- [ ] Persistir hash del token de sesión (hoy plaintext en `sessions`; un dump de
+- [x] Rate-limit en `/api/login` (protección de fuerza bruta).
+- [x] Persistir hash del token de sesión (hoy plaintext en `sessions`; un dump de
       DB entrega sesiones vivas).
-- [ ] Purge de sesiones expiradas (hoy solo se filtran en el lookup, nunca se borran).
-- [ ] Guard "ya resuelta" en `decide_leave` y `decide_redemption` (re-decidir una
+- [x] Purge de sesiones expiradas (hoy solo se filtran en el lookup, nunca se borran).
+- [x] Guard "ya resuelta" en `decide_leave` y `decide_redemption` (re-decidir una
       fila resuelta; los saldos son status-computed así que no corrompe, pero el
       guard corresponde).
-- [ ] Rechazo explícito (no silent-success) en `save_employee`/`deactivate_employee`
+- [x] Rechazo explícito (no silent-success) en `save_employee`/`deactivate_employee`
       con id inexistente; seed atómico (transacción); filtro de inactivos en el
       organigrama; bloqueo server-side de reacciones/comentarios por UUID sobre
       posts no visibles (hoy gobierna la UI).
-- [ ] Test HTTP completo del flujo login/logout (cookies) en el router de tests.
+- [x] Test HTTP completo del flujo login/logout (cookies) en el router de tests.
 
 ## Comunicación interna (following-ups del módulo) → [Issue #3](https://github.com/emimontanari/nexo/issues/3)
 
