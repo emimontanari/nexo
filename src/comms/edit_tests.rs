@@ -43,7 +43,10 @@ impl Fixture {
     ) -> Result<(), ServerFnError> {
         let token = &self.w.get(who).token;
         let (body, title) = (body.to_owned(), title.map(str::to_owned));
-        in_session(&self.pool, token, || edit_post(id.to_string(), body, title)).await
+        let edit = || edit_post(id.to_string(), body, title, None);
+        let edited = in_session(&self.pool, token, edit).await?;
+        assert_eq!(edited, None, "it has no poll");
+        Ok(())
     }
 
     /// The feed of `kind` as `who` reads it.
@@ -129,7 +132,7 @@ async fn its_author_edits_it_and_nobody_else(pool: sqlx::PgPool, kind: &str) {
         ("signed out", "no-session".into(), SIGNED_OUT),
     ] {
         let answer = in_session(&pool, &token, || {
-            edit_post(id.to_string(), "Otra cosa".into(), None)
+            edit_post(id.to_string(), "Otra cosa".into(), None, None)
         })
         .await;
         assert_eq!(refusal(answer), why, "{who}");
@@ -139,7 +142,7 @@ async fn its_author_edits_it_and_nobody_else(pool: sqlx::PgPool, kind: &str) {
     assert_eq!(refusal(answer), GONE);
     let token = session(Situation::Plain);
     let answer = in_session(&pool, &token, || {
-        edit_post("no-es-un-id".into(), "Chau".into(), None)
+        edit_post("no-es-un-id".into(), "Chau".into(), None, None)
     })
     .await;
     assert_eq!(refusal(answer), "Id inválido.");
@@ -233,7 +236,13 @@ async fn an_author_who_may_no_longer_publish_does_not_edit(pool: sqlx::PgPool) {
     for id in ids {
         let answer = f.edit(Situation::Plain, id, "Chau", None).await;
         assert_eq!(refusal(answer), SIGNED_OUT);
-        let answer = ssr::edit_post_for(&pool, &ana, &grants, id, "Chau", None).await;
+        let edit = ssr::Edit {
+            body: "Chau",
+            title: None,
+            poll: None,
+            now: chrono::DateTime::UNIX_EPOCH,
+        };
+        let answer = ssr::edit_post_for(&pool, &ana, &grants, id, edit).await;
         assert_eq!(refusal(answer), "Tu legajo no está activo.");
         assert_eq!(f.stored().await, whole);
     }
@@ -440,6 +449,10 @@ fn news_item() -> PostView {
         reactions: Vec::new(),
         my_reaction: None,
         comment_count: 0,
+        views: 0,
+        readers: false,
+        unseen: false,
+        poll: None,
         comments: Thread::default(),
     }
 }

@@ -7,7 +7,7 @@
 
 use std::iter::successors;
 
-use leptos::prelude::{document, window};
+use leptos::prelude::{document, request_animation_frame, window, Effect};
 use leptos::wasm_bindgen::{JsCast, JsValue};
 use leptos::web_sys::js_sys::{Array, Function, Object, Reflect};
 use leptos::web_sys::{Element, HtmlElement};
@@ -17,7 +17,7 @@ use super::target::card_id;
 
 /// How much of the top of the window the bar of the shell covers
 /// (`--spacing-topbar`), in pixels.
-const TOP_BAR: f64 = 72.0;
+pub(super) const TOP_BAR: f64 = 72.0;
 
 /// What has the focus, for it to be found once the cards are built again.
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +57,15 @@ pub(super) enum Focus {
     Returns(Held),
     /// The element of this id.
     Goes(String),
+    /// The element of this id, and the page does not move: the title of the
+    /// one the reader arrived at, or the text of what they just sent.
+    Arrives(String),
+}
+
+/// Who has the focus on arriving at the element `id`, found in `held` (none:
+/// nowhere, as what took the reader there is gone).
+fn arriving(id: &str, held: Option<Held>) -> Option<Focus> {
+    held.is_none().then(|| Focus::Arrives(id.to_owned()))
 }
 
 /// Who has the focus after an action that gives it to `awaited`, when its
@@ -101,8 +110,23 @@ pub(super) fn give(to: Option<Focus>) {
         }),
         Some(Focus::Returns(held)) => restore(&held, focus_in_sight),
         Some(Focus::Goes(id)) => focus(&id),
+        Some(Focus::Arrives(id)) => focus_still(&id),
         None => {}
     }
+}
+
+/// Gives the focus to `title`, the id of that of the page being built, once
+/// it is there ([`arriving`]).
+pub(super) fn arrive(title: &'static str) {
+    // Only the browser runs it.
+    Effect::new(move |_| take_lost(title));
+}
+
+/// Gives the focus to the element `id` once what is being drawn is in the
+/// page, if nothing else has it by then, without moving the page
+/// ([`arriving`]).
+pub(super) fn take_lost(id: &'static str) {
+    request_animation_frame(move || give(arriving(id, held())));
 }
 
 /// Gives the focus back, as `focus` does, to what had it, when it was built
@@ -163,6 +187,12 @@ pub(super) fn focus(id: &str) {
     }
 }
 
+/// [`focus`], once what is being drawn is in the page.
+pub(super) fn after_drawn(id: impl Into<String>) {
+    let id = id.into();
+    request_animation_frame(move || focus(&id));
+}
+
 /// Gives the focus to `element`, and moves the page to it only when it is out
 /// of sight.
 fn focus_in_sight(element: &HtmlElement) {
@@ -209,6 +239,20 @@ fn overlaps(top: f64, bottom: f64, height: f64) -> bool {
     top < bottom && bottom > TOP_BAR && top < height
 }
 
+/// Whether half of `element` is in sight ([`half_shows`]).
+pub(super) fn half_in_sight(element: &HtmlElement) -> bool {
+    edges(element).is_some_and(|(top, bottom, window)| half_shows(top, bottom, window))
+}
+
+/// Whether half of something from `top` to `bottom` shows in a window of
+/// `height`, under the bar; of something taller than that, whether it fills
+/// half of it.
+fn half_shows(top: f64, bottom: f64, height: f64) -> bool {
+    let shows = bottom.min(height) - top.max(TOP_BAR);
+    let whole = (bottom - top).min(height - TOP_BAR);
+    overlaps(top, bottom, height) && shows >= whole / 2.0
+}
+
 /// `focus({ preventScroll: true })`, through `Reflect`, so no extra `web-sys`
 /// feature is needed; `None` when it cannot be asked.
 fn focus_in_place(element: &HtmlElement) -> Option<()> {
@@ -218,7 +262,7 @@ fn focus_in_place(element: &HtmlElement) -> Option<()> {
     Some(())
 }
 
-fn method(target: &JsValue, name: &str) -> Option<Function> {
+pub(super) fn method(target: &JsValue, name: &str) -> Option<Function> {
     Reflect::get(target, &name.into()).ok()?.dyn_into().ok()
 }
 
@@ -277,6 +321,16 @@ mod tests {
         assert_eq!(next(None, None), None);
     }
 
+    /// The title takes it from nowhere, and the page stays where it is;
+    /// whoever is in a control by then stays there.
+    #[test]
+    fn the_title_takes_the_focus_on_arriving() {
+        let title = Some(Focus::Arrives("titulo".into()));
+        assert_eq!(arriving("titulo", None), title);
+        let menu = held(Some("menu"), "barra", None);
+        assert_eq!(arriving("titulo", Some(menu)), None);
+    }
+
     /// The picker, of 84 px, opens under its button as the design draws it,
     /// and over it when it would not fit there.
     #[test]
@@ -294,6 +348,32 @@ mod tests {
             (120.0, 152.0, 180.0, true),
         ] {
             assert_eq!(goes_over(top, bottom, window, 84.0), over, "{top} {window}");
+        }
+    }
+
+    /// In a window of 872 px, 800 under the bar.
+    #[test]
+    fn half_of_it_is_in_sight_or_it_fills_half_of_the_window() {
+        for (top, bottom, seen) in [
+            (300.0, 500.0, true),
+            // Cut by the lower edge, by the bar, and by less or more of half.
+            (772.0, 972.0, true),
+            (773.0, 973.0, false),
+            (-28.0, 172.0, true),
+            (-29.0, 171.0, false),
+            // Taller than the window.
+            (100.0, 3000.0, true),
+            (-2000.0, 3000.0, true),
+            (472.0, 3000.0, true),
+            (473.0, 3000.0, false),
+            (-3000.0, 471.0, false),
+            // Out of sight, and hidden.
+            (-400.0, -100.0, false),
+            (900.0, 1000.0, false),
+            (0.0, 0.0, false),
+            (300.0, 300.0, false),
+        ] {
+            assert_eq!(half_shows(top, bottom, 872.0), seen, "{top} {bottom}");
         }
     }
 

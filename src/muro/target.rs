@@ -7,12 +7,12 @@ use uuid::Uuid;
 
 use super::refusal::refused;
 use super::thread::Under;
-use crate::comms::{CommentView, PostView, COMMENT_NOT_FOUND, NOT_FOUND};
+use crate::comms::{CommentView, PollView, PostView, COMMENT_NOT_FOUND, NOT_FOUND};
 
 /// A publication or a comment, as it was when it was chosen.
 #[derive(Clone)]
 pub(crate) enum Target {
-    Post(PostView),
+    Post(Box<PostView>),
     Comment {
         comment: CommentView,
         /// The publication it is of, and whether that one is pinned.
@@ -23,7 +23,7 @@ pub(crate) enum Target {
 
 impl From<PostView> for Target {
     fn from(post: PostView) -> Self {
-        Target::Post(post)
+        Target::Post(Box::new(post))
     }
 }
 
@@ -43,8 +43,8 @@ impl Target {
     }
 
     /// It, once edited to say `title`, if it has one to edit, and `body`, as
-    /// the server keeps them.
-    pub fn saying(mut self, title: &str, body: &str) -> Self {
+    /// the server keeps them, and with the `poll` that it answered.
+    pub fn saying(mut self, title: &str, body: &str, poll: Option<PollView>) -> Self {
         let titled = self.title().is_some();
         let body = body.trim().to_owned();
         match &mut self {
@@ -53,6 +53,7 @@ impl Target {
                     post.title = Some(title.trim().to_owned());
                 }
                 post.body = body;
+                post.poll = poll;
                 post.edited = true;
             }
             Target::Comment { comment, .. } => {
@@ -71,6 +72,7 @@ impl Target {
                 if let Some(post) = posts.iter_mut().find(|post| post.id == new.id) {
                     post.title = new.title;
                     post.body = new.body;
+                    post.poll = new.poll;
                     post.edited = new.edited;
                 }
             }
@@ -95,6 +97,15 @@ impl Target {
     pub fn title(&self) -> Option<&str> {
         match self {
             Target::Post(post) => post.news_title(),
+            Target::Comment { .. } => None,
+        }
+    }
+
+    /// The poll of a publication that has one: an edit may change it while
+    /// [`PollView::editing`] says so, and may leave the text blank.
+    pub fn poll(&self) -> Option<&PollView> {
+        match self {
+            Target::Post(post) => post.poll.as_ref(),
             Target::Comment { .. } => None,
         }
     }

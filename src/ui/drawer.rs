@@ -287,6 +287,14 @@ fn tab_wrap(shift: bool, inside: bool, at_first: bool, at_last: bool) -> Option<
     }
 }
 
+/// Whether the focus, which is at `position` from an edge of the Tab order
+/// (`edge.compareDocumentPosition(focus)`), is that edge or `beyond` it: in
+/// something that takes the focus and Tab does not reach (`tabindex="-1"`),
+/// from where the browser would leave the dialog.
+fn at_edge(position: u16, beyond: u16) -> bool {
+    position == 0 || position & beyond != 0
+}
+
 /// What a key pressed while the focus is outside the panel does.
 #[derive(Debug, PartialEq, Eq)]
 enum OutsideKey {
@@ -322,8 +330,14 @@ pub(super) fn trap_tab(panel: &web_sys::Element, ev: &web_sys::KeyboardEvent) {
     let inside = active
         .as_ref()
         .is_some_and(|active| panel.contains(Some(active)));
-    let at_first = active.as_ref() == Some(&first);
-    let at_last = active.as_ref() == Some(&last);
+    let past = |edge: &web_sys::Element, beyond: u16| {
+        let position = |active| edge.compare_document_position(active);
+        active
+            .as_ref()
+            .is_some_and(|active| at_edge(position(active), beyond))
+    };
+    let at_first = past(&first, web_sys::Node::DOCUMENT_POSITION_PRECEDING);
+    let at_last = past(&last, web_sys::Node::DOCUMENT_POSITION_FOLLOWING);
     let target = match tab_wrap(ev.shift_key(), inside, at_first, at_last) {
         Some(Wrap::First) => first,
         Some(Wrap::Last) => last,
@@ -789,6 +803,42 @@ mod tests {
         assert_eq!(tab_wrap(true, true, false, true), None);
         assert_eq!(tab_wrap(false, false, false, false), Some(Wrap::First));
         assert_eq!(tab_wrap(true, false, false, false), Some(Wrap::Last));
+    }
+
+    /// The focus may be in something that Tab does not reach (a row that
+    /// «Cargar más» brought, a title): past the last one that it does, or
+    /// before the first, it wraps too; between them, the browser moves it.
+    #[test]
+    fn tab_wraps_from_what_is_past_the_edges_of_its_order() {
+        const SAME: u16 = 0;
+        const BEFORE: u16 = web_sys::Node::DOCUMENT_POSITION_PRECEDING;
+        const AFTER: u16 = web_sys::Node::DOCUMENT_POSITION_FOLLOWING;
+        const AROUND: u16 = BEFORE | web_sys::Node::DOCUMENT_POSITION_CONTAINS;
+        const INSIDE: u16 = AFTER | web_sys::Node::DOCUMENT_POSITION_CONTAINED_BY;
+        // Where the focus is from the first and from the last, and what Tab
+        // and Shift+Tab do.
+        for (from_first, from_last, tab, shift_tab) in [
+            (SAME, BEFORE, None, Some(Wrap::Last)),
+            (AFTER, SAME, Some(Wrap::First), None),
+            (SAME, SAME, Some(Wrap::First), Some(Wrap::Last)),
+            (AFTER, BEFORE, None, None),
+            // A row after the last button, and in a list that takes the focus.
+            (AFTER, AFTER, Some(Wrap::First), None),
+            (AFTER, INSIDE, Some(Wrap::First), None),
+            // The title, before the first button; what has every one in it.
+            (BEFORE, BEFORE, None, Some(Wrap::Last)),
+            (AROUND, AROUND, None, Some(Wrap::Last)),
+        ] {
+            let at_first = at_edge(from_first, BEFORE);
+            let at_last = at_edge(from_last, AFTER);
+            let places = format!("{from_first} {from_last}");
+            assert_eq!(tab_wrap(false, true, at_first, at_last), tab, "{places}");
+            assert_eq!(
+                tab_wrap(true, true, at_first, at_last),
+                shift_tab,
+                "{places}"
+            );
+        }
     }
 
     #[test]

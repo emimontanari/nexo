@@ -55,7 +55,7 @@ mod tests {
 
     /// Every data table created after 0010, which therefore holds no
     /// legacy row.
-    const LATER_DATA_TABLES: [&str; 15] = [
+    const LATER_DATA_TABLES: [&str; 19] = [
         "shift_patterns",
         "shift_pattern_days",
         // 0036: the schedule of a person (manual entries and pattern
@@ -80,6 +80,12 @@ mod tests {
         // 0048: whom a publication is addressed to.
         "audiences",
         "audience_values",
+        // 0056: who viewed each publication.
+        "post_views",
+        // 0057: the polls of the publications, their options and votes.
+        "polls",
+        "poll_options",
+        "poll_votes",
     ];
 
     /// Rows written the pre-0010 way (no tenant_id), one or more per data
@@ -266,7 +272,9 @@ mod tests {
         // 0054 adds which of the six a reaction is (`kind`): 👍 (below).
         // 0055 adds the place of a comment (`seq`), the first for this one,
         // and which one it is a reply to (`parent_id` and the two columns of
-        // its key), none (below).
+        // its key), none (below). 0057 adds whether a publication has a poll
+        // (`has_poll`), false for this one (below), and 0058 when a scheduled
+        // one comes out (`publish_at`), empty (below).
         let fingerprint = |table: &'static str| {
             let pool = pool.clone();
             let row = match table {
@@ -286,7 +294,7 @@ mod tests {
                 "attendance_events" => "(to_jsonb(t) - 'workplace' - 'voided_at')",
                 "posts" => {
                     "(to_jsonb(t) - 'department_id' - 'audience_id' - 'automatic' - 'edited_at' \
-                      - 'pin_seq' - 'seq')"
+                      - 'pin_seq' - 'seq' - 'has_poll' - 'publish_at')"
                 }
                 "post_comments" => {
                     "(to_jsonb(t) - 'edited_at' - 'seq' - 'parent_id' - 'is_reply' \
@@ -517,6 +525,21 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(comments, [(1, None, false)]);
+        // 0057: nothing had a poll before it.
+        let polls: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM posts WHERE has_poll), (SELECT COUNT(*) FROM polls)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(polls, (0, 0));
+        // 0058: nothing was scheduled before it (`places`, above: it has one).
+        let scheduled: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM posts WHERE publish_at IS NOT NULL")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(scheduled, 0);
         let (openings, cancellations): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM employees WHERE opening_leave_days <> 0), \
                     (SELECT COUNT(*) FROM leave_requests \

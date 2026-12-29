@@ -43,7 +43,7 @@ pub(crate) struct CommentUi {
     drafts: RwSignal<HashMap<Under, Draft>>,
     /// Those published since the feed was last read.
     unread: RwSignal<Vec<Published>>,
-    /// How many show of each thread.
+    /// How many show of each thread: those of `page`.
     pub(super) threads: ThreadUi,
     /// Re-reads the feed and says what happened.
     page: DeleteUi,
@@ -107,7 +107,7 @@ impl CommentUi {
         Self {
             drafts: RwSignal::new(HashMap::new()),
             unread: RwSignal::new(Vec::new()),
-            threads: ThreadUi::new(),
+            threads: page.threads,
             page,
         }
     }
@@ -302,7 +302,7 @@ impl CommentUi {
 }
 
 /// Id of the «Responder» of the comment `under` is of.
-fn reply_button_id(under: Under) -> String {
+pub(super) fn reply_button_id(under: Under) -> String {
     format!("{}-responder", comment_id(under.id()))
 }
 
@@ -579,7 +579,7 @@ mod tests {
     use crate::muro::delete::DeleteDialog;
     use crate::muro::feed::{Feed, FeedUi};
     use crate::muro::pages::FeedStale;
-    use crate::muro::target::card_id;
+    use crate::muro::target::{card_id, comments_button_id};
     use crate::segments::audience::AudienceLabel;
     use crate::test_support::{attr, has_class, nesting_violations, open_tags};
 
@@ -601,6 +601,10 @@ mod tests {
             reactions: Vec::new(),
             my_reaction: None,
             comment_count: 0,
+            views: 0,
+            readers: false,
+            unseen: false,
+            poll: None,
             comments: Thread::default(),
         }
     }
@@ -1073,6 +1077,49 @@ mod tests {
                 ui.pages.answered(asked, Ok(feed));
                 let open = ui.commenting.replying(under(90)).get_untracked();
                 assert_eq!(open, stays, "{what}");
+            });
+        }
+    }
+
+    /// Deleted, what is beside it takes the focus, not the counter of the
+    /// card, which may be far above: the next one that shows of its thread,
+    /// or else the one before it. The last reply leaves it to «Responder»,
+    /// or to its comment for who does not comment; the last comment, to the
+    /// counter, which is then beside it.
+    #[test]
+    fn what_is_beside_the_one_deleted_takes_the_focus() {
+        let of = |n: u128| comment_id(Uuid::from_u128(n));
+        let counter = comments_button_id(Uuid::from_u128(7));
+        let answer = reply_button_id(under(70));
+        let (one, two) = (vec![700], vec![700, 701]);
+        for (reacts, replies, deleted, parent, expected) in [
+            (true, &one, 70, None, of(71)),
+            (true, &one, 71, None, of(70)),
+            (true, &two, 700, Some(70), of(701)),
+            (true, &two, 701, Some(70), of(700)),
+            (true, &one, 700, Some(70), answer),
+            (false, &one, 700, Some(70), of(70)),
+            (true, &one, 72, None, counter),
+        ] {
+            commenting(|mut ui| {
+                ui.deleting.reacts = reacts;
+                let mut feed = answered_page(&[8, 7], Some(7), 0);
+                let rows = &mut feed.rows[1].comments.rows;
+                rows[0].replies.rows = replies.iter().map(|n| reply(*n, 70, "Sí")).collect();
+                if deleted == 72 {
+                    *rows = vec![comment(72, "El único")];
+                }
+                cards(ui, feed);
+                let mut gone = comment(deleted, "Hola");
+                gone.parent = parent.map(Uuid::from_u128);
+                let item = Target::Comment {
+                    comment: gone,
+                    post: Uuid::from_u128(7),
+                    pinned: false,
+                };
+                ui.deleting.gone(&item, false);
+                let focused = ui.deleting.focused(&[8, 7].map(Uuid::from_u128));
+                assert_eq!(focused, Some(expected), "{deleted} {replies:?} {reacts}");
             });
         }
     }

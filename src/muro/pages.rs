@@ -6,7 +6,7 @@
 //! The page brings the first one, with every pinned publication
 //! ([`crate::comms::FeedPage`]), and «Cargar más» the next ones
 //! ([`Paging`]). After a change (published, deleted, edited, pinned,
-//! commented, reacted) the feed is read again, in one request, from the top
+//! commented, reacted, voted) the feed is read again, in one request, from the top
 //! down to where it was loaded ([`crate::comms::feed_again`]): what changed
 //! is as the server says, nothing is there twice, no page loaded is lost and
 //! «Cargar más» goes on from there. Only the cards of what changed are built
@@ -14,7 +14,7 @@
 //! is the first page again. One that was unpinned goes back to its place,
 //! which may be below: then it leaves the screen until its page is loaded. When it cannot be read again, what is on screen stays, with what
 //! was saved of it ([`super::edit`], [`super::reactions`],
-//! [`super::comment`]), and [`FeedStale`] says why. The reader stays where
+//! [`super::comment`], [`super::poll`]), and [`FeedStale`] says why. The reader stays where
 //! they were ([`super::focus`]).
 
 use std::collections::HashMap;
@@ -27,6 +27,7 @@ use super::comment::CommentUi;
 use super::delete::DeleteUi;
 use super::edit::EditUi;
 use super::focus::{first_in_sight, focus_still, give, held, next, Awaited, Focus, Held};
+use super::poll::PollUi;
 use super::reactions::ReactUi;
 use super::refusal::{refused, why};
 use super::target::card_id;
@@ -71,6 +72,8 @@ pub(crate) struct Pages {
     /// What is written and not sent, and what was published and may not be
     /// read again.
     commenting: CommentUi,
+    /// The votes saved, which may not be read again.
+    voting: PollUi,
     /// What takes the focus once the cards are built again.
     page: DeleteUi,
     /// That it could not be read again, and why, until it is.
@@ -99,7 +102,7 @@ pub(crate) struct Listing {
 
 impl Pages {
     /// Nothing loaded, of Noticias or of the Muro, where `page` deletes and
-    /// the others edit, react and comment; each time `page` asks for it
+    /// the others edit, react, comment and vote; each time `page` asks for it
     /// ([`DeleteUi::reload`]), it is read again.
     pub fn new(
         news: bool,
@@ -107,6 +110,7 @@ impl Pages {
         editing: EditUi,
         reacting: ReactUi,
         commenting: CommentUi,
+        voting: PollUi,
     ) -> Self {
         let refresh = page.refresh;
         let pages = Self {
@@ -118,6 +122,7 @@ impl Pages {
             editing,
             reacting,
             commenting,
+            voting,
             page,
             stale: RwSignal::new(None),
             floor: RwSignal::new(NOT_LOADED),
@@ -202,6 +207,7 @@ impl Pages {
                 self.stale.set(None);
                 self.editing.read();
                 self.reacting.read();
+                self.voting.read();
                 self.commenting.read(&feed, &self.page.take_gone());
                 self.put(feed);
             }
@@ -214,7 +220,12 @@ impl Pages {
                 }));
                 let (edited, reacted) = (self.editing.take_unread(), self.reacting.take_unread());
                 let commented = self.commenting.take_unread();
-                if edited.is_empty() && reacted.is_empty() && commented.is_empty() {
+                let voted = self.voting.take_unread();
+                if edited.is_empty()
+                    && reacted.is_empty()
+                    && commented.is_empty()
+                    && voted.is_empty()
+                {
                     return;
                 }
                 if let Some(mut feed) = self.on_screen() {
@@ -225,6 +236,9 @@ impl Pages {
                         one.write_in(&mut feed.rows);
                     }
                     for one in commented {
+                        one.write_in(&mut feed.rows);
+                    }
+                    for one in voted {
                         one.write_in(&mut feed.rows);
                     }
                     self.put(feed);
@@ -242,7 +256,11 @@ impl Pages {
             return;
         };
         let before = self.on_screen().map_or_else(Vec::new, |page| page.rows);
-        for post in before.iter().filter(|post| !feed.rows.contains(post)) {
+        let same = |post: &PostView| {
+            let now = feed.rows.iter().find(|row| row.id == post.id);
+            now.is_some_and(|now| same_card(post, now))
+        };
+        for post in before.iter().filter(|post| !same(post)) {
             self.changes
                 .update_value(|all| *all.entry(post.id).or_default() += 1);
             self.commenting.threads.leave(post);
@@ -253,11 +271,23 @@ impl Pages {
     }
 
     /// What tells the card of `post` from the others, and from that of what
-    /// it said before: the same one is left as it is, with what is open or
-    /// being written in it.
+    /// it said before ([`same_card`]): the same one is left as it is, with
+    /// what is open or being written in it.
     pub fn key(self, post: Uuid) -> (Uuid, u32) {
         let changes = |all: &HashMap<_, _>| all.get(&post).copied();
         (post, self.changes.with_value(changes).unwrap_or_default())
+    }
+
+    /// How many viewed `post`, as the feed on screen says it now: it changes
+    /// without its card being built again ([`Self::key`]). None when it is
+    /// not there.
+    pub fn views(self, post: Uuid) -> Option<i64> {
+        let paging = self.showing.get()?;
+        let views = |paging: &Paging<(), FeedPage>| {
+            let row = paging.rows().iter().find(|row| row.id == post);
+            row.map(|row| row.views)
+        };
+        paging.try_with(views).flatten()
     }
 
     /// What it is a feed of.
@@ -321,6 +351,17 @@ impl Pages {
     fn reached(self, next: Option<i64>) {
         self.floor.set(next.unwrap_or(TO_THE_END));
     }
+}
+
+/// Whether the card built with `before` says what `now` does: how many viewed
+/// it changes in it ([`Pages::views`]), and that its reader did is not said.
+fn same_card(before: &PostView, now: &PostView) -> bool {
+    let viewed = PostView {
+        views: now.views,
+        unseen: now.unseen,
+        ..before.clone()
+    };
+    viewed == *now
 }
 
 /// The feed `read` brings down to `floor`: once more when another page was
@@ -390,10 +431,10 @@ impl Listing {
         });
     }
 
-    /// Takes the answer to the page after `after`; nothing when the feed was
-    /// read again meanwhile, or the page left. The id of what takes the
-    /// focus, which the button that was pressed lost: it was disabled, and it
-    /// may leave.
+    /// Takes the answer to the page after `after`; nothing when that is not
+    /// the one on its way, since the feed was read again meanwhile, or when
+    /// the page left. The id of what takes the focus, which the button that
+    /// was pressed lost: it was disabled, and it may leave.
     fn answered(self, after: i64, answer: Result<FeedPage, String>) -> Option<String> {
         let next = answer.as_ref().ok().map(|page| page.next);
         let before = |paging: &Paging<_, _>| (paging.loading(), paging.rows().len());
@@ -401,8 +442,14 @@ impl Listing {
         if !waiting {
             return None;
         }
-        self.paging
-            .try_update(|paging| paging.answered(&after, &(), answer))?;
+        // One to another page leaves that one on its way.
+        let taken = self.paging.try_update(|paging| {
+            paging.answered(&after, &(), answer);
+            !paging.loading()
+        })?;
+        if !taken {
+            return None;
+        }
         let Some(next) = next else {
             // «Reintentar» takes the place of «Cargar más», or stays.
             return Some(RETRY_ID.to_owned());
@@ -547,6 +594,10 @@ mod tests {
             reactions: Vec::new(),
             my_reaction: None,
             comment_count: 0,
+            views: 0,
+            readers: false,
+            unseen: false,
+            poll: None,
             comments: Thread::default(),
         }
     }
@@ -702,6 +753,35 @@ mod tests {
         });
     }
 
+    /// Viewed since, by its reader or by others, a card is not built again:
+    /// what is being written in it is left alone. Its number changes in it.
+    #[test]
+    fn a_card_that_was_viewed_since_is_not_built_again() {
+        let mut first = page([30, 29], 2, None);
+        first.rows[0].unseen = true;
+        for news in [false, true] {
+            listing(news, first.clone(), |listing| {
+                let pages = listing.pages;
+                let keys = || [30, 29].map(|n| pages.key(post(n, false).id));
+                let before = keys();
+                let mut feed = page([30, 29], 2, None);
+                feed.rows[0].views = 1;
+                feed.rows[1].views = 4;
+                pages.refresh.set(1);
+                pages.answered(1, Ok(feed.clone()));
+                assert_eq!(keys(), before);
+                let said = listing.rows().iter().map(|row| row.views).sum::<i64>();
+                assert_eq!(said, 5);
+                // Now asked who, it is another card.
+                feed.rows[1].readers = true;
+                pages.refresh.set(2);
+                pages.answered(2, Ok(feed));
+                assert_eq!(keys()[0], before[0]);
+                assert_ne!(keys()[1], before[1]);
+            });
+        }
+    }
+
     /// Of two changes, one after the other, the feed is as the last one left
     /// it, whichever answer comes last.
     #[test]
@@ -827,6 +907,36 @@ mod tests {
             assert_eq!(listing.pages.floor.get_untracked(), 21);
             assert_eq!(asks(listing), Some(21));
         });
+    }
+
+    /// «Cargar más», the feed read again down to somewhere else and «Cargar
+    /// más» once more: the late answer to the first one is nothing, whether it
+    /// brings a page or fails, and the second one is still on its way.
+    #[test]
+    fn an_answer_to_a_page_that_is_not_the_one_on_its_way_is_nothing() {
+        for fails in [false, true] {
+            listing(false, page(21..=30, 25, Some(21)), |listing| {
+                let pages = listing.pages;
+                assert_eq!(asks(listing), Some(21));
+                pages.refresh.set(1);
+                pages.answered(1, Ok(page(23..=31, 26, Some(23))));
+                assert_eq!(asks(listing), Some(23));
+
+                let late = if fails {
+                    Err("Sin conexión".to_owned())
+                } else {
+                    Ok(page([20, 19], 26, Some(19)))
+                };
+                assert_eq!(listing.answered(21, late), None, "{fails}");
+                assert_eq!(places(&listing.rows()), Vec::from_iter(23..=31));
+                assert_eq!(pages.floor.get_untracked(), 23, "{fails}");
+                assert!(end(listing).contains(">Cargando…</button>"));
+
+                let focused = listing.answered(23, Ok(page([22, 21], 26, Some(21))));
+                assert_eq!(focused, Some(card_id(post(22, false).id)));
+                assert_eq!(pages.floor.get_untracked(), 21);
+            });
+        }
     }
 
     /// «Reintentar» after a publication could not be shown: the card in sight
