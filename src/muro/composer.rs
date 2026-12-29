@@ -13,7 +13,7 @@
 use leptos::prelude::*;
 
 use super::delete::DeleteUi;
-use super::focus::{after_drawn, focus_back};
+use super::focus::{after_drawn, take_lost};
 use super::poll_form::{PollDraft, PollEditor, START_ID};
 use super::schedule::HREF;
 use super::schedule_form::{ScheduleButton, ScheduleDialog, ScheduleStrip, ScheduleUi};
@@ -31,7 +31,8 @@ const PUBLISH_ID: &str = "muro-publicar";
 
 /// What was written was sent: its fields are empty again. Published, the feed
 /// is read again (`refresh`); scheduled, it is not in it: `page` says for
-/// when, `on_scheduled` is called, and the id of what takes the focus.
+/// when, and `on_scheduled` is called. The id of what takes the focus, which
+/// the button that sent it loses.
 fn sent(
     body: RwSignal<String>,
     poll: PollDraft,
@@ -39,12 +40,12 @@ fn sent(
     refresh: RwSignal<i64>,
     page: DeleteUi,
     on_scheduled: Callback<()>,
-) -> Option<&'static str> {
+) -> &'static str {
     body.set(String::new());
     poll.reset();
     let Some(said) = schedule.sent() else {
         refresh.set(refresh.get_untracked() + 1);
-        return None;
+        return TEXT_ID;
     };
     let link = ToastLink {
         label: "Ver programadas".to_owned(),
@@ -52,7 +53,7 @@ fn sent(
     };
     page.say_with_link(format!("Programada para el {said}."), link);
     on_scheduled.run(());
-    Some(TEXT_ID)
+    TEXT_ID
 }
 
 /// The composer card. Publishes `kind=post` through the existing
@@ -94,9 +95,7 @@ pub(super) fn Composer(
     Effect::new(move |_| {
         if let Some(Ok(_)) = result.get() {
             result.set(None);
-            if let Some(id) = sent(body, poll, schedule, refresh, page, on_scheduled) {
-                request_animation_frame(move || focus_back(id));
-            }
+            take_lost(sent(body, poll, schedule, refresh, page, on_scheduled));
         }
     });
 
@@ -264,14 +263,11 @@ mod tests {
     /// Sent, with a date or without one, nothing written is left. Scheduled,
     /// the page says for when, with the way to see it, how many there are is
     /// asked again and the feed is not, since it is not in it; published, the
-    /// feed is, and nothing is said.
+    /// feed is, and nothing is said. Either way, the text takes the focus.
     #[test]
     fn once_sent_it_is_empty_and_only_what_changed_is_read_again() {
         let now: NaiveDateTime = "2026-12-28T11:00:00".parse().unwrap();
-        for (at, feeds, counts, focus) in [
-            (Some("2026-12-29T09:00:00"), 0, 1, Some(TEXT_ID)),
-            (None, 1, 0, None),
-        ] {
+        for (at, feeds, counts) in [(Some("2026-12-29T09:00:00"), 0, 1), (None, 1, 0)] {
             Owner::new().with(|| {
                 let body = RwSignal::new("Hola".to_owned());
                 let poll = PollDraft::new(now.date());
@@ -288,7 +284,7 @@ mod tests {
                 let again = Callback::new(move |()| counted.update(|n| *n += 1));
 
                 let next = sent(body, poll, schedule, refresh, page, again);
-                assert_eq!(next, focus, "{at:?}");
+                assert_eq!(next, TEXT_ID, "{at:?}");
                 let left = [body.get(), poll.field(), schedule.field()];
                 assert_eq!(left, ["", "", ""], "{at:?}");
                 assert_eq!((refresh.get(), counted.get()), (feeds, counts), "{at:?}");

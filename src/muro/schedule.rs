@@ -582,6 +582,8 @@ fn ScheduledEditor(ui: ScheduledUi, axes: Vec<AudienceAxis>, zone: String) -> im
     view! {
         <form
             data-programada="editor"
+            // What cannot be saved is said here, not by the browser.
+            novalidate
             class="mt-4 flex flex-col gap-3"
             on:submit=move |ev| {
                 ev.prevent_default();
@@ -874,6 +876,7 @@ fn NoneScheduled() -> impl IntoView {
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
+    use crate::comms::{POLL_CLOSING_MISSING, POLL_CLOSING_PAST};
     use crate::muro::schedule_form::FIELD;
     use crate::segments::audience::AudienceLabel;
     use crate::segments::{AxisKey, NamedValue, ValueKey};
@@ -1009,6 +1012,42 @@ mod tests {
             assert_eq!(change.publish_at, "2026-12-30T10:30");
             assert_eq!(change.audience, Some(to));
             assert!(html(ui).contains("Audiencia: Área: Ventas. Cambiar"));
+        });
+    }
+
+    /// A day that passed may be sent, for the editor to say why it is not
+    /// saved, and not the browser; nor does it for a closing date of its poll
+    /// that passed, or for what is left blank: each is said, or not sent.
+    #[test]
+    fn what_cannot_be_saved_is_said_by_the_editor_and_not_by_the_browser() {
+        let closes = |at: &str| NewPoll {
+            question: "¿Dónde?".into(),
+            options: vec!["Terraza".into(), "Bar".into()],
+            closes: Some(at.into()),
+        };
+        let mut asks = post(1, "Una", "2026-12-29T09:00");
+        asks.poll = Some(closes("2026-12-30T18:00"));
+        page(list(vec![asks.clone()]), |ui| {
+            ui.open(asks);
+            let now = at("2026-12-28T11:00");
+            ui.when.load(Some(at("2026-12-27T09:00")), now);
+            let open = html(ui);
+            let form = open_tags(&open, r#"data-programada="editor""#)[0];
+            assert!(form.contains(" novalidate"), "{form}");
+            assert!(!open.contains(" required"), "{open}");
+            assert!(!disabled(&open, "Guardar cambios"), "{open}");
+            assert_eq!(sends(ui), Err(TIME_PAST));
+
+            for (there, why) in [
+                ("2026-12-27T18:00", POLL_CLOSING_PAST),
+                ("T18:00", POLL_CLOSING_MISSING),
+                ("2026-12-30T", POLL_CLOSING_MISSING),
+            ] {
+                ui.poll.load(closes(there), now.date());
+                let open = html(ui);
+                assert!(open.contains(why), "{there}: {open}");
+                assert!(disabled(&open, "Guardar cambios"), "{there}");
+            }
         });
     }
 

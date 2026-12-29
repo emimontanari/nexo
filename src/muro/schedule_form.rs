@@ -133,7 +133,8 @@ fn WhenField(
     kind: &'static str,
     id: String,
     value: RwSignal<String>,
-    /// The first day there is to choose.
+    /// The first day the browser offers; that one before it cannot be used is
+    /// said by its form, which has `novalidate`.
     #[prop(optional)]
     min: Option<String>,
 ) -> impl IntoView {
@@ -360,6 +361,8 @@ pub(super) fn ScheduleDialog(
             >
                 <form
                     id=FORM_ID
+                    // What cannot be used is said here, not by the browser.
+                    novalidate
                     class="flex flex-col gap-5"
                     on:submit=move |ev| {
                         ev.prevent_default();
@@ -495,11 +498,13 @@ mod tests {
         });
     }
 
-    /// One that passed, that very minute, or that is not whole is not used:
-    /// it is said in the dialog, and its fields are marked, until they change.
+    /// One that passed, a day before too, that very minute, or that is not
+    /// whole is not used: it is said in the dialog, not by the browser, and
+    /// its fields are marked and described by it, until they change.
     #[test]
     fn a_date_that_cannot_be_is_said_in_the_dialog() {
         for (day, hour, why) in [
+            ("2026-12-27", "09:00", TIME_PAST),
             ("2026-12-28", "09:00", TIME_PAST),
             ("2026-12-28", "11:00", TIME_PAST),
             ("", "09:00", TIME_MISSING),
@@ -509,13 +514,24 @@ mod tests {
                 ui.ask();
                 ui.draft.day.set(day.into());
                 ui.draft.hour.set(hour.into());
-                assert!(!html(ui).contains(why), "not before it is used");
+                let before = html(ui);
+                assert!(!before.contains(why), "not before it is used");
+                assert!(!before.contains("aria-invalid"), "{before}");
+                let form = open_tags(&before, "<form")[0];
+                assert!(form.contains(" novalidate"), "{form}");
                 assert!(!ui.take());
                 assert_eq!(ui.field(), "", "{day} {hour}");
                 let html = html(ui);
                 let alert = html.find(r#"role="alert""#).expect("it is said");
                 assert!(html[alert..].contains(why), "{html}");
-                assert_eq!(open_tags(&html, r#"aria-invalid="true""#).len(), 2);
+                assert!(html.contains(r#"id="programar-error""#), "{html}");
+                let marked = open_tags(&html, r#"aria-invalid="true""#);
+                assert_eq!(marked.len(), 2, "{html}");
+                for field in marked {
+                    let by = attr(field, "aria-describedby");
+                    assert_eq!(by, Some("programar-zona programar-error"), "{field}");
+                    assert!(has_class(field, "border-danger"), "{field}");
+                }
                 assert!(!html.contains("Se publica el"), "{html}");
                 ui.draft.forgive();
                 ui.draft.day.set("2026-12-28".into());

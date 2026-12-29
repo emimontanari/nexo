@@ -57,15 +57,15 @@ pub(super) enum Focus {
     Returns(Held),
     /// The element of this id.
     Goes(String),
-    /// The title of this id, of the page the reader arrived at, which does
-    /// not move.
+    /// The element of this id, and the page does not move: the title of the
+    /// one the reader arrived at, or the text of what they just sent.
     Arrives(String),
 }
 
-/// Who has the focus on arriving at a page whose title is `title`, found in
-/// `held` (none: nowhere, as what took the reader there is gone).
-fn arriving(title: &str, held: Option<Held>) -> Option<Focus> {
-    held.is_none().then(|| Focus::Arrives(title.to_owned()))
+/// Who has the focus on arriving at the element `id`, found in `held` (none:
+/// nowhere, as what took the reader there is gone).
+fn arriving(id: &str, held: Option<Held>) -> Option<Focus> {
+    held.is_none().then(|| Focus::Arrives(id.to_owned()))
 }
 
 /// Who has the focus after an action that gives it to `awaited`, when its
@@ -119,9 +119,14 @@ pub(super) fn give(to: Option<Focus>) {
 /// it is there ([`arriving`]).
 pub(super) fn arrive(title: &'static str) {
     // Only the browser runs it.
-    Effect::new(move |_| {
-        request_animation_frame(move || give(arriving(title, held())));
-    });
+    Effect::new(move |_| take_lost(title));
+}
+
+/// Gives the focus to the element `id` once what is being drawn is in the
+/// page, if nothing else has it by then, without moving the page
+/// ([`arriving`]).
+pub(super) fn take_lost(id: &'static str) {
+    request_animation_frame(move || give(arriving(id, held())));
 }
 
 /// Gives the focus back, as `focus` does, to what had it, when it was built

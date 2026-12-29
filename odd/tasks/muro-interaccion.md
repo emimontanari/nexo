@@ -272,3 +272,22 @@ L30 — Cierre de T12: review de las pantallas y dos diferencias con el artboard
 - Al llegar a «Programadas», el foco va a su título, como en el artboard, sin mover la página. Si para entonces quien lee ya está en otro control, se queda ahí.
 - Diferencia con el artboard que queda: después de cancelar una, el artboard lleva el foco siempre al título; acá va a la publicación de al lado, para no perder el lugar en la lista, igual que al eliminar en el Muro (L18), y al título solo cuando no queda ninguna.
 - La suite completa de la biblioteca pasó, con 2116 pruebas.
+
+L31 — Quinta verificación en el navegador, y lo que encontró (28/12). Falta la review de esto y volver a probarlo en el navegador.
+- La verificación fue sobre `02512b7` (Chrome sin ventana, 1440x900 y 390x844). Pasó, a los dos anchos:
+  - La carga y la navegación de Muro, Noticias y «Programadas», con tres usuarios.
+  - Qué cuenta como vista: una sola vez, después de un segundo en pantalla, nunca la del autor ni la de una pestaña oculta; las tarjetas más altas que la ventana; un pedido por tanda; y nada a la vista si falla.
+  - Quién tiene el botón de «Visto por», `post_readers` forjado que se rechaza, y ningún nombre en los feeds.
+  - Crear, votar, cerrar, editar y eliminar encuestas, sin las cantidades de cada opción antes de votar.
+  - Programar: escondida hasta su hora por cualquier entrada forjada; sale una sola vez, arriba; la página «Programadas»; y no sale si el autor se desactiva o pierde el permiso («No se publicó: ya no podés publicar en el Muro.»).
+  - Eliminar abajo en un hilo ya no mueve la página.
+- Falló, y quedó corregido acá:
+  1. Un día pasado, en «Programar» y en el editor de «Programadas», mostraba el mensaje del navegador, por el `min` de la fecha. Los dos formularios llevan `novalidate`: siempre contesta la app, con lo que dibuja `#editar-fecha-pasada`. `min` queda como ayuda del calendario. Los demás campos ya tenían su mensaje, y ninguno era `required`.
+  2. En «Visto por», después del último «Cargar más», Tab salía del diálogo: el foco estaba en una persona, que Tab no alcanza, después del último control. Ahora, desde algo así, Tab da la vuelta al primero si no queda ninguno después, y Shift+Tab al último si no queda ninguno antes. Es de todos los diálogos y paneles (`trap_tab`, en `src/ui/drawer.rs`); entre controles no cambia nada. «Visto por» es el único donde «Cargar más» deja el foco en una fila; también cierra la salida con Shift+Tab desde su título.
+  3. Después de «Publicar» sin fecha, el foco se perdía. Ahora vuelve al texto, como con fecha, si quien publicó no fue a otro lado, y sin mover la página.
+- Queda una diferencia con el artboard: «Programar publicación» se abre con el foco en «Cerrar», y allí va al título. El título lo dibuja `Dialog` (`src/ui/dialog.rs`), que no deja darle el foco desde afuera.
+- Otra diferencia queda como está: quienes la vieron van en el orden en que la vieron, y el artboard los pone por orden alfabético. Las páginas se piden por la secuencia de las vistas. Se revisa si el usuario lo pide.
+- Los artboards 03 y 04 quedaron marcados como implementados el 28/12. El 05 sigue en curso hasta ver corregido el punto 1 en el navegador.
+- La tabla de permisos (`src/permissions.rs`) nombra también a `scheduled_count`, que no pide permiso.
+- Reviews, aprobadas: `review-22221669a4e0fb2e` de `02512b7`, con tres lentes, y `review-b5ac284a6af93bbb` de `b234947`, con dos y sin hallazgos.
+- La suite completa de la biblioteca pasó, con 2118 pruebas.

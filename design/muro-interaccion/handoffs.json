@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "chosen": "02-reacciones-y-respuestas.html",
+  "chosen": "04-encuesta.html",
   "handoffs": {
     "01-tarjeta-y-menu.html": {
       "status": "implemented",
@@ -19,6 +19,32 @@
       "startedAt": null,
       "implementedAt": "2026-12-28T19:57:42.680Z",
       "note": "T6–T8 comprobados en navegador a 1440 y 390 px (commit d360d51). Pendiente: salto de página al eliminar al fondo de un hilo, en corrección.",
+      "previewUrl": "http://localhost:3090/panel/muro"
+    },
+    "03-visto-por.html": {
+      "status": "implemented",
+      "queued": false,
+      "sentAt": "2026-12-29T00:13:35.023Z",
+      "startedAt": null,
+      "implementedAt": "2026-12-29T00:13:35.023Z",
+      "note": "T9 comprobado en navegador a 1440 y 390 px (02512b7). Pendiente: Tab sale del diálogo tras «Cargar más», en corrección. Los lectores van por orden de vista, no alfabético.",
+      "previewUrl": "http://localhost:3090/panel/muro"
+    },
+    "05-programar.html": {
+      "status": "in_progress",
+      "queued": false,
+      "sentAt": "2026-12-29T00:13:35.037Z",
+      "startedAt": "2026-12-29T00:13:35.037Z",
+      "implementedAt": null,
+      "note": "T12 comprobado salvo el mensaje de fecha pasada (sale el del navegador en vez del dibujado), en corrección."
+    },
+    "04-encuesta.html": {
+      "status": "implemented",
+      "queued": false,
+      "sentAt": "2026-12-29T00:13:35.046Z",
+      "startedAt": null,
+      "implementedAt": "2026-12-29T00:13:35.046Z",
+      "note": "T10–T11 comprobados en navegador a 1440 y 390 px (02512b7), sin diferencias visibles.",
       "previewUrl": "http://localhost:3090/panel/muro"
     }
   }
