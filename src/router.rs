@@ -63,7 +63,8 @@ pub fn build_router_with(
     let routes = route_list();
     let slashed = slashed_paths(&routes);
     let headers: Arc<[_]> = security_headers::headers(http.cookie_secure).into();
-    let same_origin = from_fn_with_state(http.clone(), require_same_origin);
+    let origin_log = Arc::new(login_limiter.origin_log());
+    let same_origin = from_fn_with_state((http.clone(), origin_log), require_same_origin);
     let links = (login_limiter.clone(), http.trusted_proxies.clone());
 
     let health_pool = pool.clone();
@@ -258,6 +259,8 @@ mod tests {
     mod link_limit_http;
     // Changing one's own password (T9 of the same).
     mod password_http;
+    // How the screens word a refusal (T9 of the same).
+    mod refusals_http;
 
     use super::{build_router, build_router_with, build_router_with_limiter};
     use crate::auth::ssr::{hash_password, LoginRateLimiter, MAX_LOGIN_EMAIL_LEN};

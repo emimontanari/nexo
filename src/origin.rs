@@ -16,8 +16,16 @@
 //! - With neither header the request passes: it comes from no browser, or
 //!   from an old one, where `SameSite` is still the protection. `null`
 //!   alone does not.
+//!
+//! A refusal is logged, at most once per
+//! [`REFUSAL_LOG_INTERVAL`](crate::auth::ssr::REFUSAL_LOG_INTERVAL): with a
+//! proxy nobody declared, or a wrong `NEXO_PUBLIC_URL`, nobody can sign in,
+//! and the line says what came and what was expected ([`clue`]).
 
+use std::fmt;
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Instant;
 
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::header::{HeaderName, HOST, ORIGIN};
@@ -25,7 +33,7 @@ use axum::http::{StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::Response;
 
-use crate::auth::ssr::refusal;
+use crate::auth::ssr::{refusal, RefusalLog};
 use crate::config::HttpSettings;
 
 /// What a request from another site is answered.
@@ -83,6 +91,38 @@ impl Origin {
     }
 }
 
+impl fmt::Display for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}://{}:{}", self.scheme, self.host, self.port)
+    }
+}
+
+/// The line of the log for a refused `request`: the header that refused it
+/// and this site's origin, both written by whoever sent it, so escaped and
+/// cut; nothing else of the request.
+fn clue(request: &Request, http: &HttpSettings) -> String {
+    let quoted = |text: &str| format!("{:?}", text.chars().take(200).collect::<String>());
+    let header = |name: &str| {
+        let value = request.headers().get(name)?;
+        Some(quoted(&String::from_utf8_lossy(value.as_bytes())))
+    };
+    let origin = header("origin").unwrap_or_default();
+    let came = match header("sec-fetch-site") {
+        Some(site) if origin.is_empty() || origin == r#""null""# => {
+            format!("Sec-Fetch-Site {site}")
+        }
+        _ => format!("Origin {origin}"),
+    };
+    let own = match Origin::own(request, http) {
+        Some(own) => quoted(&own.to_string()),
+        None => "unknown".to_owned(),
+    };
+    format!(
+        "request refused with HTTP 403: {came}, this site is {own} \
+         (check NEXO_PUBLIC_URL and NEXO_TRUSTED_PROXIES)"
+    )
+}
+
 /// Whether `request` comes from this site, as far as its headers say.
 fn from_this_site(request: &Request, http: &HttpSettings) -> bool {
     let headers = request.headers();
@@ -98,14 +138,16 @@ fn from_this_site(request: &Request, http: &HttpSettings) -> bool {
 }
 
 /// The middleware, around every route: a request from another site with a
-/// method that may change something is answered 403 before anything runs.
+/// method that may change something is answered 403 before anything runs,
+/// and noted in the log.
 pub async fn require_same_origin(
-    State(http): State<HttpSettings>,
+    State((http, log)): State<(HttpSettings, Arc<RefusalLog<()>>)>,
     request: Request,
     next: Next,
 ) -> Response {
     if request.method().is_safe() || from_this_site(&request, &http) {
         return next.run(request).await;
     }
+    log.note((), Instant::now(), || clue(&request, &http));
     refusal(request.headers(), StatusCode::FORBIDDEN, REFUSED)
 }

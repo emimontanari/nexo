@@ -16,6 +16,7 @@
 //! and its open sessions resolve to signed out (deactivating also deletes
 //! them). An account without a legajo is unaffected.
 
+use crate::attendance::clock::refusal_text;
 use crate::layout::PanelShell;
 use crate::shell::panel_session;
 use leptos::prelude::*;
@@ -794,43 +795,47 @@ pub mod ssr {
         state: Arc<Mutex<LimiterState>>,
         backoff: Backoff,
         verifications: VerificationGate,
-        refusals: Arc<RefusalLog>,
+        refusals: Arc<RefusalLog<LoginRefusal>>,
     }
 
-    /// Where the HTTP 429 log lines go: `leptos::logging::warn!` in
+    /// Where the lines of the refusals go: `leptos::logging::warn!` in
     /// production; tests inject a collector.
     pub type RefusalSink = Arc<dyn Fn(&str) + Send + Sync>;
 
-    /// The throttled log of HTTP 429 refusals (see `REFUSAL_LOG_INTERVAL`).
-    struct RefusalLog {
+    /// A throttled log of refusals, by cause: those answered with HTTP 429,
+    /// and those of the origin check, which are all one cause (see
+    /// `REFUSAL_LOG_INTERVAL`).
+    pub struct RefusalLog<K> {
         sink: RefusalSink,
-        state: Mutex<RefusalLogState>,
+        state: Mutex<RefusalLogState<K>>,
     }
 
-    #[derive(Default)]
-    struct RefusalLogState {
+    struct RefusalLogState<K> {
         /// Per refusal (cause and bucket): when its last line was written
         /// and how many identical refusals were suppressed since.
-        keys: HashMap<LoginRefusal, (Instant, u64)>,
+        keys: HashMap<K, (Instant, u64)>,
         /// Refusals not logged because `keys` was full of recent keys;
         /// reported with the next line written.
         untracked: u64,
     }
 
-    impl RefusalLog {
+    impl<K: Eq + Hash> RefusalLog<K> {
         fn new(sink: RefusalSink) -> Self {
             Self {
                 sink,
-                state: Mutex::default(),
+                state: Mutex::new(RefusalLogState {
+                    keys: HashMap::new(),
+                    untracked: 0,
+                }),
             }
         }
 
-        /// Counts a refusal at `now` and writes its line unless one for the
-        /// same cause and bucket was written within the interval. At the key
+        /// Counts a refusal at `now` and writes its `line` unless one for
+        /// the same cause and bucket was written within the interval. At the key
         /// cap, keys older than the interval are dropped (their suppressed
         /// count moves to `untracked`); if none is, the refusal is only
         /// counted. The sink runs outside the lock.
-        fn note(&self, cause: LoginRefusal, now: Instant) {
+        pub fn note(&self, cause: K, now: Instant, line: impl FnOnce() -> String) {
             let recent = |at: Instant| now.saturating_duration_since(at) < REFUSAL_LOG_INTERVAL;
             let line = {
                 let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -863,11 +868,7 @@ pub mod ssr {
                     }
                 };
                 suppressed.map(|suppressed| {
-                    let what = match cause {
-                        LoginRefusal::LinkLimit(_) | LoginRefusal::LinkPoolFull(_) => "access link",
-                        _ => "login",
-                    };
-                    let mut line = format!("{what} refused with HTTP 429: {cause}");
+                    let mut line = line();
                     if suppressed > 0 {
                         line += &format!(" ({suppressed} more since the last line)");
                     }
@@ -929,12 +930,19 @@ pub mod ssr {
             }
         }
 
-        /// This limiter writing its HTTP 429 log lines to `sink` instead of
-        /// the server log. Call it before cloning the limiter: clones share
-        /// their log. Tests use it to observe the lines.
+        /// This limiter writing its HTTP 429 log lines (and those of its
+        /// `origin_log`) to `sink` instead of the server log. Call it before
+        /// cloning the limiter: clones share their log. Tests use it to
+        /// observe the lines.
         pub fn with_refusal_log(mut self, sink: impl Fn(&str) + Send + Sync + 'static) -> Self {
             self.refusals = Arc::new(RefusalLog::new(Arc::new(sink)));
             self
+        }
+
+        /// A log for the refusals of the origin check ([`crate::origin`]),
+        /// which writes where this limiter does.
+        pub fn origin_log(&self) -> RefusalLog<()> {
+            RefusalLog::new(self.refusals.sink.clone())
         }
 
         /// Logs a refusal answered with HTTP 429 (see `REFUSAL_LOG_INTERVAL`).
@@ -944,7 +952,12 @@ pub mod ssr {
 
         /// `log_refusal` at an explicit instant (lets tests move the clock).
         pub fn log_refusal_at(&self, cause: LoginRefusal, now: Instant) {
-            self.refusals.note(cause, now);
+            let what = match cause {
+                LoginRefusal::LinkLimit(_) | LoginRefusal::LinkPoolFull(_) => "access link",
+                _ => "login",
+            };
+            let line = || format!("{what} refused with HTTP 429: {cause}");
+            self.refusals.note(cause, now, line);
         }
 
         /// This limiter with `slots` verification slots (at least one) and a
@@ -1200,11 +1213,18 @@ pub mod ssr {
     /// on the current server-function response. Both carry the same
     /// attributes, `Secure` included when configured (`NEXO_COOKIE_SECURE`).
     pub(in crate::auth) fn set_cookie_header(token: &str, max_age_seconds: i64) {
+        set_cookie(SESSION_COOKIE, token, "/", max_age_seconds);
+    }
+
+    /// Sets (or expires, with `max_age_seconds = 0`) the cookie `name` of
+    /// `path` on the response being built, with the attributes of every
+    /// cookie of Nexo. It is the only one that response sets.
+    pub(in crate::auth) fn set_cookie(name: &str, value: &str, path: &str, max_age_seconds: i64) {
         let Some(options) = use_context::<ResponseOptions>() else {
             return;
         };
-        let cookie = Cookie::build((SESSION_COOKIE.to_string(), token.to_string()))
-            .path("/")
+        let cookie = Cookie::build((name.to_string(), value.to_string()))
+            .path(path.to_string())
             .http_only(true)
             .same_site(SameSite::Lax)
             .secure(http_settings().cookie_secure)
@@ -1944,7 +1964,7 @@ pub fn LoginPage() -> impl IntoView {
                             {move || match value.get() {
                                 Some(Err(ref e)) => view! {
                                     <p class="rounded-lg bg-red-50 text-red-700 px-3 py-2 text-sm">
-                                        {e.to_string()}
+                                        {refusal_text(e)}
                                     </p>
                                 }
                                 .into_any(),

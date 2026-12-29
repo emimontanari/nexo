@@ -1,6 +1,7 @@
 //! Legajo digital: employee records — CRUD for admins (no physical deletes),
 //! self-view for every collaborator, and a manager-cycle guard.
 
+use crate::attendance::clock::refusal_text;
 use crate::auth::password::PasswordCard;
 use chrono::NaiveDate;
 use leptos::prelude::*;
@@ -1709,7 +1710,7 @@ pub fn MiLegajoPage() -> impl IntoView {
                     .into_any(),
                     Err(err) => view! {
                         <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                            {err.to_string()}
+                            {refusal_text(&err)}
                         </p>
                     }
                     .into_any(),

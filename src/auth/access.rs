@@ -24,7 +24,8 @@
 //!   [`super::ssr::LEGAJO_ALLOWS_SIGN_IN`]); an invitation, only while the
 //!   account has never signed in (its first sign-in deletes it,
 //!   [`super::ssr::create_session_row`]). Deactivating the legajo deletes
-//!   its links. A link that does not work (unknown, expired, used, replaced,
+//!   its links, and so does changing one's own password
+//!   ([`super::password`]). A link that does not work (unknown, expired, used, replaced,
 //!   or of a deactivated person) always gets the same error card, which
 //!   names neither the person nor the company, and its use the same
 //!   refusal whatever the password; a failed lookup gets a generic

@@ -102,7 +102,10 @@ pub struct HttpSettings {
     pub cookie_secure: bool,
     /// Reverse proxies whose `X-Forwarded-*` headers are trusted.
     pub trusted_proxies: TrustedProxies,
-    /// [`Config::public_url`], for the origin check ([`crate::origin`]).
+    /// The address people open the site at, without a trailing slash
+    /// (`https://nexo.example.com`): `nexo setup` prints whole links with
+    /// it, and the origin check compares with it ([`crate::origin`]). Pages
+    /// do not need it: they use the origin they are served from.
     pub public_url: Option<String>,
 }
 
@@ -118,11 +121,6 @@ pub struct Config {
     /// Password of the demo accounts written by the `dev` seed. Used
     /// verbatim; `Debug` redacts it.
     pub demo_password: String,
-    /// The address people open the site at, without a trailing slash
-    /// (`https://nexo.example.com`): `nexo setup` prints whole links with
-    /// it, and the origin check compares with it. Pages do not need it:
-    /// they use the origin they are served from.
-    pub public_url: Option<String>,
 }
 
 impl fmt::Debug for Config {
@@ -133,7 +131,6 @@ impl fmt::Debug for Config {
             .field("db_pool_size", &self.db_pool_size)
             .field("http", &self.http)
             .field("demo_password", &"<redacted>")
-            .field("public_url", &self.public_url)
             .finish()
     }
 }
@@ -257,10 +254,9 @@ impl Config {
             http: HttpSettings {
                 cookie_secure,
                 trusted_proxies,
-                public_url: public_url.clone(),
+                public_url,
             },
             demo_password,
-            public_url,
         })
     }
 
@@ -560,7 +556,7 @@ mod tests {
     #[test]
     fn public_url_is_the_address_of_the_site() {
         for vars in [&[][..], &[("NEXO_PUBLIC_URL", " ")][..]] {
-            assert_eq!(parse(vars).unwrap().public_url, None);
+            assert_eq!(parse(vars).unwrap().http.public_url, None);
         }
         for (value, expected) in [
             ("https://nexo.acme.test", "https://nexo.acme.test"),
@@ -568,8 +564,8 @@ mod tests {
             ("http://127.0.0.1:3050", "http://127.0.0.1:3050"),
         ] {
             let config = parse(&[("NEXO_PUBLIC_URL", value)]).unwrap();
-            assert_eq!(config.public_url.as_deref(), Some(expected), "{value}");
-            assert_eq!(config.http.public_url, config.public_url, "{value}");
+            let address = config.http.public_url.as_deref();
+            assert_eq!(address, Some(expected), "{value}");
         }
         for value in [
             "nexo.acme.test",

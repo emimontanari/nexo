@@ -24,11 +24,11 @@ S6 — El repositorio, que es público (decisión del usuario, 29/12, verbatim):
 - T2 | S2 | worker | hecho (commit 76a4583) — Cabeceras de seguridad en todas las respuestas, y la redirección a `/acceso` de quien no inició sesión, antes de dibujar la página. Risk: item 2 y 3.
 - T3 | S2, S5 | worker | hecho (commit 760edb3) — Una forma de crear la empresa y su primer administrador en una base de producción. Risk: item 1 y 2.
 - T4 | S3 | padre + usuario | pendiente (espera el dominio y el OK del usuario) — Despliegue en Dokploy con HTTPS, proxy de confianza, rotación de logs y un control de que el sitio responde. Risk: item 2 y 5.
-- T5 | S2 | worker | pendiente — Backups automáticos, cifrados y fuera del servidor, con un simulacro de restauración. Risk: item 1, 2 y 5.
+- T5 | S2 | worker | hecho (commits 043c509, afdd661, b784aa2) — Backups automáticos, cifrados y fuera del servidor, con un simulacro de restauración. Risk: item 1, 2 y 5.
 - T6 | S4 | worker | pendiente (espera el proveedor) — Nexo manda los correos: invitaciones y restablecimientos de contraseña. Risk: item 2, 3 y 5.
 - T7 | S5 | worker | pendiente (espera el archivo) — Importar a la gente desde la planilla de la empresa del piloto: vista previa, todo o nada, y los managers por correo. Risk: item 1, 2 y 3.
 - T8 | S2 | padre + worker | en curso (los defectos, hechos en el commit be5b209; los teléfonos reales esperan el sitio desplegado) — Teléfonos reales (iPhone y Android) sobre el sitio desplegado, y los tres defectos de foco y de Escape de `/admin/usuarios` y `/admin/roles` (`odd/tasks/muro-interaccion.md`, L33). Risk: item 6.
-- T9 | S2 | worker | en curso — Control de `Origin` en las funciones de servidor, límite de intentos en los enlaces de acceso, y cambiar la propia contraseña. Risk: item 2 y 3.
+- T9 | S2 | worker | hecho (commit 81d78c3) — Control de `Origin` en las funciones de servidor, límite de intentos en los enlaces de acceso, y cambiar la propia contraseña. Risk: item 2 y 3.
 - T10 | S2 | worker | pendiente — Los rechazos responden 4xx y no 500. Risk: item 3.
 - T11 | S1, S2, S5 | padre + usuario | pendiente — Ensayo general con el archivo real del piloto, y después la salida en vivo. Risk: item 1 y 5.
 
@@ -122,3 +122,42 @@ L6 — Review de T3, los defectos de T8 cerrados, y T9 como quedó (29/12). T9 s
   - En una sola transacción cambia la contraseña y cierra las otras sesiones de la persona; la que usó queda. Todo rechazo no escribe nada. Si mientras tanto un restablecimiento o una baja cerró esa sesión, gana lo otro.
   - Una cuenta que nunca eligió contraseña no puede tener una sesión. Si la tuviera, leería «La contraseña actual no es correcta.», porque la suya no la conoce nadie.
   - Un enlace de restablecimiento pendiente sigue sirviendo hasta que vence: no se pidió anularlo.
+
+L7 — T5 como quedó (29/12): backups cifrados fuera del servidor. T5 queda hecha. Cómo se usa está en el README, «Copias fuera del servidor».
+- Qué se hizo:
+  - Un servicio `offsite` en `docker-compose.prod.yml` cifra cada backup local, periódico o manual, con `age` y lo sube con `rclone` a un bucket compatible con S3. Mira cada 5 minutos; lo que falla se reintenta en la pasada siguiente.
+  - `scripts/backup.sh` suma `--offsite-list`, `--offsite-sync` y `--offsite-fetch`, que deja un dump validado para `scripts/restore.sh`, que no cambió.
+  - `scripts/drill-offsite.sh` es el simulacro completo, en contenedores descartables. En CI corre en un job aparte, `backups`.
+- Decisiones:
+  - Apagado por defecto: se prende con `COMPOSE_PROFILES=offsite`. Si se cargan las `NEXO_OFFSITE_*` y se olvida el perfil, no se copia nada ni avisa.
+  - Va en otro contenedor, para que una subida trabada no frene el backup local. No tiene la contraseña de la base, y el de backups no tiene las credenciales del bucket.
+  - En el servidor está solo la clave pública de `age`: quien entre ahí no puede descifrar las copias.
+  - Cada subida va con un nombre provisorio, se verifica (tamaño y checksum) y recién entonces toma el definitivo, que nunca se reemplaza. El servicio y `--offsite-sync` comparten un lock.
+  - No hay archivo de estado: lo que ya se subió se sabe listando el bucket.
+  - Retención: 7 diarias, 4 semanales y 7 manuales. Solo se poda si no quedó nada sin subir, y nunca la más nueva de cada tipo.
+  - El servicio queda `unhealthy` si pasan 30 minutos sin una pasada buena ni una copia verificada.
+  - Descifrar no prueba el origen de una copia. El README lo explica y recomienda versionado o bloqueo de objetos, no una clave de solo escritura: el servicio tiene que leer para verificar y borrar para podar.
+- Resultado: el simulacro destruyó el stack y sus volúmenes y restauró desde el bucket 54 tablas y 2142 filas, idénticas. Pasan los 14 controles del simulacro y los 130 de los scripts.
+- Reviews, los tres aprobados:
+  - `043c509`, `review-4451d93314f6ed26`, 3 lentes: seis observaciones, corregidas en `afdd661`. Dos pasadas a la vez podían borrar una copia buena, una copia sin verificar podía pasar por buena, una poda que fallaba no se reintentaba, no se notaba si las copias dejaban de salir, una clave pública mal copiada pasaba, y faltaba explicar que descifrar no prueba el origen.
+  - `afdd661`, `review-31849b690eb69206`, 2 lentes: dos observaciones, corregidas en `b784aa2`. Una pasada larga que avanzaba se veía `unhealthy`, y los `.part` viejos podían llenar el bucket y trabar todo.
+  - `b784aa2`, `review-e94f7d79a3d609aa`, 1 lente: ninguna.
+- Qué tiene que dar el usuario:
+  - Un bucket privado en un proveedor compatible con S3, y una clave de acceso solo para ese bucket (listar, leer, escribir y borrar).
+  - Un par de claves de `age`, creado en su propia computadora. Al servidor va solo la pública. Si pierde la privada, pierde las copias.
+- Nunca se probó: un proveedor real, Dokploy, ni el job `backups` en GitHub Actions. El simulacro restaura con un contenedor de relleno, no con la app real.
+- Queda:
+  - Avisar a alguien cuando las copias dejan de salir: hoy se ve en `docker compose ps` y en el log, pero hay que mirar.
+  - Con el bucket real, bajar y descifrar una copia con la clave privada verdadera antes de cargar datos del piloto.
+
+L8 — Review de T9 y cierre de lo que quedó suelto (29/12). Faltan el review de esto y probar T9 en el navegador.
+- Review de T9 (`81d78c3`, `review-5e883d15522588d3`, aprobado, 3 lentes), cinco observaciones que no bloqueaban. Las cinco están hechas:
+  - Un enlace de restablecimiento pendiente sobrevivía al cambio de la propia contraseña, y quien lo tuviera podía poner otra. Ahora el cambio borra los enlaces de la persona, en la misma transacción. Reemplaza lo que decía L6.
+  - Un doble clic mandaba el cambio dos veces, y el segundo se leía como contraseña actual incorrecta. El botón se deshabilita mientras espera la respuesta. En el servidor, el mismo cambio que llega mientras el primero está en curso responde bien y no escribe nada. Si llega cuando el primero ya terminó, sigue siendo una contraseña actual incorrecta: responder otra cosa le confirmaría la nueva a quien la adivina con una sesión abierta. Eso solo puede pasar sin JavaScript.
+  - De dos cambios distintos a la vez, desde la misma sesión, quedaba el segundo sin avisar. Ahora gana el primero: con el lock tomado se controla que la contraseña guardada siga siendo la que se verificó, y si no, se rechaza sin escribir.
+  - Un origen rechazado no dejaba nada en el log. Ahora deja una línea por minuto como mucho, con el origen (o el `Sec-Fetch-Site`) que llegó y el que se esperaba, recortados, y nada más del pedido. Usa el mismo log acotado de los 429.
+  - Sin JavaScript, el aviso de que la contraseña cambió dependía de un parámetro de la dirección, que cualquier enlace podía llevar. Ahora depende de una cookie que deja el cambio (`HttpOnly`, `SameSite=Lax`, solo para «Mi legajo», un minuto) y que la página borra al mostrarlo.
+- Rechazos: `/acceso`, «Mi legajo», Reconocimientos, Canjes y Celebraciones muestran solo la frase, sin «error running server function» adelante.
+- `NEXO_PUBLIC_URL` se guarda en un solo lugar de la configuración (`HttpSettings`); lo leen `nexo setup` y el control de origen.
+- El README y `docker-compose.prod.yml` dicen que el control de origen usa `NEXO_PUBLIC_URL` y las cabeceras de los proxies de confianza, y avisan que hay que configurarlos antes de salir en vivo.
+- La nota de los backups pasó a L7.

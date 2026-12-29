@@ -3,8 +3,9 @@
 
 use super::access_http::{hold_lock, lock_waiters, signs_in};
 use super::*;
-use crate::auth::access::{MISMATCH, TOO_SHORT};
-use crate::auth::password::{ChangePassword, CHANGED, SAME, WRONG_CURRENT};
+use crate::auth::access::ssr::issue;
+use crate::auth::access::{ChoosePassword, LinkPurpose, EXPIRED, MISMATCH, TOO_SHORT};
+use crate::auth::password::{ChangePassword, PasswordForm, CHANGED, SAME, WRONG_CURRENT};
 use axum::http::header::ACCEPT;
 
 const ANA: &str = "ana@nexo.test";
@@ -46,6 +47,18 @@ async fn stored(pool: &sqlx::PgPool) -> Vec<Option<String>> {
     rows
 }
 
+/// A person with the account `email` and a reset link just issued for it;
+/// the link's path.
+async fn reset_link(pool: &sqlx::PgPool, email: &str) -> String {
+    let legajo = seed_linked_user(pool, DEMO_ORG_ID, email, "employee").await;
+    let user = sqlx::query_scalar("SELECT id FROM users WHERE employee_id = $1");
+    let user: Uuid = user.bind(legajo).fetch_one(pool).await.unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    let (purpose, now) = (LinkPurpose::Reset, chrono::Utc::now());
+    let link = issue(&mut conn, DEMO_ORG_ID, user, legajo, purpose, now).await;
+    link.unwrap().path
+}
+
 /// The e-mail of who is signed in with `session`, if anybody.
 async fn who(app: &axum::Router, session: &str) -> Option<String> {
     let response = form_post(app.clone(), CurrentUser::PATH, "", Some(session)).await;
@@ -80,6 +93,81 @@ async fn changing_it_closes_the_persons_other_sessions_only(pool: sqlx::PgPool) 
     assert_eq!(after, before);
     assert!(!signs_in(app.clone(), ANA, PASSWORD).await);
     assert!(signs_in(app, ANA, NEW).await);
+}
+
+/// Whoever holds a reset link issued before the change could otherwise set
+/// another password.
+#[sqlx::test(migrations = "./migrations")]
+async fn changing_it_cancels_the_persons_pending_links_only(pool: sqlx::PgPool) {
+    let anas = reset_link(&pool, ANA).await;
+    let betos = reset_link(&pool, "beto@nexo.test").await;
+    let app = test_router(pool.clone());
+    let ana = login(app.clone(), ANA).await;
+    let works = |link: String| {
+        let app = app.clone();
+        async move {
+            let (_, _, page) = page_get(app, &link, None).await;
+            let works = page.contains("Hola, Test");
+            assert_eq!(page.contains("Este enlace venció"), !works, "{page}");
+            works
+        }
+    };
+    // Refused, it cancels nothing.
+    let (_, body) = change(&app, Some(&ana), ("otra-clave", NEW, NEW)).await;
+    assert!(body.contains(WRONG_CURRENT), "{body}");
+    assert!(works(anas.clone()).await);
+
+    let (status, body) = change(&app, Some(&ana), (PASSWORD, NEW, NEW)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!works(anas.clone()).await, "her link");
+    assert!(works(betos).await, "his link");
+    let before = stored(&pool).await;
+    let form = form_body(&[
+        ("purpose", "reset"),
+        ("token", anas.strip_prefix("/restablecer/").unwrap()),
+        ("password", "clave-de-otro"),
+        ("confirmation", "clave-de-otro"),
+    ]);
+    let response = form_post(app.clone(), ChoosePassword::PATH, &form, None).await;
+    assert_eq!(set_cookie(&response), None);
+    assert!(body_text(response).await.contains(EXPIRED));
+    assert_eq!(stored(&pool).await, before);
+    assert!(signs_in(app, ANA, NEW).await);
+}
+
+/// Two changes sent at once from one session, both with the password that
+/// was current: the first one wins. The same change twice (a double click)
+/// is one change; another one is refused, writing nothing.
+#[sqlx::test(migrations = "./migrations")]
+async fn of_two_changes_at_once_the_first_one_wins(pool: sqlx::PgPool) {
+    seed_user(&pool, ANA, "employee").await;
+    let app = test_router(pool.clone());
+    let ana = login(app.clone(), ANA).await;
+    let other = "otra-clave-nueva";
+    for (current, first, second, refused) in
+        [(PASSWORD, NEW, NEW, false), (NEW, PASSWORD, other, true)]
+    {
+        let held = hold_lock(&pool).await;
+        let mut sent = Vec::new();
+        // The lock is granted in the order it was asked for.
+        for (waiting, new) in [(1, first), (2, second)] {
+            let (app, ana) = (app.clone(), ana.clone());
+            sent.push(tokio::spawn(async move {
+                change(&app, Some(&ana), (current, new, new)).await
+            }));
+            assert!(lock_waiters(&pool, waiting).await, "{waiting}: {new}");
+        }
+        held.commit().await.unwrap();
+        let second_answer = sent.pop().unwrap().await.unwrap();
+        let (status, body) = sent.pop().unwrap().await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = second_answer;
+        assert_eq!(status != StatusCode::OK, refused, "{body}");
+        assert_eq!(body.contains(WRONG_CURRENT), refused, "{body}");
+        assert!(signs_in(app.clone(), ANA, first).await, "{first}");
+        assert!(!signs_in(app.clone(), ANA, current).await, "{current}");
+    }
+    assert!(!signs_in(app, ANA, other).await);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -195,6 +283,9 @@ async fn without_javascript_the_page_says_how_it_went(pool: sqlx::PgPool) {
 
     // Refused twice in a row, then changed: the page reads the last answer.
     let mut from = PAGE.to_owned();
+    let notes = |page: &str| {
+        [WRONG_CURRENT, MISMATCH, CHANGED, SAME].map(|note| page.contains(&format!("{note}</p>")))
+    };
     for (current, password, confirmation, message) in [
         ("otra-clave", NEW, NEW, WRONG_CURRENT),
         (PASSWORD, NEW, "nubes-de-mazo", MISMATCH),
@@ -212,13 +303,69 @@ async fn without_javascript_the_page_says_how_it_went(pool: sqlx::PgPool) {
         let response = app.clone().oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::FOUND, "{message}");
         from = response.headers()[LOCATION].to_str().unwrap().to_owned();
-        assert!(from.starts_with(&format!("{PAGE}?")), "{from}");
         assert!(!from.contains(PASSWORD) && !from.contains(NEW), "{from}");
-        let (_, _, page) = page_get(app.clone(), &from, Some(&ana)).await;
-        for other in [WRONG_CURRENT, MISMATCH, CHANGED, SAME] {
-            let shown = page.contains(&format!("{other}</p>"));
-            assert_eq!(shown, other == message, "{other} after {message}: {page}");
+        let marker = set_cookie(&response);
+        let expected = [WRONG_CURRENT, MISMATCH, CHANGED, SAME].map(|note| note == message);
+        if message != CHANGED {
+            assert_eq!(marker, None, "{message}");
+            assert!(from.starts_with(&format!("{PAGE}?")), "{from}");
+            let (_, _, page) = page_get(app.clone(), &from, Some(&ana)).await;
+            assert_eq!(notes(&page), expected, "{message}: {page}");
+            continue;
+        }
+        // The change leaves a marker, not something a link could carry; the
+        // page that says so takes it away.
+        assert_eq!(from, PAGE);
+        let marker = marker.unwrap();
+        for part in [
+            "HttpOnly",
+            "SameSite=Lax",
+            "Path=/panel/legajo",
+            "Max-Age=60",
+        ] {
+            assert!(marker.contains(part), "{part}: {marker}");
+        }
+        let pair = marker.split(';').next().unwrap();
+        let request = Request::builder()
+            .uri(PAGE)
+            .header(ACCEPT, "text/html")
+            .header(COOKIE, format!("nexo_session={ana}; {pair}"));
+        let request = request.body(Body::empty()).unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let cleared = set_cookie(&response).unwrap();
+        let name = pair.split('=').next().unwrap();
+        assert!(cleared.starts_with(&format!("{name}=;")), "{cleared}");
+        for part in ["Path=/panel/legajo", "Max-Age=0"] {
+            assert!(cleared.contains(part), "{part}: {cleared}");
+        }
+        assert_eq!(notes(&body_text(response).await), expected);
+        for page in [PAGE, "/panel/legajo?contrasena=cambiada"] {
+            let (_, _, page) = page_get(app.clone(), page, Some(&ana)).await;
+            assert_eq!(notes(&page), [false; 4], "{page}");
         }
     }
     assert!(signs_in(app, ANA, NEW).await);
+}
+
+/// While a change is on its way the form cannot be sent again.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_button_waits_for_the_answer(pool: sqlx::PgPool) {
+    // It starts the executor the action runs on.
+    let _app = test_router(pool);
+    Owner::new().with(|| {
+        let action = ServerAction::<ChangePassword>::new();
+        let waits = || {
+            let html = view! { <PasswordForm action/> }.to_html();
+            let buttons = open_tags(&html, r#"type="submit""#);
+            assert_eq!(buttons.len(), 1, "{html}");
+            buttons[0].contains(" disabled")
+        };
+        assert!(!waits(), "nothing sent");
+        action.dispatch(ChangePassword {
+            current: PASSWORD.to_owned(),
+            password: NEW.to_owned(),
+            confirmation: NEW.to_owned(),
+        });
+        assert!(waits(), "on its way");
+    });
 }

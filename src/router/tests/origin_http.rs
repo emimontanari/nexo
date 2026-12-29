@@ -167,6 +167,65 @@ async fn behind_a_proxy_the_site_is_the_one_it_serves(pool: sqlx::PgPool) {
     assert!(!logs_in(&app, &pool, &own, other).await);
 }
 
+/// A proxy that rewrites the host, or a wrong `NEXO_PUBLIC_URL`, keeps
+/// everybody out: the log says what came and what was expected, once per
+/// window, and nothing else of the request.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_refusal_is_logged_once_per_window(pool: sqlx::PgPool) {
+    let https = ("origin", "https://nexo.acme.test");
+    let long = format!("https://{}.test", "a".repeat(5_000));
+    let refused = "request refused with HTTP 403: ";
+    let inner = r#"this site is "http://nexo:8080""#;
+    let check = "(check NEXO_PUBLIC_URL and NEXO_TRUSTED_PROXIES)";
+    for (headers, public_url, line) in [
+        (
+            vec![("host", "nexo:8080"), https],
+            None,
+            format!(r#"{refused}Origin "https://nexo.acme.test", {inner} {check}"#),
+        ),
+        (
+            vec![("host", "nexo:8080"), https],
+            Some("https://otra.acme.test"),
+            format!(
+                "{refused}Origin \"https://nexo.acme.test\", \
+                 this site is \"https://otra.acme.test:443\" {check}"
+            ),
+        ),
+        (
+            vec![("host", "nexo:8080"), ("sec-fetch-site", "cross-site")],
+            None,
+            format!(r#"{refused}Sec-Fetch-Site "cross-site", {inner} {check}"#),
+        ),
+        (
+            vec![("origin", "null")],
+            None,
+            format!(r#"{refused}Origin "null", this site is unknown {check}"#),
+        ),
+        (
+            vec![("host", "nexo:8080"), ("origin", long.as_str())],
+            None,
+            format!(r#"{refused}Origin "{}", {inner} {check}"#, &long[..200]),
+        ),
+    ] {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let sink = lines.clone();
+        let limiter = LoginRateLimiter::default()
+            .with_refusal_log(move |line| sink.lock().unwrap().push(line.to_owned()));
+        let http = HttpSettings {
+            public_url: public_url.map(str::to_owned),
+            ..HttpSettings::default()
+        };
+        let options = get_configuration(None).unwrap().leptos_options;
+        let app = build_router_with(pool.clone(), options, limiter, http);
+        for _ in 0..3 {
+            let sent = (Login::PATH, "password=secreta", Some("una-sesion"));
+            let (status, _) = post(&app, sent, &headers, None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{headers:?}");
+        }
+        assert_eq!(*lines.lock().unwrap(), [line]);
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn another_site_changes_nothing_and_reads_as_before(pool: sqlx::PgPool) {
     seed_user(&pool, "admin@nexo.test", "admin").await;
