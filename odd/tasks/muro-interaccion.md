@@ -54,7 +54,7 @@ S12 — Valores por defecto del padre (aprobados por el usuario el 27/12, junto 
 - T9 | S4, S9 | worker | hecho (commits a13452e, 788b4e3) — Registrar vistas, «Visto por N» y la lista de quiénes la vieron, en Muro y Noticias (#75). Risk: item 1, 2 y 4.
 - T10 | S6 | worker | hecho (commit 04110e0) — Encuestas: crear y votar (#77). Risk: item 1, 3 y 4.
 - T11 | S6 | worker | hecho (commit 04dfdae) — Resultados y cierre de una encuesta (#77). Risk: item 2.
-- T12 | S7, S12 | worker | hecho (commits 5e178a1, 02512b7) — Programar una publicación y la vista «Programadas» (#78). Risk: item 1, 2 y 3.
+- T12 | S7, S12 | worker | hecho (commits 5e178a1, 02512b7, b234947, 7d0511f) — Programar una publicación y la vista «Programadas» (#78). Risk: item 1, 2 y 3.
 
 Ítems de `Risk:` 1 datos, 2 seguridad, 3 contratos, 4 concurrencia, 5 entrega, 6 sin cobertura de tests.
 
@@ -291,3 +291,37 @@ L31 — Quinta verificación en el navegador, y lo que encontró (28/12). Falta 
 - La tabla de permisos (`src/permissions.rs`) nombra también a `scheduled_count`, que no pide permiso.
 - Reviews, aprobadas: `review-22221669a4e0fb2e` de `02512b7`, con tres lentes, y `review-b5ac284a6af93bbb` de `b234947`, con dos y sin hallazgos.
 - La suite completa de la biblioteca pasó, con 2118 pruebas.
+
+L32 — Verificación final en el navegador y cierre del módulo (28/12).
+- `7d0511f` quedó como dice L31.
+- Review `review-e6ad1e7830307d97` de `7d0511f`, aprobada, con una lente y sin hallazgos.
+- La suite completa del padre sobre `7d0511f`: 2118 + 5 + 6 pasaron, 1 sin correr, 0 fallaron.
+- La verificación final fue sobre `7d0511f` (Chrome sin ventana, 1440x900 y 390x844). Pasó:
+  - Los dos defectos de la quinta vuelta: un día pasado muestra el mensaje de la app, en el compositor y en el editor de «Programadas», sin el del navegador y sin mandar nada; y Tab y Shift+Tab no salen de «Visto por», con 13 personas, en Muro y en Noticias.
+  - El foco: al título de «Programadas» desde el enlace, desde el aviso y en una carga completa; y de vuelta al texto del compositor después de publicar.
+  - La cantidad de programadas, correcta para cada persona, y solo se pide `scheduled_count`.
+  - Los diálogos de Muro, Noticias y Segmentación, y el menú del teléfono: el foco da la vuelta adentro y se cierran bien.
+  - La regresión: las cargas, cada acción una vez, una encuesta y un voto, y una programada que sale arriba, una sola vez.
+  - El artboard 05, comparado en sus 10 estados.
+- Los cinco artboards de `design/muro-interaccion/` quedaron marcados como implementados: 01 y 02 sobre `d360d51`, 03 y 04 sobre `02512b7`, y 05 sobre `7d0511f`.
+- Entrega: la rama `feat/muro` se sube en el commit que trae esta entrada. Los PR y el merge los decide el usuario.
+
+L33 — Pendientes abiertos al cerrar el módulo (28/12). Nada de esto está hecho.
+- En pantallas de administración que este módulo no tocó. Lo encontró la verificación final; no se probó en un binario anterior:
+  - En el alta de un usuario, «¿Salir sin crear el usuario?» se abre y se cierra enseguida al apretar Escape después de escribir. Es probable que la misma tecla llegue también a `keys_from_outside` (`src/ui/drawer.rs`).
+  - El perfil de un usuario no se cierra con Escape (`src/employees/profile_page.rs` no lo atiende). Al abrir y cerrar el perfil o el alta, el foco queda en el `body`.
+  - En `/admin/roles`, cerrar el detalle de un rol con Escape pierde el foco, en vez de devolverlo a su enlace.
+- «Programar publicación» se abre con el foco en la × y no en su título: hace falta un `focus_title` opcional en `Dialog` (`src/ui/dialog.rs`).
+- Quienes vieron una publicación van en el orden en que la vieron; el artboard los pone por orden alfabético.
+- Sin hacer, porque los artboards no lo dibujan: cerrar una encuesta a mano, marcar la opción ganadora, quitar la encuesta de una publicación y volver a abrir una que cerró sin votos.
+- De aspecto:
+  - Los botones del diálogo de audiencia, que es compartido, miden 40 px en el teléfono.
+  - La posición y el aspecto del aviso, la × azul del diálogo y el tamaño de los títulos.
+  - El ancho de la columna de Noticias (768 y 600).
+  - «Mostrar más» trae 10, y no todo lo que falta.
+- Aceptado, porque Nexo nunca corrió en producción y cada despliegue detiene todo:
+  - Las migraciones 0049 a 0058 no son compatibles con el binario anterior si los dos corren a la vez durante un despliegue.
+  - `posts.seq` y `post_comments.seq` son comunes a todas las empresas: los saltos solo dejan intuir el volumen total.
+  - Reaccionar necesita que la página ya esté hidratada.
+- En Ajustes, la cantidad de usos de un valor de segmento incluye las programadas pendientes.
+- Nunca se comprobó: darle «Moderar el muro» a otro rol, en el navegador; el paso de los «me gusta» viejos a 👍 en una base con datos; ni Safari, Firefox, teléfonos reales o un lector de pantalla.
