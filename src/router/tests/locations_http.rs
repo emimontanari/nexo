@@ -121,7 +121,7 @@ async fn sedes_are_managed_by_rrhh_of_its_company_only(pool: sqlx::PgPool) {
             (DeleteCatalogEntry::PATH, delete_body(&rosario)),
         ] {
             let (status, text) = call(app.clone(), path, &body, Some(&session)).await;
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{email} {path}");
+            assert_eq!(status, StatusCode::FORBIDDEN, "{email} {path}");
             assert!(text.contains(DENIED), "{email} {path}: {text}");
             assert!(!text.contains("Rosario"), "{text}");
         }
@@ -136,7 +136,7 @@ async fn sedes_are_managed_by_rrhh_of_its_company_only(pool: sqlx::PgPool) {
         (DeleteCatalogEntry::PATH, delete_body(&rosario)),
     ] {
         let (status, text) = call(app.clone(), path, &body, Some(&theirs)).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(status, StatusCode::NOT_FOUND);
         assert!(text.contains("La sede no existe."), "{text}");
     }
     // Refused in Spanish: a taken name in any case, a blank one, a long one.
@@ -155,7 +155,7 @@ async fn sedes_are_managed_by_rrhh_of_its_company_only(pool: sqlx::PgPool) {
             Some(&session),
         )
         .await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{name}");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{name}");
         assert!(text.contains(refusal), "{name}: {text}");
     }
     assert_eq!(stored(&pool, DEMO_ORG_ID).await, before);
@@ -217,7 +217,7 @@ async fn a_legajo_chooses_a_sede_of_its_company(pool: sqlx::PgPool) {
         "Rosario".to_owned(),
     ] {
         let (status, text) = save("sara@nexo.test", bad.clone()).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{bad}");
+        assert_eq!(status, StatusCode::NOT_FOUND, "{bad}");
         assert!(
             text.contains("La sede seleccionada no existe."),
             "{bad}: {text}"
@@ -253,7 +253,7 @@ async fn a_legajo_chooses_a_sede_of_its_company(pool: sqlx::PgPool) {
         Some(&session),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(
         text.contains(
             "Tiene 1 persona asignada. Pasala a otra sede desde su perfil y volvé a intentarlo."

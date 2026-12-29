@@ -512,7 +512,7 @@ async fn admins_see_every_type_of_the_tenant_in_gestion(pool: sqlx::PgPool) {
     // Team calendar over HTTP: leaders and admins only.
     let session = login(&app, "pablo@nexo.test").await;
     let (status, _, text) = post(&app, TeamAbsenceCalendar::PATH, &body, Some(&session)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
     assert!(text.contains(DENIED), "{text}");
     let session = login(&app, "lidia@nexo.test").await;
     let (status, _, text) = post(&app, TeamAbsenceCalendar::PATH, &body, Some(&session)).await;

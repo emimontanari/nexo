@@ -65,7 +65,11 @@ async fn every_catalog_server_fn_refuses_non_admins(pool: sqlx::PgPool) {
     ] {
         for (path, body) in every_call(&id) {
             let (status, _, text) = post(&app, path, &body, session).await;
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}: {text}");
+            assert_eq!(
+                status,
+                crate::refusals::status_of(expected),
+                "{path}: {text}"
+            );
             assert!(text.contains(expected), "{path} as {session:?}: {text}");
             assert!(
                 !text.contains("Permiso especial"),
@@ -90,7 +94,7 @@ async fn an_admin_manages_the_catalog_through_the_endpoints(pool: sqlx::PgPool) 
     let (status, _, text) = post(&app, CreateLeaveType::PATH, &body, Some(&admin)).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let (status, _, text) = post(&app, CreateLeaveType::PATH, &body, Some(&admin)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(text.contains(NAME_TAKEN), "{text}");
 
     let (status, _, text) = post(&app, AdminLeaveTypes::PATH, "", Some(&admin)).await;

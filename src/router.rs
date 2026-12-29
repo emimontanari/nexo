@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::http::{header::LOCATION, StatusCode, Uri};
-use axum::middleware::from_fn_with_state;
+use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::IntoResponse;
 use leptos::prelude::*;
 use leptos_axum::{generate_route_list, LeptosRoutes};
@@ -20,7 +20,7 @@ use crate::auth::ssr::{prepare_dummy_password_hash, require_page_session, LoginR
 use crate::config::HttpSettings;
 use crate::health::{healthz, HEALTH_PATH};
 use crate::origin::require_same_origin;
-use crate::security_headers;
+use crate::{refusals, security_headers};
 
 /// Builds the application router with the default (`dev`) HTTP settings:
 /// see [`build_router_with`].
@@ -46,7 +46,8 @@ pub fn build_router_with_limiter(
 /// settings — `Secure` cookie, trusted proxies — in context), plus the
 /// static-file fallback. The `/panel` and `/admin` pages need a session
 /// before they render ([`require_page_session`]), the access links have a
-/// budget per address ([`limit_links`]), a page's URL with a slash
+/// budget per address ([`limit_links`]), what a server function refuses
+/// answers 4xx ([`refusals`]), a page's URL with a slash
 /// at the end leads to it ([`without_slash`]), nothing is changed from
 /// another site ([`require_same_origin`]), and every response carries the
 /// security headers ([`security_headers`]). Serve it with
@@ -104,7 +105,8 @@ pub fn build_router_with(
         // a 404, and the downloads below, which are in them, check the
         // session themselves and answer a signed-out request 401.
         .route_layer(from_fn_with_state(pool, require_page_session))
-        .route_layer(from_fn_with_state(links, limit_links));
+        .route_layer(from_fn_with_state(links, limit_links))
+        .route_layer(from_fn(refusals::answer));
     slashed
         .iter()
         .fold(pages, |pages, path| {
@@ -261,6 +263,8 @@ mod tests {
     mod password_http;
     // How the screens word a refusal (T9 of the same).
     mod refusals_http;
+    // The HTTP status of a refusal (T10 of the same).
+    mod refusal_status_http;
 
     use super::{build_router, build_router_with, build_router_with_limiter};
     use crate::auth::ssr::{hash_password, LoginRateLimiter, MAX_LOGIN_EMAIL_LEN};
@@ -433,10 +437,10 @@ mod tests {
             .map(|value| value.to_str().unwrap().to_string())
     }
 
-    /// Asserts a rejected login: HTTP 500 carrying exactly `message`, no
-    /// cookie, and returns the body.
+    /// Asserts a rejected login: the HTTP status of `message`, carrying
+    /// exactly it, no cookie, and returns the body.
     async fn assert_login_rejected(response: axum::http::Response<Body>, message: &str) -> String {
-        assert_login_rejected_with(response, StatusCode::INTERNAL_SERVER_ERROR, message).await
+        assert_login_rejected_with(response, crate::refusals::status_of(message), message).await
     }
 
     /// Asserts a rejected login with HTTP `status` carrying exactly
@@ -556,7 +560,7 @@ mod tests {
             None,
         )
         .await;
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         let text = body_text(response).await;
         assert!(
             text.contains("Necesitás iniciar sesión."),
@@ -573,7 +577,7 @@ mod tests {
             Some(&employee_session),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
         let text = body_text(response).await;
         assert!(
             text.contains("No tenés permisos para esta acción."),
@@ -1262,7 +1266,7 @@ mod tests {
             if allowed {
                 assert_eq!((status, text.as_str()), (StatusCode::OK, "[]"), "{email}");
             } else {
-                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{email}");
+                assert_eq!(status, StatusCode::FORBIDDEN, "{email}");
                 assert!(
                     text.contains("No tenés permisos para esta acción."),
                     "{text}"
@@ -1304,11 +1308,7 @@ mod tests {
                 (DeactivateEmployee::PATH, deactivate),
             ] {
                 let response = form_post(app.clone(), path, &body, Some(&session)).await;
-                assert_eq!(
-                    response.status(),
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "{path}"
-                );
+                assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
                 let text = body_text(response).await;
                 assert!(text.contains("El legajo no existe."), "{path}: {text}");
             }
@@ -2960,7 +2960,7 @@ mod tests {
             let (status, text) = about_legajo(app.clone(), endpoint, id, token).await;
             assert_eq!(
                 status,
-                StatusCode::INTERNAL_SERVER_ERROR,
+                StatusCode::UNPROCESSABLE_ENTITY,
                 "{endpoint}: {text}"
             );
             assert!(text.contains(reason), "{endpoint}: {text}");
@@ -3147,7 +3147,7 @@ mod tests {
         let bruno = login(app.clone(), "bruno@nexo.test").await;
         let (status, text) =
             about_legajo(app.clone(), ReactivateEmployee::PATH, rita, &bruno).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+        assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
         assert!(
             text.contains("No tenés permisos para esta acción."),
             "{text}"
@@ -3156,7 +3156,7 @@ mod tests {
         let foreign = login(app.clone(), "admin@empresa-b.test").await;
         let (status, text) =
             about_legajo(app.clone(), ReactivateEmployee::PATH, rita, &foreign).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+        assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
         let (_, missing) = about_legajo(
             app.clone(),
             ReactivateEmployee::PATH,

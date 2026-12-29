@@ -27,9 +27,9 @@ S6 — El repositorio, que es público (decisión del usuario, 29/12, verbatim):
 - T5 | S2 | worker | hecho (commits 043c509, afdd661, b784aa2) — Backups automáticos, cifrados y fuera del servidor, con un simulacro de restauración. Risk: item 1, 2 y 5.
 - T6 | S4 | worker | pendiente (espera el proveedor) — Nexo manda los correos: invitaciones y restablecimientos de contraseña. Risk: item 2, 3 y 5.
 - T7 | S5 | worker | pendiente (espera el archivo) — Importar a la gente desde la planilla de la empresa del piloto: vista previa, todo o nada, y los managers por correo. Risk: item 1, 2 y 3.
-- T8 | S2 | padre + worker | en curso (los defectos, hechos en el commit be5b209; los teléfonos reales esperan el sitio desplegado) — Teléfonos reales (iPhone y Android) sobre el sitio desplegado, y los tres defectos de foco y de Escape de `/admin/usuarios` y `/admin/roles` (`odd/tasks/muro-interaccion.md`, L33). Risk: item 6.
-- T9 | S2 | worker | hecho (commit 81d78c3) — Control de `Origin` en las funciones de servidor, límite de intentos en los enlaces de acceso, y cambiar la propia contraseña. Risk: item 2 y 3.
-- T10 | S2 | worker | pendiente — Los rechazos responden 4xx y no 500. Risk: item 3.
+- T8 | S2 | padre + worker | en curso (los defectos: hecho (commits be5b209, 92fb1d8, 2b84e8e), probado en el navegador; los teléfonos reales esperan el sitio desplegado) — Teléfonos reales (iPhone y Android) sobre el sitio desplegado, y los tres defectos de foco y de Escape de `/admin/usuarios` y `/admin/roles` (`odd/tasks/muro-interaccion.md`, L33). Risk: item 6.
+- T9 | S2 | worker | hecho (commits 81d78c3, 88f7dd8) — Control de `Origin` en las funciones de servidor, límite de intentos en los enlaces de acceso, y cambiar la propia contraseña. Risk: item 2 y 3.
+- T10 | S2 | worker | hecho (commit 0b775a6), probado en el navegador — Los rechazos responden 4xx y no 500. Risk: item 3.
 - T11 | S1, S2, S5 | padre + usuario | pendiente — Ensayo general con el archivo real del piloto, y después la salida en vivo. Risk: item 1 y 5.
 
 Ítems de `Risk:` 1 datos, 2 seguridad, 3 contratos, 4 concurrencia, 5 entrega, 6 sin cobertura de tests.
@@ -161,3 +161,85 @@ L8 — Review de T9 y cierre de lo que quedó suelto (29/12). Faltan el review d
 - `NEXO_PUBLIC_URL` se guarda en un solo lugar de la configuración (`HttpSettings`); lo leen `nexo setup` y el control de origen.
 - El README y `docker-compose.prod.yml` dicen que el control de origen usa `NEXO_PUBLIC_URL` y las cabeceras de los proxies de confianza, y avisan que hay que configurarlos antes de salir en vivo.
 - La nota de los backups pasó a L7.
+
+L9 — Review de lo que cerró L8 (29/12): `88f7dd8`, `review-d0a1cb5822c2b0c6`, aprobado, 2 lentes, sin observaciones. Su prueba en el navegador está en curso.
+
+L10 — T10 como quedó (29/12): los rechazos responden 4xx. T10 sigue en curso: faltan su review y probarla en el navegador.
+- Cómo (`src/refusals.rs`): un solo middleware alrededor de las páginas y las funciones de servidor. Cuando una función responde el 500 del framework, lee la frase y decide el estado. No cambia el cuerpo, ningún mensaje, ni qué se rechaza. No toca los estados puestos a propósito (el 429 del ingreso) ni la redirección de un formulario enviado sin JavaScript.
+- Qué es un rechazo lo sigue diciendo `is_refusal`: una frase para la persona, que empieza con mayúscula. El estado sale de la frase:
+  - 401: «Necesitás iniciar sesión.» y «Credenciales inválidas.».
+  - 403: «No tenés permisos para esta acción.».
+  - 404: «No encontramos…», y lo que «no existe» (o «ya no existe»). Esto último, con dos puntos en la frase, no: es la corrección de un campo.
+  - 422: todo lo demás.
+  - 500: las fallas. También «No pudimos completar la acción…», que se lee como un rechazo pero tapa una falla.
+- Qué no se distingue, porque cada función tendría que decir de qué tipo es su rechazo:
+  - Un conflicto o algo ya resuelto responde 422, no 409. También lo que no se puede por ser uno mismo («No podés resolver tu propia solicitud.») y una cuenta desactivada que ingresa con su contraseña.
+  - Lo elegido en un formulario que ya no existe («El puesto seleccionado no existe.») responde 404, no 422.
+  - Un pedido con los datos mal formados, que el framework rechaza antes de que corra la función, sigue en 500: no es una frase nuestra. La app no manda pedidos así.
+  - Dos frases que tapan un dato roto en la base («Política guardada inválida…» y «Saldo no disponible.») responden 422, como cualquier frase. Las restricciones de la base no dejan llegar a la primera.
+  - Un mensaje nuevo de permisos o de sesión con otras palabras respondería 422: hay que usar las constantes.
+- Tests: cambió solo el estado esperado en 188 comprobaciones de 60 archivos: 23 a 401, 40 a 403, 22 a 404, 71 a 422, y 32 que esperan el de la frase que comprueban, porque prueban rechazos de varios tipos. Cinco siguen en 500: cuatro fallas de la base y un pedido mal formado.
+- Solo un navegador puede probar que la app ya hidratada muestra cada rechazo como antes. El cliente del framework lee igual cualquier estado de 400 a 599.
+
+L11 — Prueba en el navegador de `88f7dd8`, review de T10, y lo que se corrigió (29/12). T9 y T10 quedan hechas; T10 es posterior a esa prueba, así que falta verla en el navegador. De lo corregido acá faltan el review y volver a probarlo en el navegador.
+- La prueba (Chrome sin ventana, a 1440x900 y 390x844). Anduvo, a los dos tamaños:
+  - Control de origen, con formularios reales antes y después de hidratar. La app y los formularios mandan `Origin: http://localhost:3090` y `Sec-Fetch-Site: same-origin`; los de invitación y restablecimiento, antes de hidratar, `Origin: null` y `same-origin`. Lo que viene de otro sitio recibe 403.
+  - Límite de los enlaces de acceso: 429 con `Retry-After` al llegar a 300, y un enlace vivo vuelve a servir cuando pasa la ventana.
+  - Cambiar la propia contraseña, en todos los casos.
+  - Los defectos de antes: las descargas de los reportes, la barra final (con 23 formas de querer salir del sitio), los formularios de acceso sin JavaScript, las tres páginas de Control horario sin desborde a 390, y los rechazos como frases.
+  - La pregunta del alta, el foco y Tab en las capas, y `/admin/roles`. Ninguna violación de la política de contenido.
+- Falló una cosa, que bloqueaba: el primer cambio en una tarjeta del perfil de usuario no contaba como cambio sin guardar, y al salir se perdía sin preguntar. Aparte marcó otras cuatro. Las cinco están corregidas:
+  - La causa: el efecto que olvida los cambios al pasar a otra tarjeta seguía a un memo que nadie había leído. El primer cambio lo leía, eso despertaba al efecto, y el efecto borraba la marca recién puesta. Ahora el efecto lee el memo. Volver un campo a como estaba sigue contando como cambio.
+  - Perfil: preguntan también las secciones, cualquier otro enlace de adentro, abrir otra tarjeta y reactivar a la persona. «Descartar cambios» sigue a donde se iba; en la reactivación solo cierra la tarjeta, y hay que volver a confirmarla. «Cancelar» y el Atrás del navegador siguen sin preguntar.
+  - Alta de usuario: Escape anda aunque nada tenga el foco, y también mientras carga. Al cambiar de paso, el foco va al título del paso nuevo.
+  - Si la fila de la persona no está en la página de la lista, al cerrar el perfil el foco va al título de la página. Vale para toda vista que devuelve el foco así.
+  - Al salir de la sesión, la barra pedía el reloj y la cuenta de avisos porque cambiaba la dirección. Ahora no lee nada de nuevo fuera de `/panel` y `/admin`. Sin sesión esos pedidos responden 401, y la barra los toma sin mostrar un error.
+- Review de T10 (`0b775a6`, `review-07c11688bd7f17c5`, aprobado, 2 lentes), dos sugerencias:
+  - Los dos puntos se miraban solo en «… no existe», y L10 decía que en las dos formas. Está bien el código: en «No encontramos esa área: puede que la hayan eliminado.» lo que sigue explica qué falta, no corrige un campo. Hoy esa frase la escribe la pantalla de Ajustes; ningún rechazo del servidor junta las dos cosas. Se corrigió L10 y hay un caso en el test.
+  - Que los tests calculen el estado esperado con `status_of` queda así: esas comprobaciones prueban rechazos de varios tipos por la frase, y qué estado le toca a cada frase lo fijan, con el número escrito, los tests de `src/refusals.rs` y de `refusal_status_http.rs`.
+- Queda: desactivar a la persona desde el menú, con una tarjeta a medio editar, vuelve a leer el perfil y pierde esos cambios sin preguntar.
+- Solo un navegador puede probar que los eventos llegan (Escape, los enlaces, el foco) y que la consola queda limpia al salir de la sesión. Para el perfil hay un test de Playwright, `end2end/tests/profile-unsaved.spec.ts`, que no se corrió.
+
+L12 — Una regresión de L11, encontrada en el navegador (29/12): en el alta de usuario, con datos cargados, Escape cerraba y los perdía sin preguntar. Está corregida; faltan su review y volver a probarla en el navegador.
+- La prueba de `92fb1d8` (Chrome sin ventana, a 1440x900 y 390x844): los 12 controles del perfil de usuario (control A) pasaron a los dos tamaños. El resto de la prueba seguía en curso al escribir esto.
+- El defecto: pasaba al abrir el alta por su dirección o desde el menú. «Cancelar» sí preguntaba. Antes de `92fb1d8`, Escape también.
+- La causa: el encabezado del alta registraba su propia escucha de Escape en la ventana, y se dibuja dos veces, mientras carga y con los pasos. `Suspense` crea lo que muestra mientras carga aunque los datos ya estén, y lo conserva vivo y oculto hasta que él mismo se va. Así quedaban dos escuchas, y la primera, la de la carga, cerraba sin preguntar. La baja de la escucha (`on_cleanup`) estaba bien puesta, pero no corría mientras el alta seguía abierta.
+- La regla, en `escape_closes` (`src/ui/drawer.rs`):
+  - Una sola escucha por capa. La registra el componente que dibuja la capa, nunca lo que va adentro de un `Suspense`.
+  - El contenido que llega después y cierra de otra manera no escucha: toma la respuesta (`EscapeLayer::answers`). Contesta solo el último que la tomó, y la deja al irse.
+  - Una tecla cierra una sola capa. La de abajo no contesta si tiene otra ventana modal encima, ni si algo ya usó la tecla (`preventDefault`): un menú, una búsqueda, o un diálogo que ya se cerró cuando la tecla llega a la ventana.
+- Alta: mientras carga, o si la carga falla, Escape cierra. Con los pasos en pantalla, pregunta si hay algo cargado.
+- Perfil: no tenía el problema. Registra una sola escucha, en la página y fuera de lo que carga, y es la misma antes y después de cargar.
+- Solo un navegador puede probar que la tecla llega a la ventana, que hay una sola escucha puesta, y el orden real entre la capa y un diálogo o un menú abierto encima.
+
+L13 — Reviews y pruebas en el navegador de `92fb1d8` y `2b84e8e` (29/12). La parte de defectos de T8 y T10 quedan hechas y probadas en el navegador. De T8 faltan los teléfonos reales, que esperan el sitio desplegado.
+- Reviews, los dos aprobados, 2 lentes cada uno:
+  - `92fb1d8`, `review-9834187170317218`: una sugerencia, que no hay un test de la pregunta al reactivar. La cubrió la prueba en el navegador.
+  - `2b84e8e`, `review-e46e931975325892`: sin observaciones.
+- Tests: la suite completa sobre `2b84e8e`, corrida por el padre, dio 2173 + 8 + 6 pasados, 0 fallados y 1 ignorado. Los de los scripts de backup, 130 de 130 sobre `92fb1d8`.
+- Prueba de `92fb1d8` (imagen `nexo:piloto3`, Chrome sin ventana, a 1440x900 y 390x844). Anduvo:
+  - Perfil: los 12 controles preguntan después de UN cambio, con Escape y con «Volver». Preguntan también las secciones, otra tarjeta, el enlace de adentro de una tarjeta y «Reactivar».
+  - Foco: vuelve a la fila, al título (`<h1>`) de la página o al enlace del rol.
+  - Salir de la sesión deja la consola limpia (8 veces por tamaño), y la campana y el reloj se siguen actualizando al navegar.
+  - T10, con la app hidratada: cada rechazo muestra la misma frase en español que antes. Ninguna violación de la política de contenido. Los estados:
+    - 401: contraseña incorrecta, y sesión cerrada desde otro lado (la página queda y el texto sin publicar se conserva).
+    - 403: sin permisos, y lo que viene de otro sitio.
+    - 404: actuar sobre una publicación o un comentario borrado.
+    - 422: email duplicado, nombre de segmentación repetido, licencia superpuesta, marcar dos veces y contraseña corta.
+    - 429: el límite de intentos del ingreso.
+    - 302: una página sin sesión.
+  - Falló una cosa: Escape en el alta cerraba sin preguntar. Es la regresión de L12.
+- Segunda prueba, de `2b84e8e` (imagen `nexo:piloto4`). Anduvo todo:
+  - Alta: pregunta con una sola letra escrita, abierta por su dirección y desde el menú, con el foco en el campo o en nada, en los cuatro pasos y 5 segundos después de cargar. Un segundo Escape cierra solo la pregunta, con los datos intactos. Mientras carga, Escape cierra.
+  - Con «Crear usuario» en curso, 0, 1, 2 o 5 Escapes dan un solo pedido y un solo usuario.
+  - Al abrirla cinco veces seguidas, las escuchas de `keydown` de la ventana van de 5 a 7 y vuelven a 5. En el perfil, de 5 a 9 y vuelven a 5.
+  - El perfil, `/admin/roles`, `/admin/segmentacion` (con un diálogo sobre otro) y los diálogos del Muro cierran una capa por tecla. Lo que ya andaba sigue andando.
+- Queda, sin corregir:
+  - En el perfil, con el menú de acciones abierto y el foco perdido en la página, un solo Escape cierra el menú y el perfil. Con cambios sin guardar aparece la pregunta y no se pierde nada. En el Muro, el menú de una publicación y el selector de reacciones ignoran Escape cuando nada tiene el foco.
+  - «Salir sin crear» con una creación en curso dice «El usuario no se crea.», pero el usuario se crea.
+  - Si las opciones del alta no cargan, se lee el texto crudo «error reaching server to call server function: TypeError: Failed to fetch».
+  - Una dirección escrita a mano con `perfil=` y `alta=usuario` abre las dos capas, y un solo Escape cierra las dos.
+  - Aprobar una licencia que otra pestaña ya resolvió muestra «La solicitud ya fue resuelta.» con estado 200, porque `bulk_decide_leaves` informa los rechazos adentro de su respuesta.
+  - En el perfil, «Cancelar» y el Atrás del navegador no preguntan, y tampoco desactivar desde el menú con una tarjeta a medio editar.
+  - «Política guardada inválida…» y «Saldo no disponible.» responden 422, aunque avisan de un dato roto en la base.
+- No se probó: Safari, Firefox, teléfonos reales, ni el indicador de carga a 390. Las listas y los selectores de fecha nativos se manejaron por script, salvo uno por tamaño con teclas reales. Los dos tests de Playwright, `end2end/tests/profile-unsaved.spec.ts` y `end2end/tests/wizard-escape.spec.ts`, están escritos y nunca se corrieron.

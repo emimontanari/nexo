@@ -88,7 +88,7 @@ async fn snapshot(pool: &sqlx::PgPool) -> (i64, i64, i64, i64) {
 }
 
 fn refused(status: StatusCode, body: &str, message: &str) {
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(status, crate::refusals::status_of(message), "{body}");
     assert!(body.contains(message), "expected {message:?}, got: {body}");
 }
 
@@ -362,12 +362,21 @@ async fn the_wizard_renders_each_step_from_its_url(pool: sqlx::PgPool) {
         // "Nuevo usuario": both are where the page looks for them.
         let title = open_tags(&body, r#"id="alta-titulo""#);
         assert_eq!(attr(title[0], "tabindex"), Some("-1"), "{path}");
+        // So may the heading of the step, which takes it when it changes.
+        let step = open_tags(&body, r#"id="alta-paso""#);
+        assert_eq!(step.len(), 1, "{path}");
+        assert!(step[0].starts_with("<h2"), "{path}: {}", step[0]);
+        assert_eq!(attr(step[0], "tabindex"), Some("-1"), "{path}");
         let opener = open_tags(&body, r#"id="usuarios-nuevo-trigger""#);
         assert_eq!(opener.len(), 1, "{path}");
     }
     // The list alone has no wizard.
     let (_, _, body) = page_get(app.clone(), "/admin/usuarios", Some(&admin)).await;
     assert!(!body.contains("Alta de usuario"), "{body}");
+    // Its title, which takes the focus when nothing else can.
+    let main = &body[body.find("<main").unwrap()..];
+    let title = &main[main.find("<h1").unwrap()..];
+    assert!(element(title, "h1").contains(">Usuarios"), "{title}");
 }
 
 /// The options of the wizard come before the list's rows, as the data of

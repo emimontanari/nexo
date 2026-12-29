@@ -114,18 +114,18 @@ async fn the_settings_functions_answer_rrhh_of_its_company_only(pool: sqlx::PgPo
 
     // Signed out, a leader and an employee: refused, nothing read or written.
     let (status, text) = call(app.clone(), LoadSettings::PATH, "{}", None).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(text.contains("Necesitás iniciar sesión."), "{text}");
     let (status, _) = call(app.clone(), SaveSettings::PATH, &save, None).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     for email in [leader, employee] {
         let session = login(app.clone(), email).await;
         let (status, text) = call(app.clone(), LoadSettings::PATH, "{}", Some(&session)).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{email}");
+        assert_eq!(status, StatusCode::FORBIDDEN, "{email}");
         assert!(text.contains(DENIED), "{email}: {text}");
         assert!(!text.contains("Nexo Demo"), "{email}: {text}");
         let (status, text) = call(app.clone(), SaveSettings::PATH, &save, Some(&session)).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{email}");
+        assert_eq!(status, StatusCode::FORBIDDEN, "{email}");
         assert!(text.contains(DENIED), "{email}: {text}");
     }
     assert_eq!(stored(&pool, DEMO_ORG_ID).await, demo_before);
@@ -147,7 +147,7 @@ async fn the_settings_functions_answer_rrhh_of_its_company_only(pool: sqlx::PgPo
     // A refusal answers in Spanish through the boundary and writes nothing.
     let bad = save_body("Cambiada", "no-es-un-email", "America/Santiago", None);
     let (status, text) = call(app.clone(), SaveSettings::PATH, &bad, Some(&session)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(text.contains(EMAIL_INVALID), "{text}");
     assert_eq!(stored(&pool, DEMO_ORG_ID).await, demo_before);
 

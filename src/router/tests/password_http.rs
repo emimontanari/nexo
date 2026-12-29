@@ -195,7 +195,7 @@ async fn a_refusal_changes_nothing(pool: sqlx::PgPool) {
         (Some("desconocida"), (PASSWORD, NEW, NEW), signed_out),
     ] {
         let (status, body) = change(&app, session, typed).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{typed:?}");
+        assert_eq!(status, crate::refusals::status_of(message), "{typed:?}");
         assert_eq!(body, format!("ServerError|{message}"), "{typed:?}");
         assert_eq!(stored(&pool).await, before, "{typed:?}");
     }
@@ -226,7 +226,7 @@ async fn a_wrong_current_password_is_a_failed_login(pool: sqlx::PgPool) {
     let before = stored(&pool).await;
     let tracked = limiter.tracked_keys();
     let (status, body) = post("otra-clave").await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(body.contains(WRONG_CURRENT), "{body}");
     assert_eq!(limiter.tracked_keys(), tracked + 1, "her e-mail");
 
@@ -258,7 +258,7 @@ async fn a_session_that_ended_meanwhile_changes_nothing(pool: sqlx::PgPool) {
     assert_eq!(ended.unwrap().rows_affected(), 1);
     held.commit().await.unwrap();
     let (status, body) = changing.await.unwrap();
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert!(body.contains("Necesitás iniciar sesión."), "{body}");
     assert!(signs_in(app, ANA, PASSWORD).await);
 }

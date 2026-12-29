@@ -318,7 +318,7 @@ async fn the_drawer_quota_keeps_the_overlaps_scope(pool: sqlx::PgPool) {
         ])
     };
     let (status, _, text) = post(&app, AreaQuota::PATH, &body(""), None).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{text}");
     assert!(text.contains("Necesitás iniciar sesión."), "{text}");
 
     let own = login(&app, "ana@nexo.test").await;

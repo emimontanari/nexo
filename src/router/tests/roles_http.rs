@@ -252,14 +252,14 @@ async fn the_roles_functions_answer_rrhh_of_its_company_only(pool: sqlx::PgPool)
     // Signed out, a leader and an employee: refused, nothing written.
     for (path, body) in &calls {
         let (status, text) = call(app.clone(), path, body, None).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}");
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
         assert!(text.contains("Necesitás iniciar sesión."), "{path}: {text}");
     }
     for email in [leader, employee] {
         let session = login(app.clone(), email).await;
         for (path, body) in &calls {
             let (status, text) = call(app.clone(), path, body, Some(&session)).await;
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{email} {path}");
+            assert_eq!(status, StatusCode::FORBIDDEN, "{email} {path}");
             assert!(text.contains(DENIED), "{email} {path}: {text}");
         }
     }
@@ -293,7 +293,7 @@ async fn the_roles_functions_answer_rrhh_of_its_company_only(pool: sqlx::PgPool)
         Some(&theirs),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(text.contains(USER_NOT_FOUND), "{text}");
     assert_eq!(stored_role(&pool, leader).await, "leader");
     assert_eq!(written(&pool, DEMO_ORG_ID).await, before);
@@ -367,7 +367,7 @@ async fn the_roles_functions_answer_rrhh_of_its_company_only(pool: sqlx::PgPool)
     ] {
         let (status, text) =
             call(app.clone(), SaveRolePermissions::PATH, body, Some(&session)).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
         assert!(text.contains(refusal), "{body}: {text}");
     }
     assert_eq!(written(&pool, DEMO_ORG_ID).await, after);
@@ -414,7 +414,7 @@ async fn administrators_are_added_and_removed_but_never_oneself(pool: sqlx::PgPo
     // Never oneself.
     let own = format!(r#"{{"user":"{}"}}"#, user_id(&pool, admin).await);
     let (status, text) = call(app.clone(), RemoveAdministrator::PATH, &own, Some(&session)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(text.contains(OWN_ADMIN), "{text}");
     assert_eq!(stored_role(&pool, admin).await, "admin");
 
@@ -548,7 +548,7 @@ async fn deactivating_an_administrator_takes_the_role_for_good(pool: sqlx::PgPoo
     // Signed in again, the console refuses the person.
     let theirs = login(app.clone(), "lider@nexo.test").await;
     let (status, text) = call(app.clone(), RoleMembers::PATH, "{}", Some(&theirs)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
     assert!(text.contains(DENIED), "{text}");
 }
 
@@ -567,7 +567,7 @@ async fn a_refused_deactivation_keeps_the_role_and_records_nothing(pool: sqlx::P
     // One's own legajo: refused as before, nothing written.
     let before = written(&pool, DEMO_ORG_ID).await;
     let (status, text) = about_legajo(app.clone(), DeactivateEmployee::PATH, a, &session).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert!(text.contains(OWN_LEGAJO), "{text}");
     assert_eq!(legajo_status(&pool, a).await, "active");
     assert_eq!(stored_role(&pool, "a@nexo.test").await, "admin");
@@ -610,7 +610,7 @@ async fn a_deactivated_person_is_not_made_administrator(pool: sqlx::PgPool) {
 
     let before = written(&pool, DEMO_ORG_ID).await;
     let (status, text) = call(app.clone(), AddAdministrator::PATH, &make, Some(&session)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert!(text.contains(INACTIVE_PERSON), "{text}");
     assert_eq!(stored_role(&pool, "baja@nexo.test").await, "employee");
     assert_eq!(written(&pool, DEMO_ORG_ID).await, before);

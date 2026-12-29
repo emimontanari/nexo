@@ -187,7 +187,11 @@ async fn only_an_admin_of_the_company_changes_its_holidays(pool: sqlx::PgPool) {
     ] {
         for (path, body) in &calls {
             let (status, _, text) = post(&app, path, body, session).await;
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}: {text}");
+            assert_eq!(
+                status,
+                crate::refusals::status_of(expected),
+                "{path}: {text}"
+            );
             assert!(text.contains(expected), "{path} as {session:?}: {text}");
         }
     }
@@ -207,7 +211,7 @@ async fn only_an_admin_of_the_company_changes_its_holidays(pool: sqlx::PgPool) {
                 assert_eq!(text, expected, "{path}");
             }
         } else {
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}: {text}");
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {text}");
             assert!(text.contains(expected), "{path}: {text}");
         }
     }
@@ -282,7 +286,7 @@ async fn holidays_are_checked_and_one_per_day(pool: sqlx::PgPool) {
         let (status, _, text) = post(&app, SaveHoliday::PATH, &body, Some(&admin)).await;
         assert_eq!(
             status,
-            StatusCode::INTERNAL_SERVER_ERROR,
+            crate::refusals::status_of(expected),
             "{expected}: {text}"
         );
         assert!(text.contains(expected), "{expected}: {text}");
@@ -435,7 +439,7 @@ async fn loading_the_nationals_adds_only_the_missing_days_once(pool: sqlx::PgPoo
     assert_eq!(rows(&pool, DEMO_ORG_ID).await, before);
     // A year without a list.
     let (status, _, text) = load(2028).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(text.contains(&no_catalog(2028)), "{text}");
     assert_eq!(
         no_catalog(2028),
@@ -525,7 +529,7 @@ async fn a_holiday_stays_in_the_years_the_card_shows(pool: sqlx::PgPool) {
     ] {
         let call = body(id, year_on_screen, &day, "Aniversario", "holiday");
         let (status, _, text) = post(&app, SaveHoliday::PATH, &call, Some(&admin)).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{day}: {text}");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{day}: {text}");
         assert!(text.contains(&window), "{day}: {text}");
     }
     assert_eq!(rows(&pool, DEMO_ORG_ID).await, before, "nothing written");

@@ -176,7 +176,7 @@ async fn a_form_from_before_the_audiences_never_reaches_more_people(pool: sqlx::
         let mut form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
         for _ in 0..2 {
             let (status, text) = publish(&app, session, &form).await;
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
             assert!(text.contains(OLD_FORM), "{text}");
             // Nor with an audience beside it.
             form.push(("audience", &everyone));
@@ -302,7 +302,7 @@ async fn the_forms_publish_to_their_audience(pool: sqlx::PgPool) {
             ],
         )
         .await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+        assert_eq!(status, crate::refusals::status_of(message), "{text}");
         assert!(text.contains(message), "{text}");
     }
     let posts: i64 = sqlx::query_scalar("SELECT count(*) FROM posts")
