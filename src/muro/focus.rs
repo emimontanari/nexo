@@ -7,7 +7,7 @@
 
 use std::iter::successors;
 
-use leptos::prelude::{document, window};
+use leptos::prelude::{document, request_animation_frame, window, Effect};
 use leptos::wasm_bindgen::{JsCast, JsValue};
 use leptos::web_sys::js_sys::{Array, Function, Object, Reflect};
 use leptos::web_sys::{Element, HtmlElement};
@@ -57,6 +57,15 @@ pub(super) enum Focus {
     Returns(Held),
     /// The element of this id.
     Goes(String),
+    /// The element of this id, and the page does not move: the title of the
+    /// one the reader arrived at, or the text of what they just sent.
+    Arrives(String),
+}
+
+/// Who has the focus on arriving at the element `id`, found in `held` (none:
+/// nowhere, as what took the reader there is gone).
+fn arriving(id: &str, held: Option<Held>) -> Option<Focus> {
+    held.is_none().then(|| Focus::Arrives(id.to_owned()))
 }
 
 /// Who has the focus after an action that gives it to `awaited`, when its
@@ -101,8 +110,23 @@ pub(super) fn give(to: Option<Focus>) {
         }),
         Some(Focus::Returns(held)) => restore(&held, focus_in_sight),
         Some(Focus::Goes(id)) => focus(&id),
+        Some(Focus::Arrives(id)) => focus_still(&id),
         None => {}
     }
+}
+
+/// Gives the focus to `title`, the id of that of the page being built, once
+/// it is there ([`arriving`]).
+pub(super) fn arrive(title: &'static str) {
+    // Only the browser runs it.
+    Effect::new(move |_| take_lost(title));
+}
+
+/// Gives the focus to the element `id` once what is being drawn is in the
+/// page, if nothing else has it by then, without moving the page
+/// ([`arriving`]).
+pub(super) fn take_lost(id: &'static str) {
+    request_animation_frame(move || give(arriving(id, held())));
 }
 
 /// Gives the focus back, as `focus` does, to what had it, when it was built
@@ -161,6 +185,12 @@ pub(super) fn focus(id: &str) {
     if let Some(element) = element(id) {
         focus_in_sight(&element);
     }
+}
+
+/// [`focus`], once what is being drawn is in the page.
+pub(super) fn after_drawn(id: impl Into<String>) {
+    let id = id.into();
+    request_animation_frame(move || focus(&id));
 }
 
 /// Gives the focus to `element`, and moves the page to it only when it is out
@@ -289,6 +319,16 @@ mod tests {
         let returns = Some(Focus::Returns(there.clone()));
         assert_eq!(next(awaited(Some(counter)), Some(there)), returns);
         assert_eq!(next(None, None), None);
+    }
+
+    /// The title takes it from nowhere, and the page stays where it is;
+    /// whoever is in a control by then stays there.
+    #[test]
+    fn the_title_takes_the_focus_on_arriving() {
+        let title = Some(Focus::Arrives("titulo".into()));
+        assert_eq!(arriving("titulo", None), title);
+        let menu = held(Some("menu"), "barra", None);
+        assert_eq!(arriving("titulo", Some(menu)), None);
     }
 
     /// The picker, of 84 px, opens under its button as the design draws it,

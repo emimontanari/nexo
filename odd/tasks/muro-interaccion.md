@@ -35,6 +35,7 @@ S12 — Valores por defecto del padre (aprobados por el usuario el 27/12, junto 
 - Vistas: una vista cuenta cuando la publicación estuvo en pantalla, una sola vez por persona; el autor no cuenta.
 - Encuestas: una sola opción por persona, de 2 a 6 opciones y fecha de cierre opcional. El voto se puede cambiar hasta el cierre. Los resultados se ven después de votar o después del cierre, y son solo cantidades: nadie ve nombres. Con votos, la pregunta y las opciones no se pueden editar.
 - Programar: quien puede publicar puede programar, en la zona horaria de la empresa. Las pendientes están en una vista «Programadas» de su autor, donde se editan o se cancelan; nadie más las ve hasta su hora (se filtra al leer, sin tareas en segundo plano).
+- Programar, si el autor ya no puede (decisión del usuario, 28/12, verbatim): «Una publicación programada cuyo autor fue desactivado o perdió el permiso de publicar antes de la hora: ¿qué hacemos?» — «No sale (recomendado)». A su hora no se publica: queda en las «Programadas» de su autor, marcada como no publicada, y la puede cancelar si vuelve a tener acceso.
 - Reconocimientos: la publicación automática de un reconocimiento la eliminan solo los moderadores (no quien lo dio), y no se edita.
 - Noticias: tiene el menú, fijar, la edición de comentarios y «Visto por», y no tiene encuestas ni programación. «Moderar el muro» también vale para las noticias.
 - Fuera de alcance: «Copiar enlace», «Silenciar» y «Reportar». No se dibujan ni se agregan controles muertos.
@@ -52,8 +53,8 @@ S12 — Valores por defecto del padre (aprobados por el usuario el 27/12, junto 
 - T8 | S3, S11 | worker | hecho (commit 0ddf6af) — Un nivel de respuestas con «Responder» y «Mostrar más», en Muro y Noticias (#74). Risk: item 1 y 3.
 - T9 | S4, S9 | worker | hecho (commits a13452e, 788b4e3) — Registrar vistas, «Visto por N» y la lista de quiénes la vieron, en Muro y Noticias (#75). Risk: item 1, 2 y 4.
 - T10 | S6 | worker | hecho (commit 04110e0) — Encuestas: crear y votar (#77). Risk: item 1, 3 y 4.
-- T11 | S6 | worker | en curso — Resultados y cierre de una encuesta (#77). Risk: item 2.
-- T12 | S7 | worker | pendiente — Programar una publicación y la vista «Programadas» (#78). Risk: item 1, 2 y 3.
+- T11 | S6 | worker | hecho (commit 04dfdae) — Resultados y cierre de una encuesta (#77). Risk: item 2.
+- T12 | S7, S12 | worker | hecho (commits 5e178a1, 02512b7, b234947, 7d0511f) — Programar una publicación y la vista «Programadas» (#78). Risk: item 1, 2 y 3.
 
 Ítems de `Risk:` 1 datos, 2 seguridad, 3 contratos, 4 concurrencia, 5 entrega, 6 sin cobertura de tests.
 
@@ -235,3 +236,92 @@ L27 — Fin de la cuarta verificación, reviews de T9 y T10, y T11 (28/12). Falt
 - Lo que el artboard no dibuja y no se hizo: cerrar una encuesta a mano y marcar la opción ganadora. Por eso no hay migración 0058.
 - Decisiones que el diseño dejaba abiertas: el artboard solo muestra el editor con votos (`#editar-con-votos`) y, en su código, sin votos deja editar los textos de las opciones y no la pregunta; acá se editan las dos, como dice S12, y se agregan y se quitan opciones con los controles del compositor. Con votos tampoco se cambia el cierre. Una encuesta que cerró sin votos no se vuelve a abrir. En el editor no está «Quitar encuesta»: la publicación no deja de tenerla.
 - La suite completa de la biblioteca pasó, con 2082 pruebas.
+
+L28 — T12 en dos partes: el servidor (28/12). Falta su review; T12 sigue en curso.
+- Se partió en dos después de que un worker se cortara por inactividad, sin dejar informe. Esta parte es el servidor, con lo que él había escrito; «Programar» en el compositor y la pantalla «Programadas» son la parte siguiente. Hasta entonces nada programa desde la página. Su borrador del diálogo (`src/muro/schedule_form.rs`) queda fuera del módulo, sin compilar.
+- La migración 0058 agrega `posts.publish_at` (vacío: se publicó al crearla) y deja `posts.seq` vacío mientras la publicación no salió. No tener lugar en el feed es lo único que dice que está pendiente. La base rechaza programar una noticia o la publicación de un reconocimiento, y fijar una pendiente.
+- Cómo sale: sin tareas en segundo plano, el primer pedido que lee el Muro o «Programadas», o que publica en el Muro, después de su hora le da el lugar siguiente de `posts_seq` (`come_out`). Queda arriba de lo que se publicó antes y abajo de lo de después, y las que salen juntas van por su hora y después por `id`. Es una sola sentencia que bloquea sus filas: de dos lectores a la vez, el segundo espera y no encuentra nada para hacer. Los lugares ya dados no cambian, así que una página pedida antes sigue donde quedó. La hora solo se compara con la del pedido; el feed nunca se ordena por ella.
+- Por qué así y no solo al leer: si además no lo hiciera quien publica (y quien da un reconocimiento), una de las 9:00 que nadie leyó quedaría arriba de otra publicada a las 9:10. La tarjeta lleva la fecha para la que se programó.
+- Hasta que sale, no existe para nadie fuera de «Programadas», tampoco para quien modera, para Administrador ni para su propio autor: la regla está en una sola función (`sees`), que usan el feed y todo lo que recibe el id de una publicación o de un comentario.
+- `create_post` recibe `publish_at`, un día y una hora de la zona de la empresa. Se rechaza lo que no es posterior al momento del pedido y una encuesta que cierra antes de publicarse. `scheduled_posts` lista las propias por su hora; `edit_scheduled` y `cancel_scheduled` las cambian y las cancelan, solo su autor. Cancelar no pide el permiso de publicar.
+- La audiencia de una pendiente se puede cambiar: el artboard lo permite y vale sobre el pedido del padre, que decía que no. Al guardar se valida otra vez, también la que ya tenía: si un valor se archivó o ya no hay nadie, hay que elegir otra. Una vez publicada, ni la audiencia ni la fecha cambian. Editar una pendiente no la deja «editada»: nadie la había leído.
+- Una pendiente cuenta como uso de los valores de su audiencia en Ajustes y Segmentación, porque impide eliminarlos: el número puede ser mayor que lo que se ve en el Muro. Y sale igual aunque su autor ya no pueda publicar o se desactive su legajo; ni S12 ni el diseño dicen otra cosa.
+- Para la parte siguiente quedó aprobado el enlace «Ver programadas» del aviso, que dibuja el artboard: un enlace opcional en `Toast` (`src/ui/feedback.rs`).
+- Review `review-a8b70a4dc8e53f72` de `04dfdae`, aprobada, con dos lentes y sin hallazgos.
+- La suite completa de la biblioteca pasó, con 2094 pruebas.
+
+L29 — T12, las pantallas, y una decisión del usuario sobre las que no salen (28/12). Faltan su review y probarlo en el navegador.
+- Compositor: «Programar» abre el diálogo con el día siguiente a las 9:00, en la hora de la empresa (`Viewer.now`, que trae `muro_viewer`). Elegida una fecha, queda a la vista con «Cambiar» y «Quitar fecha», y el botón de publicar dice «Programar». Una encuesta que cerraría antes de publicarse no se puede mandar, y dice por qué. El navegador no mira su propio reloj: lo que pasó desde que se abrió la página lo dice el servidor, con las mismas palabras. Después, el aviso «Programada para el …» con «Ver programadas» (un enlace opcional en `Toast`; sin él, los avisos quedan iguales).
+- «Programadas» es una página, `/panel/muro/programadas`, y no un estado del Muro: lo que está escrito en el compositor se pierde al ir, como con cualquier otra página. Su entrada, junto al título, la ve quien puede publicar o todavía tiene alguna.
+- Se edita en el lugar el texto, la audiencia (con el selector que ya había), la fecha y la hora, y la encuesta, que el artboard no dibuja en el editor. Hay un editor a la vez, y abrir otro no descarta lo escrito. Escape descarta, como en los otros editores.
+- Al cancelar, el foco va a la publicación de al lado, y sin ninguna, al título; el artboard lo lleva siempre al título. Una que ya salió, o que se canceló en otra pestaña, deja la lista y se dice.
+- Los minutos que se muestran son los de cuando se leyó la página: una que sale mientras está abierta sigue en la lista hasta que se la toca o se recarga.
+- El borrador `schedule_form.rs` se adoptó, con pruebas; se le sacó lo que no se usaba.
+- Decisión del usuario (S12): si a su hora el autor no tiene un legajo activo o perdió el permiso de publicar, no sale. Reemplaza lo que dice L28. `come_out` lo pregunta en ese momento, con la regla de los permisos (Administrador siempre puede; el resto, como Colaborador). Nadie más la ve; su autor la encuentra marcada, «No se publicó: ya no podés publicar en el Muro.», y solo la puede cancelar. Si recupera las dos cosas, el pedido siguiente que lee el Muro la publica: arriba de lo que salió mientras tanto, con la fecha para la que se programó.
+- Review `review-7b712bcf2ae7ab0e` de `5e178a1`, aprobada, con tres lentes y tres advertencias: la de recién y estas dos.
+  - Editar y cancelar guardaban y después leían la lista con otra conexión: si esa lectura fallaba, se respondía un error por algo que ya estaba hecho. Ahora se lee en la misma transacción, antes de confirmarla (`labels`, de `src/segments/audience/ssr.rs`, recibe cualquier conexión): si falla, no se guarda nada y se puede volver a intentar.
+  - Aceptada, sin cambios: volver a un binario anterior a la migración 0058 mostraría las pendientes. Nexo nunca corrió en producción y cada despliegue detiene todo.
+- La suite completa de la biblioteca pasó, con 2112 pruebas.
+
+L30 — Cierre de T12: review de las pantallas y dos diferencias con el artboard (28/12). Falta la review de esto y probarlo en el navegador.
+- `02512b7` quedó como dice L29: «Programar» en el compositor, la página «Programadas» y la decisión sobre las que no salen, que está textual en S12.
+- La suite completa del padre sobre `02512b7`: 2112 + 5 + 6 pasaron, 1 sin correr, 0 fallaron.
+- Review `review-22221669a4e0fb2e` de `02512b7`, aprobada, con tres lentes y dos sugerencias, hechas acá:
+  - Cada carga del Muro pedía la lista entera de las programadas (`scheduled_posts`) solo para contarlas. Ahora pide la cantidad (`scheduled_count`): las propias, con la misma regla que la lista, sin leer nada más y sin escribir. No le da su lugar a ninguna: eso lo sigue haciendo el feed. Una cuya hora llegó y que puede salir ya no se cuenta, la haya leído alguien o no; una que no sale, sí. La condición de cuáles salen está escrita una sola vez, para `come_out` y para la cantidad.
+  - Nada probaba lo que hace el compositor después de programar. Eso pasó a una función (`sent`, en `src/muro/composer.rs`), con su prueba: vacía el texto, la encuesta y la fecha, dice «Programada para el …» con «Ver programadas», vuelve a pedir la cantidad y no vuelve a leer el feed. Sin fecha, al revés: vuelve a leer el feed y no dice nada.
+- Al llegar a «Programadas», el foco va a su título, como en el artboard, sin mover la página. Si para entonces quien lee ya está en otro control, se queda ahí.
+- Diferencia con el artboard que queda: después de cancelar una, el artboard lleva el foco siempre al título; acá va a la publicación de al lado, para no perder el lugar en la lista, igual que al eliminar en el Muro (L18), y al título solo cuando no queda ninguna.
+- La suite completa de la biblioteca pasó, con 2116 pruebas.
+
+L31 — Quinta verificación en el navegador, y lo que encontró (28/12). Falta la review de esto y volver a probarlo en el navegador.
+- La verificación fue sobre `02512b7` (Chrome sin ventana, 1440x900 y 390x844). Pasó, a los dos anchos:
+  - La carga y la navegación de Muro, Noticias y «Programadas», con tres usuarios.
+  - Qué cuenta como vista: una sola vez, después de un segundo en pantalla, nunca la del autor ni la de una pestaña oculta; las tarjetas más altas que la ventana; un pedido por tanda; y nada a la vista si falla.
+  - Quién tiene el botón de «Visto por», `post_readers` forjado que se rechaza, y ningún nombre en los feeds.
+  - Crear, votar, cerrar, editar y eliminar encuestas, sin las cantidades de cada opción antes de votar.
+  - Programar: escondida hasta su hora por cualquier entrada forjada; sale una sola vez, arriba; la página «Programadas»; y no sale si el autor se desactiva o pierde el permiso («No se publicó: ya no podés publicar en el Muro.»).
+  - Eliminar abajo en un hilo ya no mueve la página.
+- Falló, y quedó corregido acá:
+  1. Un día pasado, en «Programar» y en el editor de «Programadas», mostraba el mensaje del navegador, por el `min` de la fecha. Los dos formularios llevan `novalidate`: siempre contesta la app, con lo que dibuja `#editar-fecha-pasada`. `min` queda como ayuda del calendario. Los demás campos ya tenían su mensaje, y ninguno era `required`.
+  2. En «Visto por», después del último «Cargar más», Tab salía del diálogo: el foco estaba en una persona, que Tab no alcanza, después del último control. Ahora, desde algo así, Tab da la vuelta al primero si no queda ninguno después, y Shift+Tab al último si no queda ninguno antes. Es de todos los diálogos y paneles (`trap_tab`, en `src/ui/drawer.rs`); entre controles no cambia nada. «Visto por» es el único donde «Cargar más» deja el foco en una fila; también cierra la salida con Shift+Tab desde su título.
+  3. Después de «Publicar» sin fecha, el foco se perdía. Ahora vuelve al texto, como con fecha, si quien publicó no fue a otro lado, y sin mover la página.
+- Queda una diferencia con el artboard: «Programar publicación» se abre con el foco en «Cerrar», y allí va al título. El título lo dibuja `Dialog` (`src/ui/dialog.rs`), que no deja darle el foco desde afuera.
+- Otra diferencia queda como está: quienes la vieron van en el orden en que la vieron, y el artboard los pone por orden alfabético. Las páginas se piden por la secuencia de las vistas. Se revisa si el usuario lo pide.
+- Los artboards 03 y 04 quedaron marcados como implementados el 28/12. El 05 sigue en curso hasta ver corregido el punto 1 en el navegador.
+- La tabla de permisos (`src/permissions.rs`) nombra también a `scheduled_count`, que no pide permiso.
+- Reviews, aprobadas: `review-22221669a4e0fb2e` de `02512b7`, con tres lentes, y `review-b5ac284a6af93bbb` de `b234947`, con dos y sin hallazgos.
+- La suite completa de la biblioteca pasó, con 2118 pruebas.
+
+L32 — Verificación final en el navegador y cierre del módulo (28/12).
+- `7d0511f` quedó como dice L31.
+- Review `review-e6ad1e7830307d97` de `7d0511f`, aprobada, con una lente y sin hallazgos.
+- La suite completa del padre sobre `7d0511f`: 2118 + 5 + 6 pasaron, 1 sin correr, 0 fallaron.
+- La verificación final fue sobre `7d0511f` (Chrome sin ventana, 1440x900 y 390x844). Pasó:
+  - Los dos defectos de la quinta vuelta: un día pasado muestra el mensaje de la app, en el compositor y en el editor de «Programadas», sin el del navegador y sin mandar nada; y Tab y Shift+Tab no salen de «Visto por», con 13 personas, en Muro y en Noticias.
+  - El foco: al título de «Programadas» desde el enlace, desde el aviso y en una carga completa; y de vuelta al texto del compositor después de publicar.
+  - La cantidad de programadas, correcta para cada persona, y solo se pide `scheduled_count`.
+  - Los diálogos de Muro, Noticias y Segmentación, y el menú del teléfono: el foco da la vuelta adentro y se cierran bien.
+  - La regresión: las cargas, cada acción una vez, una encuesta y un voto, y una programada que sale arriba, una sola vez.
+  - El artboard 05, comparado en sus 10 estados.
+- Los cinco artboards de `design/muro-interaccion/` quedaron marcados como implementados: 01 y 02 sobre `d360d51`, 03 y 04 sobre `02512b7`, y 05 sobre `7d0511f`.
+- Entrega: la rama `feat/muro` se sube en el commit que trae esta entrada. Los PR y el merge los decide el usuario.
+
+L33 — Pendientes abiertos al cerrar el módulo (28/12). Nada de esto está hecho.
+- En pantallas de administración que este módulo no tocó. Lo encontró la verificación final; no se probó en un binario anterior:
+  - En el alta de un usuario, «¿Salir sin crear el usuario?» se abre y se cierra enseguida al apretar Escape después de escribir. Es probable que la misma tecla llegue también a `keys_from_outside` (`src/ui/drawer.rs`).
+  - El perfil de un usuario no se cierra con Escape (`src/employees/profile_page.rs` no lo atiende). Al abrir y cerrar el perfil o el alta, el foco queda en el `body`.
+  - En `/admin/roles`, cerrar el detalle de un rol con Escape pierde el foco, en vez de devolverlo a su enlace.
+- «Programar publicación» se abre con el foco en la × y no en su título: hace falta un `focus_title` opcional en `Dialog` (`src/ui/dialog.rs`).
+- Quienes vieron una publicación van en el orden en que la vieron; el artboard los pone por orden alfabético.
+- Sin hacer, porque los artboards no lo dibujan: cerrar una encuesta a mano, marcar la opción ganadora, quitar la encuesta de una publicación y volver a abrir una que cerró sin votos.
+- De aspecto:
+  - Los botones del diálogo de audiencia, que es compartido, miden 40 px en el teléfono.
+  - La posición y el aspecto del aviso, la × azul del diálogo y el tamaño de los títulos.
+  - El ancho de la columna de Noticias (768 y 600).
+  - «Mostrar más» trae 10, y no todo lo que falta.
+- Aceptado, porque Nexo nunca corrió en producción y cada despliegue detiene todo:
+  - Las migraciones 0049 a 0058 no son compatibles con el binario anterior si los dos corren a la vez durante un despliegue.
+  - `posts.seq` y `post_comments.seq` son comunes a todas las empresas: los saltos solo dejan intuir el volumen total.
+  - Reaccionar necesita que la página ya esté hidratada.
+- En Ajustes, la cantidad de usos de un valor de segmento incluye las programadas pendientes.
+- Nunca se comprobó: darle «Moderar el muro» a otro rol, en el navegador; el paso de los «me gusta» viejos a 👍 en una base con datos; ni Safari, Firefox, teléfonos reales o un lector de pantalla.

@@ -21,6 +21,7 @@ use super::target::{card_id, comment_id, comments_button_id, Target};
 use super::thread::{ThreadUi, Under};
 use crate::comms::{delete_comment, delete_post, pin_post, CommentView};
 use crate::permissions::{held, Permission};
+use crate::ui::feedback::ToastLink;
 use crate::ui::{
     Button, ButtonVariant, Dialog, DialogFooter, Icon, IconName, MenuButton, MenuItem, ToastRegion,
     Toasts,
@@ -294,6 +295,11 @@ impl DeleteUi {
 
     pub(super) fn say(self, message: &str) {
         self.toasts.push(message, None);
+    }
+
+    /// Says `message`, with a `link` to see it.
+    pub(super) fn say_with_link(self, message: String, link: ToastLink) {
+        self.toasts.push_with_link(message, link);
     }
 }
 

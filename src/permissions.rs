@@ -141,7 +141,7 @@
 //! | `segments/audience.rs` (T5 of `odd/tasks/segmentacion.md`) | `audience_options` (before, `community_departments`) | require_user | company; an axis not everybody sees, Administrador | `comunicacion.publicar` · **migrated** |
 //! | `segments/audience.rs` (T5 of `odd/tasks/segmentacion.md`) | `audience_reach` | require_user | company; an axis not everybody sees, Administrador | `comunicacion.publicar` · **migrated** |
 //! | `segments/audience.rs` (T5 of `odd/tasks/segmentacion.md`) | `reached_people` | — (new) | company | `usuarios.segmentacion` · **migrated** |
-//! | `comms.rs:96` | `create_post` (post) | require_user + active legajo | self | `comunicacion.publicar` · **migrated** |
+//! | `comms.rs:96` | `create_post` (post), `edit_scheduled` (one's own; `scheduled_posts`, `scheduled_count` and `cancel_scheduled`, one's own too, need no permission) | require_user + active legajo | self | `comunicacion.publicar` · **migrated** |
 //! | `comms.rs:335` | `create_post` (news) | Admin | company | `comunicacion.publicar_noticias` · **migrated** |
 //! | `comms.rs:537` | news composer (UI) | Admin | — | `comunicacion.publicar_noticias` · **migrated** |
 //! | `comms.rs:125`, `:140` + `:490` | `toggle_reaction`, `add_comment`, `edit_comment` (one's own), `vote_poll` | require_user + active legajo; Admin every área's post | self | `comunicacion.reaccionar_y_comentar` · **migrated** |

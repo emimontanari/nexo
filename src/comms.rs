@@ -22,10 +22,15 @@
 //!
 //! Who viewed each is in [`views`] (S4): how many, for everybody; who, for
 //! its author and whoever moderates (S9). A wall post may have a poll
-//! ([`polls`], S6).
+//! ([`polls`], S6), and may be scheduled ([`schedule`], S7): until its time it
+//! has no place in the feed and nobody sees it there.
 //!
 //! Timestamps are rendered server-side (`to_char`): the wasm build has no
 //! clock.
+
+// `server` leaves the `allow` of [`create_post`] out of what the browser
+// calls; the build of the server still checks every function here.
+#![cfg_attr(not(feature = "ssr"), allow(clippy::too_many_arguments))]
 
 use crate::muro::delete::{DeleteDialog, TITLE_ID};
 use crate::muro::pages::{FeedEnd, FeedStale};
@@ -44,6 +49,8 @@ use uuid::Uuid;
 
 mod polls;
 pub use polls::*;
+mod schedule;
+pub use schedule::*;
 mod views;
 pub use views::*;
 
@@ -307,9 +314,11 @@ pub async fn wall_feed(after: Option<i64>) -> Result<FeedPage, ServerFnError> {
     let (user, grants) = signed_in().await?;
     grants.check(Permission::WallView)?;
     let pool = pool().await?;
+    let now = request_instant().await;
+    schedule::ssr::come_out(&mut *pool.acquire().await?, user.tenant_id, now).await?;
     let mut page = db::feed_for(&pool, &user, "post", after).await?;
     db::mark_allowed(&grants, &mut page.rows);
-    polls::ssr::attach_polls(&pool, &user, request_instant().await, &mut page.rows).await?;
+    polls::ssr::attach_polls(&pool, &user, now, &mut page.rows).await?;
     Ok(page)
 }
 
@@ -353,10 +362,14 @@ pub async fn feed_again(
     };
     grants.check(permission)?;
     let pool = pool().await?;
+    let now = request_instant().await;
+    if !news {
+        schedule::ssr::come_out(&mut *pool.acquire().await?, user.tenant_id, now).await?;
+    }
     let mut page = db::feed_again_for(&pool, &user, kind, down_to, &opened).await?;
     db::mark_allowed(&grants, &mut page.rows);
     if !news {
-        polls::ssr::attach_polls(&pool, &user, request_instant().await, &mut page.rows).await?;
+        polls::ssr::attach_polls(&pool, &user, now, &mut page.rows).await?;
     }
     Ok(page)
 }
@@ -397,6 +410,12 @@ pub async fn more_comments(
 ///
 /// `poll` is a [`NewPoll::to_field`] (none: without one), only of a wall
 /// post without a `title`, whose `body` may then be blank.
+///
+/// `publish_at` is the day and the hour it comes out, on the clock of the
+/// company (`aaaa-mm-ddThh:mm`; none, or a blank one: now), only of a wall
+/// post without a `title` ([`schedule`]).
+// Each argument is a field of the forms that publish.
+#[allow(clippy::too_many_arguments)]
 #[server]
 pub async fn create_post(
     kind: String,
@@ -408,6 +427,7 @@ pub async fn create_post(
     // «Toda la comunidad», so its author chose the whole company.
     department_id: Option<String>,
     poll: Option<String>,
+    publish_at: Option<String>,
 ) -> Result<Uuid, ServerFnError> {
     use crate::auth::access::ssr::request_instant;
     use crate::auth::ssr::pool;
@@ -432,20 +452,29 @@ pub async fn create_post(
     let audience = Audience::from_field(audience.as_deref()).map_err(ServerFnError::new)?;
     // An unchecked checkbox sends nothing; a checked one sends its value.
     let pinned = matches!(pinned.as_deref(), Some("true") | Some("on"));
-    let created = match NewPoll::from_field(poll.as_deref()).map_err(ServerFnError::new)? {
-        None => {
+    let publish_at = publish_at.filter(|at| !at.trim().is_empty());
+    let titled = title
+        .as_deref()
+        .is_some_and(|title| !title.trim().is_empty());
+    let poll = NewPoll::from_field(poll.as_deref()).map_err(ServerFnError::new)?;
+    let now = request_instant().await;
+    if kind == "post" && publish_at.is_none() {
+        // What was for before goes under it.
+        schedule::ssr::come_out(&mut *pool.acquire().await?, user.tenant_id, now).await?;
+    }
+    let created = match (publish_at, poll) {
+        (_, Some(_)) if kind == "news" => return Err(ServerFnError::new(polls::ssr::IN_NEWS)),
+        (_, Some(_)) if titled => return Err(ServerFnError::new(polls::ssr::TITLED)),
+        (Some(_), _) if kind == "news" => return Err(ServerFnError::new(schedule::ssr::IN_NEWS)),
+        (Some(_), _) if titled => return Err(ServerFnError::new(schedule::ssr::TITLED)),
+        (Some(at), poll) => {
+            let poll = poll.as_ref();
+            schedule::ssr::schedule_for(&pool, &user, &body, &audience, poll, &at, now).await
+        }
+        (None, None) => {
             db::create_post_for(&pool, &user, kind, &body, title, Some(&audience), pinned).await
         }
-        Some(_) if kind == "news" => return Err(ServerFnError::new(polls::ssr::IN_NEWS)),
-        Some(_)
-            if title
-                .as_deref()
-                .is_some_and(|title| !title.trim().is_empty()) =>
-        {
-            return Err(ServerFnError::new(polls::ssr::TITLED))
-        }
-        Some(poll) => {
-            let now = request_instant().await;
+        (None, Some(poll)) => {
             polls::ssr::create_poll_for(&pool, &user, &body, &audience, &poll, now).await
         }
     };
@@ -627,8 +656,10 @@ pub mod ssr {
         ReactionCount, Thread, COMMENT_NOT_FOUND, FEED_AGAIN_MAX, FIRST_COMMENTS, FIRST_REPLIES,
         MORE_COMMENTS, NOT_FOUND, THREAD_AGAIN_MAX,
     };
+    use crate::auth::access::ssr::request_instant;
     use crate::auth::AuthUser;
     use crate::comms::polls::ssr::{edit_poll, polls_of};
+    use crate::comms::schedule::ssr::come_out;
     use crate::comms::{NewPoll, PollView};
     use crate::leaves::clock::time_zone_in;
     use crate::people::PAGE_SIZE;
@@ -644,7 +675,8 @@ pub mod ssr {
 
     /// The shared feed SELECT: a post joined with its author (name + the
     /// author's department). Timestamps are rendered server-side (the wasm
-    /// build has no clock), in the zone `$5`: the company's.
+    /// build has no clock), in the zone `$5`: the company's. A scheduled one
+    /// is dated when it was for.
     ///
     /// Tenant isolation: callers filter `p.tenant_id`; joins only take rows
     /// of the post's own tenant (no composite FK prevents a cross-tenant
@@ -656,7 +688,8 @@ pub mod ssr {
                p.audience_id, \
                COALESCE(p.author_id = $2 AND NOT p.automatic, FALSE) AS own, \
                p.pinned, \
-               to_char(p.created_at AT TIME ZONE $5, 'DD/MM HH24:MI') AS created_label, \
+               to_char(COALESCE(p.publish_at, p.created_at) AT TIME ZONE $5, 'DD/MM HH24:MI') \
+                   AS created_label, \
                p.edited_at IS NOT NULL AS edited, \
                (SELECT count(*) FROM post_comments c \
                 WHERE c.post_id = p.id AND c.tenant_id = p.tenant_id) AS comment_count, \
@@ -673,7 +706,7 @@ pub mod ssr {
     /// Whether the legajo `employee` (a parameter, NULL without one) reads
     /// post `p` of their company: addressed to everybody, theirs (S10), or
     /// to an audience they are in.
-    pub(super) fn reads(employee: &str) -> String {
+    fn reads(employee: &str) -> String {
         let in_audience =
             audiences::in_audience("r", &audiences::stored("p.tenant_id", "p.audience_id"));
         format!(
@@ -684,12 +717,21 @@ pub mod ssr {
         )
     }
 
-    /// The post `$1` of company `$2` its reader sees: every one when `$3`
-    /// (Administrador), those the legajo `$4` reads ([`reads`]) otherwise.
+    /// Whether a reader sees post `p` of their company, in the feed or by its
+    /// id: every one when `whole` (Administrador), those the legajo
+    /// `employee` reads ([`reads`]) otherwise; and never a scheduled one that
+    /// has not come out, not even its author, who has it in «Programadas»
+    /// ([`super::schedule`]).
+    pub(super) fn sees(whole: &str, employee: &str) -> String {
+        format!("(p.seq IS NOT NULL AND ({whole} OR {}))", reads(employee))
+    }
+
+    /// The post `$1` of company `$2` its reader [`sees`]: `$3`, whether every
+    /// one, and `$4`, their legajo.
     pub(super) fn visible_post() -> String {
         format!(
-            "posts p WHERE p.id = $1 AND p.tenant_id = $2 AND ($3 OR {})",
-            reads("$4")
+            "posts p WHERE p.id = $1 AND p.tenant_id = $2 AND {}",
+            sees("$3", "$4")
         )
     }
 
@@ -855,8 +897,8 @@ pub mod ssr {
     ) -> Result<FeedPage, ServerFnError> {
         let whole = over_company(user, reading(kind));
         let kept = format!(
-            "{POST_SELECT} WHERE p.kind = $1 AND p.tenant_id = $3 AND ($4 OR {})",
-            reads("$2")
+            "{POST_SELECT} WHERE p.kind = $1 AND p.tenant_id = $3 AND {}",
+            sees("$4", "$2")
         );
         // The pinned ones, the rest, the total and the comments of one
         // snapshot: one pinned or unpinned between two reads is neither twice
@@ -1195,6 +1237,8 @@ pub mod ssr {
         actor: &AuthUser,
         body: &str,
     ) -> Result<(), ServerFnError> {
+        // What was for before goes under it.
+        come_out(&mut *conn, actor.tenant_id, request_instant().await).await?;
         let id = create_post_in(&mut *conn, actor, "post", body, None, None, false).await?;
         sqlx::query("UPDATE posts SET automatic = TRUE WHERE id = $1 AND tenant_id = $2")
             .bind(id)
@@ -1285,7 +1329,7 @@ pub mod ssr {
     }
 
     /// Whether `actor` wrote the comment `id`, and its text; the row stays
-    /// locked. One on a post they do not see ([`reads`]) is refused like one
+    /// locked. One on a post they do not see ([`sees`]) is refused like one
     /// that does not exist.
     async fn lock_comment(
         conn: &mut PgConnection,
@@ -1296,9 +1340,9 @@ pub mod ssr {
             "SELECT COALESCE(c.author_id = $4, FALSE), c.body \
              FROM post_comments c \
              JOIN posts p ON p.id = c.post_id AND p.tenant_id = c.tenant_id \
-             WHERE c.id = $1 AND c.tenant_id = $2 AND ($3 OR {}) \
+             WHERE c.id = $1 AND c.tenant_id = $2 AND {} \
              FOR UPDATE OF c",
-            reads("$4")
+            sees("$3", "$4")
         ))
         .bind(id)
         .bind(actor.tenant_id)
@@ -1458,6 +1502,19 @@ pub mod ssr {
         if !own {
             grants.check(Permission::WallModerate)?;
         }
+        delete_in(&mut tx, actor.tenant_id, post_id, audience_id).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Deletes the publication `post_id` of `tenant_id`, locked by the
+    /// caller's transaction, with everything it has and its audience.
+    pub(super) async fn delete_in(
+        conn: &mut PgConnection,
+        tenant_id: Uuid,
+        post_id: Uuid,
+        audience_id: Option<Uuid>,
+    ) -> Result<(), ServerFnError> {
         for delete in [
             "DELETE FROM poll_votes WHERE tenant_id = $1 AND post_id = $2",
             "DELETE FROM poll_options WHERE tenant_id = $1 AND post_id = $2",
@@ -1468,15 +1525,14 @@ pub mod ssr {
             "DELETE FROM posts WHERE tenant_id = $1 AND id = $2",
         ] {
             sqlx::query(delete)
-                .bind(actor.tenant_id)
+                .bind(tenant_id)
                 .bind(post_id)
-                .execute(&mut *tx)
+                .execute(&mut *conn)
                 .await?;
         }
         if let Some(audience_id) = audience_id {
-            audiences::discard(&mut tx, actor.tenant_id, audience_id).await?;
+            audiences::discard(conn, tenant_id, audience_id).await?;
         }
-        tx.commit().await?;
         Ok(())
     }
 
@@ -1508,6 +1564,7 @@ pub mod ssr {
             title: title.as_deref(),
             body: &body,
             has_poll: false,
+            publish_at: None,
         };
         let id = insert_post(&mut *conn, actor, post, audience).await?;
         // Only the news are published pinned; a wall post is pinned later,
@@ -1526,9 +1583,12 @@ pub mod ssr {
         /// Blank only when it has a poll.
         pub body: &'a str,
         pub has_poll: bool,
+        /// When it comes out; none: now.
+        pub publish_at: Option<DateTime<Utc>>,
     }
 
     /// Writes `post`, addressed to `audience` ([`create_post_for`]): its id.
+    /// It takes the next place in the feed, unless it is to come out later.
     pub(super) async fn insert_post(
         conn: &mut PgConnection,
         actor: &AuthUser,
@@ -1541,8 +1601,11 @@ pub mod ssr {
         };
         let id = sqlx::query_scalar(
             "INSERT INTO posts \
-                 (tenant_id, author_id, kind, title, body, audience_id, has_poll) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+                 (tenant_id, author_id, kind, title, body, audience_id, has_poll, \
+                  publish_at, seq) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, \
+                     CASE WHEN $8::timestamptz IS NULL THEN nextval('posts_seq') END) \
+             RETURNING id",
         )
         .bind(actor.tenant_id)
         .bind(post.author_id)
@@ -1551,6 +1614,7 @@ pub mod ssr {
         .bind(post.body)
         .bind(audience_id)
         .bind(post.has_poll)
+        .bind(post.publish_at)
         .fetch_one(conn)
         .await?;
         Ok(id)
@@ -1716,10 +1780,11 @@ pub mod ssr {
 
     /// Rejects a post `actor` cannot see in the feed with a friendly error
     /// (the FK would only surface a database message): a missing post,
-    /// another tenant's, or, for non-admins, one they do not read
-    /// ([`reads`]). Same error for all, so a hidden post's existence never
-    /// leaks. In a transaction it stays there until its end: whoever deletes
-    /// one locks it before its comments, and so does whoever replies to one.
+    /// another tenant's, one that has not come out, or, for non-admins, one
+    /// they do not read ([`sees`]). Same error for all, so a hidden post's
+    /// existence never leaks. In a transaction it stays there until its end:
+    /// whoever deletes one locks it before its comments, and so does whoever
+    /// replies to one.
     pub(super) async fn ensure_post_visible<'e>(
         executor: impl PgExecutor<'e>,
         actor: &AuthUser,
@@ -1788,8 +1853,9 @@ pub mod ssr {
 // ---------------------------------------------------------------------------
 
 /// The social wall: since the Muro redesign it lives in [`crate::muro`]
-/// (re-exported here so routes keep naming `comms::MuroPage`).
-pub use crate::muro::MuroPage;
+/// (re-exported here so routes keep naming `comms::MuroPage`), with
+/// «Programadas».
+pub use crate::muro::{MuroPage, ScheduledPage};
 
 /// What the composer of Noticias starts from: whom the news may be addressed
 /// to (`None`: it could not be read), and the reach of the whole company, or
@@ -2055,6 +2121,8 @@ mod migration_0055_tests;
 mod migration_0056_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod migration_0057_tests;
+#[cfg(all(test, feature = "ssr"))]
+mod migration_0058_tests;
 #[cfg(all(test, feature = "ssr"))]
 mod pin_tests;
 #[cfg(all(test, feature = "ssr"))]

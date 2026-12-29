@@ -2,7 +2,7 @@
 //! the database's today, for the celebration tabs). Read-only.
 
 use crate::auth::Role;
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveDateTime};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +18,8 @@ pub struct Viewer {
     pub today_label: String,
     /// The clock of the company, for the closing date of a poll.
     pub clock: CompanyClock,
+    /// What time it is on it, for the date a post is scheduled for.
+    pub now: NaiveDateTime,
 }
 
 /// The day it is in the company and what its zone is called.
@@ -65,6 +67,21 @@ pub(crate) async fn company_clock(
     })
 }
 
+/// What time it is in the zone `zone` at the instant `at`.
+#[cfg(feature = "ssr")]
+pub(crate) async fn company_time(
+    conn: &mut sqlx::PgConnection,
+    zone: &str,
+    at: chrono::DateTime<chrono::Utc>,
+) -> Result<NaiveDateTime, ServerFnError> {
+    let there = sqlx::query_scalar("SELECT $1::timestamptz AT TIME ZONE $2")
+        .bind(at)
+        .bind(zone)
+        .fetch_one(conn)
+        .await?;
+    Ok(there)
+}
+
 /// The viewer of the Muro: name, role, today's date label and the clock of
 /// the company.
 #[server]
@@ -77,8 +94,12 @@ pub async fn muro_viewer() -> Result<Viewer, ServerFnError> {
     let today = crate::attendance::ssr::db_today(&pool).await?;
     let zone = crate::leaves::clock::time_zone(&pool, user.tenant_id).await?;
     let now = request_instant().await;
-    let clock = company_clock(&mut *pool.acquire().await?, &zone, now).await?;
+    let mut conn = pool.acquire().await?;
+    let clock = company_clock(&mut conn, &zone, now).await?;
+    let now = company_time(&mut conn, &zone, now).await?;
+    drop(conn);
     Ok(Viewer {
+        now,
         name: user
             .employee_full_name
             .clone()

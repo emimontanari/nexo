@@ -1494,7 +1494,10 @@ async fn zz_migration_at_0015_then_0016(pool: sqlx::PgPool) {
                 || x.as_str() == "posts|has_poll|boolean"
                 || x.starts_with("polls|")
                 || x.starts_with("poll_options|")
-                || x.starts_with("poll_votes|")),
+                || x.starts_with("poll_votes|")
+                // 0058 (scheduling a publication, T12 of the same) too: when
+                // it comes out; its CHECKs and index add no other column.
+                || x.as_str() == "posts|publish_at|timestamp with time zone"),
         "{added:?}"
     );
     // 0016 ran (0017 and later follow it in the full run).
