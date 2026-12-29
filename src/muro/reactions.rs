@@ -7,9 +7,9 @@
 //! ([`crate::comms::toggle_reaction`]).
 //!
 //! The page holds [`ReactUi`], which picker is open and how it went, outside
-//! the feed: a re-fetch rebuilds the cards, and nothing here is of a card
-//! that is gone. When the feed cannot be read again after reacting, the
-//! reaction goes on screen all the same ([`ReactUi::take_unread`]).
+//! the feed: a re-fetch rebuilds the cards that changed, and nothing here is
+//! of a card that is gone. When the feed cannot be read again after reacting,
+//! the reaction goes on screen all the same ([`ReactUi::take_unread`]).
 
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ use leptos::web_sys;
 use uuid::Uuid;
 
 use super::delete::DeleteUi;
-use super::focus::focus;
+use super::focus::{focus, opens_over};
 use super::refusal::why;
 use super::target::Target;
 use crate::comms::{toggle_reaction, PostView, Reaction, ReactionCount};
@@ -30,6 +30,8 @@ use crate::ui::{Icon, IconName};
 pub(crate) struct ReactUi {
     /// The publication whose picker is open.
     picking: RwSignal<Option<Uuid>>,
+    /// Whether it opened over its button: there was no room under it.
+    over: RwSignal<bool>,
     /// The one the picker names: that under the pointer or with the focus;
     /// as it opens, the viewer's.
     named: RwSignal<Option<Reaction>>,
@@ -38,6 +40,9 @@ pub(crate) struct ReactUi {
     /// Those the feed does not say yet, in either [`Stage`]: until it does,
     /// another press on their publications is nothing.
     pending: RwSignal<Vec<Reacted>>,
+    /// Whether the last thing pressed was an emoji of the picker, which
+    /// closed it ([`Self::swallows`]).
+    picked: RwSignal<bool>,
     /// Re-reads the feed and says what happened.
     page: DeleteUi,
 }
@@ -46,6 +51,8 @@ pub(crate) struct ReactUi {
 #[derive(Clone, Copy)]
 pub(super) struct Reacted {
     post: Uuid,
+    /// The emoji they pressed.
+    pressed: Reaction,
     /// Their reaction since; none when they removed it.
     now: Option<Reaction>,
     stage: Stage,
@@ -88,13 +95,20 @@ impl ReactUi {
     pub fn new(page: DeleteUi) -> Self {
         let ui = Self {
             picking: RwSignal::new(None),
+            over: RwSignal::new(false),
             named: RwSignal::new(None),
             failed: RwSignal::new(None),
             pending: RwSignal::new(Vec::new()),
+            picked: RwSignal::new(false),
             page,
         };
         ui.close_on_outside_click();
         ui
+    }
+
+    /// Closes the picker: something else opens.
+    pub(super) fn close(self) {
+        self.picking.set(None);
     }
 
     fn is_picking(self, post: Uuid) -> bool {
@@ -102,11 +116,28 @@ impl ReactUi {
     }
 
     /// Opens the picker of `post`, to which the viewer reacted with `mine`,
-    /// or closes it.
-    fn toggle(self, post: Uuid, mine: Option<Reaction>) {
-        let open = self.picking.get_untracked() == Some(post);
+    /// or closes it. Whether it is open.
+    fn toggle(self, post: Uuid, mine: Option<Reaction>) -> bool {
+        let opens = self.picking.get_untracked() != Some(post);
         self.named.set(mine);
-        self.picking.set((!open).then_some(post));
+        self.picking.set(opens.then_some(post));
+        opens
+    }
+
+    /// The button of the picker of `post`: opens it on the side where it
+    /// fits, with the focus in the viewer's, or in the first one, or closes
+    /// it.
+    fn press(self, post: Uuid, mine: Option<Reaction>) {
+        self.over.set(opens_over(&group_id(post), PICKER_HEIGHT));
+        if !self.toggle(post, mine) {
+            return;
+        }
+        // Once it is in the card.
+        request_animation_frame(move || {
+            focus(&option_id(post, mine.unwrap_or(Reaction::ALL[0])));
+            // It says what to do until the reader moves in it.
+            let _ = self.named.try_set(mine);
+        });
     }
 
     /// Closes the picker on a press outside the reactions of its card.
@@ -159,6 +190,7 @@ impl ReactUi {
         self.pending.update(|all| {
             all.push(Reacted {
                 post,
+                pressed: kind,
                 now: (mine != Some(kind)).then_some(kind),
                 stage: Stage::OnItsWay,
             });
@@ -171,12 +203,14 @@ impl ReactUi {
         let id = post.id();
         match result {
             Ok(()) => {
+                let mut from = None;
                 self.pending.update(|all| {
                     for one in all.iter_mut().filter(|one| one.post == id) {
                         one.stage = Stage::SavedNotRead;
+                        from = Some(counter_id(id, one.pressed));
                     }
                 });
-                self.page.awaits_in(id, button_id(id));
+                self.page.awaits_in(id, button_id(id), from);
                 self.page.reload();
             }
             Err(err) => {
@@ -188,6 +222,25 @@ impl ReactUi {
                 }
             }
         }
+    }
+
+    /// For every press on the page, before what is under it gets it: the
+    /// second one of a double click on an emoji does not reach it, nor gives
+    /// it the focus.
+    pub(crate) fn on_press(self, ev: &web_sys::MouseEvent) {
+        if self.swallows(ev.detail()) {
+            ev.prevent_default();
+            ev.stop_propagation();
+        }
+    }
+
+    /// Whether a press, the `clicks`-th in a row in its place, is nothing:
+    /// the first one was on an emoji, and closed the picker.
+    fn swallows(self, clicks: i32) -> bool {
+        if clicks <= 1 {
+            self.picked.set(false);
+        }
+        self.picked.get_untracked()
     }
 
     /// The feed was read again: it has every one saved.
@@ -217,6 +270,11 @@ fn group_id(post: Uuid) -> String {
 /// Id of the button that opens the picker of `post`.
 fn button_id(post: Uuid) -> String {
     format!("post-{post}-reaccionar")
+}
+
+/// Id of the counter of `kind` of `post`.
+fn counter_id(post: Uuid, kind: Reaction) -> String {
+    format!("{}-{}", group_id(post), kind.key())
 }
 
 /// Id of `kind` in the picker of `post`.
@@ -255,6 +313,10 @@ fn pressed(yes: bool) -> &'static str {
     }
 }
 
+/// How tall the picker is, with the space between it and its button, in
+/// pixels.
+const PICKER_HEIGHT: f64 = 84.0;
+
 /// A counter or the button: a pill, as big as a finger on a phone.
 const PILL: &str = "inline-flex h-8 min-w-8 items-center justify-center gap-1.5 rounded-pill \
     border px-2.5 text-sm font-semibold tabular-nums max-sm:h-11 max-sm:min-w-11";
@@ -264,44 +326,50 @@ const PRESSABLE: &str = "transition-colors focus-visible:outline-2 \
     focus-visible:outline-offset-2 focus-visible:outline-brand-600";
 
 /// The counters of `post`, one per emoji it has, and the button with its
-/// picker; the counters alone for who does not react.
+/// picker; the counters alone for who does not react. At the end of the row,
+/// `children`.
 #[component]
 pub(super) fn Reactions(
     post: PostView,
     ui: ReactUi,
     /// Whether the viewer reacts.
     reacts: bool,
+    children: Children,
 ) -> impl IntoView {
     let id = post.id;
     let mine = post.my_reaction;
     let total = total_label(post.reaction_count());
     let counts = post.reactions.clone();
     if !reacts {
-        return (!counts.is_empty())
-            .then(|| {
-                view! {
-                    <div role="group" aria-label=total class="flex flex-wrap items-center gap-2">
-                        {counts
-                            .into_iter()
-                            .map(|of| {
-                                let name = of.kind.label();
-                                view! {
-                                    <span
-                                        role="img"
-                                        aria-label=format!("{name}, {}", of.count)
-                                        title=name
-                                        class=format!("{PILL} border-line-strong text-ink-muted")
-                                    >
-                                        <span aria-hidden="true">{of.kind.emoji()}</span>
-                                        <span aria-hidden="true">{of.count}</span>
-                                    </span>
-                                }
-                            })
-                            .collect_view()}
-                    </div>
-                }
-            })
-            .into_any();
+        // Without any, it is the row of `children` only.
+        let any = !counts.is_empty();
+        return view! {
+            <div
+                role=any.then_some("group")
+                aria-label=any.then_some(total)
+                class="flex flex-wrap items-center gap-2"
+            >
+                {counts
+                    .into_iter()
+                    .map(|of| {
+                        let name = of.kind.label();
+                        view! {
+                            <span
+                                role="img"
+                                aria-label=format!("{name}, {}", of.count)
+                                title=name
+                                class=format!("{PILL} border-line-strong text-ink-muted")
+                            >
+                                <span aria-hidden="true">{of.kind.emoji()}</span>
+                                <span aria-hidden="true">{of.count}</span>
+                            </span>
+                        }
+                    })
+                    .collect_view()}
+                {children()}
+            </div>
+        }
+        .into_any();
     }
     let item = Arc::new(Target::from(post));
     let of_counters = item.clone();
@@ -346,6 +414,7 @@ pub(super) fn Reactions(
                     view! {
                         <button
                             type="button"
+                            id=counter_id(id, kind)
                             aria-pressed=pressed(own)
                             aria-label=label
                             title=name
@@ -372,11 +441,12 @@ pub(super) fn Reactions(
                 class=format!(
                     "{PILL} {PRESSABLE} border-line-strong bg-surface text-ink hover:bg-surface-muted aria-expanded:bg-surface-muted",
                 )
-                on:click=move |_| ui.toggle(id, mine)
+                on:click=move |_| ui.press(id, mine)
             >
                 <Icon name=IconName::SmilePlus size=16 class="shrink-0"/>
                 {none.then(|| view! { <span aria-hidden="true">"Reaccionar"</span> })}
             </button>
+            {children()}
             {move || ui.is_picking(id).then(|| view! { <Picker item=item.clone() mine ui/> })}
         </div>
         {move || {
@@ -389,25 +459,27 @@ pub(super) fn Reactions(
     .into_any()
 }
 
-/// The six, under the button, and the name of the one being looked at. The
-/// focus goes to the viewer's, or to the first; the arrows move it, Escape
-/// closes and so does Tab.
+/// The six, under the button, or over it when they do not fit there, and the
+/// name of the one being looked at. The arrows move the focus, Escape closes
+/// and so does Tab. In a very narrow window they take two lines: it goes no
+/// further than the sides of the card and of the page.
 #[component]
 fn Picker(item: Arc<Target>, mine: Option<Reaction>, ui: ReactUi) -> impl IntoView {
     let id = item.id();
-    let first = option_id(id, mine.unwrap_or(Reaction::ALL[0]));
-    // Once it is in the card; also when a re-fetch builds the card again.
-    Effect::new(move |_| {
-        let first = first.clone();
-        request_animation_frame(move || focus(&first));
-    });
+    let side = if ui.over.get_untracked() {
+        "bottom-full mb-1"
+    } else {
+        "top-full mt-1"
+    };
     view! {
         <div
             role="group"
             aria-label="Elegí una reacción"
-            class="absolute top-full left-0 z-40 mt-1 rounded-card border border-line bg-surface px-2 py-1.5 shadow-overlay"
+            class=format!(
+                "absolute left-0 z-40 w-max max-w-[calc(100%+2rem)] rounded-card border border-line bg-surface px-2 py-1.5 shadow-overlay {side}",
+            )
         >
-            <div class="flex">
+            <div class="flex flex-wrap">
                 {Reaction::ALL
                     .into_iter()
                     .map(|kind| {
@@ -430,6 +502,7 @@ fn Picker(item: Arc<Target>, mine: Option<Reaction>, ui: ReactUi) -> impl IntoVi
                                     "inline-flex size-11 shrink-0 items-center justify-center rounded-pill border-2 text-2xl leading-none {PRESSABLE} {colors}",
                                 )
                                 on:click=move |_| {
+                                    ui.picked.set(true);
                                     focus(&button_id(id));
                                     ui.react(item.clone(), kind, mine);
                                 }
@@ -464,8 +537,9 @@ fn Picker(item: Arc<Target>, mine: Option<Reaction>, ui: ReactUi) -> impl IntoVi
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
-    use crate::comms::{FeedPage, ReactionCount, NOT_FOUND};
+    use crate::comms::{FeedPage, ReactionCount, Thread, NOT_FOUND};
     use crate::muro::feed::{Feed, FeedUi};
+    use crate::muro::focus::{Focus, Held};
     use crate::segments::audience::AudienceLabel;
     use crate::test_support::{attr, has_class, nesting_violations, open_tags};
 
@@ -490,7 +564,12 @@ mod tests {
                 .map(|(kind, count)| ReactionCount { kind, count })
                 .into(),
             my_reaction: mine,
-            comments: Vec::new(),
+            comment_count: 0,
+            views: 0,
+            readers: false,
+            unseen: false,
+            poll: None,
+            comments: Thread::default(),
         }
     }
 
@@ -585,6 +664,46 @@ mod tests {
         }
     }
 
+    /// It opens under its button, or over it when it does not fit there, and
+    /// never goes out of the window by its side.
+    #[test]
+    fn the_picker_opens_where_it_fits() {
+        Owner::new().with(|| {
+            let ui = page(false);
+            let posts = [post(7, "post", None)];
+            ui.reacting.toggle(posts[0].id, None);
+            for (over, sides) in [
+                (false, ["top-full", "mt-1"]),
+                (true, ["bottom-full", "mb-1"]),
+            ] {
+                ui.reacting.over.set(over);
+                let html = feed(ui, &posts);
+                let picker = open_tags(&html, r#"aria-label="Elegí una reacción""#)[0];
+                for class in ["left-0", "max-w-[calc(100%+2rem)]"].iter().chain(&sides) {
+                    assert!(has_class(picker, class), "{class}: {picker}");
+                }
+                assert_eq!(picker.matches("-full").count(), 1, "{picker}");
+            }
+        });
+    }
+
+    /// Of a double click on an emoji, the second one finds the picker closed:
+    /// what is under it gets nothing. The next press does.
+    #[test]
+    fn a_double_click_on_an_emoji_does_not_reach_what_is_under_it() {
+        Owner::new().with(|| {
+            let ui = page(false).reacting;
+            assert!(!ui.swallows(1) && !ui.swallows(2), "of anything else");
+            ui.picked.set(true);
+            assert!(ui.swallows(2) && ui.swallows(2) && ui.swallows(3));
+            for pressed in [1, 0] {
+                ui.picked.set(true);
+                assert!(!ui.swallows(pressed), "{pressed}");
+                assert!(!ui.swallows(2), "a double click there");
+            }
+        });
+    }
+
     /// The arrows go round the six; Home and End, to the ends.
     #[test]
     fn the_arrows_move_in_the_picker() {
@@ -615,11 +734,18 @@ mod tests {
             let item = Target::from(posts[0].clone());
             let read = || ui.deleting.refresh.get_untracked();
 
+            assert!(ui.reacting.begins(item.id(), Reaction::Clap, None));
             ui.reacting.answered(&item, Ok(()));
             assert_eq!(read(), 1);
-            assert_eq!(ui.deleting.back(posts[1].id), None);
-            let back = ui.deleting.back(posts[0].id);
-            assert_eq!(back, Some(button_id(posts[0].id)));
+            // Pressed in its counter, which has the focus.
+            let cards = posts.each_ref().map(|post| post.id);
+            let counter = Held {
+                id: Some(counter_id(item.id(), Reaction::Clap)),
+                within: Vec::new(),
+                selected: None,
+            };
+            let focus = ui.deleting.settled(&cards, &cards, Some(counter));
+            assert_eq!(focus, Some(Focus::Goes(button_id(item.id()))));
             assert!(!feed(ui, &posts).contains(r#"role="alert""#));
 
             let refused = Err(ServerFnError::new("Sin conexión."));
@@ -638,7 +764,7 @@ mod tests {
             assert_eq!(read(), 2);
             // Its card does not come back.
             let title = Some(crate::muro::delete::TITLE_ID);
-            assert_eq!(ui.deleting.not_back(&[]), title);
+            assert_eq!(ui.deleting.focused(&[]).as_deref(), title);
         });
     }
 
@@ -687,7 +813,7 @@ mod tests {
                 ui.reacting.answered(&posts[1].clone().into(), Ok(()));
                 let refused = || Err(ServerFnError::new("Sin conexión"));
                 ui.pages.answered(1, refused());
-                let shown = ui.pages.latest().expect("with what was saved").rows;
+                let shown = ui.pages.on_screen().expect("with what was saved").rows;
                 let told = |post: &PostView| {
                     let all = post.reactions.iter().map(|of| (of.kind, of.count));
                     (post.my_reaction, all.collect::<Vec<_>>())
@@ -699,7 +825,7 @@ mod tests {
                 feed(ui, &shown);
                 ui.deleting.refresh.set(2);
                 ui.pages.answered(2, refused());
-                let again = ui.pages.latest().unwrap().rows;
+                let again = ui.pages.on_screen().unwrap().rows;
                 assert_eq!(told(&again[1]), told(&shown[1]));
                 // And the card can be pressed.
                 assert!(ui.reacting.begins(posts[1].id, Party, now));
@@ -718,6 +844,7 @@ mod tests {
         let mut posts = [alone];
         let removed = Reacted {
             post: posts[0].id,
+            pressed: Reaction::Love,
             now: None,
             stage: Stage::SavedNotRead,
         };

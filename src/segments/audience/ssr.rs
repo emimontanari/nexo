@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 use leptos::prelude::ServerFnError;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use uuid::Uuid;
 
 use super::*;
@@ -464,7 +464,7 @@ struct LabelRow {
 /// everybody sees and the reader is not RR.HH. (L6). One without values is
 /// not in the answer.
 pub async fn labels(
-    pool: &PgPool,
+    db: impl PgExecutor<'_>,
     reader: &AuthUser,
     ids: &[Uuid],
 ) -> Result<HashMap<Uuid, AudienceLabel>, ServerFnError> {
@@ -494,7 +494,7 @@ pub async fn labels(
     .bind(area)
     .bind(position)
     .bind(location)
-    .fetch_all(pool)
+    .fetch_all(db)
     .await?;
     let every = every_axis(reader);
     for row in rows {

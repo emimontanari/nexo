@@ -6,12 +6,13 @@ use leptos::prelude::ServerFnError;
 use uuid::Uuid;
 
 use super::refusal::refused;
-use crate::comms::{CommentView, PostView, COMMENT_NOT_FOUND, NOT_FOUND};
+use super::thread::Under;
+use crate::comms::{CommentView, PollView, PostView, COMMENT_NOT_FOUND, NOT_FOUND};
 
 /// A publication or a comment, as it was when it was chosen.
 #[derive(Clone)]
 pub(crate) enum Target {
-    Post(PostView),
+    Post(Box<PostView>),
     Comment {
         comment: CommentView,
         /// The publication it is of, and whether that one is pinned.
@@ -22,7 +23,7 @@ pub(crate) enum Target {
 
 impl From<PostView> for Target {
     fn from(post: PostView) -> Self {
-        Target::Post(post)
+        Target::Post(Box::new(post))
     }
 }
 
@@ -42,8 +43,8 @@ impl Target {
     }
 
     /// It, once edited to say `title`, if it has one to edit, and `body`, as
-    /// the server keeps them.
-    pub fn saying(mut self, title: &str, body: &str) -> Self {
+    /// the server keeps them, and with the `poll` that it answered.
+    pub fn saying(mut self, title: &str, body: &str, poll: Option<PollView>) -> Self {
         let titled = self.title().is_some();
         let body = body.trim().to_owned();
         match &mut self {
@@ -52,6 +53,7 @@ impl Target {
                     post.title = Some(title.trim().to_owned());
                 }
                 post.body = body;
+                post.poll = poll;
                 post.edited = true;
             }
             Target::Comment { comment, .. } => {
@@ -70,11 +72,19 @@ impl Target {
                 if let Some(post) = posts.iter_mut().find(|post| post.id == new.id) {
                     post.title = new.title;
                     post.body = new.body;
+                    post.poll = new.poll;
                     post.edited = new.edited;
                 }
             }
-            Target::Comment { comment: new, .. } => {
-                let mut comments = posts.iter_mut().flat_map(|post| &mut post.comments);
+            Target::Comment {
+                comment: new, post, ..
+            } => {
+                let under = Under {
+                    post,
+                    comment: new.parent,
+                };
+                let thread = under.thread_in(posts);
+                let mut comments = thread.into_iter().flat_map(|thread| &mut thread.rows);
                 if let Some(comment) = comments.find(|comment| comment.id == new.id) {
                     comment.body = new.body;
                     comment.edited = new.edited;
@@ -91,11 +101,25 @@ impl Target {
         }
     }
 
+    /// The poll of a publication that has one: an edit may change it while
+    /// [`PollView::editing`] says so, and may leave the text blank.
+    pub fn poll(&self) -> Option<&PollView> {
+        match self {
+            Target::Post(post) => post.poll.as_ref(),
+            Target::Comment { .. } => None,
+        }
+    }
+
     pub fn author_name(&self) -> &str {
         match self {
             Target::Post(post) => &post.author_name,
             Target::Comment { comment, .. } => &comment.author_name,
         }
+    }
+
+    /// Whether it is a reply to a comment.
+    pub fn is_reply(&self) -> bool {
+        matches!(self, Target::Comment { comment, .. } if comment.parent.is_some())
     }
 
     /// Whether the viewer wrote it.
@@ -126,7 +150,7 @@ impl Target {
     pub fn menu_id(&self) -> String {
         match self {
             Target::Post(post) => format!("post-{}-acciones", post.id),
-            Target::Comment { comment, .. } => format!("comentario-{}-acciones", comment.id),
+            Target::Comment { comment, .. } => format!("{}-acciones", comment_id(comment.id)),
         }
     }
 
@@ -148,15 +172,25 @@ impl Target {
     /// tab, deleted it while it was still on the page.
     pub fn already_gone(&self) -> &'static str {
         match self {
-            Target::Post(_) => "La publicación ya había sido eliminada.",
+            Target::Post(_) => POST_ALREADY_GONE,
+            Target::Comment { .. } if self.is_reply() => "La respuesta ya había sido eliminada.",
             Target::Comment { .. } => "El comentario ya había sido eliminado.",
         }
     }
 }
 
+/// What is said of a publication that was no longer there.
+pub(super) const POST_ALREADY_GONE: &str = "La publicación ya había sido eliminada.";
+
 /// Id of the card of `post`, which may take the focus.
 pub(crate) fn card_id(post: Uuid) -> String {
     format!("post-{post}")
+}
+
+/// Id of the comment or the reply `comment` in its card, which may take the
+/// focus.
+pub(super) fn comment_id(comment: Uuid) -> String {
+    format!("comentario-{comment}")
 }
 
 /// Id of the button that opens the comments of `post` and says how many
