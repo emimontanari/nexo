@@ -8,7 +8,7 @@
 //! | `NEXO_ENV`             | `dev`                                    | `dev` or `prod` |
 //! | `DATABASE_URL`         | dev: `postgres://nexo:nexo@localhost:5433/nexo`; prod: required | PostgreSQL URL |
 //! | `NEXO_DB_POOL_SIZE`    | `8`                                      | max pool connections, 1–1000 |
-//! | `NEXO_COOKIE_SECURE`   | dev: `false`; prod: `true`               | `Secure` attribute of the session cookie |
+//! | `NEXO_COOKIE_SECURE`   | dev: `false`; prod: `true`               | `Secure` attribute of the session cookie, and the `Strict-Transport-Security` header |
 //! | `NEXO_TRUSTED_PROXIES` | empty (trust no proxy)                   | comma-separated IPs/CIDRs whose `X-Forwarded-For` the login limiter trusts; `/0` is rejected |
 //! | `NEXO_DEMO_PASSWORD`   | `nexo-demo123`                           | password of the demo accounts (the seed only runs in `dev`) |
 //!

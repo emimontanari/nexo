@@ -5,13 +5,17 @@
 //! Axum routing, form decoding, session cookies and role guards — with
 //! `tower::ServiceExt::oneshot`, without spawning the server.
 
+use std::sync::Arc;
+
+use axum::middleware::from_fn_with_state;
 use leptos::prelude::*;
 use leptos_axum::{generate_route_list, LeptosRoutes};
 
 use crate::app::{shell, App};
-use crate::auth::ssr::{prepare_dummy_password_hash, LoginRateLimiter};
+use crate::auth::ssr::{prepare_dummy_password_hash, require_page_session, LoginRateLimiter};
 use crate::config::HttpSettings;
 use crate::health::{healthz, HEALTH_PATH};
+use crate::security_headers;
 
 /// Builds the application router with the default (`dev`) HTTP settings:
 /// see [`build_router_with`].
@@ -35,7 +39,9 @@ pub fn build_router_with_limiter(
 /// limit), the Leptos routes and server-function endpoints (each request
 /// providing the shared `PgPool`, the login rate limiter and the HTTP
 /// settings — `Secure` cookie, trusted proxies — in context), plus the
-/// static-file fallback. Serve it with
+/// static-file fallback. The `/panel` and `/admin` pages need a session
+/// before they render ([`require_page_session`]), and every response
+/// carries the security headers ([`security_headers`]). Serve it with
 /// `into_make_service_with_connect_info::<SocketAddr>()` so the limiter sees
 /// the peer IP.
 pub fn build_router_with(
@@ -47,6 +53,7 @@ pub fn build_router_with(
     // Pay for the login timing equalizer up front, not on the first login.
     prepare_dummy_password_hash();
     let routes = route_list();
+    let headers: Arc<[_]> = security_headers::headers(http.cookie_secure).into();
 
     let health_pool = pool.clone();
     let export_pool = pool.clone();
@@ -65,18 +72,6 @@ pub fn build_router_with(
             async move { crate::employees::users::ssr::download(pool, headers, jar, query).await }
         };
     axum::Router::new()
-        .route(
-            HEALTH_PATH,
-            axum::routing::get(move || healthz(health_pool.clone())),
-        )
-        .route(
-            crate::control_horario::export::EXPORT_PATH,
-            axum::routing::get(export),
-        )
-        .route(
-            crate::employees::users::EXPORT_PATH,
-            axum::routing::get(users_export),
-        )
         .leptos_routes_with_context(
             &leptos_options,
             routes,
@@ -93,7 +88,24 @@ pub fn build_router_with(
                 move || shell(leptos_options.clone())
             },
         )
+        // Only around the routes above. An unknown URL of either tree stays
+        // a 404, and the downloads below, which are in them, check the
+        // session themselves and answer a signed-out request 401.
+        .route_layer(from_fn_with_state(pool, require_page_session))
         .fallback(leptos_axum::file_and_error_handler(shell))
+        .route(
+            HEALTH_PATH,
+            axum::routing::get(move || healthz(health_pool.clone())),
+        )
+        .route(
+            crate::control_horario::export::EXPORT_PATH,
+            axum::routing::get(export),
+        )
+        .route(
+            crate::employees::users::EXPORT_PATH,
+            axum::routing::get(users_export),
+        )
+        .layer(from_fn_with_state(headers, security_headers::set_headers))
         .with_state(leptos_options)
 }
 
@@ -190,6 +202,11 @@ mod tests {
     // The organigrama on its canvas (T4 of `odd/tasks/personas.md`)
     // through HTTP.
     mod orgchart_http;
+    // The security headers of every response (T2 of
+    // `odd/tasks/piloto.md`).
+    mod security_headers_http;
+    // The session check in front of `/panel` and `/admin` (T2 of the same).
+    mod session_guard_http;
 
     use super::{build_router, build_router_with, build_router_with_limiter};
     use crate::auth::ssr::{hash_password, LoginRateLimiter, MAX_LOGIN_EMAIL_LEN};

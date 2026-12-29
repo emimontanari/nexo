@@ -110,7 +110,14 @@ pub mod ssr {
         password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
         Argon2,
     };
-    use axum::http::{header::SET_COOKIE, HeaderMap, HeaderValue, StatusCode};
+    use axum::extract::{Request, State};
+    use axum::http::{
+        header::{LOCATION, SET_COOKIE},
+        request::Parts,
+        HeaderMap, HeaderValue, StatusCode,
+    };
+    use axum::middleware::Next;
+    use axum::response::{IntoResponse, Response};
     use axum_extra::extract::cookie::{Cookie, SameSite};
     use axum_extra::extract::CookieJar;
     use leptos::prelude::*;
@@ -1352,8 +1359,56 @@ pub mod ssr {
         Ok(())
     }
 
-    /// Resolves the user behind the current session cookie, if valid.
+    /// Who [`require_page_session`] found signed in, in the extensions of
+    /// the page's request.
+    #[derive(Clone)]
+    struct PageUser(AuthUser);
+
+    /// Whether `path` is in a tree only signed-in people open.
+    fn needs_session(path: &str) -> bool {
+        ["/panel", "/admin"].iter().any(|tree| {
+            path.strip_prefix(tree)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+    }
+
+    /// Middleware of the pages: a request for one of `/panel` or `/admin`
+    /// without a live session is answered 302 to `/acceso` before anything
+    /// renders. The guards inside the pages (`WithAuth`, the console's gate)
+    /// redirect while rendering, when the response may have started; they
+    /// stay as the second line, and still decide who sees what. A failed
+    /// lookup redirects too, as they do.
+    ///
+    /// It adds no query: the page's own server functions read the user found
+    /// here ([`current_user_from_session`]) instead of looking it up again.
+    pub async fn require_page_session(
+        State(pool): State<PgPool>,
+        jar: CookieJar,
+        mut request: Request,
+        next: Next,
+    ) -> Response {
+        if !needs_session(request.uri().path()) {
+            return next.run(request).await;
+        }
+        let user = match jar.get(SESSION_COOKIE) {
+            Some(cookie) => session_user_by_token(&pool, cookie.value()).await,
+            None => Ok(None),
+        };
+        let Ok(Some(user)) = user else {
+            return (StatusCode::FOUND, [(LOCATION, "/acceso")]).into_response();
+        };
+        request.extensions_mut().insert(PageUser(user));
+        next.run(request).await
+    }
+
+    /// Resolves the user behind the current session cookie, if valid. Inside
+    /// a page it is the one [`require_page_session`] already found.
     pub async fn current_user_from_session() -> Result<Option<AuthUser>, ServerFnError> {
+        let page_user =
+            use_context::<Parts>().and_then(|parts| parts.extensions.get::<PageUser>().cloned());
+        if let Some(PageUser(user)) = page_user {
+            return Ok(Some(user));
+        }
         let pool = pool().await?;
         let Some(token) = session_token().await? else {
             return Ok(None);
