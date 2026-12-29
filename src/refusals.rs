@@ -27,8 +27,9 @@ use crate::permissions::roles::DENIED;
 /// - 403 without the permission;
 /// - 404 when what it names does not exist or is not visible, which every
 ///   module words alike ("La publicación no existe.", "Ese feriado ya no
-///   existe. Volvé…", "No encontramos esa solicitud."). With a colon it is
-///   the correction of a field ("Revisá las fechas…: ese día no existe.");
+///   existe. Volvé…", "No encontramos esa solicitud."). What "no existe"
+///   after a colon is the correction of a field ("Revisá las fechas…: ese
+///   día no existe."); what follows "No encontramos…" only explains it;
 /// - 422 for the rest: validation, conflicts, what was already resolved.
 ///
 /// [`UNEXPECTED_FAILURE`] reads like a refusal, but stands for a failure.
@@ -82,6 +83,10 @@ mod tests {
             ("Ese feriado ya no existe. Volvé a cargar la página.", 404),
             ("Ese legajo no existe o no está activo.", 404),
             ("No encontramos esa solicitud.", 404),
+            (
+                "No encontramos esa área: puede que la hayan eliminado.",
+                404,
+            ),
             ("Revisá las fechas de la ventana: ese día no existe.", 422),
             ("No podés resolver tu propia solicitud.", 422),
             ("La solicitud ya fue resuelta.", 422),

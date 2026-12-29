@@ -34,7 +34,7 @@ use super::{
 use crate::attendance::clock::refusal_text;
 use crate::auth::access::{min_password_help, TOO_SHORT};
 use crate::settings::catalog::POSITION_NOT_CHOSEN;
-use crate::ui::drawer::{focus_heading, give_focus_back};
+use crate::ui::drawer::{escape_closes, focus_heading, focus_step_heading, give_focus_back};
 use crate::ui::{
     copy_text, Button, ButtonSize, ButtonVariant, DateField, Dialog, DialogFooter, FullScreenLayer,
     Icon, IconButton, IconName, InputKind, PasswordField, SelectField, SelectOption, Skeleton,
@@ -444,10 +444,11 @@ pub fn NewUserWizard(access: AccessUi, data: WizardData) -> impl IntoView {
 }
 
 /// "Alta de usuario", which has the focus when the wizard arrives, and its
-/// close button.
+/// close button, which Escape does too.
 #[component]
 fn WizardHeader(on_close: Callback<()>) -> impl IntoView {
     focus_heading("alta-titulo");
+    escape_closes("[data-usuarios='alta']", on_close);
     view! {
         <header class="flex shrink-0 items-center justify-between gap-3 border-b border-line bg-surface px-6 py-4">
             <h1
@@ -473,6 +474,7 @@ fn WizardView(data: EmployeeFormData, access: AccessUi) -> impl IntoView {
     let query = use_query_map();
     let navigate = use_navigate();
     let step = Memo::new(move |_| query.with(|q| WizardStep::from_slug(q.get_str(STEP_KEY))));
+    focus_step_heading(STEP_HEADING, step);
     let draft = Draft::new(data.today);
     let options = StoredValue::new(WorkOptions::of(&data));
     let flow = CreateFlow::new();
@@ -538,15 +540,7 @@ fn WizardView(data: EmployeeFormData, access: AccessUi) -> impl IntoView {
         .map(|step| step.title().to_owned())
         .collect();
     view! {
-        <div
-            class="flex min-h-0 flex-1 flex-col"
-            on:keydown=move |ev| {
-                if ev.key() == "Escape" && !asking.get_untracked() {
-                    ev.prevent_default();
-                    leave.run(());
-                }
-            }
-        >
+        <div class="flex min-h-0 flex-1 flex-col">
             <WizardHeader on_close=leave/>
             <div class="shrink-0 border-b border-line bg-surface px-6 py-4">
                 <div class="mx-auto max-w-content">
@@ -747,6 +741,19 @@ fn field_error(
     })
 }
 
+/// The id of the heading of the step on screen.
+const STEP_HEADING: &str = "alta-paso";
+
+/// The heading of a step, which has the focus when the step changes.
+#[component]
+fn StepHeading(text: &'static str) -> impl IntoView {
+    view! {
+        <h2 id=STEP_HEADING tabindex="-1" class="text-xl font-semibold text-ink outline-none">
+            {text}
+        </h2>
+    }
+}
+
 /// The card of a step: its icon and title, then its fields.
 #[component]
 fn StepCard(icon: IconName, title: &'static str, children: Children) -> impl IntoView {
@@ -769,9 +776,7 @@ pub fn RequiredStep(draft: Draft, error: Signal<Option<(WizardField, String)>>) 
     let email_error = field_error(error, WizardField::Email);
     let failing = Memo::new(move |_| email_error.with(Option::is_some));
     view! {
-        <h2 class="text-xl font-semibold text-ink">
-            "Completá la información obligatoria para continuar"
-        </h2>
+        <StepHeading text="Completá la información obligatoria para continuar"/>
         <StepCard icon=IconName::User title="Datos del usuario">
             <TextField label="Nombre" value=draft.first required=true placeholder="Escribí el nombre"/>
             <TextField
@@ -870,7 +875,7 @@ fn CopyPassword(draft: Draft) -> impl IntoView {
 #[component]
 pub fn GeneralStep(draft: Draft, error: Signal<Option<(WizardField, String)>>) -> impl IntoView {
     view! {
-        <h2 class="text-xl font-semibold text-ink">"Información general"</h2>
+        <StepHeading text="Información general"/>
         <StepCard icon=IconName::FileText title="Información general">
             <div class="flex flex-col gap-4">
                 <h4 class="text-base font-semibold text-ink">"Datos personales"</h4>
@@ -932,7 +937,7 @@ pub fn WorkStep(
         })
     };
     view! {
-        <h2 class="text-xl font-semibold text-ink">"Trabajo"</h2>
+        <StepHeading text="Trabajo"/>
         <StepCard icon=IconName::Briefcase title="Puesto y equipo">
             <div class="grid gap-5 sm:grid-cols-2">
                 <SelectField
@@ -1044,7 +1049,7 @@ pub fn ReviewStep(
     };
     view! {
         <div class="flex flex-col gap-2">
-            <h2 class="text-xl font-semibold text-ink">"Revisión"</h2>
+            <StepHeading text="Revisión"/>
             <p class="text-ink-muted">
                 "Revisá los datos antes de crear el usuario. Podés corregir cualquier sección."
             </p>

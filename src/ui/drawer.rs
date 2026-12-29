@@ -472,12 +472,37 @@ pub(super) fn keys_from_outside(
     });
 }
 
+/// Whether a key pressed while a full-screen view is on screen closes it:
+/// Escape, when no menu or dialog `used` it and the view is on `top`.
+fn closes_view(key: &str, used: bool, top: bool) -> bool {
+    key == "Escape" && !used && top
+}
+
+/// Escape calls `on_escape` for the full-screen view that matches the
+/// selector `view`, wherever the focus is (also on `<body>`): on the window,
+/// after what is inside had the press. Call it from a component of the view.
+pub(crate) fn escape_closes(view: &'static str, on_escape: Callback<()>) {
+    Effect::new(move |_| {
+        let listener = window_event_listener(leptos::ev::keydown, move |ev| {
+            let layer = document().query_selector(view);
+            let top = matches!(layer, Ok(Some(layer)) if on_top(&layer));
+            let pressed = web_sys::KeyboardEvent::key(&ev);
+            if closes_view(&pressed, ev.default_prevented(), top) {
+                ev.prevent_default();
+                on_escape.run(());
+            }
+        });
+        on_cleanup(move || listener.remove());
+    });
+}
+
 /// What takes the focus when a view goes.
 #[derive(Debug, PartialEq, Eq)]
 enum Back {
     /// What had it when the view came.
     Opener,
-    /// What the view names instead.
+    /// What the view names instead or, if it is not there, the title of the
+    /// page.
     Otherwise,
 }
 
@@ -503,8 +528,9 @@ fn focused() -> Option<web_sys::HtmlElement> {
 /// [`manage_focus_and_scroll`] does not see close: when it goes, the focus
 /// goes back to what had it when the view came or, when that is not there
 /// any more (its list was read again, the page was loaded with the view
-/// open), to the first match of the selector `otherwise`. Call it from the
-/// component of the view.
+/// open), to the first match of the selector `otherwise`; with none (a row
+/// that is not on this page of its list), to the page's title. Call it from
+/// the component of the view.
 pub(crate) fn give_focus_back(otherwise: String) {
     Effect::new(move |_| {
         // A browser handle, made in an effect: never on the server.
@@ -518,8 +544,9 @@ pub(crate) fn give_focus_back(otherwise: String) {
                 match goes_back(focused().is_none(), opener.is_some()) {
                     Some(Back::Opener) => opener.iter().for_each(|opener| focus(opener)),
                     Some(Back::Otherwise) => {
-                        if let Ok(Some(found)) = document().query_selector(&otherwise) {
-                            focus(&found);
+                        match document().query_selector(&otherwise).ok().flatten() {
+                            Some(found) => focus(&found),
+                            None => focus_page_title(),
                         }
                     }
                     None => {}
@@ -529,27 +556,54 @@ pub(crate) fn give_focus_back(otherwise: String) {
     });
 }
 
+/// Gives the focus to the title of the page (the `<h1>` of its `<main>`),
+/// which does not take it until now.
+fn focus_page_title() {
+    if let Ok(Some(title)) = document().query_selector("main h1") {
+        let _ = title.set_attribute("tabindex", "-1");
+        focus(&title);
+    }
+}
+
 /// For the content of a full-screen view, which may arrive after it: gives
 /// the focus to the view's heading `id` (it needs `tabindex="-1"`), unless
 /// the focus is in the view already or another modal is over it. Call it
 /// from the component that draws the heading.
 pub(crate) fn focus_heading(id: &'static str) {
-    Effect::new(move |_| {
-        request_animation_frame(move || {
-            let heading = document().get_element_by_id(id);
-            let view = heading
-                .as_ref()
-                .and_then(|heading| heading.closest("[aria-modal='true']").ok().flatten());
-            let (Some(heading), Some(view)) = (heading, view) else {
-                return;
-            };
-            let active = document().active_element();
-            let inside = active.is_some_and(|active| view.contains(Some(&active)));
-            if !inside && on_top(&view) {
-                focus(&heading);
-            }
-        });
+    Effect::new(move |_| request_animation_frame(move || focus_in_view(id, false)));
+}
+
+/// For a view with steps: when `step` changes, gives the focus to the
+/// heading `id` of the new one (it needs `tabindex="-1"`), wherever in the
+/// view it was. Not when the view arrives, which is [`focus_heading`]'s.
+pub(crate) fn focus_step_heading<T>(id: &'static str, step: Memo<T>)
+where
+    T: Send + Sync + 'static,
+{
+    Effect::new(move |arrived: Option<()>| {
+        // Read, not only tracked: a memo nobody evaluated tells no change.
+        step.with(|_| ());
+        if arrived.is_some() {
+            request_animation_frame(move || focus_in_view(id, true));
+        }
     });
+}
+
+/// Focuses the heading `id` of the modal view on top; unless `from_inside`,
+/// only when the focus is not in that view.
+fn focus_in_view(id: &str, from_inside: bool) {
+    let heading = document().get_element_by_id(id);
+    let view = heading
+        .as_ref()
+        .and_then(|heading| heading.closest("[aria-modal='true']").ok().flatten());
+    let (Some(heading), Some(view)) = (heading, view) else {
+        return;
+    };
+    let active = document().active_element();
+    let inside = active.is_some_and(|active| view.contains(Some(&active)));
+    if (from_inside || !inside) && on_top(&view) {
+        focus(&heading);
+    }
 }
 
 fn focus_initial(panel: &web_sys::Element) {
@@ -892,6 +946,18 @@ mod tests {
         // Tab comes back into the dialog as before.
         assert!(still_free(&OutsideKey::Trap, true));
         assert!(still_free(&OutsideKey::Trap, false));
+    }
+
+    #[test]
+    fn escape_closes_a_view_unless_something_over_it_took_it() {
+        assert!(closes_view("Escape", false, true));
+        // It closed a menu of the view, or answered a question.
+        assert!(!closes_view("Escape", true, true));
+        // A dialog is over the view: it is the dialog's.
+        assert!(!closes_view("Escape", false, false));
+        for key in ["Tab", "Enter", "e"] {
+            assert!(!closes_view(key, false, true), "{key}");
+        }
     }
 
     #[test]

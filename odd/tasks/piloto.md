@@ -27,9 +27,9 @@ S6 — El repositorio, que es público (decisión del usuario, 29/12, verbatim):
 - T5 | S2 | worker | hecho (commits 043c509, afdd661, b784aa2) — Backups automáticos, cifrados y fuera del servidor, con un simulacro de restauración. Risk: item 1, 2 y 5.
 - T6 | S4 | worker | pendiente (espera el proveedor) — Nexo manda los correos: invitaciones y restablecimientos de contraseña. Risk: item 2, 3 y 5.
 - T7 | S5 | worker | pendiente (espera el archivo) — Importar a la gente desde la planilla de la empresa del piloto: vista previa, todo o nada, y los managers por correo. Risk: item 1, 2 y 3.
-- T8 | S2 | padre + worker | en curso (los defectos, hechos en el commit be5b209; los teléfonos reales esperan el sitio desplegado) — Teléfonos reales (iPhone y Android) sobre el sitio desplegado, y los tres defectos de foco y de Escape de `/admin/usuarios` y `/admin/roles` (`odd/tasks/muro-interaccion.md`, L33). Risk: item 6.
+- T8 | S2 | padre + worker | en curso (los defectos, hechos en el commit be5b209; lo que encontró su prueba en el navegador, corregido en L11, sin commit todavía; los teléfonos reales esperan el sitio desplegado) — Teléfonos reales (iPhone y Android) sobre el sitio desplegado, y los tres defectos de foco y de Escape de `/admin/usuarios` y `/admin/roles` (`odd/tasks/muro-interaccion.md`, L33). Risk: item 6.
 - T9 | S2 | worker | hecho (commits 81d78c3, 88f7dd8) — Control de `Origin` en las funciones de servidor, límite de intentos en los enlaces de acceso, y cambiar la propia contraseña. Risk: item 2 y 3.
-- T10 | S2 | worker | en curso — Los rechazos responden 4xx y no 500. Risk: item 3.
+- T10 | S2 | worker | hecho (commit 0b775a6) — Los rechazos responden 4xx y no 500. Risk: item 3.
 - T11 | S1, S2, S5 | padre + usuario | pendiente — Ensayo general con el archivo real del piloto, y después la salida en vivo. Risk: item 1 y 5.
 
 Ítems de `Risk:` 1 datos, 2 seguridad, 3 contratos, 4 concurrencia, 5 entrega, 6 sin cobertura de tests.
@@ -169,7 +169,7 @@ L10 — T10 como quedó (29/12): los rechazos responden 4xx. T10 sigue en curso:
 - Qué es un rechazo lo sigue diciendo `is_refusal`: una frase para la persona, que empieza con mayúscula. El estado sale de la frase:
   - 401: «Necesitás iniciar sesión.» y «Credenciales inválidas.».
   - 403: «No tenés permisos para esta acción.».
-  - 404: lo que «no existe» (o «ya no existe») y «No encontramos…». Con dos puntos en la frase, no: es la corrección de un campo.
+  - 404: «No encontramos…», y lo que «no existe» (o «ya no existe»). Esto último, con dos puntos en la frase, no: es la corrección de un campo.
   - 422: todo lo demás.
   - 500: las fallas. También «No pudimos completar la acción…», que se lee como un rechazo pero tapa una falla.
 - Qué no se distingue, porque cada función tendría que decir de qué tipo es su rechazo:
@@ -180,3 +180,22 @@ L10 — T10 como quedó (29/12): los rechazos responden 4xx. T10 sigue en curso:
   - Un mensaje nuevo de permisos o de sesión con otras palabras respondería 422: hay que usar las constantes.
 - Tests: cambió solo el estado esperado en 188 comprobaciones de 60 archivos: 23 a 401, 40 a 403, 22 a 404, 71 a 422, y 32 que esperan el de la frase que comprueban, porque prueban rechazos de varios tipos. Cinco siguen en 500: cuatro fallas de la base y un pedido mal formado.
 - Solo un navegador puede probar que la app ya hidratada muestra cada rechazo como antes. El cliente del framework lee igual cualquier estado de 400 a 599.
+
+L11 — Prueba en el navegador de `88f7dd8`, review de T10, y lo que se corrigió (29/12). T9 y T10 quedan hechas; T10 es posterior a esa prueba, así que falta verla en el navegador. De lo corregido acá faltan el review y volver a probarlo en el navegador.
+- La prueba (Chrome sin ventana, a 1440x900 y 390x844). Anduvo, a los dos tamaños:
+  - Control de origen, con formularios reales antes y después de hidratar. La app y los formularios mandan `Origin: http://localhost:3090` y `Sec-Fetch-Site: same-origin`; los de invitación y restablecimiento, antes de hidratar, `Origin: null` y `same-origin`. Lo que viene de otro sitio recibe 403.
+  - Límite de los enlaces de acceso: 429 con `Retry-After` al llegar a 300, y un enlace vivo vuelve a servir cuando pasa la ventana.
+  - Cambiar la propia contraseña, en todos los casos.
+  - Los defectos de antes: las descargas de los reportes, la barra final (con 23 formas de querer salir del sitio), los formularios de acceso sin JavaScript, las tres páginas de Control horario sin desborde a 390, y los rechazos como frases.
+  - La pregunta del alta, el foco y Tab en las capas, y `/admin/roles`. Ninguna violación de la política de contenido.
+- Falló una cosa, que bloqueaba: el primer cambio en una tarjeta del perfil de usuario no contaba como cambio sin guardar, y al salir se perdía sin preguntar. Aparte marcó otras cuatro. Las cinco están corregidas:
+  - La causa: el efecto que olvida los cambios al pasar a otra tarjeta seguía a un memo que nadie había leído. El primer cambio lo leía, eso despertaba al efecto, y el efecto borraba la marca recién puesta. Ahora el efecto lee el memo. Volver un campo a como estaba sigue contando como cambio.
+  - Perfil: preguntan también las secciones, cualquier otro enlace de adentro, abrir otra tarjeta y reactivar a la persona. «Descartar cambios» sigue a donde se iba; en la reactivación solo cierra la tarjeta, y hay que volver a confirmarla. «Cancelar» y el Atrás del navegador siguen sin preguntar.
+  - Alta de usuario: Escape anda aunque nada tenga el foco, y también mientras carga. Al cambiar de paso, el foco va al título del paso nuevo.
+  - Si la fila de la persona no está en la página de la lista, al cerrar el perfil el foco va al título de la página. Vale para toda vista que devuelve el foco así.
+  - Al salir de la sesión, la barra pedía el reloj y la cuenta de avisos porque cambiaba la dirección. Ahora no lee nada de nuevo fuera de `/panel` y `/admin`. Sin sesión esos pedidos responden 401, y la barra los toma sin mostrar un error.
+- Review de T10 (`0b775a6`, `review-07c11688bd7f17c5`, aprobado, 2 lentes), dos sugerencias:
+  - Los dos puntos se miraban solo en «… no existe», y L10 decía que en las dos formas. Está bien el código: en «No encontramos esa área: puede que la hayan eliminado.» lo que sigue explica qué falta, no corrige un campo. Hoy esa frase la escribe la pantalla de Ajustes; ningún rechazo del servidor junta las dos cosas. Se corrigió L10 y hay un caso en el test.
+  - Que los tests calculen el estado esperado con `status_of` queda así: esas comprobaciones prueban rechazos de varios tipos por la frase, y qué estado le toca a cada frase lo fijan, con el número escrito, los tests de `src/refusals.rs` y de `refusal_status_http.rs`.
+- Queda: desactivar a la persona desde el menú, con una tarjeta a medio editar, vuelve a leer el perfil y pierde esos cambios sin preguntar.
+- Solo un navegador puede probar que los eventos llegan (Escape, los enlaces, el foco) y que la consola queda limpia al salir de la sesión. Para el perfil hay un test de Playwright, `end2end/tests/profile-unsaved.spec.ts`, que no se corrió.
