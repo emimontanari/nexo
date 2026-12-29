@@ -349,10 +349,7 @@ async fn a_revoked_leader_permission_leaves_the_leaders_screens_until_granted_ba
         let (status, text) = call().await;
         match refused {
             Refused::Denied => {
-                assert!(
-                    [StatusCode::INTERNAL_SERVER_ERROR, StatusCode::FORBIDDEN].contains(&status),
-                    "{key} revoked: {endpoint}: {status}"
-                );
+                assert_eq!(status, StatusCode::FORBIDDEN, "{key} revoked: {endpoint}");
                 assert!(text.contains(DENIED), "{key} revoked: {endpoint}: {text}");
             }
             Refused::Without => {

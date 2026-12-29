@@ -282,7 +282,7 @@ async fn the_functions_answer_rrhh_of_its_company_only(pool: sqlx::PgPool) {
 
     // Signed out, a leader and an employee: refused, nothing read or written.
     let (status, text) = call(app.clone(), ListCatalog::PATH, list, None).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(text.contains("Necesitás iniciar sesión."), "{text}");
     for email in [leader, employee] {
         let session = login(app.clone(), email).await;
@@ -292,7 +292,7 @@ async fn the_functions_answer_rrhh_of_its_company_only(pool: sqlx::PgPool) {
             (DeleteCatalogEntry::PATH, delete.as_str()),
         ] {
             let (status, text) = call(app.clone(), path, body, Some(&session)).await;
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{email} {path}");
+            assert_eq!(status, StatusCode::FORBIDDEN, "{email} {path}");
             assert!(text.contains(DENIED), "{email} {path}: {text}");
             assert!(!text.contains("Depósito"), "{text}");
         }
@@ -326,7 +326,7 @@ async fn the_functions_answer_rrhh_of_its_company_only(pool: sqlx::PgPool) {
     let again = r#"{"kind":"Position","id":null,"input":{"name":" CAJERO ","description":""}}"#;
     let before = stored(&pool, DEMO_ORG_ID).await;
     let (status, text) = call(app.clone(), SaveCatalogEntry::PATH, again, Some(&session)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(
         text.contains("Ya existe un puesto llamado «Cajero»."),
         "{text}"
@@ -392,7 +392,7 @@ async fn the_legajo_form_chooses_a_position_of_its_company(pool: sqlx::PgPool) {
     // Another company's position: refused, nothing written.
     let before = stored(&pool, DEMO_ORG_ID).await;
     let (status, text) = save(body("sara@nexo.test", &ajeno.to_string())).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(text.contains(POSITION_NOT_CHOSEN), "{text}");
     assert_eq!(stored(&pool, DEMO_ORG_ID).await, before);
 

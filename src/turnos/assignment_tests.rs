@@ -1268,7 +1268,7 @@ async fn rrhh_and_the_leader_of_the_person_assign_and_everyone_else_is_refused(p
             Some(&session),
         )
         .await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{email}");
+        assert_eq!(status, StatusCode::FORBIDDEN, "{email}");
         assert!(said.contains(DENIED), "{email}: {said}");
         let body = form_body(&[
             ("input[employee_ids][0]", &person.to_string()),
@@ -2325,7 +2325,7 @@ async fn only_an_admin_deletes_publishes_or_discards_one_change(pool: sqlx::PgPo
     ] {
         let body = form_body(&[("id", &ids[0].to_string())]);
         let (status, _, said) = post(&app, path, &body, Some(&employee)).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}");
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
         assert!(said.contains(DENIED), "{path}: {said}");
     }
     assert_eq!(snapshot(&pool).await, before, "a refusal writes nothing");

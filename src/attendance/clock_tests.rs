@@ -1252,6 +1252,6 @@ async fn a_database_failure_on_the_clock_reaches_the_person_as_a_sentence(pool: 
 
     // A refusal of the Reloj still reads as it is.
     let (status, _, text) = post(clock::StartShift::PATH, String::new(), Some(session)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert!(text.contains(clock::ALREADY_OPEN), "{text}");
 }

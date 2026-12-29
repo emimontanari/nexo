@@ -16,7 +16,10 @@
 #   NEXO_HTTP_BIND=127.0.0.1, NEXO_HTTP_PORT=8080 (host address/port of the app)
 #   NEXO_COOKIE_SECURE= (unset -> true in prod; "false" only without HTTPS)
 #   NEXO_TRUSTED_PROXIES= (unset -> trust no proxy; exact proxy IPs or tight CIDRs)
-#   NEXO_PUBLIC_URL= (unset -> `nexo setup` prints the link's path only)
+#   NEXO_PUBLIC_URL= (unset -> `nexo setup` prints the link's path only; set ->
+#     only changes sent from that address are accepted, signing in included)
+#     Set both before going live: behind a proxy that rewrites Host and is not
+#     trusted, nobody can sign in.
 #   NEXO_DB_POOL_SIZE= (unset -> 8)
 #   NEXO_IMAGE=nexo (image repository, without the tag)
 #   NEXO_BACKUP_DIR=nexo_prod_backups (backup storage: this named volume, or

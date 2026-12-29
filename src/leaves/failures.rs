@@ -19,7 +19,8 @@ use uuid::Uuid;
 /// timed out…", "internal: …"), and the other kinds of error are
 /// transport failures. The browser tells them apart the same way
 /// (`crate::muro::refusal::refused`), where this module does not exist; its
-/// tests check that both agree.
+/// tests check that both agree. Its HTTP status comes from its sentence too
+/// (`crate::refusals`).
 pub fn is_refusal(err: &ServerFnError) -> bool {
     match err {
         ServerFnError::ServerError(message) => {

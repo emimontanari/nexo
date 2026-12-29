@@ -94,7 +94,7 @@ async fn every_response_carries_the_security_headers(pool: sqlx::PgPool) {
         answers.push((CurrentUser::PATH, response.headers().clone()));
         // A refusal, too.
         let response = form_post(app.clone(), Login::PATH, "email=&password=", None).await;
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         answers.push((Login::PATH, response.headers().clone()));
 
         for (path, headers) in answers {

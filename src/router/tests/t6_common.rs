@@ -189,7 +189,7 @@ async fn t6p_limiter_wrong_password_sequence(pool: sqlx::PgPool) {
         let r = login_from(app.clone(), peer(1), "valida@nexo.test", "mala", None).await;
         statuses.push(r.status().as_u16());
     }
-    assert_eq!(statuses, [500; 7]);
+    assert_eq!(statuses, [401; 7]);
     assert_eq!(
         limiter.acquire("valida@nexo.test", None).unwrap().delay(),
         Duration::from_millis(200)
@@ -211,7 +211,7 @@ async fn t6p_limiter_wrong_password_sequence(pool: sqlx::PgPool) {
             .status()
             .as_u16(),
     );
-    assert_eq!(statuses, [500, 500, 500, 200]);
+    assert_eq!(statuses, [401, 401, 401, 200]);
     assert_eq!(
         limiter.acquire("valida2@nexo.test", None).unwrap().delay(),
         Duration::ZERO
@@ -256,5 +256,5 @@ async fn t6p_limiter_wrong_password_sequence(pool: sqlx::PgPool) {
         .await
         .status()
         .as_u16();
-    assert_eq!((first, wrong, last), (200, 500, 429));
+    assert_eq!((first, wrong, last), (200, 401, 429));
 }

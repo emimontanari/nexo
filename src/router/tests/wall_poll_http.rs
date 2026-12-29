@@ -333,7 +333,7 @@ async fn a_poll_that_is_not_right_is_refused_and_writes_nothing(pool: sqlx::PgPo
     ] {
         for body in ["Hola", ""] {
             let (status, text) = publishes(&c.app, Some(&c.ana), body, &poll).await;
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{poll}: {text}");
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{poll}: {text}");
             assert!(text.contains(why), "{poll}: {text}");
             assert_eq!(stored(&c.pool).await, before, "{poll}");
         }
@@ -369,7 +369,7 @@ async fn only_who_publishes_on_the_wall_publishes_a_poll(pool: sqlx::PgPool) {
         async move {
             let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
             let (status, text) = ask(&app, CreatePost::PATH, session.as_deref(), NOW, &form).await;
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{why}: {text}");
+            assert_eq!(status, crate::refusals::status_of(why), "{why}: {text}");
             assert!(text.contains(why), "{why}: {text}");
             assert_eq!(stored(&pool).await, before, "{why}");
         }
@@ -392,7 +392,7 @@ async fn only_who_publishes_on_the_wall_publishes_a_poll(pool: sqlx::PgPool) {
     // Without one, the text is still needed.
     let form = [("kind", "post"), ("body", " "), ("poll", "")];
     let (status, text) = ask(&c.app, CreatePost::PATH, Some(&c.admin), NOW, &form).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(
         text.contains("La publicación no puede estar vacía."),
         "{text}"
@@ -469,7 +469,7 @@ async fn once_closed_nobody_votes_and_everybody_reads_the_counts(pool: sqlx::PgP
     for now in [CLOSING, LATER] {
         for (session, option) in [(&c.beto, &options[0]), (&c.ana, &options[0])] {
             let (status, text) = votes(&c.app, Some(session), now, &post.to_string(), option).await;
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{now}: {text}");
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{now}: {text}");
             assert!(text.contains(CLOSED), "{now}: {text}");
             assert_eq!(stored(&c.pool).await, before, "{now}");
         }
@@ -550,7 +550,7 @@ async fn a_vote_that_is_refused_writes_nothing(pool: sqlx::PgPool) {
         let (app, pool, before) = (c.app.clone(), c.pool.clone(), before.clone());
         async move {
             let (status, text) = votes(&app, session.as_deref(), NOW, &post, &option).await;
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{why}: {text}");
+            assert_eq!(status, crate::refusals::status_of(why), "{why}: {text}");
             assert!(text.contains(why), "{why}: {text}");
             assert_eq!(stored(&pool).await, before, "{why}");
         }
@@ -805,7 +805,7 @@ async fn a_poll_with_a_title_is_refused_and_writes_nothing(pool: sqlx::PgPool) {
         &form("Brindis"),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     let why = "Las publicaciones con encuesta no llevan título.";
     assert!(text.contains(why), "{text}");
     assert_eq!(stored(&c.pool).await, before);
@@ -907,7 +907,7 @@ async fn its_author_edits_the_poll_while_nobody_voted(pool: sqlx::PgPool) {
         .await
         .contains(" · editada"));
     let (status, text) = votes(&c.app, Some(&c.beto), NOW, &id, &first[0]).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(text.contains(NO_OPTION), "{text}");
 }
 
@@ -932,7 +932,7 @@ async fn a_poll_that_cannot_be_edited_writes_nothing(pool: sqlx::PgPool) {
         async move {
             let before = stored(&c.pool).await;
             let (status, text) = edits(&c.app, Some(&c.ana), now, &post, "Chau", Some(&poll)).await;
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{poll}: {text}");
+            assert_eq!(status, crate::refusals::status_of(why), "{poll}: {text}");
             assert!(text.contains(why), "{why}: {text}");
             assert_eq!(stored(&c.pool).await, before, "{why}");
         }
@@ -1032,7 +1032,7 @@ async fn only_its_author_edits_the_poll(pool: sqlx::PgPool) {
         async move {
             let (status, text) =
                 edits(&c.app, session.as_deref(), NOW, id, "Hola", Some(poll)).await;
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{why}: {text}");
+            assert_eq!(status, crate::refusals::status_of(why), "{why}: {text}");
             assert!(text.contains(why), "{why}: {text}");
             assert_eq!(stored(&c.pool).await, *before, "{why}");
         }
@@ -1125,7 +1125,7 @@ async fn a_vote_and_an_edit_at_once_go_one_after_the_other(pool: sqlx::PgPool) {
         let (status, text) = first.await.unwrap();
         assert_eq!(status, StatusCode::OK, "{text}");
         let (status, text) = second.await.unwrap();
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
         assert!(
             text.contains(if edit_first { NO_OPTION } else { VOTED }),
             "{text}"

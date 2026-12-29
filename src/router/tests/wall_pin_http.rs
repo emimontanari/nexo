@@ -107,7 +107,7 @@ async fn the_block_of_the_muro_has_the_pinned_ones_each_one_reads(pool: sqlx::Pg
         (None, "Necesitás iniciar sesión."),
     ] {
         let (status, text) = pin(&app, session, &uno, "true").await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+        assert_eq!(status, crate::refusals::status_of(why), "{text}");
         assert!(text.contains(why), "{text}");
     }
     let (_, text) = pin(&app, Some(&ana), &dos, "true").await;
@@ -198,7 +198,7 @@ async fn noticias_and_the_banner_have_the_pinned_ones_in_their_order(pool: sqlx:
     ] {
         if let Some((id, asked)) = change {
             let (status, text) = pin(&app, Some(&ana), id, asked).await;
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(status, StatusCode::FORBIDDEN);
             assert!(text.contains(DENIED), "{text}");
             let (status, text) = pin(&app, Some(&admin), id, asked).await;
             assert_eq!(status, StatusCode::OK, "{text}");

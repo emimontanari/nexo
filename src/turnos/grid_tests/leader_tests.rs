@@ -81,7 +81,7 @@ async fn refused(app: &axum::Router, session: &str, path: &str, body: &str, mess
     let (status, _, said) = post(app, path, body, Some(session)).await;
     assert_eq!(
         status,
-        StatusCode::INTERNAL_SERVER_ERROR,
+        crate::refusals::status_of(message),
         "{path} {body}: {said}"
     );
     assert!(said.contains(message), "{path} {body}: {said}");

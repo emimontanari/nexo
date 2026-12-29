@@ -242,13 +242,13 @@ async fn own_id_is_oneself_and_any_malformed_period_is_invalid(pool: sqlx::PgPoo
     let session = super::tests::login(&app, "rita@nexo.test").await;
     let far = (period() + 60).to_string();
     let (status, expected) = ask(session.clone(), String::new(), far).await;
-    assert_eq!(status, 500);
+    assert_eq!(status, 422);
     assert!(expected.contains("Período inválido."), "{expected}");
     for malformed in ["abc", "", "99999999999", "-2147483648", "2026.5"] {
         let (status, text) = ask(session.clone(), String::new(), malformed.into()).await;
         assert_eq!(
             (status, text.as_str()),
-            (500, expected.as_str()),
+            (422, expected.as_str()),
             "{malformed:?}"
         );
     }

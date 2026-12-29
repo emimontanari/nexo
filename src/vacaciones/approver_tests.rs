@@ -171,7 +171,7 @@ async fn a_persons_rule_replaces_the_manager(pool: sqlx::PgPool) {
     let manager_row = row(&app, &lidia, id).await.unwrap();
     assert!(!manager_row.can_decide, "the rule replaced the manager");
     let (status, text) = decide(&app, &lidia, id, true).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
     assert!(text.contains(DENIED), "{text}");
 
     let approver_row = row(&app, &pedro, id).await.expect("it is his to decide");
@@ -201,7 +201,7 @@ async fn the_area_rule_decides_for_everyone_in_the_area(pool: sqlx::PgPool) {
     let (status, text) = decide(&app, &pedro, raul, true).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let (status, text) = decide(&app, &lidia, rita, true).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
     assert!(text.contains(DENIED), "{text}");
 }
 
@@ -270,7 +270,7 @@ async fn a_rule_naming_the_requester_falls_through_to_the_next_step(pool: sqlx::
     let admin = login(&app, "admin@nexo.test").await;
 
     let (status, text) = decide(&app, &lidia, id, true).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert!(text.contains(OWN), "{text}");
     // Nobody is left in that step, so the next one answers: the admins
     // (her manager is one of them, and approves as one).
@@ -314,7 +314,7 @@ async fn an_admin_who_asked_cannot_decide_it_but_another_admin_can(pool: sqlx::P
     let other = login(&app, "rrhh@nexo.test").await;
 
     let (status, text) = decide(&app, &admin, id, true).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert!(text.contains(OWN), "{text}");
     assert!(row(&app, &other, id).await.unwrap().can_decide);
     let (status, text) = decide(&app, &other, id, true).await;

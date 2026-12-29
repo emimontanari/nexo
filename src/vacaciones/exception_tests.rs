@@ -132,7 +132,7 @@ async fn refused(
 ) {
     let before = trails(pool).await;
     let (status, _, text) = post(app, path, body, Some(session)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, crate::refusals::status_of(expected), "{text}");
     assert!(text.contains(expected), "expected {expected:?}: {text}");
     assert_eq!(trails(pool).await, before, "nothing written");
 }
@@ -390,7 +390,7 @@ async fn an_exception_still_needs_its_approval_and_the_balance(pool: sqlx::PgPoo
     assert_eq!(trail_of(&pool, id).await.3, "pending");
     let decide = |id: Uuid| form_body(&[("id", &id.to_string()), ("approve", "true")]);
     let (status, _, text) = post(&app, DecideLeave::PATH, &decide(id), Some(&leader)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert!(text.contains("Saldo insuficiente"), "{text}");
     assert_eq!(trail_of(&pool, id).await.3, "pending");
 
