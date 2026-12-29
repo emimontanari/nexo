@@ -11,6 +11,15 @@
 #                                           directory: DEST/NAME), mode 600;
 #                                           DEST '-': to stdout
 #
+# Off-host copies (the bucket of the NEXO_OFFSITE_* settings, README):
+#   scripts/backup.sh --offsite-list        copies in the bucket, newest first
+#   scripts/backup.sh --offsite-sync        upload what is missing now, instead
+#                                           of waiting for the offsite service
+#   scripts/backup.sh --offsite-fetch NAME KEYFILE [DEST]
+#                                           download a copy and decrypt it with
+#                                           the private key in KEYFILE into
+#                                           DEST (as --fetch), for restore.sh
+#
 # --fetch writes to a private temp file (mode 600) next to DEST and renames it
 # over DEST only once the fetch succeeded and returned data, so DEST is
 # always a complete copy readable only by you, even if it existed with
@@ -63,14 +72,22 @@ on_signal() {
     exit "$2"
 }
 
+# fetch NAME DEST [KEYFILE]: with KEYFILE, from the bucket instead of the
+# storage. KEYFILE goes to the container on stdin: it is in no argument,
+# mount or file there.
 fetch() {
     name="$1"
+    keyfile="${3:-}"
     if ! valid_name "$name"; then
         echo "backup.sh: invalid backup name (expected a name from --list: letters, digits, '.', '_' and '-', not starting with '.' or '-')" >&2
         exit 1
     fi
     dest="${2:-./$name}"
-    if [ "$dest" = - ]; then
+    if [ -n "$keyfile" ]; then
+        [ -r "$keyfile" ] && [ ! -d "$keyfile" ] || fail "cannot read the private key file '$keyfile'; nothing written"
+        [ "$dest" != - ] || fail "--offsite-fetch writes a file, not to stdout"
+        exec 3<"$keyfile"
+    elif [ "$dest" = - ]; then
         if [ -t 1 ]; then
             echo "backup.sh: refusing to write a backup to a terminal; to copy it to a private file: $0 --fetch $name" >&2
             exit 2
@@ -96,16 +113,25 @@ fetch() {
     # In the background so a signal stops the copy at once (a trap only runs
     # once the foreground command is done).
     rc=0
-    docker compose -f "$file" run --rm --no-deps -T backup fetch "$name" >"$tmp" &
+    if [ -n "$keyfile" ]; then
+        docker compose -f "$file" run --rm --no-deps -T offsite offsite-fetch "$name" <&3 >"$tmp" &
+    else
+        docker compose -f "$file" run --rm --no-deps -T backup fetch "$name" >"$tmp" &
+    fi
     child=$!
     wait "$child" || rc=$?
     child=
     [ "$rc" = 0 ] || fail "fetch of $name failed (exit $rc); $kept"
     [ -s "$tmp" ] || fail "fetch of $name returned nothing; $kept"
+    if [ -n "$keyfile" ]; then
+        run_backup check - <"$tmp" >&2 || fail "$name decrypts but is not a usable backup; $kept"
+    fi
     mv -f "$tmp" "$dest" || fail "could not rename the copy over $dest; $kept"
     tmp=
     echo "backup.sh: wrote $dest ($(wc -c <"$dest" | tr -d ' ') bytes, mode 600)" >&2
-    if [ -z "$2" ] && [ ! -t 1 ]; then
+    if [ -n "$keyfile" ]; then
+        echo "backup.sh: decrypted personal data: delete it once restored. Next: scripts/restore.sh $dest" >&2
+    elif [ -z "$2" ] && [ ! -t 1 ]; then
         echo "backup.sh: note: nothing was written to stdout; the copy is in $dest (use '--fetch NAME -' to stream it to stdout)" >&2
     fi
 }
@@ -116,6 +142,13 @@ case "${1:-}" in
     --fetch)
         [ $# -eq 2 ] || [ $# -eq 3 ] || usage
         fetch "$2" "${3:-}"
+        ;;
+    --offsite-list) dc run --rm --no-deps -T offsite offsite-list ;;
+    --offsite-sync) dc run --rm --no-deps -T offsite offsite-sync ;;
+    --offsite-fetch)
+        [ $# -eq 3 ] || [ $# -eq 4 ] || usage
+        [ -n "$3" ] || usage
+        fetch "${2%.age}" "${4:-}" "$3"
         ;;
     -*) usage ;;
     *)

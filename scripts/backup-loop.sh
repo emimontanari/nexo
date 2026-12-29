@@ -17,6 +17,17 @@
 #                               it in place of $PGDATABASE (scripts/restore.sh
 #                               calls it with the app stopped)
 #
+# In the `offsite` service (scripts/offsite.Dockerfile: age and rclone), which
+# sees the backup storage read-only and has no database password:
+#
+#   nexo-backup offsite-loop    keep encrypted copies of the stored backups in
+#                               an S3-compatible bucket (the service's command)
+#   nexo-backup offsite-sync    one pass now; exit 1 if any copy failed
+#   nexo-backup offsite-list    copies in the bucket, newest first
+#   nexo-backup offsite-fetch NAME
+#                               a copy, decrypted, on stdout; the private key
+#                               (age identity file) on stdin
+#
 # SOURCE is the name of a file in the backup storage, or "-" for a dump on
 # stdin. Connection settings come from the libpq variables set by compose
 # (PGHOST, PGUSER, PGPASSWORD, PGDATABASE); PGOPTIONS makes every session
@@ -27,6 +38,8 @@
 # NEXO_BACKUP_RETRY (seconds before retrying a failed backup, default 300).
 # NEXO_BACKUP_STORAGE (the storage path inside the container, default
 # /backups) is for scripts/test-backup.sh only; compose never sets it.
+# NEXO_OFFSITE_*: see docker-compose.prod.yml and the README; besides those,
+# NEXO_OFFSITE_POLL (seconds between passes of offsite-loop, default 300).
 #
 # SIGTERM/SIGINT/SIGHUP (`docker stop`, Ctrl-C on a one-off) end the script
 # at once: the running pg_dump, pg_restore or sleep is stopped and the temp
@@ -281,6 +294,162 @@ SQL
     echo "$old_db"
 }
 
+# --- Off-host copies (the `offsite` service) --------------------------------
+
+# offsite_config MODE: check the settings and hand them to rclone through its
+# environment, never as arguments (`ps` shows those). MODE "upload" also
+# needs the public key and the retention.
+offsite_config() {
+    missing=
+    [ -n "${NEXO_OFFSITE_ENDPOINT:-}" ] || missing="$missing NEXO_OFFSITE_ENDPOINT"
+    [ -n "${NEXO_OFFSITE_BUCKET:-}" ] || missing="$missing NEXO_OFFSITE_BUCKET"
+    [ -n "${NEXO_OFFSITE_ACCESS_KEY_ID:-}" ] || missing="$missing NEXO_OFFSITE_ACCESS_KEY_ID"
+    [ -n "${NEXO_OFFSITE_SECRET_ACCESS_KEY:-}" ] || missing="$missing NEXO_OFFSITE_SECRET_ACCESS_KEY"
+    [ "$1" != upload ] || [ -n "${NEXO_OFFSITE_RECIPIENT:-}" ] || missing="$missing NEXO_OFFSITE_RECIPIENT"
+    [ -z "$missing" ] || die "off-host copies are not configured; missing:$missing (README, \"Copias fuera del servidor\")"
+    if [ "$1" = upload ]; then
+        # Not echoed: it may be the private key, pasted here by mistake.
+        case "$NEXO_OFFSITE_RECIPIENT" in
+            age1*) ;;
+            *) die "NEXO_OFFSITE_RECIPIENT must be an age public key (age1...); the private key never goes on the server" ;;
+        esac
+        KEEP_DAILY="${NEXO_OFFSITE_KEEP_DAILY:-7}"
+        KEEP_WEEKLY="${NEXO_OFFSITE_KEEP_WEEKLY:-4}"
+        POLL="${NEXO_OFFSITE_POLL:-300}"
+        positive_int NEXO_OFFSITE_KEEP_DAILY "$KEEP_DAILY"
+        positive_int NEXO_OFFSITE_KEEP_WEEKLY "$KEEP_WEEKLY"
+        positive_int NEXO_OFFSITE_POLL "$POLL"
+    fi
+    prefix="${NEXO_OFFSITE_PREFIX:-nexo}"
+    prefix="${prefix#/}"
+    REMOTE="offsite:$NEXO_OFFSITE_BUCKET/${prefix%/}"
+    export RCLONE_CONFIG=/dev/null RCLONE_CONFIG_OFFSITE_TYPE=s3 RCLONE_CONFIG_OFFSITE_PROVIDER=Other
+    export RCLONE_CONFIG_OFFSITE_ENDPOINT="$NEXO_OFFSITE_ENDPOINT"
+    export RCLONE_CONFIG_OFFSITE_REGION="${NEXO_OFFSITE_REGION:-us-east-1}"
+    export RCLONE_CONFIG_OFFSITE_ACCESS_KEY_ID="$NEXO_OFFSITE_ACCESS_KEY_ID"
+    export RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY="$NEXO_OFFSITE_SECRET_ACCESS_KEY"
+    # Never try to create the bucket: the key may be limited to its objects.
+    export RCLONE_CONFIG_OFFSITE_NO_CHECK_BUCKET=true
+    # The default (10, each wait twice the last) keeps an unreachable bucket
+    # out of the log for minutes; the next pass retries anyway.
+    export RCLONE_LOW_LEVEL_RETRIES=3
+    # Lists, ciphertext and tool errors; emptied first, a killed run may have
+    # left some. Removed on every exit, on_signal's included.
+    work="${TMPDIR:-/tmp}/nexo-offsite"
+    rm -rf "$work"
+    mkdir "$work"
+    trap 'rm -rf "$work"' EXIT
+}
+
+# offsite_failed WHAT: log a failure with what the tool said, on one line.
+offsite_failed() {
+    log "FAILED $1: $(tr '\n' ' ' <"$work/err")"
+    return 1
+}
+
+# Our backups in the bucket, one "NAME.dump.age SIZE" per line, newest first,
+# into $work/remote. Any other object is ignored, so it is never deleted.
+offsite_ls() {
+    interruptible rclone lsf --files-only --format ps --separator ' ' "$REMOTE" >"$work/lsf" 2>"$work/err" ||
+        offsite_failed "listing the off-host copies" || return 1
+    sed -n -E "/^$BACKUP_NAME\.age [0-9]+\$/p" "$work/lsf" | LC_ALL=C sort -r -t- -k3 >"$work/remote"
+}
+BACKUP_NAME='nexo-(auto|manual)-[0-9]{8}T[0-9]{6}Z(-[A-Za-z0-9._-]+)?\.dump'
+
+# Retention: backup names on stdin, newest first; prints "keep NAME" or "drop
+# NAME" for each. Periodic: the newest of each of the last KEEP_DAILY days and
+# of the last KEEP_WEEKLY weeks (from Monday) that have one. Manual, apart:
+# the newest KEEP_DAILY. The newest of each kind is therefore always kept.
+retention() {
+    awk -F- -v daily="$KEEP_DAILY" -v weekly="$KEEP_WEEKLY" '
+        # Weeks since 1970 of a YYYYMMDD day (days from the civil date).
+        function week(ymd,    y, m, d, era, yoe, doy) {
+            y = substr(ymd, 1, 4) + 0; m = substr(ymd, 5, 2) + 0; d = substr(ymd, 7, 2) + 0
+            if (m <= 2) { y--; m += 12 }
+            era = int(y / 400); yoe = y - era * 400
+            doy = int((153 * (m - 3) + 2) / 5) + d - 1
+            return int((era * 146097 + yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy - 719468 + 3) / 7)
+        }
+        $2 == "manual" { print (++manual <= daily ? "keep " : "drop ") $0; next }
+        {
+            keep = 0; day = substr($3, 1, 8); w = week(day)
+            if (!(day in days) && ndays < daily) { days[day]; ndays++; keep = 1 }
+            if (!(w in weeks) && nweeks < weekly) { weeks[w]; nweeks++; keep = 1 }
+            print (keep ? "keep " : "drop ") $0
+        }'
+}
+
+# Encrypt and upload one stored backup. The dump is encrypted to a file
+# first, so an interrupted encryption never reaches the bucket; the upload
+# itself is atomic in S3 (an object appears once its PUT, or its multipart
+# upload, completed). Then the copy is compared with what was sent: size, and
+# checksum where the provider gives one.
+offsite_upload() {
+    start="$(date +%s)"
+    rm -rf "$work/up"
+    mkdir "$work/up" || return 1
+    interruptible age -r "$NEXO_OFFSITE_RECIPIENT" -o "$work/up/$1.age" "$DIR/$1" 2>"$work/err" ||
+        offsite_failed "off-host copy $1.age" || return 1
+    interruptible rclone copyto "$work/up/$1.age" "$REMOTE/$1.age" 2>"$work/err" ||
+        offsite_failed "off-host copy $1.age" || return 1
+    if ! interruptible rclone check --one-way "$work/up" "$REMOTE" >/dev/null 2>"$work/err"; then
+        offsite_failed "off-host copy $1.age" || true
+        # Or the next cycle would take it for a good one.
+        interruptible rclone deletefile "$REMOTE/$1.age" 2>"$work/err" || offsite_failed "removing the bad copy $1.age" || true
+        return 1
+    fi
+    log "ok off-host copy $1.age ($(wc -c <"$work/up/$1.age" | tr -d ' ') bytes, $(($(date +%s) - start))s, $REMOTE)"
+    rm -rf "$work/up"
+}
+
+# Upload the stored backups that retention keeps and the bucket lacks, newest
+# first; once all are there, and only if there was any, delete the copies
+# retention drops. The bucket itself is the record of what was uploaded, so a
+# failure is simply retried by the next call. Local backups are only read.
+offsite_sync() {
+    offsite_ls || return 1
+    sed 's/\.age .*//' "$work/remote" >"$work/have"
+    { names "" | grep -E "^$BACKUP_NAME\$" || true; cat "$work/have"; } |
+        LC_ALL=C sort -u | LC_ALL=C sort -r -t- -k3 | retention >"$work/plan" || return 1
+    uploaded=0
+    while read -r verdict name; do
+        [ "$verdict" = keep ] || continue
+        if grep -qxF "$name" "$work/have"; then continue; fi
+        offsite_upload "$name" || return 1
+        uploaded=$((uploaded + 1))
+    done <"$work/plan"
+    [ "$uploaded" -gt 0 ] || return 0
+    offsite_ls || return 1
+    sed 's/\.age .*//' "$work/remote" | retention >"$work/plan" || return 1
+    pruned=0
+    while read -r verdict name; do
+        [ "$verdict" = drop ] || continue
+        interruptible rclone deletefile "$REMOTE/$name.age" 2>"$work/err" ||
+            offsite_failed "pruning the off-host copy $name.age" || return 1
+        pruned=$((pruned + 1))
+    done <"$work/plan"
+    log "off-host: uploaded $uploaded, pruned $pruned (keeping $KEEP_DAILY daily, $KEEP_WEEKLY weekly, $KEEP_DAILY manual)"
+}
+
+offsite_loop() {
+    log "off-host copies to $REMOTE at $NEXO_OFFSITE_ENDPOINT, looking for new backups every ${POLL}s"
+    while :; do
+        offsite_sync || log "off-host copies are behind; retrying in ${POLL}s (local backups go on)"
+        interruptible sleep "$POLL"
+    done
+}
+
+# offsite_fetch NAME: the decrypted dump on stdout; the private key comes on
+# stdin and is never written here. age authenticates the whole file: a wrong
+# key, or a copy cut short or altered, is an error.
+offsite_fetch() {
+    echo "$1" | grep -qE "^$BACKUP_NAME\$" || die "invalid backup name (expected a name from 'offsite-list')"
+    interruptible rclone copyto "$REMOTE/$1.age" "$work/in.age" 2>"$work/err" ||
+        offsite_failed "downloading $1.age" || exit 1
+    [ -f "$work/in.age" ] || die "no off-host copy named $1.age (see 'offsite-list')"
+    age -d -i - "$work/in.age" || die "could not decrypt $1.age"
+}
+
 mkdir -p "$DIR"
 positive_int NEXO_BACKUP_KEEP "$KEEP"
 cmd="${1:-loop}"
@@ -309,5 +478,9 @@ case "$cmd" in
         cat "$src"
         ;;
     restore) restore "${1:?usage: restore SOURCE}" ;;
-    *) die "unknown command '$cmd' (loop | once [LABEL] | list | check-fresh | check SOURCE | fetch NAME | restore SOURCE)" ;;
+    offsite-loop) offsite_config upload; offsite_loop ;;
+    offsite-sync) offsite_config upload; offsite_sync ;;
+    offsite-list) offsite_config read; offsite_ls; sed 's/$/ bytes/' "$work/remote" ;;
+    offsite-fetch) offsite_config read; offsite_fetch "${1:?usage: offsite-fetch NAME}" ;;
+    *) die "unknown command '$cmd' (loop | once [LABEL] | list | check-fresh | check SOURCE | fetch NAME | restore SOURCE | offsite-loop | offsite-sync | offsite-list | offsite-fetch NAME)" ;;
 esac

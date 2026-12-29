@@ -165,7 +165,7 @@ El servicio `backup` del compose de producción (imagen oficial `postgres:17-alp
 - **Salud**: el healthcheck del servicio (`nexo-backup check-fresh`, cada 5 minutos) lo marca `unhealthy` cuando el backup periódico más nuevo tiene más de 2 × `NEXO_BACKUP_INTERVAL` (dos días por defecto), es decir, cuando los backups dejaron de salir (base caída, disco lleno, contraseña cambiada), o cuando no hay ninguno y no se está escribiendo el primero pasados 5 minutos del arranque. Los manuales no cuentan. Vigilalo como el de `app`: `docker compose -f docker-compose.prod.yml ps backup` o `docker inspect --format '{{json .State.Health}}' <contenedor>` (la última línea dice la antigüedad del backup).
 - **Al frenarlo** (`docker stop`, redeploy) termina en el acto: corta el dump en curso y borra su temporal. Al arrancar borra los temporales que hayan quedado de un corte brusco (`SIGKILL`, caída del host) de backups periódicos, sin importar su antigüedad (solo los escribe él). Los de backups manuales los borra al arrancar y antes de cada backup periódico, pero solo si tienen más de un día, para no pisar un `scripts/backup.sh` que esté corriendo en ese momento.
 
-> **Un backup en el mismo host no es recuperación ante desastres**: si se pierde el disco o el servidor, se pierden la base y sus backups juntos. Copiá los backups fuera del host (otro servidor, almacenamiento de objetos) con regularidad y siempre el previo a un release. Son datos personales de RR.HH.: guardalos cifrados y con acceso restringido.
+> **Un backup en el mismo host no es recuperación ante desastres**: si se pierde el disco o el servidor, se pierden la base y sus backups juntos. En producción activá las [copias fuera del servidor](#copias-fuera-del-servidor), que son automáticas y cifradas. Si copiás un backup a mano, son datos personales de RR.HH.: guardalo cifrado y con acceso restringido.
 
 Todos los comandos necesitan el mismo entorno que cualquier comando de compose del stack (`POSTGRES_PASSWORD`, `NEXO_TAG`, …) y la base corriendo. `COMPOSE_PROJECT_NAME` cambia el proyecto y `NEXO_COMPOSE_FILE` el archivo de compose.
 
@@ -197,6 +197,69 @@ Si algo sale mal:
 - **No puede saber si el cambio se hizo** (la consulta a la base falla): deja `app` y `backup` frenados e imprime cómo comprobarlo (`… exec db psql -U nexo -l`: si existe `<db>_pre_restore_<UTC>`, se restauró) y cómo levantarlos.
 - **Se interrumpe** (Ctrl-C, `SIGTERM`, sesión SSH caída): frena y borra su contenedor de restore. Si el cambio todavía no se hizo, vuelve a arrancar lo que había frenado sobre la base intacta (puede quedar una `<db>_restore` a medias, que el próximo restore borra); si ya se hizo, no deshace nada y solo informa el estado y el comando para levantar lo que falte (`… up -d --no-deps app backup`).
 
+#### Copias fuera del servidor
+
+El servicio `offsite` del compose de producción cifra cada backup (los periódicos y los manuales) y lo sube a un bucket compatible con S3, de cualquier proveedor. Mira cada 5 minutos si hay backups nuevos, así que la copia sale pocos minutos después del backup. Está apagado por defecto: sin `COMPOSE_PROFILES=offsite` el servicio no existe, no se construye nada y los backups locales funcionan igual.
+
+| Variable | Default | Descripción |
+| --- | --- | --- |
+| `COMPOSE_PROFILES` | vacío (apagado) | `offsite` prende las copias. Con las demás variables puestas pero sin esta, **no se copia nada**. |
+| `NEXO_OFFSITE_ENDPOINT` | **obligatoria** | URL del servicio S3 del proveedor (`https://…`). |
+| `NEXO_OFFSITE_BUCKET` | **obligatoria** | Bucket, privado. Tiene que existir: Nexo no lo crea. |
+| `NEXO_OFFSITE_ACCESS_KEY_ID` | **obligatoria** | Id de la clave de acceso. Usá una solo para este bucket, con permiso de listar, leer, escribir y borrar. |
+| `NEXO_OFFSITE_SECRET_ACCESS_KEY` | **obligatoria** | Secreto de esa clave. |
+| `NEXO_OFFSITE_RECIPIENT` | **obligatoria** | Clave **pública** de cifrado (`age1…`). Si es otra cosa, el servicio no arranca. |
+| `NEXO_OFFSITE_REGION` | `us-east-1` | Región, la que indique el proveedor. |
+| `NEXO_OFFSITE_PREFIX` | `nexo` | Carpeta dentro del bucket. |
+| `NEXO_OFFSITE_KEEP_DAILY` | `7` | Copias diarias que se conservan (y, aparte, cuántas manuales). |
+| `NEXO_OFFSITE_KEEP_WEEKLY` | `4` | Copias semanales que se conservan. |
+
+**1. El par de claves.** Se crea una sola vez, en tu computadora y **no en el servidor**, con [age](https://age-encryption.org) (`brew install age`, `apt install age`):
+
+```bash
+age-keygen -o nexo-backups.key      # imprime "Public key: age1…"
+```
+
+La pública (`age1…`) va en `NEXO_OFFSITE_RECIPIENT`. El archivo `nexo-backups.key` es la privada: guardalo en tu gestor de contraseñas y otra copia en un lugar distinto, nunca en el servidor, en el bucket ni en el repositorio. Con la pública solo se puede cifrar, así que quien entre al servidor o al bucket no puede leer las copias.
+
+> **Si perdés la clave privada, perdés los backups del bucket**: nadie puede descifrarlos. Si cambiás de par, guardá la anterior mientras queden copias hechas con ella.
+
+**2. Prenderlo.** Con las variables en el entorno del stack:
+
+```bash
+export COMPOSE_PROFILES=offsite      # más las NEXO_OFFSITE_*
+docker compose -f docker-compose.prod.yml up -d offsite
+docker compose -f docker-compose.prod.yml logs offsite     # "nexo-backup: ok off-host copy nexo-auto-….dump.age (…)"
+scripts/backup.sh --offsite-list                           # lo que hay en el bucket, del más nuevo al más viejo
+scripts/backup.sh --offsite-sync                           # subir ahora lo que falte, sin esperar (sale con 1 si algo falló)
+```
+
+Si al servicio le falta una variable o tiene una inválida, termina diciendo cuál en el log y `ps` lo muestra reiniciándose.
+
+**Qué hace en cada pasada:**
+
+- **Cifrar y subir**: cifra el dump a un archivo temporal con `age`, lo sube con `rclone` como `<nombre>.dump.age` y compara la copia con lo que mandó (tamaño y, si el proveedor lo da, checksum). En S3 un objeto aparece recién cuando su subida terminó, así que nunca se ve una copia a medias; una que no coincide se borra.
+- **Si falla**: deja `nexo-backup: FAILED …` en el log y reintenta a los 5 minutos. El backup local no se toca y los siguientes salen igual: es otro contenedor, que lee los backups en solo lectura y no tiene la contraseña de la base.
+- **Retención**: conserva la copia más nueva de cada uno de los últimos 7 días y de cada una de las últimas 4 semanas (de lunes a domingo) que tengan alguna, y aparte las 7 manuales más nuevas. Borra las demás solo después de subir bien lo que faltaba, y nunca la más nueva. No toca archivos del bucket que no sean suyos.
+
+Nadie avisa todavía si las copias dejan de salir: revisá `--offsite-list` cada tanto. La clave de acceso del servidor puede borrar copias; para cubrirte de un servidor comprometido, activá en el bucket el versionado o el bloqueo de objetos si el proveedor lo tiene.
+
+**Restaurar desde el bucket.** Hacen falta el repositorio, Docker, las variables del stack (con las `NEXO_OFFSITE_*`, salvo la clave pública) y el archivo de la clave privada. En un servidor nuevo, levantá **solo la base**: con el stack entero, la base vacía empezaría a subirse como si fuera un backup.
+
+```bash
+docker compose -f docker-compose.prod.yml up -d --wait db        # solo si el servidor es nuevo
+scripts/backup.sh --offsite-list                                 # elegir la copia
+scripts/backup.sh --offsite-fetch NOMBRE.dump.age ./nexo-backups.key   # la baja, descifra y valida en ./NOMBRE.dump (600)
+scripts/restore.sh ./NOMBRE.dump                                 # muestra el plan
+scripts/restore.sh --yes ./NOMBRE.dump                           # restaura (ver arriba) y levanta app y backup
+docker compose -f docker-compose.prod.yml up -d                  # el resto, con offsite
+rm ./NOMBRE.dump ./nexo-backups.key                              # el dump está sin cifrar, y la clave no se queda en el servidor
+```
+
+La clave entra al contenedor por stdin: no queda en un argumento, un log ni un archivo suyo. Con otra clave, o si la copia está cortada o alterada, `--offsite-fetch` falla y no escribe nada. Sin Nexo a mano también se puede: bajá el archivo desde el panel del proveedor y descifralo con `age -d -i nexo-backups.key -o NOMBRE.dump NOMBRE.dump.age`.
+
+**Simulacro.** `bash scripts/drill-offsite.sh` prueba el circuito entero en contenedores descartables: una base con datos, backup, copia cifrada a un S3 local, destrucción del stack con sus volúmenes, descarga, descifrado, restore y comparación de las filas y el checksum de cada tabla. Tarda cerca de un minuto y borra todo lo que crea. No usa tu bucket ni tu clave: después de configurar los reales, y cada tanto, bajá una copia con `--offsite-fetch` y tu clave privada desde tu computadora.
+
 ### Release y rollback
 
 Cada release es una imagen `nexo:<sha>` (SHA corto o completo del commit) que **no se pisa ni se borra**: conservá al menos los tags de los últimos releases (no corras `docker image prune -a` en el host ni borres tags del registry), porque el rollback es volver a uno de ellos.
@@ -227,6 +290,7 @@ Compose interpola el archivo entero en cualquier comando (también `ps`, `logs` 
 
    ```bash
    DUMP="$(scripts/backup.sh "before-$NEW")"            # nexo-manual-<UTC>-before-<NEW>.dump
+   scripts/backup.sh --offsite-sync                      # con las copias al bucket prendidas, alcanza con esto; si no:
    scripts/backup.sh --fetch "$DUMP"                     # copia local ./$DUMP (600); llevala a otro host
    ```
 
@@ -281,11 +345,11 @@ DATABASE_URL=postgres://nexo:nexo@localhost:5433/nexo cargo test --features ssr
 
 Los tests de integración (`#[sqlx::test]`) crean bases aisladas por test.
 
-Los scripts de backup y restore tienen sus propios chequeos, sin Docker ni PostgreSQL (`pg_dump`, `docker` y compañía son stubs): `bash scripts/test-backup.sh` (sale con 0 si pasan todos).
+Los scripts de backup y restore tienen sus propios chequeos, sin Docker ni PostgreSQL (`pg_dump`, `docker` y compañía son stubs): `bash scripts/test-backup.sh` (sale con 0 si pasan todos). El circuito real de las copias fuera del servidor lo prueba `bash scripts/drill-offsite.sh`, que necesita Docker (ver [Copias fuera del servidor](#copias-fuera-del-servidor)).
 
 ### CI
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) corre en cada push y pull request: `cargo test --features ssr` contra un PostgreSQL 17 como service container, y un chequeo de compilación del cliente WASM (`cargo check --lib --no-default-features --features hydrate --target wasm32-unknown-unknown`). Un job de lint aplica `cargo fmt --all -- --check`, `cargo clippy --features ssr --all-targets -- -D warnings` y `cargo clippy --lib --no-default-features --features hydrate --target wasm32-unknown-unknown -- -D warnings`. El toolchain sale de `rust-toolchain.toml`.
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) corre en cada push y pull request: `cargo test --features ssr` contra un PostgreSQL 17 como service container, y un chequeo de compilación del cliente WASM (`cargo check --lib --no-default-features --features hydrate --target wasm32-unknown-unknown`). Un job de lint aplica `cargo fmt --all -- --check`, `cargo clippy --features ssr --all-targets -- -D warnings` y `cargo clippy --lib --no-default-features --features hydrate --target wasm32-unknown-unknown -- -D warnings`. El toolchain sale de `rust-toolchain.toml`. Otro job, aparte y con su propio límite de 10 minutos, corre los chequeos de los scripts de backup y el simulacro de restauración desde el bucket.
 
 ## Usuarios demo (seed automático la primera vez, solo en `NEXO_ENV=dev`)
 

@@ -22,6 +22,16 @@
 #   NEXO_BACKUP_DIR=nexo_prod_backups (backup storage: this named volume, or
 #     an absolute host path), NEXO_BACKUP_INTERVAL=86400 (seconds),
 #     NEXO_BACKUP_KEEP=7 (backups of each kind kept)
+# Off-host copies of the backups, encrypted, in an S3-compatible bucket. Off
+# by default: the `offsite` service only exists with COMPOSE_PROFILES=offsite,
+# which then needs all of:
+#   NEXO_OFFSITE_ENDPOINT (https://...), NEXO_OFFSITE_BUCKET (must exist),
+#   NEXO_OFFSITE_ACCESS_KEY_ID, NEXO_OFFSITE_SECRET_ACCESS_KEY,
+#   NEXO_OFFSITE_RECIPIENT (age PUBLIC key, age1...; the private key never
+#     goes on this server)
+#   and optionally NEXO_OFFSITE_REGION=us-east-1, NEXO_OFFSITE_PREFIX=nexo
+#     (folder in the bucket), NEXO_OFFSITE_KEEP_DAILY=7 and
+#     NEXO_OFFSITE_KEEP_WEEKLY=4 (copies kept).
 # See README ("Producción con Docker", "Backups y restore").
 
 name: nexo-prod
@@ -119,6 +129,34 @@ services:
       timeout: 10s
       retries: 2
       start_period: 5m
+
+  # Encrypted copies of the backups off this host (scripts/backup-loop.sh,
+  # offsite-*): reads the backup storage, never writes to it, and has no
+  # database password; a failed upload does not affect `backup`. Without the
+  # profile the service does not exist and nothing is built for it. With a
+  # setting missing or invalid it exits with the reason in its log and shows
+  # as restarting in `ps`.
+  offsite:
+    profiles: ["offsite"]
+    build:
+      context: ./scripts
+      dockerfile: offsite.Dockerfile
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/usr/local/bin/nexo-backup"]
+    command: ["offsite-loop"]
+    environment:
+      NEXO_OFFSITE_ENDPOINT: ${NEXO_OFFSITE_ENDPOINT:-}
+      NEXO_OFFSITE_BUCKET: ${NEXO_OFFSITE_BUCKET:-}
+      NEXO_OFFSITE_PREFIX: ${NEXO_OFFSITE_PREFIX:-nexo}
+      NEXO_OFFSITE_REGION: ${NEXO_OFFSITE_REGION:-us-east-1}
+      NEXO_OFFSITE_ACCESS_KEY_ID: ${NEXO_OFFSITE_ACCESS_KEY_ID:-}
+      NEXO_OFFSITE_SECRET_ACCESS_KEY: ${NEXO_OFFSITE_SECRET_ACCESS_KEY:-}
+      NEXO_OFFSITE_RECIPIENT: ${NEXO_OFFSITE_RECIPIENT:-}
+      NEXO_OFFSITE_KEEP_DAILY: ${NEXO_OFFSITE_KEEP_DAILY:-7}
+      NEXO_OFFSITE_KEEP_WEEKLY: ${NEXO_OFFSITE_KEEP_WEEKLY:-4}
+    volumes:
+      - ./scripts/backup-loop.sh:/usr/local/bin/nexo-backup:ro
+      - ${NEXO_BACKUP_DIR:-nexo_prod_backups}:/backups:ro
 
 volumes:
   nexo_prod_pgdata:
