@@ -2,10 +2,12 @@
 //! `odd/tasks/piloto.md`, [`crate::refusals`]) through the router.
 
 use super::*;
+use crate::attendance::clock::ClockState;
 use crate::auth::ssr::{INVALID_CREDENTIALS, SIGNED_OUT};
 use crate::comms::DeletePost;
 use crate::culture::{DecideRedemption, RequestRedemption};
 use crate::leaves::failures::UNEXPECTED_FAILURE;
+use crate::notifications::UnreadNotificationCount;
 use crate::permissions::roles::DENIED;
 use leptos::server_fn::error::{FromServerFnError, SERVER_FN_ERROR_HEADER};
 
@@ -80,6 +82,24 @@ async fn a_refusal_answers_4xx_with_its_words(pool: sqlx::PgPool) {
     ] {
         let answer = call(&app, path, form, session).await;
         assert_eq!(answer, (status, said.to_owned()), "{path}");
+    }
+}
+
+/// What the top bar reads by itself, once the session ended.
+#[sqlx::test(migrations = "./migrations")]
+async fn what_the_shell_reads_answers_401_without_a_session(pool: sqlx::PgPool) {
+    seed_linked_user(&pool, DEMO_ORG_ID, "ana@nexo.test", "employee").await;
+    let app = test_router(pool);
+    let ana = login(app.clone(), "ana@nexo.test").await;
+    let paths = [ClockState::PATH, UnreadNotificationCount::PATH];
+    for path in paths {
+        let answer = form_post(app.clone(), path, "", Some(&ana)).await;
+        assert_eq!(answer.status(), StatusCode::OK, "{path}");
+    }
+    form_post(app.clone(), Logout::PATH, "", Some(&ana)).await;
+    for path in paths {
+        let answer = call(&app, path, &[], Some(&ana)).await;
+        assert_eq!(answer, (401, SIGNED_OUT.to_owned()), "{path}");
     }
 }
 
