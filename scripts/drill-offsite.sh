@@ -11,7 +11,9 @@
 # docker-compose.prod.yml itself, with its own project names (nexo-p5-*-PID),
 # tmpfs volumes, no published ports, keys generated for the run and the
 # schema of migrations/; everything is removed on exit but the public images
-# it pulled. Two things are not the real ones: the `app` service is a
+# it pulled. A run killed outright (SIGKILL) cannot do that, so each run first
+# removes what earlier ones left whose process (the PID in the names) is gone;
+# one still running is never touched. Two things are not the real ones: the `app` service is a
 # placeholder (no Nexo image is built; what is tested is the data), and the
 # bucket is a local S3 server.
 
@@ -22,7 +24,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 id="$$"
 stack="nexo-p5-drill-$id"
 s3="nexo-p5-s3-$id"
-work="$(mktemp -d "${TMPDIR:-/tmp}/nexo-p5-drill.XXXXXX")"
+work="$(mktemp -d "${TMPDIR:-/tmp}/nexo-p5-drill.$id.XXXXXX")"
 
 # Settings of the stack, all for this run only.
 POSTGRES_PASSWORD="$(openssl rand -hex 16)"
@@ -63,11 +65,47 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
+# What runs of this script left behind, by its exact names: one PID per line.
+leftover_pids() {
+    {
+        docker ps -a --format '{{.Label "com.docker.compose.project"}}'
+        docker volume ls --format '{{.Label "com.docker.compose.project"}}'
+        docker network ls --format '{{.Label "com.docker.compose.project"}}'
+        docker images --format '{{.Repository}}' | sed -n 's/-offsite$//p'
+        for d in "${TMPDIR:-/tmp}"/nexo-p5-drill.*.*; do
+            if [ -O "$d" ]; then echo "${d##*/}" | sed -E 's/^nexo-p5-drill\.([0-9]+)\..*/nexo-p5-drill-\1/'; fi
+        done
+    } | sed -n -E 's/^nexo-p5-(drill|s3)-([0-9]+)$/\2/p' | sort -u
+}
+# remove_all COMMAND...: run COMMAND on each line of stdin.
+remove_all() {
+    while read -r item; do "$@" "$item" >/dev/null || echo "     could not remove $item"; done
+}
+for pid in $(leftover_pids); do
+    # A PID in use, even by something else, counts as a live run.
+    if [ "$pid" = "$id" ] || ps -p "$pid" >/dev/null 2>&1; then continue; fi
+    say "removing what the dead run $pid left"
+    for project in "nexo-p5-drill-$pid" "nexo-p5-s3-$pid"; do
+        # -v: the postgres image declares a volume, which gets no name.
+        docker ps -aq --filter "label=com.docker.compose.project=$project" | remove_all docker rm -f -v
+    done
+    for project in "nexo-p5-drill-$pid" "nexo-p5-s3-$pid"; do
+        docker volume ls -q --filter "label=com.docker.compose.project=$project" | remove_all docker volume rm
+        docker network ls -q --filter "label=com.docker.compose.project=$project" | remove_all docker network rm
+    done
+    # By name: the same image may carry the name of a live run too.
+    docker images --format '{{.Repository}}:{{.Tag}}' "nexo-p5-drill-$pid-offsite" | remove_all docker rmi
+    for d in "${TMPDIR:-/tmp}/nexo-p5-drill.$pid".*; do
+        if [ -O "$d" ]; then rm -rf "$d"; fi
+    done
+done
+
 # --- the stack and the bucket ------------------------------------------------
 
 # The production file plus: tmpfs volumes, the placeholder app (restore.sh
 # waits for it to be healthy and runs `/app/nexo healthcheck`), and the
-# bucket's network. Merged into one file, which is what the scripts take.
+# bucket's network as the only one: a one-off container on two networks now
+# and then could not resolve names of the second. Merged into one file, which is what the scripts take.
 cat >"$work/override.yml" <<EOF
 services:
   app:
@@ -75,10 +113,8 @@ services:
     ports: !reset []
     entrypoint: ["/bin/sh", "-c", "mkdir -p /app && echo '#!/bin/true' >/app/nexo && chmod +x /app/nexo && exec sleep 2147483647"]
     healthcheck: {interval: 1s}
-  offsite:
-    networks: [default, s3]
 networks:
-  s3: {name: $s3, external: true}
+  default: {name: $s3, external: true}
 volumes:
   nexo_prod_pgdata: {driver_opts: {type: tmpfs, device: tmpfs}}
   nexo_prod_backups: {driver_opts: {type: tmpfs, device: tmpfs}}
@@ -171,18 +207,49 @@ ok "exit 1, local backup intact, bucket empty; log: $(grep -m1 FAILED "$work/out
 say "encrypted copy, by the offsite service (keeping 2 daily, 2 weekly)"
 # Older copies: two days of one week, three of the next; and a foreign file.
 # shellcheck disable=SC2016 # $d is for the shell in the container
-bucket 'cd nexo && for d in 20200107 20200108 20200113 20200114 20200115; do echo old >nexo-auto-${d}T000000Z.dump.age; done; echo mine >notes.txt'
+bucket 'cd nexo && for d in 20200107 20200108 20200113 20200114 20200115; do echo old >nexo-auto-${d}T000000Z.dump.age; done; echo mine >notes.txt
+    echo cut >nexo-auto-20200115T000000Z.dump.age.0123456789abcdef.part; touch -t 202001160000 *.part'
 dc up -d offsite
 pruned() { dc logs offsite 2>&1 | grep -q 'off-host: uploaded 1, pruned 4'; }
 wait_until 60 "the offsite service to upload and prune" pruned
 [ "$(bucket_ls)" = "nexo-auto-20200115T000000Z.dump.age $name.age notes.txt " ] || fail "bucket after pruning: $(bucket_ls)"
-ok "uploaded $name.age; pruned 4 old copies, kept the newest old one and a foreign file"
+ok "uploaded $name.age; pruned 4 old copies, removed an old unfinished upload, kept the newest old one and a foreign file"
+dc exec -T offsite sh /usr/local/bin/nexo-backup offsite-check-fresh >"$work/out" 2>&1 || fail "the offsite healthcheck fails after a good pass"
+ok "offsite healthcheck: $(cat "$work/out")"
 [ "$(bucket "head -c 21 nexo/$name.age")" = age-encryption.org/v1 ] || fail "the object is not an age file"
 if bucket "grep -c -a -e PGDMP -e drill_people nexo/$name.age" >"$work/out"; then fail "the object holds readable data"; fi
 ok "the object is an age file with nothing readable from the dump"
 dc logs offsite backup >"$work/logs" 2>&1
 if grep -qF -e "$NEXO_OFFSITE_SECRET_ACCESS_KEY" -e "$POSTGRES_PASSWORD" "$work/logs"; then fail "a secret is in the logs"; fi
 ok "no secret in the logs"
+
+say "four overlapping passes over a new backup"
+dc stop offsite >"$work/out" 2>&1
+manual="$(backup_sh drill 2>"$work/out")" || fail "manual backup"
+# The even ones with a storage of their own (no shared lock), like another server:
+# there the .part names are the only protection.
+cd "$work"
+mkdir overlap
+dc exec -T backup cat "/backups/$manual" >"overlap/$manual"
+pids=
+for n in 1 2 3 4; do
+    if [ $((n % 2)) = 1 ]; then
+        backup_sh --offsite-sync >"overlap/$n.log" 2>&1 &
+    else
+        # shellcheck disable=SC2016 # $1 is for the shell in the container
+        dc run --rm --no-deps -T --entrypoint sh offsite -c \
+            'mkdir /tmp/own && cat >"/tmp/own/$1" && NEXO_BACKUP_STORAGE=/tmp/own exec sh /usr/local/bin/nexo-backup offsite-sync' \
+            sh "$manual" <"overlap/$manual" >"overlap/$n.log" 2>&1 &
+    fi
+    pids="$pids $!"
+done
+for pid in $pids; do wait "$pid" || { cat overlap/*.log >"$work/out"; fail "an overlapping pass failed"; }; done
+[ "$(bucket_ls)" = "nexo-auto-20200115T000000Z.dump.age $name.age $manual.age notes.txt " ] || fail "bucket after overlapping passes: $(bucket_ls)"
+uploads="$(cat overlap/*.log | grep -c "ok off-host copy $manual.age")"
+waited="$(cat overlap/*.log | grep -c 'waiting for another off-host pass' || true)"
+backup_sh --offsite-fetch "$manual" operator.txt overlap/fetched.dump >"$work/out" 2>&1 || fail "fetching $manual"
+cmp "overlap/$manual" overlap/fetched.dump || fail "the copy of $manual is not the backup"
+ok "4 passes at once ($uploads uploaded it, $waited waited for the lock): one good copy of $manual, no .part left"
 
 say "the server is lost: containers, database and local backups destroyed"
 dc --profile offsite down -v >"$work/out" 2>&1 || fail "down -v"
@@ -192,18 +259,24 @@ dc up -d --wait db
 ok "new, empty database; no local backup"
 
 say "restore from the bucket"
-cd "$work"
 mkdir copy
 backup_sh --offsite-list >"$work/out"
-[ "$(head -n 1 "$work/out" | cut -d' ' -f1)" = "$name.age" ] || fail "--offsite-list does not start with $name.age"
-ok "--offsite-list: $(head -n 1 "$work/out")"
+[ "$(head -n 2 "$work/out" | cut -d' ' -f1 | tr '\n' ' ')" = "$manual.age $name.age " ] || fail "--offsite-list does not start with the two backups"
+ok "--offsite-list: $(sed -n 2p "$work/out")"
 if backup_sh --offsite-fetch "$name.age" stranger.txt copy/ >"$work/out" 2>&1; then fail "another private key decrypts it"; fi
+grep -q '^age: error: no identity matched' "$work/out" || fail "another private key: refused for another reason"
 ok "another private key is refused: $(grep -m1 '^age: error' "$work/out")"
 bucket "cd nexo && head -c 3000 $name.age >nexo-auto-20200101T000000Z.dump.age"
 if backup_sh --offsite-fetch nexo-auto-20200101T000000Z.dump operator.txt copy/ >"$work/out" 2>&1; then fail "a truncated copy is accepted"; fi
+grep -q '^age: error: failed to decrypt' "$work/out" || fail "a truncated copy: refused for another reason"
 [ -z "$(ls -A copy)" ] || fail "a failed fetch left a file"
 ok "a truncated copy is refused: $(grep -m1 '^age: error' "$work/out"); failed fetches leave no file"
+bucket "cd nexo && cp $name.age nexo-auto-20300101T000000Z.dump.age"
+backup_sh --offsite-fetch nexo-auto-20300101T000000Z.dump operator.txt renamed.dump >"$work/out" 2>&1 || fail "--offsite-fetch"
+grep -q 'warning: this dump was not made when its name says' "$work/out" || fail "no warning for a copy under another name"
+ok "a copy put under another name is flagged: $(grep -E '^(Archive created|Name says)' "$work/out" | tr '\n' ' ')"
 backup_sh --offsite-fetch "$name.age" operator.txt copy/ >"$work/out" 2>&1 || fail "--offsite-fetch"
+if grep -q 'warning:' "$work/out"; then fail "a warning for a good copy"; fi
 [ -n "$(find "copy/$name" -perm 600)" ] || fail "the decrypted copy is not mode 600"
 ok "downloaded, decrypted and validated: $(wc -c <"copy/$name" | tr -d ' ') bytes, mode 600"
 NEXO_COMPOSE_FILE="$file" COMPOSE_PROJECT_NAME="$stack" sh "$root/scripts/restore.sh" --yes "copy/$name" >"$work/out" 2>&1 ||

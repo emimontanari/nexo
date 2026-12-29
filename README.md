@@ -234,15 +234,22 @@ scripts/backup.sh --offsite-list                           # lo que hay en el bu
 scripts/backup.sh --offsite-sync                           # subir ahora lo que falte, sin esperar (sale con 1 si algo falló)
 ```
 
-Si al servicio le falta una variable o tiene una inválida, termina diciendo cuál en el log y `ps` lo muestra reiniciándose.
+Si al servicio le falta una variable o tiene una inválida (también una clave pública cortada o mal copiada), termina diciendo cuál en el log y `ps` lo muestra reiniciándose.
+
+**Cómo ver si anda**: `docker compose -f docker-compose.prod.yml ps offsite`. Está `healthy` mientras la última pasada que salió bien tenga menos de 30 minutos (son seis pasadas), y pasa a `unhealthy` si las copias dejan de salir: clave revocada, bucket lleno, proveedor caído o una sola subida que tarda más que eso. Si nunca salió bien ninguna, lo marca a los 12 minutos de arrancar. El motivo está en las líneas `FAILED` del log. Vigilalo como a `app` y `backup`: todavía nadie te avisa.
 
 **Qué hace en cada pasada:**
 
-- **Cifrar y subir**: cifra el dump a un archivo temporal con `age`, lo sube con `rclone` como `<nombre>.dump.age` y compara la copia con lo que mandó (tamaño y, si el proveedor lo da, checksum). En S3 un objeto aparece recién cuando su subida terminó, así que nunca se ve una copia a medias; una que no coincide se borra.
+- **Cifrar y subir**: cifra el dump a un archivo temporal con `age`, lo sube con `rclone` con un nombre provisorio (`<nombre>.dump.age.<azar>.part`) y lo compara con lo que mandó (tamaño y, si el proveedor lo da, checksum). Recién entonces lo copia, dentro del bucket, a `<nombre>.dump.age`, salvo que ya exista, y borra el provisorio. Así, todo lo que tiene nombre definitivo está completo y verificado.
 - **Si falla**: deja `nexo-backup: FAILED …` en el log y reintenta a los 5 minutos. El backup local no se toca y los siguientes salen igual: es otro contenedor, que lee los backups en solo lectura y no tiene la contraseña de la base.
-- **Retención**: conserva la copia más nueva de cada uno de los últimos 7 días y de cada una de las últimas 4 semanas (de lunes a domingo) que tengan alguna, y aparte las 7 manuales más nuevas. Borra las demás solo después de subir bien lo que faltaba, y nunca la más nueva. No toca archivos del bucket que no sean suyos.
+- **Dos pasadas a la vez** (el servicio y un `--offsite-sync`): la segunda espera a la primera. Aunque se pisaran, ninguna borra ni reemplaza una copia definitiva por una falla propia.
+- **Retención**: conserva la copia más nueva de cada uno de los últimos 7 días y de cada una de las últimas 4 semanas (de lunes a domingo) que tengan alguna, y aparte las 7 manuales más nuevas. En cada pasada borra las demás, y los provisorios de más de un día, solo si no quedó nada sin subir, y nunca la más nueva. No toca archivos del bucket que no sean suyos.
 
-Nadie avisa todavía si las copias dejan de salir: revisá `--offsite-list` cada tanto. La clave de acceso del servidor puede borrar copias; para cubrirte de un servidor comprometido, activá en el bucket el versionado o el bloqueo de objetos si el proveedor lo tiene.
+**Proteger el bucket.** La clave de acceso del servidor puede borrar y reemplazar copias, y el servicio necesita esos permisos (sube, lee para verificar y borra las viejas): con una clave de solo escritura no funciona. Para que quien entre al servidor no pueda destruir los backups:
+
+- Activá en el bucket el versionado o el bloqueo de objetos, y no le des a esa clave permiso para borrar versiones ni para cambiar la configuración del bucket. Así, lo borrado o reemplazado se puede recuperar.
+- Con versionado, poné una regla del proveedor que elimine las versiones viejas pasado un tiempo (por ejemplo, 60 días): Nexo no las borra.
+- Para restaurar alcanza con otra clave de solo lectura.
 
 **Restaurar desde el bucket.** Hacen falta el repositorio, Docker, las variables del stack (con las `NEXO_OFFSITE_*`, salvo la clave pública) y el archivo de la clave privada. En un servidor nuevo, levantá **solo la base**: con el stack entero, la base vacía empezaría a subirse como si fuera un backup.
 
@@ -256,9 +263,13 @@ docker compose -f docker-compose.prod.yml up -d                  # el resto, con
 rm ./NOMBRE.dump ./nexo-backups.key                              # el dump está sin cifrar, y la clave no se queda en el servidor
 ```
 
-La clave entra al contenedor por stdin: no queda en un argumento, un log ni un archivo suyo. Con otra clave, o si la copia está cortada o alterada, `--offsite-fetch` falla y no escribe nada. Sin Nexo a mano también se puede: bajá el archivo desde el panel del proveedor y descifralo con `age -d -i nexo-backups.key -o NOMBRE.dump NOMBRE.dump.age`.
+La clave entra al contenedor por stdin: no queda en un argumento, un log ni un archivo suyo. Con otra clave, o si la copia está cortada o alterada, `--offsite-fetch` falla y no escribe nada.
 
-**Simulacro.** `bash scripts/drill-offsite.sh` prueba el circuito entero en contenedores descartables: una base con datos, backup, copia cifrada a un S3 local, destrucción del stack con sus volúmenes, descarga, descifrado, restore y comparación de las filas y el checksum de cada tabla. Tarda cerca de un minuto y borra todo lo que crea. No usa tu bucket ni tu clave: después de configurar los reales, y cada tanto, bajá una copia con `--offsite-fetch` y tu clave privada desde tu computadora.
+> **Que descifre prueba que la copia está entera, no quién la hizo ni que sea la que dice su nombre.** Quien pueda escribir en el bucket puede poner una copia vieja con un nombre más nuevo, y si además tiene la clave pública puede cifrar un dump propio. Por eso `--offsite-fetch` muestra cuándo se creó el dump (`Archive created at …`) y la hora de su nombre (`Name says …`), las dos en UTC, y avisa con `warning: this dump was not made when its name says` si difieren en más de 5 minutos. Miralas antes de restaurar; si no coinciden, no restaures hasta saber por qué. Esa fecha tampoco es una firma: un dump armado a propósito puede traer la que quiera.
+
+Sin Nexo a mano también se puede: bajá el archivo desde el panel del proveedor y descifralo con `age -d -i nexo-backups.key -o NOMBRE.dump NOMBRE.dump.age`.
+
+**Simulacro.** `bash scripts/drill-offsite.sh` prueba el circuito entero en contenedores descartables: una base con datos, backup, copia cifrada a un S3 local, varias pasadas a la vez, destrucción del stack con sus volúmenes, descarga, descifrado, restore y comparación de las filas y el checksum de cada tabla. Tarda cerca de un minuto y borra todo lo que crea (si lo matan a mitad de camino, lo borra la corrida siguiente). No usa tu bucket ni tu clave: después de configurar los reales, y cada tanto, bajá una copia con `--offsite-fetch` y tu clave privada desde tu computadora.
 
 ### Release y rollback
 

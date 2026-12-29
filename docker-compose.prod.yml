@@ -157,6 +157,15 @@ services:
     volumes:
       - ./scripts/backup-loop.sh:/usr/local/bin/nexo-backup:ro
       - ${NEXO_BACKUP_DIR:-nexo_prod_backups}:/backups:ro
+    healthcheck:
+      # Healthy while the last good pass (one every 5 minutes) is younger than
+      # 30 minutes; also fails on invalid settings. With no good pass at all,
+      # unhealthy about 12 minutes after starting.
+      test: ["CMD", "/bin/sh", "/usr/local/bin/nexo-backup", "offsite-check-fresh"]
+      interval: 1m
+      timeout: 10s
+      retries: 2
+      start_period: 10m
 
 volumes:
   nexo_prod_pgdata:

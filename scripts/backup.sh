@@ -18,7 +18,9 @@
 #   scripts/backup.sh --offsite-fetch NAME KEYFILE [DEST]
 #                                           download a copy and decrypt it with
 #                                           the private key in KEYFILE into
-#                                           DEST (as --fetch), for restore.sh
+#                                           DEST (as --fetch), for restore.sh;
+#                                           prints when the dump was made and
+#                                           warns if its name says otherwise
 #
 # --fetch writes to a private temp file (mode 600) next to DEST and renames it
 # over DEST only once the fetch succeeded and returned data, so DEST is
@@ -124,7 +126,7 @@ fetch() {
     [ "$rc" = 0 ] || fail "fetch of $name failed (exit $rc); $kept"
     [ -s "$tmp" ] || fail "fetch of $name returned nothing; $kept"
     if [ -n "$keyfile" ]; then
-        run_backup check - <"$tmp" >&2 || fail "$name decrypts but is not a usable backup; $kept"
+        run_backup check - "$name" <"$tmp" >&2 || fail "$name decrypts but is not a usable backup; $kept"
     fi
     mv -f "$tmp" "$dest" || fail "could not rename the copy over $dest; $kept"
     tmp=

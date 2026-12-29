@@ -11,7 +11,9 @@
 #                               younger than 2 x NEXO_BACKUP_INTERVAL (or the
 #                               first one is being written); the service's
 #                               healthcheck
-#   nexo-backup check SOURCE    validate a dump without touching the database
+#   nexo-backup check SOURCE [NAME]
+#                               validate a dump without touching the database;
+#                               warn if it was not made when NAME says
 #   nexo-backup fetch NAME      write a stored backup to stdout (copy off host)
 #   nexo-backup restore SOURCE  restore SOURCE into a fresh database and swap
 #                               it in place of $PGDATABASE (scripts/restore.sh
@@ -23,6 +25,10 @@
 #   nexo-backup offsite-loop    keep encrypted copies of the stored backups in
 #                               an S3-compatible bucket (the service's command)
 #   nexo-backup offsite-sync    one pass now; exit 1 if any copy failed
+#   nexo-backup offsite-check-fresh
+#                               exit 0 while offsite-loop's last good pass is
+#                               younger than 6 x NEXO_OFFSITE_POLL; the
+#                               service's healthcheck
 #   nexo-backup offsite-list    copies in the bucket, newest first
 #   nexo-backup offsite-fetch NAME
 #                               a copy, decrypted, on stdout; the private key
@@ -232,6 +238,34 @@ source_file() {
     echo "$src"
 }
 
+# awk: days since 1970-01-01 of a YYYYMMDD date (`date -d` is not portable).
+AWK_DAYS='
+    function days_of(ymd,    y, m, d, era, yoe, doy) {
+        y = substr(ymd, 1, 4) + 0; m = substr(ymd, 5, 2) + 0; d = substr(ymd, 7, 2) + 0
+        if (m <= 2) { y--; m += 12 }
+        era = int(y / 400); yoe = y - era * 400
+        doy = int((153 * (m - 3) + 2) / 5) + d - 1
+        return era * 146097 + yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy - 719468
+    }'
+
+# compare_time NAME: `describe` output on stdin; prints the creation time in
+# NAME and warns when the dump's own differs by more than 5 minutes. Off-host,
+# a copy that decrypts is intact, but anyone who can write to the bucket could
+# have put it under another name. Both times are UTC (backup() and the server
+# image).
+compare_time() {
+    created="$(sed -n 's/^Archive created at \([0-9: -]*\) UTC$/\1/p' | tr -cd '0-9')"
+    named="$(echo "$1" | sed -E 's/^nexo-[a-z]+-([0-9]{8})T([0-9]{6})Z.*/\1\2/')"
+    echo "Name says $(echo "$named" | sed -E 's/(....)(..)(..)(..)(..)(..)/\1-\2-\3 \4:\5:\6/') UTC"
+    # Prints the difference in seconds; nothing if a time is not readable.
+    apart="$(echo "$created $named" | awk "$AWK_DAYS"'
+        function secs(t) { return days_of(t) * 86400 + substr(t, 9, 2) * 3600 + substr(t, 11, 2) * 60 + substr(t, 13, 2) }
+        length($1) == 14 && length($2) == 14 { s = secs($1) - secs($2); printf "%d", (s < 0 ? -s : s) }')"
+    if [ -z "$apart" ] || [ "$apart" -gt 300 ]; then
+        log "warning: this dump was not made when its name says (${apart:-?}s apart): it may be another backup under this name; do not restore it without knowing why"
+    fi
+}
+
 describe() {
     pg_restore --list "$1" | sed -n -e 's/^;[[:space:]]*\(Archive created at .*\)/\1/p' -e 's/^;[[:space:]]*\(dbname: .*\)/\1/p'
     echo "entries: $(pg_restore --list "$1" | grep -cv '^;')"
@@ -313,6 +347,9 @@ offsite_config() {
             age1*) ;;
             *) die "NEXO_OFFSITE_RECIPIENT must be an age public key (age1...); the private key never goes on the server" ;;
         esac
+        # Its checksum is only checked by using it.
+        age -r "$NEXO_OFFSITE_RECIPIENT" -o /dev/null </dev/null 2>/dev/null ||
+            die "NEXO_OFFSITE_RECIPIENT is not a valid age public key (cut short or mistyped?); copy it again from the 'public key' line of the key file"
         KEEP_DAILY="${NEXO_OFFSITE_KEEP_DAILY:-7}"
         KEEP_WEEKLY="${NEXO_OFFSITE_KEEP_WEEKLY:-4}"
         POLL="${NEXO_OFFSITE_POLL:-300}"
@@ -333,8 +370,13 @@ offsite_config() {
     # The default (10, each wait twice the last) keeps an unreachable bucket
     # out of the log for minutes; the next pass retries anyway.
     export RCLONE_LOW_LEVEL_RETRIES=3
-    # Lists, ciphertext and tool errors; emptied first, a killed run may have
-    # left some. Removed on every exit, on_signal's included.
+    # Written by offsite-loop after each good pass, for its healthcheck.
+    MARKER="${TMPDIR:-/tmp}/nexo-offsite-ok"
+}
+
+# Lists, ciphertext and tool errors; emptied first, a killed run may have left
+# some. Removed on every exit, on_signal's included.
+offsite_work() {
     work="${TMPDIR:-/tmp}/nexo-offsite"
     rm -rf "$work"
     mkdir "$work"
@@ -348,7 +390,8 @@ offsite_failed() {
 }
 
 # Our backups in the bucket, one "NAME.dump.age SIZE" per line, newest first,
-# into $work/remote. Any other object is ignored, so it is never deleted.
+# into $work/remote. Any other object is ignored, so it is never deleted; so
+# is an upload that was not verified (NAME.dump.age.<random>.part).
 offsite_ls() {
     interruptible rclone lsf --files-only --format ps --separator ' ' "$REMOTE" >"$work/lsf" 2>"$work/err" ||
         offsite_failed "listing the off-host copies" || return 1
@@ -361,15 +404,8 @@ BACKUP_NAME='nexo-(auto|manual)-[0-9]{8}T[0-9]{6}Z(-[A-Za-z0-9._-]+)?\.dump'
 # of the last KEEP_WEEKLY weeks (from Monday) that have one. Manual, apart:
 # the newest KEEP_DAILY. The newest of each kind is therefore always kept.
 retention() {
-    awk -F- -v daily="$KEEP_DAILY" -v weekly="$KEEP_WEEKLY" '
-        # Weeks since 1970 of a YYYYMMDD day (days from the civil date).
-        function week(ymd,    y, m, d, era, yoe, doy) {
-            y = substr(ymd, 1, 4) + 0; m = substr(ymd, 5, 2) + 0; d = substr(ymd, 7, 2) + 0
-            if (m <= 2) { y--; m += 12 }
-            era = int(y / 400); yoe = y - era * 400
-            doy = int((153 * (m - 3) + 2) / 5) + d - 1
-            return int((era * 146097 + yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy - 719468 + 3) / 7)
-        }
+    awk -F- -v daily="$KEEP_DAILY" -v weekly="$KEEP_WEEKLY" "$AWK_DAYS"'
+        function week(ymd) { return int((days_of(ymd) + 3) / 7) }
         $2 == "manual" { print (++manual <= daily ? "keep " : "drop ") $0; next }
         {
             keep = 0; day = substr($3, 1, 8); w = week(day)
@@ -380,32 +416,49 @@ retention() {
 }
 
 # Encrypt and upload one stored backup. The dump is encrypted to a file
-# first, so an interrupted encryption never reaches the bucket; the upload
-# itself is atomic in S3 (an object appears once its PUT, or its multipart
-# upload, completed). Then the copy is compared with what was sent: size, and
-# checksum where the provider gives one.
+# first, so an interrupted encryption never reaches the bucket. It is uploaded
+# under a name of its own, compared there with what was sent (size, and
+# checksum where the provider gives one), and only then copied, inside the
+# bucket, to its final name, unless one is there already. So an object with a
+# final name was always verified, and no pass ever deletes or replaces it:
+# only its own .part. Each of these steps is atomic in S3 (an object appears
+# complete or not at all).
 offsite_upload() {
     start="$(date +%s)"
     rm -rf "$work/up"
     mkdir "$work/up" || return 1
-    interruptible age -r "$NEXO_OFFSITE_RECIPIENT" -o "$work/up/$1.age" "$DIR/$1" 2>"$work/err" ||
+    random="$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+    part="$1.age.$random.part"
+    interruptible age -r "$NEXO_OFFSITE_RECIPIENT" -o "$work/up/$part" "$DIR/$1" 2>"$work/err" ||
         offsite_failed "off-host copy $1.age" || return 1
-    interruptible rclone copyto "$work/up/$1.age" "$REMOTE/$1.age" 2>"$work/err" ||
+    interruptible rclone copyto "$work/up/$part" "$REMOTE/$part" 2>"$work/err" ||
         offsite_failed "off-host copy $1.age" || return 1
-    if ! interruptible rclone check --one-way "$work/up" "$REMOTE" >/dev/null 2>"$work/err"; then
-        offsite_failed "off-host copy $1.age" || true
-        # Or the next cycle would take it for a good one.
-        interruptible rclone deletefile "$REMOTE/$1.age" 2>"$work/err" || offsite_failed "removing the bad copy $1.age" || true
-        return 1
-    fi
-    log "ok off-host copy $1.age ($(wc -c <"$work/up/$1.age" | tr -d ' ') bytes, $(($(date +%s) - start))s, $REMOTE)"
+    # --ignore-checksum: that check, after the copy, deletes the final object
+    # if another pass has just stored its own (encrypted anew, so different).
+    up_rc=0
+    { interruptible rclone check --one-way "$work/up" "$REMOTE" &&
+        interruptible rclone copyto --ignore-existing --ignore-checksum "$REMOTE/$part" "$REMOTE/$1.age"; } \
+        >/dev/null 2>"$work/err" || { up_rc=1; offsite_failed "off-host copy $1.age" || true; }
+    # Best effort: offsite_sweep removes what is left.
+    interruptible rclone deletefile "$REMOTE/$part" 2>/dev/null || log "warning: could not remove the temporary $part"
+    [ "$up_rc" = 0 ] || return 1
+    log "ok off-host copy $1.age ($(wc -c <"$work/up/$part" | tr -d ' ') bytes, $(($(date +%s) - start))s, $REMOTE)"
     rm -rf "$work/up"
 }
 
+# Unfinished uploads of a pass that was killed or could not remove them; only
+# those older than a day, a younger one may be in use by another server.
+offsite_sweep() {
+    grep -qE "^$BACKUP_NAME\.age\.[0-9a-f]+\.part " "$work/lsf" || return 0
+    interruptible rclone delete --max-depth 1 --min-age 1d --include '/nexo-*.dump.age.*.part' "$REMOTE" 2>"$work/err" ||
+        offsite_failed "removing old unfinished uploads"
+}
+
 # Upload the stored backups that retention keeps and the bucket lacks, newest
-# first; once all are there, and only if there was any, delete the copies
-# retention drops. The bucket itself is the record of what was uploaded, so a
-# failure is simply retried by the next call. Local backups are only read.
+# first; only once all are there, delete the copies retention drops and old
+# unfinished uploads. The bucket itself is the record of what is done, so
+# whatever failed is simply retried by the next call. Local backups are only
+# read.
 offsite_sync() {
     offsite_ls || return 1
     sed 's/\.age .*//' "$work/remote" >"$work/have"
@@ -418,8 +471,7 @@ offsite_sync() {
         offsite_upload "$name" || return 1
         uploaded=$((uploaded + 1))
     done <"$work/plan"
-    [ "$uploaded" -gt 0 ] || return 0
-    offsite_ls || return 1
+    [ "$uploaded" = 0 ] || offsite_ls || return 1
     sed 's/\.age .*//' "$work/remote" | retention >"$work/plan" || return 1
     pruned=0
     while read -r verdict name; do
@@ -428,15 +480,52 @@ offsite_sync() {
             offsite_failed "pruning the off-host copy $name.age" || return 1
         pruned=$((pruned + 1))
     done <"$work/plan"
-    log "off-host: uploaded $uploaded, pruned $pruned (keeping $KEEP_DAILY daily, $KEEP_WEEKLY weekly, $KEEP_DAILY manual)"
+    offsite_sweep || return 1
+    [ "$uploaded$pruned" = 00 ] || log "off-host: uploaded $uploaded, pruned $pruned (keeping $KEEP_DAILY daily, $KEEP_WEEKLY weekly, $KEEP_DAILY manual)"
+}
+
+# One pass at a time on this host: the service and `backup.sh --offsite-sync`
+# run in different containers, so the lock is on what they share, the backup
+# storage (its directory, which is mounted read-only). The kernel drops it
+# when its holder ends, however it ends: there is no stale lock. It only
+# avoids double work; offsite_upload is safe without it.
+offsite_pass() {
+    exec 9<"$DIR"
+    if ! flock -n 9; then
+        log "waiting for another off-host pass to finish"
+        interruptible flock 9 || log "warning: could not lock $DIR; going on without the lock"
+    fi
+    pass_rc=0
+    offsite_sync || pass_rc=1
+    exec 9<&-
+    return "$pass_rc"
 }
 
 offsite_loop() {
     log "off-host copies to $REMOTE at $NEXO_OFFSITE_ENDPOINT, looking for new backups every ${POLL}s"
     while :; do
-        offsite_sync || log "off-host copies are behind; retrying in ${POLL}s (local backups go on)"
+        if offsite_pass; then
+            : >"$MARKER"
+        else
+            log "off-host copies are behind; retrying in ${POLL}s (local backups go on)"
+        fi
         interruptible sleep "$POLL"
     done
+}
+
+# Healthcheck of the offsite service: fails when no pass of the loop has
+# succeeded for 6 x NEXO_OFFSITE_POLL (30 minutes): key revoked, bucket full
+# or unreachable, or one upload taking longer than that. With invalid settings
+# offsite_config has already failed. Prints one line for `docker inspect`.
+offsite_check_fresh() {
+    limit=$((6 * POLL))
+    [ -f "$MARKER" ] || { echo "no good pass yet; see the FAILED lines in the log"; return 1; }
+    age=$(($(date +%s) - $(stat -c %Y "$MARKER")))
+    if [ "$age" -gt "$limit" ]; then
+        echo "stale: last good pass ${age}s ago (limit ${limit}s = 6 x NEXO_OFFSITE_POLL); see the FAILED lines in the log"
+        return 1
+    fi
+    echo "ok: last good pass ${age}s ago (limit ${limit}s)"
 }
 
 # offsite_fetch NAME: the decrypted dump on stdout; the private key comes on
@@ -470,17 +559,20 @@ case "$cmd" in
         done
         ;;
     check)
-        src="$(source_file "${1:?usage: check SOURCE}")"
-        describe "$src"
+        src="$(source_file "${1:?usage: check SOURCE [NAME]}")"
+        info="$(describe "$src")"
+        echo "$info"
+        [ -z "${2:-}" ] || echo "$info" | compare_time "$2"
         ;;
     fetch)
         src="$(source_file "${1:?usage: fetch NAME}")"
         cat "$src"
         ;;
     restore) restore "${1:?usage: restore SOURCE}" ;;
-    offsite-loop) offsite_config upload; offsite_loop ;;
-    offsite-sync) offsite_config upload; offsite_sync ;;
-    offsite-list) offsite_config read; offsite_ls; sed 's/$/ bytes/' "$work/remote" ;;
-    offsite-fetch) offsite_config read; offsite_fetch "${1:?usage: offsite-fetch NAME}" ;;
-    *) die "unknown command '$cmd' (loop | once [LABEL] | list | check-fresh | check SOURCE | fetch NAME | restore SOURCE | offsite-loop | offsite-sync | offsite-list | offsite-fetch NAME)" ;;
+    offsite-loop) offsite_config upload; offsite_work; offsite_loop ;;
+    offsite-sync) offsite_config upload; offsite_work; offsite_pass ;;
+    offsite-check-fresh) offsite_config upload; offsite_check_fresh ;;
+    offsite-list) offsite_config read; offsite_work; offsite_ls; sed 's/$/ bytes/' "$work/remote" ;;
+    offsite-fetch) offsite_config read; offsite_work; offsite_fetch "${1:?usage: offsite-fetch NAME}" ;;
+    *) die "unknown command '$cmd' (loop | once [LABEL] | list | check-fresh | check SOURCE | fetch NAME | restore SOURCE | offsite-loop | offsite-sync | offsite-check-fresh | offsite-list | offsite-fetch NAME)" ;;
 esac
