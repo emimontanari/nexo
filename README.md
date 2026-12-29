@@ -44,6 +44,7 @@ El servidor lee variables de entorno y las valida al arrancar ([`src/config.rs`]
 | `NEXO_DB_POOL_SIZE`    | `8`                                                                | Conexiones máximas del pool (1–1000). |
 | `NEXO_COOKIE_SECURE`   | dev: `false`; prod: `true`                                         | Atributo `Secure` de la cookie de sesión, y la cabecera `Strict-Transport-Security` (`true`/`false`). Activalo si servís dev por HTTPS; en prod solo desactivalo si no hay HTTPS (el servidor lo advierte en el log). |
 | `NEXO_TRUSTED_PROXIES` | vacío (ningún proxy)                                               | IPs/CIDRs separados por coma de los reverse proxies de confianza: idealmente las direcciones exactas (`172.18.0.1, 192.168.1.10`) o un CIDR estrecho que contenga solo proxies (`10.0.1.0/28`). Solo si el peer TCP es uno de ellos, el rate-limit de login toma la IP del cliente de `X-Forwarded-For` (la entrada no confiable más a la derecha; las de la izquierda las escribe el cliente y se ignoran). Sin esta variable `X-Forwarded-For` se ignora siempre. Un rango `/0` (`0.0.0.0/0`, `::/0`) se rechaza; un rango IPv4-mapeado (`::ffff:10.0.1.0/124`) equivale a su rango IPv4. |
+| `NEXO_PUBLIC_URL`      | vacía                                                              | Dirección con la que la gente entra al sitio, sin ruta (`https://nexo.example.com`, `http` o `https`). Solo la usa `nexo setup`, para imprimir el enlace completo (ver [Puesta en marcha de una empresa](#puesta-en-marcha-de-una-empresa)); sin ella imprime solo la ruta. Las pantallas no la necesitan. |
 | `NEXO_DEMO_PASSWORD`   | `nexo-demo123`                                                     | Contraseña de las cuentas demo (solo dev; se usa tal cual, sin recortar espacios). |
 | `NEXO_VERSION`         | `dev`                                                              | Versión (release) que reporta el proceso en el log de arranque y en `nexo version`. La fija la imagen a partir del build arg `GIT_SHA` (ver [Release y rollback](#release-y-rollback)); no hace falta definirla a mano. Es solo informativa: nunca frena el arranque (vacía o no UTF-8 = `dev`). |
 
@@ -77,6 +78,7 @@ La imagen lleva su versión: el build arg `GIT_SHA` (default `dev`) queda como l
 | `NEXO_HTTP_PORT`       | `8080`             | Puerto del host. |
 | `NEXO_COOKIE_SECURE`   | vacío → `true`     | Ver [Configuración](#configuración). Con `true`, el login solo funciona por HTTPS. |
 | `NEXO_TRUSTED_PROXIES` | vacío → ninguno    | Ver [Configuración](#configuración). Si el proxy corre en el host y publica a `127.0.0.1:8080`, la app ve como peer el gateway de la red de compose (por ejemplo `172.18.0.1`): poné esa dirección exacta. |
+| `NEXO_PUBLIC_URL`      | vacío              | Ver [Configuración](#configuración): la dirección pública del sitio, para que `nexo setup` imprima el enlace completo. |
 | `NEXO_DB_POOL_SIZE`    | vacío → `8`        | Conexiones máximas del pool. |
 | `NEXO_TAG`             | **obligatoria**    | Release a correr: el tag de la imagen (el SHA del commit con el que se construyó). Sin ella compose no arranca (`required variable NEXO_TAG is missing a value`). Nunca un tag flotante como `latest`. |
 | `NEXO_IMAGE`           | `nexo`             | Repositorio de la imagen, sin el tag (por ejemplo `registry.example.com/nexo`); compose usa `${NEXO_IMAGE}:${NEXO_TAG}`. |
@@ -94,6 +96,49 @@ docker compose -f docker-compose.prod.yml ps      # app y db "healthy"
 curl -s http://127.0.0.1:8080/healthz              # "ok"
 docker compose -f docker-compose.prod.yml logs app  # "demo seed skipped (NEXO_ENV=prod)"
 ```
+
+### Puesta en marcha de una empresa
+
+Una instalación es de una sola empresa. Con la base recién creada y la app corriendo (`healthy`), preparala una vez desde el servidor:
+
+```bash
+docker compose -f docker-compose.prod.yml exec app /app/nexo setup \
+  --company "Acme SA" \
+  --admin-first-name "Ana" --admin-last-name "Ruiz" --admin-email ana@acme.com \
+  --time-zone America/Argentina/Buenos_Aires
+```
+
+`--time-zone` es opcional (por defecto, Buenos Aires); `nexo setup --help` explica cada opción. El comando le pone el nombre a la empresa que traen las migraciones y crea a la primera persona, con el rol Administrador y sin contraseña, todo o nada. Imprime **una única vez** el enlace para elegir la contraseña, que vale 7 días:
+
+```text
+Listo: «Acme SA» ya está en Nexo, con la zona horaria America/Argentina/Buenos_Aires.
+Ana Ruiz (ana@acme.com) tiene el rol Administrador.
+
+Enlace para elegir la contraseña:
+
+https://nexo.example.com/invitacion/<64 caracteres>
+
+Sirve una sola vez y vence el 21/12/2026 a las 12:00 (dura 7 días).
+Nexo no lo guarda ni lo vuelve a mostrar: copialo ahora y pasáselo solo a esa persona.
+```
+
+Sin `NEXO_PUBLIC_URL` imprime solo la ruta (`/invitacion/…`): agregale adelante la dirección del sitio. Quien tenga ese enlace puede entrar como administrador, así que mandalo por un medio privado. Con `exec` queda solo en tu terminal; si usás `docker compose run`, agregá `--rm`, porque lo que imprime queda en los logs de ese contenedor mientras exista.
+
+Si la instalación ya tiene personas o usuarios (también los demo), o si un dato no es válido, no cambia nada, dice por qué en stderr y termina con código 1 (0 si salió bien). Nunca carga los datos demo. Como el servidor al arrancar, aplica antes las migraciones pendientes.
+
+Después, quien administra:
+
+1. Abre el enlace, elige su contraseña y queda adentro del panel; de ahí pasa a la consola (`/admin`).
+2. En Ajustes completa los datos generales (el email de soporte empieza vacío) y carga áreas, puestos y sedes.
+3. Carga a las personas desde Usuarios.
+
+Si el enlace venció o se perdió **antes de que ingrese**, dale uno nuevo; el anterior deja de funcionar:
+
+```bash
+docker compose -f docker-compose.prod.yml exec app /app/nexo setup --reissue --admin-email ana@acme.com
+```
+
+Una vez que ingresó, `--reissue` se niega: las contraseñas se restablecen desde la consola, por otra persona con el rol Administrador. Conviene que haya al menos dos.
 
 ### Healthcheck
 
@@ -204,7 +249,7 @@ Compose interpola el archivo entero en cualquier comando (también `ps`, `logs` 
    - **Sin migraciones nuevas** (paso 2 vacío): `export NEXO_TAG="$PREV"`, `docker compose -f docker-compose.prod.yml up -d app` y verificar como en el paso 5 (la versión vuelve a ser `PREV`).
    - **Con migraciones nuevas**: `export NEXO_TAG="$PREV"` y `scripts/restore.sh --yes "$DUMP"` (el backup del paso 3): frena la app nueva, restaura la base previa al release y levanta `PREV` esperando a que esté `healthy`. Verificar como en el paso 5. Se pierde lo escrito desde el backup.
 
-En producción no hay usuarios demo: la base arranca solo con la organización demo vacía de la migración 0010. El deploy real (dokploy u otro) queda **fuera de este repositorio** y requiere autorización aparte; no publiques la imagen ni la expongas sin TLS y sin revisar la configuración anterior.
+En producción no hay usuarios demo: la base arranca solo con la organización demo vacía de la migración 0010, que `nexo setup` convierte en la de la empresa (ver [Puesta en marcha de una empresa](#puesta-en-marcha-de-una-empresa)). El deploy real (dokploy u otro) queda **fuera de este repositorio** y requiere autorización aparte; no publiques la imagen ni la expongas sin TLS y sin revisar la configuración anterior.
 
 ## Sistema de UI
 
@@ -268,6 +313,7 @@ Los scripts de backup y restore tienen sus propios chequeos, sin Docker ni Postg
 - `src/router.rs` — ensamblado del router de Axum (compartido con los tests HTTP)
 - `src/health.rs` — `GET /healthz` (ping a PostgreSQL) y la sonda de `nexo healthcheck`
 - `src/tenant.rs` — base multi-tenant (`organizations`; id fijo de la organización demo)
+- `src/setup.rs` — `nexo setup`: la empresa y su primer administrador en una base de producción
 - `src/seed.rs` — seed idempotente (transaccional, serializado entre arranques concurrentes, solo en dev) de usuarios y datos dentro de la organización demo
 - `migrations/` — SQL de PostgreSQL (SQLx), 0001–0010 (0010: `organizations` + `tenant_id` en cada tabla de datos)
 - `odd/tasks/hr-nucleo-mvp.md` — documento de feature (ODD): specs S1–S8 y logbook completo

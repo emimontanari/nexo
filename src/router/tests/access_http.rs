@@ -54,7 +54,11 @@ async fn call(
 }
 
 /// GETs a public page at instant `now`.
-async fn page_at(app: axum::Router, path: &str, now: DateTime<Utc>) -> (StatusCode, String) {
+pub(super) async fn page_at(
+    app: axum::Router,
+    path: &str,
+    now: DateTime<Utc>,
+) -> (StatusCode, String) {
     let request = Request::builder()
         .method("GET")
         .uri(path)
@@ -113,7 +117,7 @@ async fn password_hash(pool: &sqlx::PgPool, email: &str) -> String {
 }
 
 /// Signs `email` in with `password`; returns whether it worked.
-async fn signs_in(app: axum::Router, email: &str, password: &str) -> bool {
+pub(super) async fn signs_in(app: axum::Router, email: &str, password: &str) -> bool {
     login_attempt(app, email, password).await.status() == StatusCode::OK
 }
 
@@ -168,7 +172,7 @@ async fn invite(
 }
 
 /// Chooses `password` (confirmed with `confirmation`) through a link.
-async fn choose(
+pub(super) async fn choose(
     app: axum::Router,
     purpose: &str,
     token: &str,

@@ -22,7 +22,7 @@ S6 — El repositorio, que es público (decisión del usuario, 29/12, verbatim):
 
 - T1 | S1–S6 | padre + worker | hecho — Este documento, y poner al día «Hardening de seguridad» en `ROADMAP.md`. Risk: ninguno (solo documentos).
 - T2 | S2 | worker | en curso — Cabeceras de seguridad en todas las respuestas, y la redirección a `/acceso` de quien no inició sesión, antes de dibujar la página. Risk: item 2 y 3.
-- T3 | S2, S5 | worker | pendiente — Una forma de crear la empresa y su primer administrador en una base de producción. Risk: item 1 y 2.
+- T3 | S2, S5 | worker | en curso — Una forma de crear la empresa y su primer administrador en una base de producción. Risk: item 1 y 2.
 - T4 | S3 | padre + usuario | pendiente (espera el dominio y el OK del usuario) — Despliegue en Dokploy con HTTPS, proxy de confianza, rotación de logs y un control de que el sitio responde. Risk: item 2 y 5.
 - T5 | S2 | worker | pendiente — Backups automáticos, cifrados y fuera del servidor, con un simulacro de restauración. Risk: item 1, 2 y 5.
 - T6 | S4 | worker | pendiente (espera el proveedor) — Nexo manda los correos: invitaciones y restablecimientos de contraseña. Risk: item 2, 3 y 5.
@@ -65,3 +65,23 @@ L3 — T2 como quedó (29/12). Falta su review y probarlo en el navegador; T2 si
   - Quien inició sesión y no puede entrar a la consola ve lo mismo que antes: 200, con el aviso de permisos dentro del panel.
 - Costo: la página usa la sesión que ya buscó el middleware. `/panel` la buscaba 10 veces y ahora la busca una.
 - Solo un navegador puede probar que la página se hidrata con esta política, que nada queda bloqueado en la consola, y que las descargas y el botón de copiar andan.
+
+L4 — T3 como quedó (29/12), y lo que pidió el review de T2. Falta el review de esto; T3 sigue en curso, y T2 también, hasta que termine su prueba en el navegador.
+- Review de T2 (`76a4583`, `review-812fa7ee6fb9542b`, aprobado, 3 lentes). Se hicieron las dos cosas que marcó:
+  - Si la búsqueda de la sesión falla (base caída, pool agotado), la página ya no redirige a `/acceso`: deja el error en el log y responde 503 con «No pudimos atender el pedido. Probá de nuevo en un momento.». Sin sesión sigue siendo 302.
+  - Un test revisa que ninguna página del panel ni de la consola, ni la portada, `/acceso` o el 404, traiga manejadores en línea (`on…=`), que la política bloquearía. No había ninguno.
+- El comando (`src/setup.rs`): `nexo setup --company … --admin-first-name … --admin-last-name … --admin-email … [--time-zone …]`. Está explicado en el README, «Puesta en marcha de una empresa».
+- Decisiones:
+  - No inserta una empresa: le cambia el nombre y la zona a la fila que crea la migración 0010. El esquema admite varias empresas, pero hoy una instalación es de una sola, y esa fila ya trae los catálogos. Conserva su `slug`, `nexo-demo`, que ninguna pantalla lee.
+  - Solo corre si no hay ninguna persona ni ningún usuario en toda la base. Con dos corridas a la vez, una gana y la otra se niega.
+  - Nombre y apellido van en dos opciones, como en el legajo: partir un nombre completo sería adivinar.
+  - La persona se crea con las mismas funciones que una invitación de la app (legajo, usuario, enlace) y recibe el rol Administrador. No queda una entrada en el historial de roles, porque nadie de la empresa lo asignó.
+  - Empresa, persona, usuario, rol y enlace van en una sola transacción. Las migraciones pendientes se aplican antes, como cuando arranca el servidor, y no se deshacen si después se niega.
+  - `--reissue` hace falta: el enlace dura 7 días y, sin otro administrador, nadie podría dar uno nuevo. Solo sirve mientras la persona no ingresó.
+  - `NEXO_PUBLIC_URL` es nueva y opcional, también en `docker-compose.prod.yml`. Con ella el comando imprime el enlace completo; sin ella, la ruta.
+  - Al elegir la contraseña, la persona entra a `/panel`, como con cualquier invitación, y de ahí pasa a `/admin`.
+- El primer día la empresa ya tiene: ocho tipos de licencia activos, los feriados nacionales de 2026 y 2027, los permisos por defecto de Líder y Colaborador, cuatro turnos (Mañana, Tarde, Noche y Descanso) y cuatro valores para los reconocimientos (Excelencia, Trabajo en equipo, Innovación y Cercanía).
+- Le falta, y se carga desde la app: áreas, puestos, sedes, segmentos, patrones de turno, el email de soporte y el color de la marca.
+- Huecos, sin pantalla ni comando:
+  - Los valores de los reconocimientos no se pueden cambiar: quedan los cuatro de la migración 0009.
+  - Si la única persona con el rol Administrador ya ingresó y pierde su contraseña, nadie puede restablecerla. Por eso el README recomienda que haya al menos dos.

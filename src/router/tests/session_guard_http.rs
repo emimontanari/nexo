@@ -83,6 +83,33 @@ async fn signed_out_pages_always_redirect_to_the_sign_in(pool: sqlx::PgPool) {
     }
 }
 
+/// A lookup that fails says nothing about the session: it must not read as
+/// an ordinary sign-out.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_failed_session_lookup_is_an_outage_not_a_sign_out(pool: sqlx::PgPool) {
+    seed_user(&pool, "admin@nexo.test", "admin").await;
+    let app = test_router(pool.clone());
+    let session = login(app.clone(), "admin@nexo.test").await;
+    pool.close().await;
+
+    for path in GUARDED {
+        let (status, location, body) = page_get(app.clone(), path, Some(&session)).await;
+        assert_eq!(
+            (status, location),
+            (StatusCode::SERVICE_UNAVAILABLE, None),
+            "{path}: {body}"
+        );
+        let text = "No pudimos atender el pedido. Probá de nuevo en un momento.";
+        assert!(body.contains(text), "{path}: {body}");
+        // Without a cookie there is nothing to look up.
+        assert_eq!(
+            head_of(&app, path, Some("text/html"), None).await,
+            (StatusCode::FOUND, Some("/acceso".to_string())),
+            "{path}"
+        );
+    }
+}
+
 /// How many times the session of the only cookie was looked up since the
 /// last call.
 async fn lookups(pool: &sqlx::PgPool) -> i64 {

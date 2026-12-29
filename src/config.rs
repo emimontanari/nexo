@@ -11,6 +11,7 @@
 //! | `NEXO_COOKIE_SECURE`   | dev: `false`; prod: `true`               | `Secure` attribute of the session cookie, and the `Strict-Transport-Security` header |
 //! | `NEXO_TRUSTED_PROXIES` | empty (trust no proxy)                   | comma-separated IPs/CIDRs whose `X-Forwarded-For` the login limiter trusts; `/0` is rejected |
 //! | `NEXO_DEMO_PASSWORD`   | `nexo-demo123`                           | password of the demo accounts (the seed only runs in `dev`) |
+//! | `NEXO_PUBLIC_URL`      | unset                                    | address of the site (`https://nexo.example.com`), for the whole link `nexo setup` prints |
 //!
 //! A variable set to an empty (or blank) value counts as unset; a value that
 //! is not valid UTF-8 is an error. Numbers (pool size, CIDR prefixes) are
@@ -37,13 +38,14 @@ pub const DEFAULT_DEMO_PASSWORD: &str = "nexo-demo123";
 /// Exit code of a server that refuses to start on an invalid configuration.
 pub const INVALID_CONFIG_EXIT_CODE: i32 = 1;
 /// Every variable this module reads.
-pub const VARIABLES: [&str; 6] = [
+pub const VARIABLES: [&str; 7] = [
     "NEXO_ENV",
     "DATABASE_URL",
     "NEXO_DB_POOL_SIZE",
     "NEXO_COOKIE_SECURE",
     "NEXO_TRUSTED_PROXIES",
     "NEXO_DEMO_PASSWORD",
+    "NEXO_PUBLIC_URL",
 ];
 
 /// The variable holding the release version (see [`release_version`]).
@@ -114,6 +116,10 @@ pub struct Config {
     /// Password of the demo accounts written by the `dev` seed. Used
     /// verbatim; `Debug` redacts it.
     pub demo_password: String,
+    /// The address people open the site at, without a trailing slash
+    /// (`https://nexo.example.com`): `nexo setup` prints whole links with
+    /// it. Pages do not need it: they use the origin they are served from.
+    pub public_url: Option<String>,
 }
 
 impl fmt::Debug for Config {
@@ -124,6 +130,7 @@ impl fmt::Debug for Config {
             .field("db_pool_size", &self.db_pool_size)
             .field("http", &self.http)
             .field("demo_password", &"<redacted>")
+            .field("public_url", &self.public_url)
             .finish()
     }
 }
@@ -228,6 +235,18 @@ impl Config {
         let demo_password =
             raw("NEXO_DEMO_PASSWORD").unwrap_or_else(|| DEFAULT_DEMO_PASSWORD.to_string());
 
+        // Never echoed: it could carry credentials.
+        let public_url = match var("NEXO_PUBLIC_URL") {
+            Some(url) => Some(site_address(&url).ok_or_else(|| {
+                ConfigError(
+                    "NEXO_PUBLIC_URL must be the address of the site, like \
+                     https://nexo.example.com (http or https, without a path)"
+                        .to_string(),
+                )
+            })?),
+            None => None,
+        };
+
         Ok(Config {
             environment,
             database_url,
@@ -237,6 +256,7 @@ impl Config {
                 trusted_proxies,
             },
             demo_password,
+            public_url,
         })
     }
 
@@ -381,6 +401,17 @@ impl TrustedProxies {
     }
 }
 
+/// `url` without its trailing slash when it is just the address of a site:
+/// `http` or `https` and a host, maybe with a port.
+fn site_address(url: &str) -> Option<String> {
+    // `Uri` drops a fragment instead of refusing it.
+    let uri: axum::http::Uri = url.parse().ok().filter(|_| !url.contains('#'))?;
+    let scheme = uri.scheme_str().filter(|s| ["http", "https"].contains(s))?;
+    let authority = uri.authority().filter(|a| !a.as_str().contains('@'))?;
+    let bare = uri.path_and_query().is_none_or(|rest| rest.as_str() == "/");
+    bare.then(|| format!("{scheme}://{authority}"))
+}
+
 /// A number written in plain decimal digits only: no sign (`+5`), spaces or
 /// other notation; leading zeros are fine.
 fn decimal<T: std::str::FromStr>(text: &str) -> Option<T> {
@@ -520,6 +551,38 @@ mod tests {
             error(&[("NEXO_DB_POOL_SIZE", " 0 ")]),
             "NEXO_DB_POOL_SIZE must be an integer from 1 to 1000, got \"0\""
         );
+    }
+
+    #[test]
+    fn public_url_is_the_address_of_the_site() {
+        for vars in [&[][..], &[("NEXO_PUBLIC_URL", " ")][..]] {
+            assert_eq!(parse(vars).unwrap().public_url, None);
+        }
+        for (value, expected) in [
+            ("https://nexo.acme.test", "https://nexo.acme.test"),
+            (" https://nexo.acme.test/ ", "https://nexo.acme.test"),
+            ("http://127.0.0.1:3050", "http://127.0.0.1:3050"),
+        ] {
+            let config = parse(&[("NEXO_PUBLIC_URL", value)]).unwrap();
+            assert_eq!(config.public_url.as_deref(), Some(expected), "{value}");
+        }
+        for value in [
+            "nexo.acme.test",
+            "ftp://nexo.acme.test",
+            "https://",
+            "https://nexo.acme.test/rrhh",
+            "https://nexo.acme.test/?a=1",
+            "https://nexo.acme.test/#a",
+            "https://ana:hunter2@nexo.acme.test",
+            "https://nexo acme.test",
+        ] {
+            assert_eq!(
+                error(&[("NEXO_PUBLIC_URL", value)]),
+                "NEXO_PUBLIC_URL must be the address of the site, like https://nexo.example.com \
+                 (http or https, without a path)",
+                "{value}"
+            );
+        }
     }
 
     #[test]

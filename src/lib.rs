@@ -42,6 +42,9 @@ pub mod security_headers;
 #[cfg(feature = "ssr")]
 pub mod seed;
 
+#[cfg(feature = "ssr")]
+pub mod setup;
+
 #[cfg(feature = "hydrate")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn hydrate() {

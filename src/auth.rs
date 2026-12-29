@@ -117,7 +117,7 @@ pub mod ssr {
         HeaderMap, HeaderValue, StatusCode,
     };
     use axum::middleware::Next;
-    use axum::response::{IntoResponse, Response};
+    use axum::response::{Html, IntoResponse, Response};
     use axum_extra::extract::cookie::{Cookie, SameSite};
     use axum_extra::extract::CookieJar;
     use leptos::prelude::*;
@@ -1364,6 +1364,13 @@ pub mod ssr {
     #[derive(Clone)]
     struct PageUser(AuthUser);
 
+    /// What a page answers while its session cannot be looked up.
+    const UNAVAILABLE_PAGE: &str =
+        "<!DOCTYPE html><html lang=\"es\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <title>Nexo</title></head><body><p>No pudimos atender el pedido. \
+         Probá de nuevo en un momento.</p></body></html>";
+
     /// Whether `path` is in a tree only signed-in people open.
     fn needs_session(path: &str) -> bool {
         ["/panel", "/admin"].iter().any(|tree| {
@@ -1376,8 +1383,11 @@ pub mod ssr {
     /// without a live session is answered 302 to `/acceso` before anything
     /// renders. The guards inside the pages (`WithAuth`, the console's gate)
     /// redirect while rendering, when the response may have started; they
-    /// stay as the second line, and still decide who sees what. A failed
-    /// lookup redirects too, as they do.
+    /// stay as the second line, and still decide who sees what.
+    ///
+    /// A failed lookup (the database is down, the pool timed out) says
+    /// nothing about the session: it is logged and answered 503, so an
+    /// outage never reads as everybody signing out.
     ///
     /// It adds no query: the page's own server functions read the user found
     /// here ([`current_user_from_session`]) instead of looking it up again.
@@ -1394,8 +1404,13 @@ pub mod ssr {
             Some(cookie) => session_user_by_token(&pool, cookie.value()).await,
             None => Ok(None),
         };
-        let Ok(Some(user)) = user else {
-            return (StatusCode::FOUND, [(LOCATION, "/acceso")]).into_response();
+        let user = match user {
+            Ok(Some(user)) => user,
+            Ok(None) => return (StatusCode::FOUND, [(LOCATION, "/acceso")]).into_response(),
+            Err(e) => {
+                leptos::logging::error!("looking up the session of a page failed: {e}");
+                return (StatusCode::SERVICE_UNAVAILABLE, Html(UNAVAILABLE_PAGE)).into_response();
+            }
         };
         request.extensions_mut().insert(PageUser(user));
         next.run(request).await

@@ -126,6 +126,24 @@ async fn a_header_the_page_sets_is_kept(pool: sqlx::PgPool) {
     }
 }
 
+/// The inline event handlers (`on…=`) written in `html`, which the policy
+/// would block.
+fn inline_handlers(html: &str) -> Vec<&str> {
+    html.match_indices(" on")
+        .filter_map(|(at, _)| {
+            let rest = &html[at + 1..];
+            let end = rest.find(|c: char| !c.is_ascii_alphabetic())?;
+            rest[end..].starts_with('=').then(|| &rest[..end])
+        })
+        .collect()
+}
+
+#[test]
+fn inline_handlers_are_found() {
+    let html = r#"<p>on time</p><a href="/" onclick="x()" class="on">a</a>"#;
+    assert_eq!(inline_handlers(html), ["onclick"]);
+}
+
 /// The inline scripts of a page (the hydration ones and those that stream
 /// its data) run by the nonce of its own response, and nothing else in it
 /// needs more than the policy gives.
@@ -154,6 +172,7 @@ async fn a_page_runs_only_the_scripts_with_its_nonce(pool: sqlx::PgPool) {
             "{path}"
         );
         assert!(!html.contains("<style"), "{path}: an inline stylesheet");
+        assert_eq!(inline_handlers(&html), [""; 0], "{path}");
         assert!(nonces.insert(nonce.to_string()), "{path}: a reused nonce");
     }
 

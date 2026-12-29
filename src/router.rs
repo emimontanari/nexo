@@ -207,6 +207,8 @@ mod tests {
     mod security_headers_http;
     // The session check in front of `/panel` and `/admin` (T2 of the same).
     mod session_guard_http;
+    // `nexo setup`, up to the sign-in with its link (T3 of the same).
+    mod setup_http;
 
     use super::{build_router, build_router_with, build_router_with_limiter};
     use crate::auth::ssr::{hash_password, LoginRateLimiter, MAX_LOGIN_EMAIL_LEN};
