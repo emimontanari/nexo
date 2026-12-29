@@ -193,7 +193,9 @@ pub fn Sheet(sheet: Timesheet, url: Memo<Query>, ui: Ui) -> impl IntoView {
                 {figure(IconName::CalendarClock, "Programado", hours(sheet.scheduled_minutes))}
                 {figure(IconName::Scale, "Balance", balance)}
             </section>
-            <div class="mt-6 overflow-x-auto rounded-card border border-line bg-surface shadow-card">
+            // `relative` keeps the hidden text of its header inside the scroll:
+            // without it, it widens the page on a phone.
+            <div class="relative mt-6 overflow-x-auto rounded-card border border-line bg-surface shadow-card">
                 <table class="w-full min-w-200 table-fixed border-collapse text-base">
                     <colgroup>
                         <col class="w-40"/>

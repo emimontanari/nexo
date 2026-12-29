@@ -56,6 +56,29 @@ const ACTION: &str = "inline-flex h-10 shrink-0 items-center justify-center gap-
     font-semibold text-brand-600 transition-colors hover:bg-brand-50 lg:min-w-26 \
     focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600";
 
+/// The path of the page on screen, for what the bar reads again on every
+/// navigation (the clock, the unread count). It stays as it was once the
+/// path is out of the shells: signing out ends the session and goes to
+/// `/acceso` with the bar still on screen, and what it asked for then was
+/// refused.
+pub fn shell_route() -> Memo<String> {
+    within_shell(use_location().pathname)
+}
+
+fn within_shell(path: Memo<String>) -> Memo<String> {
+    Memo::new(move |last: Option<&String>| {
+        let path = path.get();
+        let inside = [PANEL_HOME, ADMIN_HOME].iter().any(|home| {
+            let rest = path.strip_prefix(home);
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        });
+        match last {
+            Some(last) if !inside => last.clone(),
+            _ => path,
+        }
+    })
+}
+
 /// One action of the top bar: an outline link with an icon; its label is
 /// visible from `lg` (icon only, with the label as tooltip and accessible
 /// name, below).
@@ -153,9 +176,8 @@ pub fn TopBar(
     // shift from any screen (S4), with the counter ticking while it runs.
     // The console keeps its own actions and does not punch; nor does who
     // does not hold `reloj.fichar`.
-    let pathname = use_location().pathname;
     let jornada = (kind == ShellKind::Collab && held.has(Permission::Clock))
-        .then(|| view! { <ShiftPunch route=pathname/> });
+        .then(|| view! { <ShiftPunch route=shell_route()/> });
 
     view! {
         <header class="sticky top-0 z-30 flex h-topbar w-full shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-2 sm:gap-4 sm:px-4">
@@ -707,6 +729,23 @@ mod tests {
                 <PunchArea state busy=RwSignal::new(false) on=Callback::new(|_| {})/>
             }
         })
+    }
+
+    #[test]
+    fn the_bar_reads_again_on_every_navigation_of_its_shells_only() {
+        Owner::new().with(|| {
+            let path = RwSignal::new("/panel".to_owned());
+            let route = within_shell(Memo::new(move |_| path.get()));
+            for page in ["/panel", "/panel/legajo", "/admin", "/admin/usuarios"] {
+                path.set(page.to_owned());
+                assert_eq!(route.get_untracked(), page);
+            }
+            // Signed out: nothing changed for the bar.
+            for page in ["/acceso", "/", "/paneles"] {
+                path.set(page.to_owned());
+                assert_eq!(route.get_untracked(), "/admin/usuarios", "{page}");
+            }
+        });
     }
 
     #[test]

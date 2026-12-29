@@ -391,7 +391,11 @@ fn ReportsBody(url: Memo<Query>) -> impl IntoView {
                     {move || {
                         let href = export_href(&url.get(), kind);
                         view! {
-                            <Button variant=ButtonVariant::Outline href=href>"Generar"</Button>
+                            // `download`: the client router would take the link
+                            // for one of a page.
+                            <Button variant=ButtonVariant::Outline href=href attr:download="">
+                                "Generar"
+                            </Button>
                         }
                     }}
                 </td>

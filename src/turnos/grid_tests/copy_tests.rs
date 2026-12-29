@@ -208,7 +208,7 @@ async fn a_paste_is_refused_with_its_message_and_writes_nothing(pool: sqlx::PgPo
         let body = paste_fields((c.ana, "2026-12-07"), &[(person, "2026-12-11")]);
         let session = login(&app, email).await;
         let (status, _, said) = post(&app, PasteSchedule::PATH, &body, Some(&session)).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{email}: {said}");
+        assert_eq!(status, StatusCode::FORBIDDEN, "{email}: {said}");
         assert!(said.contains("No tenés permisos"), "{said}");
     }
     assert_eq!(stored_rows(&pool).await, before, "nothing written");
@@ -334,11 +334,7 @@ async fn a_duplicate_is_refused_with_its_message_and_writes_nothing(pool: sqlx::
         let session = login(&app, email).await;
         for path in [PreviewDuplicate::PATH, DuplicateSchedule::PATH] {
             let (status, _, said) = post(&app, path, &body, Some(&session)).await;
-            assert_eq!(
-                status,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "{email} {path}: {said}"
-            );
+            assert_eq!(status, StatusCode::FORBIDDEN, "{email} {path}: {said}");
             assert!(said.contains("No tenés permisos"), "{said}");
         }
     }

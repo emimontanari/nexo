@@ -697,7 +697,7 @@ async fn the_public_profile_shows_each_viewer_only_what_they_may_see(pool: sqlx:
     .await;
     assert_eq!(ask(ana.to_string(), Some(admin)).await.1, nobody);
     let (status, text) = ask(ana.to_string(), None).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     has(&text, &["Necesitás iniciar sesión."]);
     // Without the directory, nothing.
     sqlx::query("DELETE FROM role_permissions WHERE permission = 'usuarios.ver_directorio'")

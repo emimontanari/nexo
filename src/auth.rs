@@ -7,14 +7,16 @@
 //! Login runs an equal-cost Argon2 verification (off the async runtime, at
 //! most a few at once) whether or not the email exists; it is slowed down
 //! per email with a progressive, capped delay and hard-limited only per peer
-//! IP (`ssr::LoginRateLimiter`). Every HTTP 429 is logged with its cause,
-//! throttled to one line per cause and IP bucket and interval.
+//! IP (`ssr::LoginRateLimiter`, which also holds the budget of the access
+//! links). Every HTTP 429 is logged with its cause, throttled to one line
+//! per cause and IP bucket and interval.
 //!
 //! An account whose own legajo is inactive has no access: after the
 //! password is verified login refuses it (and keeps the attempt charged),
 //! and its open sessions resolve to signed out (deactivating also deletes
 //! them). An account without a legajo is unaffected.
 
+use crate::attendance::clock::refusal_text;
 use crate::layout::PanelShell;
 use crate::shell::panel_session;
 use leptos::prelude::*;
@@ -23,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub mod access;
+pub mod password;
 
 /// Role of a platform user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,22 +108,23 @@ pub async fn logout() -> Result<(), ServerFnError> {
 #[cfg(feature = "ssr")]
 pub mod ssr {
     use super::{AuthUser, Role};
-    use crate::config::HttpSettings;
+    use crate::config::{HttpSettings, TrustedProxies};
     use argon2::{
         password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
         Argon2,
     };
-    use axum::extract::{Request, State};
+    use axum::extract::{ConnectInfo, Request, State};
     use axum::http::{
-        header::{LOCATION, SET_COOKIE},
+        header::{ACCEPT, CONTENT_TYPE, LOCATION, SET_COOKIE},
         request::Parts,
-        HeaderMap, HeaderValue, StatusCode,
+        Extensions, HeaderMap, HeaderValue, StatusCode,
     };
     use axum::middleware::Next;
-    use axum::response::{IntoResponse, Response};
+    use axum::response::{Html, IntoResponse, Response};
     use axum_extra::extract::cookie::{Cookie, SameSite};
     use axum_extra::extract::CookieJar;
     use leptos::prelude::*;
+    use leptos::server_fn::error::FromServerFnError;
     use leptos_axum::{extract, ResponseOptions};
     use sha2::{Digest, Sha256};
     use sqlx::PgPool;
@@ -146,8 +150,11 @@ pub mod ssr {
     pub async fn require_user() -> Result<AuthUser, ServerFnError> {
         current_user_from_session()
             .await?
-            .ok_or_else(|| ServerFnError::new("Necesitás iniciar sesión."))
+            .ok_or_else(|| ServerFnError::new(SIGNED_OUT))
     }
+
+    /// The refusal of whoever is not signed in.
+    pub const SIGNED_OUT: &str = "Necesitás iniciar sesión.";
 
     /// Error shown when credentials are wrong or the email does not exist.
     pub const INVALID_CREDENTIALS: &str = "Credenciales inválidas.";
@@ -178,6 +185,14 @@ pub mod ssr {
     /// limit. Slows down spraying many accounts from one host while leaving
     /// room for an office behind one NAT address.
     pub const MAX_FAILED_LOGINS_PER_IP: usize = 20;
+    /// Requests to the access links ([`super::access`]: their pages and what
+    /// those pages post) allowed per IP bucket within `LOGIN_WINDOW`, apart
+    /// from its logins. A token has 256 random bits, so this is not what
+    /// keeps it from being guessed: it bounds the work one address can ask
+    /// for. Choosing a password takes two requests, so a whole company of
+    /// 100 people can do it at once behind one office address, with room
+    /// for mistakes.
+    pub const MAX_LINK_REQUESTS_PER_IP: usize = 300;
     /// Longest email (bytes; the RFC 5321 path limit) a login accepts.
     /// Longer ones get the generic invalid-credentials error before they
     /// reach the limiter, which bounds the size of its keys.
@@ -278,8 +293,9 @@ pub mod ssr {
         }
     }
 
-    /// Why a login attempt was refused with HTTP 429. Its `Display` is the
-    /// logged cause: it names the IP bucket, never the email or password.
+    /// Why a login attempt (or, for the last two, a request to an access
+    /// link) was refused with HTTP 429. Its `Display` is the logged cause: it
+    /// names the IP bucket, never the email, the password or the link.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub enum LoginRefusal {
         /// The bucket already holds `MAX_FAILED_LOGINS_PER_IP` attempts in
@@ -290,6 +306,11 @@ pub mod ssr {
         PoolFull(IpBucket),
         /// No password-verification slot freed up within the wait.
         VerificationTimeout,
+        /// The bucket already holds `MAX_LINK_REQUESTS_PER_IP` requests to
+        /// the access links in the window.
+        LinkLimit(IpBucket),
+        /// `PoolFull`, for the access links' own buckets.
+        LinkPoolFull(IpBucket),
     }
 
     impl std::fmt::Display for LoginRefusal {
@@ -299,7 +320,11 @@ pub mod ssr {
                     f,
                     "per-IP limit: {bucket} has {MAX_FAILED_LOGINS_PER_IP} attempts in the window"
                 ),
-                LoginRefusal::PoolFull(bucket) => write!(
+                LoginRefusal::LinkLimit(bucket) => write!(
+                    f,
+                    "per-IP limit: {bucket} has {MAX_LINK_REQUESTS_PER_IP} requests in the window"
+                ),
+                LoginRefusal::PoolFull(bucket) | LoginRefusal::LinkPoolFull(bucket) => write!(
                     f,
                     "IP pool full: every bucket is live, {bucket} cannot be tracked"
                 ),
@@ -511,6 +536,13 @@ pub mod ssr {
             tracked.attempts.len()
         }
 
+        /// When the oldest attempt of `key` leaves the window; `None` when
+        /// it has none.
+        fn room_at(&self, key: &K) -> Option<Instant> {
+            let oldest = self.entries.get(key)?.attempts.front()?;
+            Some(*oldest + LOGIN_WINDOW)
+        }
+
         /// Records an attempt of `key` at `now` and marks the key as the
         /// most recently used. A new key at the cap first evicts the least
         /// recently used cold key; when every key is live, nothing is
@@ -647,13 +679,49 @@ pub mod ssr {
 
     struct LimiterState {
         emails: Tracker<String>,
-        /// Host buckets (`IpBucket::Host`), keyed by `ip_bucket`.
-        ips: Tracker<IpAddr>,
-        /// Overflow buckets (`IpBucket::Aggregate`), keyed by `ip_aggregate`.
-        ip_aggregates: Tracker<IpAddr>,
+        /// Login attempts per peer.
+        ips: IpBuckets,
+        /// Requests to the access links per peer.
+        links: IpBuckets,
     }
 
-    impl LimiterState {
+    /// Why [`IpBuckets::charge`] counted nothing.
+    enum NoRoom {
+        /// The bucket holds its limit of attempts.
+        Limit(IpBucket),
+        /// The bucket is new and every tracked one is live.
+        PoolFull(IpBucket),
+    }
+
+    /// The attempts of each peer address against one budget.
+    struct IpBuckets {
+        /// Attempts a bucket admits in the window.
+        limit: usize,
+        /// Host buckets (`IpBucket::Host`), keyed by `ip_bucket`.
+        hosts: Tracker<IpAddr>,
+        /// Overflow buckets (`IpBucket::Aggregate`), keyed by `ip_aggregate`.
+        aggregates: Tracker<IpAddr>,
+    }
+
+    impl IpBuckets {
+        fn new(limit: usize) -> Self {
+            let host_cap = MAX_TRACKED_KEYS / 2 - MAX_TRACKED_IP_AGGREGATES;
+            Self {
+                limit,
+                hosts: Tracker::new(host_cap, limit, 0),
+                aggregates: Tracker::new(MAX_TRACKED_IP_AGGREGATES, limit, 0),
+            }
+        }
+
+        fn len(&self) -> usize {
+            self.hosts.len() + self.aggregates.len()
+        }
+
+        fn expire(&mut self, now: Instant) {
+            self.hosts.expire(now);
+            self.aggregates.expire(now);
+        }
+
         /// Counts an attempt from `ip` in its bucket. A tracked host bucket
         /// is used while under its limit. A new host is refused if its
         /// aggregate is already over the limit (so an exhausted aggregate
@@ -661,34 +729,34 @@ pub mod ssr {
         /// a host bucket, or, when the host buckets are all live, is counted
         /// in its aggregate. Only when that aggregate cannot be tracked
         /// either is the pool full.
-        fn charge_ip(&mut self, ip: IpAddr, now: Instant) -> Result<IpBucket, LoginRefusal> {
+        fn charge(&mut self, ip: IpAddr, now: Instant) -> Result<IpBucket, NoRoom> {
             let host = ip_bucket(ip);
-            if self.ips.contains(&host) {
-                if self.ips.count(&host, now) >= MAX_FAILED_LOGINS_PER_IP {
-                    return Err(LoginRefusal::IpLimit(IpBucket::Host(host)));
+            if self.hosts.contains(&host) {
+                if self.hosts.count(&host, now) >= self.limit {
+                    return Err(NoRoom::Limit(IpBucket::Host(host)));
                 }
                 // A tracked key is always recorded.
-                self.ips.record(host, now);
+                self.hosts.record(host, now);
                 return Ok(IpBucket::Host(host));
             }
             let aggregate = ip_aggregate(ip);
-            if self.ip_aggregates.count(&aggregate, now) >= MAX_FAILED_LOGINS_PER_IP {
-                return Err(LoginRefusal::IpLimit(IpBucket::Aggregate(aggregate)));
+            if self.aggregates.count(&aggregate, now) >= self.limit {
+                return Err(NoRoom::Limit(IpBucket::Aggregate(aggregate)));
             }
-            if self.ips.record(host, now) {
+            if self.hosts.record(host, now) {
                 return Ok(IpBucket::Host(host));
             }
-            if self.ip_aggregates.record(aggregate, now) {
+            if self.aggregates.record(aggregate, now) {
                 return Ok(IpBucket::Aggregate(aggregate));
             }
-            Err(LoginRefusal::PoolFull(IpBucket::Aggregate(aggregate)))
+            Err(NoRoom::PoolFull(IpBucket::Aggregate(aggregate)))
         }
 
         /// The tracker of `bucket` and its key.
-        fn ip_tracker(&mut self, bucket: IpBucket) -> (&mut Tracker<IpAddr>, IpAddr) {
+        fn tracker(&mut self, bucket: IpBucket) -> (&mut Tracker<IpAddr>, IpAddr) {
             match bucket {
-                IpBucket::Host(key) => (&mut self.ips, key),
-                IpBucket::Aggregate(key) => (&mut self.ip_aggregates, key),
+                IpBucket::Host(key) => (&mut self.hosts, key),
+                IpBucket::Aggregate(key) => (&mut self.aggregates, key),
             }
         }
     }
@@ -715,6 +783,10 @@ pub mod ssr {
     /// bounded by `MAX_TRACKED_KEYS`, whose
     /// eviction never drops a live key.
     ///
+    /// The requests to the access links have their own budget per IP, with
+    /// the same window and buckets, in a pool of their own of the same size
+    /// (`charge_link_at`).
+    ///
     /// The limiter also owns the verification slots: after its delay, an
     /// attempt waits (up to `VERIFICATION_WAIT`) for one of a few slots
     /// before the account lookup and the Argon2 check, real or dummy alike.
@@ -723,43 +795,47 @@ pub mod ssr {
         state: Arc<Mutex<LimiterState>>,
         backoff: Backoff,
         verifications: VerificationGate,
-        refusals: Arc<RefusalLog>,
+        refusals: Arc<RefusalLog<LoginRefusal>>,
     }
 
-    /// Where the HTTP 429 log lines go: `leptos::logging::warn!` in
+    /// Where the lines of the refusals go: `leptos::logging::warn!` in
     /// production; tests inject a collector.
     pub type RefusalSink = Arc<dyn Fn(&str) + Send + Sync>;
 
-    /// The throttled log of HTTP 429 refusals (see `REFUSAL_LOG_INTERVAL`).
-    struct RefusalLog {
+    /// A throttled log of refusals, by cause: those answered with HTTP 429,
+    /// and those of the origin check, which are all one cause (see
+    /// `REFUSAL_LOG_INTERVAL`).
+    pub struct RefusalLog<K> {
         sink: RefusalSink,
-        state: Mutex<RefusalLogState>,
+        state: Mutex<RefusalLogState<K>>,
     }
 
-    #[derive(Default)]
-    struct RefusalLogState {
+    struct RefusalLogState<K> {
         /// Per refusal (cause and bucket): when its last line was written
         /// and how many identical refusals were suppressed since.
-        keys: HashMap<LoginRefusal, (Instant, u64)>,
+        keys: HashMap<K, (Instant, u64)>,
         /// Refusals not logged because `keys` was full of recent keys;
         /// reported with the next line written.
         untracked: u64,
     }
 
-    impl RefusalLog {
+    impl<K: Eq + Hash> RefusalLog<K> {
         fn new(sink: RefusalSink) -> Self {
             Self {
                 sink,
-                state: Mutex::default(),
+                state: Mutex::new(RefusalLogState {
+                    keys: HashMap::new(),
+                    untracked: 0,
+                }),
             }
         }
 
-        /// Counts a refusal at `now` and writes its line unless one for the
-        /// same cause and bucket was written within the interval. At the key
+        /// Counts a refusal at `now` and writes its `line` unless one for
+        /// the same cause and bucket was written within the interval. At the key
         /// cap, keys older than the interval are dropped (their suppressed
         /// count moves to `untracked`); if none is, the refusal is only
         /// counted. The sink runs outside the lock.
-        fn note(&self, cause: LoginRefusal, now: Instant) {
+        pub fn note(&self, cause: K, now: Instant, line: impl FnOnce() -> String) {
             let recent = |at: Instant| now.saturating_duration_since(at) < REFUSAL_LOG_INTERVAL;
             let line = {
                 let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -792,7 +868,7 @@ pub mod ssr {
                     }
                 };
                 suppressed.map(|suppressed| {
-                    let mut line = format!("login refused with HTTP 429: {cause}");
+                    let mut line = line();
                     if suppressed > 0 {
                         line += &format!(" ({suppressed} more since the last line)");
                     }
@@ -826,24 +902,18 @@ pub mod ssr {
         /// caps and verification slots are the production ones. Tests use it
         /// to keep the real sleeps short.
         pub fn with_backoff(free_failures: usize, base: Duration, max: Duration) -> Self {
-            let pool_cap = MAX_TRACKED_KEYS / 2;
-            let host_cap = pool_cap - MAX_TRACKED_IP_AGGREGATES;
             Self {
                 state: Arc::new(Mutex::new(LimiterState {
                     // An email with exactly its free failures already has
                     // an armed backoff (its next attempt waits), so it must
                     // be live: cold means fewer than the free failures.
                     emails: Tracker::new(
-                        pool_cap,
+                        MAX_TRACKED_KEYS / 2,
                         MAX_ATTEMPTS_PER_EMAIL,
                         free_failures.saturating_sub(1),
                     ),
-                    ips: Tracker::new(host_cap, MAX_FAILED_LOGINS_PER_IP, 0),
-                    ip_aggregates: Tracker::new(
-                        MAX_TRACKED_IP_AGGREGATES,
-                        MAX_FAILED_LOGINS_PER_IP,
-                        0,
-                    ),
+                    ips: IpBuckets::new(MAX_FAILED_LOGINS_PER_IP),
+                    links: IpBuckets::new(MAX_LINK_REQUESTS_PER_IP),
                 })),
                 backoff: Backoff {
                     free_failures,
@@ -860,12 +930,19 @@ pub mod ssr {
             }
         }
 
-        /// This limiter writing its HTTP 429 log lines to `sink` instead of
-        /// the server log. Call it before cloning the limiter: clones share
-        /// their log. Tests use it to observe the lines.
+        /// This limiter writing its HTTP 429 log lines (and those of its
+        /// `origin_log`) to `sink` instead of the server log. Call it before
+        /// cloning the limiter: clones share their log. Tests use it to
+        /// observe the lines.
         pub fn with_refusal_log(mut self, sink: impl Fn(&str) + Send + Sync + 'static) -> Self {
             self.refusals = Arc::new(RefusalLog::new(Arc::new(sink)));
             self
+        }
+
+        /// A log for the refusals of the origin check ([`crate::origin`]),
+        /// which writes where this limiter does.
+        pub fn origin_log(&self) -> RefusalLog<()> {
+            RefusalLog::new(self.refusals.sink.clone())
         }
 
         /// Logs a refusal answered with HTTP 429 (see `REFUSAL_LOG_INTERVAL`).
@@ -875,7 +952,12 @@ pub mod ssr {
 
         /// `log_refusal` at an explicit instant (lets tests move the clock).
         pub fn log_refusal_at(&self, cause: LoginRefusal, now: Instant) {
-            self.refusals.note(cause, now);
+            let what = match cause {
+                LoginRefusal::LinkLimit(_) | LoginRefusal::LinkPoolFull(_) => "access link",
+                _ => "login",
+            };
+            let line = || format!("{what} refused with HTTP 429: {cause}");
+            self.refusals.note(cause, now, line);
         }
 
         /// This limiter with `slots` verification slots (at least one) and a
@@ -913,7 +995,7 @@ pub mod ssr {
         /// never above `MAX_TRACKED_KEYS`.
         pub fn tracked_keys(&self) -> usize {
             let state = self.lock();
-            state.emails.len() + state.ips.len() + state.ip_aggregates.len()
+            state.emails.len() + state.ips.len()
         }
 
         /// A poisoned lock only means another thread panicked mid-update;
@@ -945,8 +1027,11 @@ pub mod ssr {
             let mut state = self.lock();
             state.emails.expire(now);
             state.ips.expire(now);
-            state.ip_aggregates.expire(now);
-            let ip = ip.map(|ip| state.charge_ip(ip, now)).transpose()?;
+            let charged = ip.map(|ip| state.ips.charge(ip, now)).transpose();
+            let ip = charged.map_err(|no_room| match no_room {
+                NoRoom::Limit(bucket) => LoginRefusal::IpLimit(bucket),
+                NoRoom::PoolFull(bucket) => LoginRefusal::PoolFull(bucket),
+            })?;
             let email = email.to_owned();
             let failures = state.emails.count(&email, now);
             let delay = if state.emails.record(email, now) {
@@ -978,7 +1063,7 @@ pub mod ssr {
         pub fn record_success(&self, email: &str, permit: LoginPermit) {
             let mut state = self.lock();
             if let Some(bucket) = permit.ip {
-                let (tracker, key) = state.ip_tracker(bucket);
+                let (tracker, key) = state.ips.tracker(bucket);
                 tracker.mark_success(&key, permit.at);
             }
             Self::refund(&mut state, email, permit);
@@ -993,9 +1078,30 @@ pub mod ssr {
         fn refund(state: &mut LimiterState, email: &str, permit: LoginPermit) {
             state.emails.refund(&email.to_owned(), permit.at);
             if let Some(bucket) = permit.ip {
-                let (tracker, key) = state.ip_tracker(bucket);
+                let (tracker, key) = state.ips.tracker(bucket);
                 tracker.refund(&key, permit.at);
             }
+        }
+
+        /// Counts a request from `ip` to the access links ([`super::access`])
+        /// against their own budget, `MAX_LINK_REQUESTS_PER_IP`; the error is
+        /// how long until there is room for one more. Nothing gives a request
+        /// back, and the logins of `ip` are counted apart.
+        pub fn charge_link_at(&self, ip: IpAddr, now: Instant) -> Result<(), Duration> {
+            let mut state = self.lock();
+            state.links.expire(now);
+            let (cause, bucket) = match state.links.charge(ip, now) {
+                Ok(_) => return Ok(()),
+                Err(NoRoom::Limit(bucket)) => (LoginRefusal::LinkLimit(bucket), bucket),
+                Err(NoRoom::PoolFull(bucket)) => (LoginRefusal::LinkPoolFull(bucket), bucket),
+            };
+            let (tracker, key) = state.links.tracker(bucket);
+            let wait = tracker
+                .room_at(&key)
+                .map_or(LOGIN_WINDOW, |at| at.saturating_duration_since(now));
+            drop(state);
+            self.log_refusal_at(cause, now);
+            Err(wait)
         }
     }
 
@@ -1040,18 +1146,22 @@ pub mod ssr {
     /// without it fall back to email-only limiting). Only when the peer is a
     /// trusted proxy (`NEXO_TRUSTED_PROXIES`) is `X-Forwarded-For` consulted,
     /// through `TrustedProxies::client_ip`; otherwise it is ignored.
-    async fn client_ip() -> Option<IpAddr> {
-        let peer = extract::<axum::extract::ConnectInfo<SocketAddr>>()
-            .await
-            .ok()
-            .map(|axum::extract::ConnectInfo(addr)| addr.ip())?;
-        let proxies = http_settings().trusted_proxies;
-        if !proxies.contains(peer) {
-            return Some(peer);
-        }
-        let Ok(headers) = extract::<HeaderMap>().await else {
-            return Some(peer);
-        };
+    fn client_ip() -> Option<IpAddr> {
+        let parts = use_context::<Parts>()?;
+        client_ip_of(
+            &parts.headers,
+            &parts.extensions,
+            &http_settings().trusted_proxies,
+        )
+    }
+
+    /// [`client_ip`] of the request with `headers` and `extensions`.
+    pub(in crate::auth) fn client_ip_of(
+        headers: &HeaderMap,
+        extensions: &Extensions,
+        proxies: &TrustedProxies,
+    ) -> Option<IpAddr> {
+        let peer = extensions.get::<ConnectInfo<SocketAddr>>()?.0.ip();
         // Non-UTF-8 bytes become U+FFFD: such an entry is malformed and
         // stops the walk instead of being skipped.
         let values: Vec<String> = headers
@@ -1086,7 +1196,7 @@ pub mod ssr {
     }
 
     /// Reads the session token from the request cookies, if any.
-    async fn session_token() -> Result<Option<String>, ServerFnError> {
+    pub(in crate::auth) async fn session_token() -> Result<Option<String>, ServerFnError> {
         let jar: CookieJar = extract().await?;
         Ok(jar.get(SESSION_COOKIE).map(|c| c.value().to_string()))
     }
@@ -1103,11 +1213,18 @@ pub mod ssr {
     /// on the current server-function response. Both carry the same
     /// attributes, `Secure` included when configured (`NEXO_COOKIE_SECURE`).
     pub(in crate::auth) fn set_cookie_header(token: &str, max_age_seconds: i64) {
+        set_cookie(SESSION_COOKIE, token, "/", max_age_seconds);
+    }
+
+    /// Sets (or expires, with `max_age_seconds = 0`) the cookie `name` of
+    /// `path` on the response being built, with the attributes of every
+    /// cookie of Nexo. It is the only one that response sets.
+    pub(in crate::auth) fn set_cookie(name: &str, value: &str, path: &str, max_age_seconds: i64) {
         let Some(options) = use_context::<ResponseOptions>() else {
             return;
         };
-        let cookie = Cookie::build((SESSION_COOKIE.to_string(), token.to_string()))
-            .path("/")
+        let cookie = Cookie::build((name.to_string(), value.to_string()))
+            .path(path.to_string())
             .http_only(true)
             .same_site(SameSite::Lax)
             .secure(http_settings().cookie_secure)
@@ -1305,24 +1422,33 @@ pub mod ssr {
         ServerFnError::new(TOO_MANY_ATTEMPTS)
     }
 
-    /// Verifies credentials and opens a new session. `email` must already be
-    /// normalized. An overlong email gets the generic error; a peer IP over
-    /// its limit gets HTTP 429; otherwise the attempt first waits out its
-    /// per-email delay (if any), then for a verification slot (HTTP 429 and
-    /// the attempt given back if none frees up in time), and is verified.
-    pub async fn create_session(email: &str, password: &str) -> Result<(), ServerFnError> {
+    /// The request's login rate limiter.
+    pub(in crate::auth) fn login_limiter() -> Result<LoginRateLimiter, ServerFnError> {
+        use_context::<LoginRateLimiter>()
+            .ok_or_else(|| ServerFnError::new("internal: no LoginRateLimiter in context"))
+    }
+
+    /// Checks `password` as a login attempt of the account `email` (already
+    /// normalized): the account and its attempt, for the caller to give back
+    /// ([`LoginRateLimiter::record_success`]), or `None`, the attempt
+    /// staying charged, when they do not match. A peer IP over its limit
+    /// gets HTTP 429; otherwise the attempt first waits out its per-email
+    /// delay (if any), then for a verification slot (HTTP 429 and the
+    /// attempt given back if none frees up in time), and is verified.
+    pub(in crate::auth) async fn attempt(
+        pool: &PgPool,
+        limiter: &LoginRateLimiter,
+        email: &str,
+        password: &str,
+    ) -> Result<Option<(Uuid, LoginPermit)>, ServerFnError> {
         // No real account has such an email; rejecting it before the limiter
         // keeps the limiter's keys bounded.
         if email.len() > MAX_LOGIN_EMAIL_LEN {
-            return Err(ServerFnError::new(INVALID_CREDENTIALS));
+            return Ok(None);
         }
-        let pool = pool().await?;
-        let limiter = use_context::<LoginRateLimiter>()
-            .ok_or_else(|| ServerFnError::new("internal: no LoginRateLimiter in context"))?;
-        let ip = client_ip().await;
         let permit = limiter
-            .acquire(email, ip)
-            .map_err(|cause| too_many_attempts(&limiter, cause))?;
+            .acquire(email, client_ip())
+            .map_err(|cause| too_many_attempts(limiter, cause))?;
         // The limiter lock is already released: the delay runs on the tokio
         // timer and never blocks a worker thread or other logins.
         if !permit.delay().is_zero() {
@@ -1333,11 +1459,20 @@ pub mod ssr {
         let Some(slot) = limiter.verification_slot().await else {
             limiter.give_back(email, permit);
             return Err(too_many_attempts(
-                &limiter,
+                limiter,
                 LoginRefusal::VerificationTimeout,
             ));
         };
-        let Some(user_id) = verify_credentials(&pool, email, password, slot).await? else {
+        let user = verify_credentials(pool, email, password, slot).await?;
+        Ok(user.map(|user| (user, permit)))
+    }
+
+    /// Verifies credentials ([`attempt`]) and opens a new session. `email`
+    /// must already be normalized; an overlong one gets the generic error.
+    pub async fn create_session(email: &str, password: &str) -> Result<(), ServerFnError> {
+        let pool = pool().await?;
+        let limiter = login_limiter()?;
+        let Some((user_id, permit)) = attempt(&pool, &limiter, email, password).await? else {
             return Err(ServerFnError::new(INVALID_CREDENTIALS));
         };
         // Only now, with the password verified: whoever does not know it
@@ -1364,6 +1499,40 @@ pub mod ssr {
     #[derive(Clone)]
     struct PageUser(AuthUser);
 
+    /// What a page answers while its session cannot be looked up.
+    const UNAVAILABLE: &str = "No pudimos atender el pedido. Probá de nuevo en un momento.";
+
+    /// The page that says only `text` (one of the server's own sentences:
+    /// it is not escaped), for a request answered before any page renders.
+    fn notice_page(text: &str) -> Html<String> {
+        Html(format!(
+            "<!DOCTYPE html><html lang=\"es\"><head><meta charset=\"utf-8\">\
+             <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+             <title>Nexo</title></head><body><p>{text}</p></body></html>"
+        ))
+    }
+
+    /// Whether a browser asks for a page or posts a form itself: the
+    /// client's own calls accept no HTML.
+    pub(crate) fn accepts_html(headers: &HeaderMap) -> bool {
+        headers
+            .get(ACCEPT)
+            .and_then(|accept| accept.to_str().ok())
+            .is_some_and(|accept| accept.contains("text/html"))
+    }
+
+    /// A middleware's refusal of the request with `headers`: `text` in a
+    /// page, or as a server function answers it to the client's own calls,
+    /// which show it like any other refusal.
+    pub(crate) fn refusal(headers: &HeaderMap, status: StatusCode, text: &str) -> Response {
+        if accepts_html(headers) {
+            return (status, notice_page(text)).into_response();
+        }
+        let plain = [(CONTENT_TYPE, "text/plain; charset=utf-8")];
+        let error: ServerFnError = ServerFnError::new(text);
+        (status, plain, error.ser()).into_response()
+    }
+
     /// Whether `path` is in a tree only signed-in people open.
     fn needs_session(path: &str) -> bool {
         ["/panel", "/admin"].iter().any(|tree| {
@@ -1376,8 +1545,11 @@ pub mod ssr {
     /// without a live session is answered 302 to `/acceso` before anything
     /// renders. The guards inside the pages (`WithAuth`, the console's gate)
     /// redirect while rendering, when the response may have started; they
-    /// stay as the second line, and still decide who sees what. A failed
-    /// lookup redirects too, as they do.
+    /// stay as the second line, and still decide who sees what.
+    ///
+    /// A failed lookup (the database is down, the pool timed out) says
+    /// nothing about the session: it is logged and answered 503, so an
+    /// outage never reads as everybody signing out.
     ///
     /// It adds no query: the page's own server functions read the user found
     /// here ([`current_user_from_session`]) instead of looking it up again.
@@ -1394,8 +1566,13 @@ pub mod ssr {
             Some(cookie) => session_user_by_token(&pool, cookie.value()).await,
             None => Ok(None),
         };
-        let Ok(Some(user)) = user else {
-            return (StatusCode::FOUND, [(LOCATION, "/acceso")]).into_response();
+        let user = match user {
+            Ok(Some(user)) => user,
+            Ok(None) => return (StatusCode::FOUND, [(LOCATION, "/acceso")]).into_response(),
+            Err(e) => {
+                leptos::logging::error!("looking up the session of a page failed: {e}");
+                return (StatusCode::SERVICE_UNAVAILABLE, notice_page(UNAVAILABLE)).into_response();
+            }
         };
         request.extensions_mut().insert(PageUser(user));
         next.run(request).await
@@ -1678,10 +1855,10 @@ pub mod ssr {
             }
             let state = limiter.lock();
             assert_consistent(&state.emails);
-            assert_consistent(&state.ips);
-            assert_consistent(&state.ip_aggregates);
+            assert_consistent(&state.ips.hosts);
+            assert_consistent(&state.ips.aggregates);
             assert!(state.emails.len() <= MAX_TRACKED_KEYS / 2);
-            assert!(state.ips.len() + state.ip_aggregates.len() <= MAX_TRACKED_KEYS / 2);
+            assert!(state.ips.len() <= MAX_TRACKED_KEYS / 2);
         }
 
         #[test]
@@ -1701,7 +1878,7 @@ pub mod ssr {
             assert!(limiter.try_acquire_at("w@x.test", Some(ip), now).is_none());
             let state = limiter.lock();
             assert_consistent(&state.emails);
-            assert_consistent(&state.ips);
+            assert_consistent(&state.ips.hosts);
         }
 
         #[test]
@@ -1787,7 +1964,7 @@ pub fn LoginPage() -> impl IntoView {
                             {move || match value.get() {
                                 Some(Err(ref e)) => view! {
                                     <p class="rounded-lg bg-red-50 text-red-700 px-3 py-2 text-sm">
-                                        {e.to_string()}
+                                        {refusal_text(e)}
                                     </p>
                                 }
                                 .into_any(),

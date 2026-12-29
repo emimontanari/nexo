@@ -125,7 +125,7 @@ async fn the_profile_is_rrhh_s_and_of_its_company(pool: sqlx::PgPool) {
         (None, SIGN_IN),
     ] {
         let (status, body) = load(app.clone(), &id, session).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(status, crate::refusals::status_of(message), "{body}");
         assert!(body.contains(message), "{body}");
         assert!(!body.contains("lider@nexo.test"), "{body}");
     }
@@ -157,7 +157,7 @@ async fn the_profile_is_rrhh_s_and_of_its_company(pool: sqlx::PgPool) {
     let foreign = seed_linked_user(&pool, other, "ajena@otra.test", "employee").await;
     for unknown in [foreign, Uuid::new_v4()] {
         let (status, body) = load(app.clone(), &unknown.to_string(), Some(&admin)).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
         assert!(body.contains(NOT_FOUND), "{body}");
         assert!(!body.contains("ajena"), "{body}");
     }
@@ -268,7 +268,7 @@ async fn each_card_saves_what_the_legajo_form_saved(pool: sqlx::PgPool) {
             &admin,
         )
         .await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
         assert!(
             text.contains("Nombre y apellido son obligatorios."),
             "{text}"
@@ -340,6 +340,17 @@ async fn the_list_s_ver_perfil_leads_to_the_profile(pool: sqlx::PgPool) {
     let back = open_tags(&body, r#"aria-label="Volver a Usuarios""#);
     assert!(!back.is_empty(), "{body}");
     assert_eq!(attr(back[0], "href"), Some("/admin/usuarios?estado=activo"));
+    // Its title may take the focus, and closing it gives it back to the menu
+    // of the person's row: both are where the page looks for them.
+    let title = open_tags(&body, r#"id="perfil-titulo""#);
+    assert_eq!(attr(title[0], "tabindex"), Some("-1"), "{}", title[0]);
+    let row = body.find(&format!(r#"data-row-key="{leader}""#)).unwrap();
+    let row = &body[row..row + body[row..].find("</tr>").unwrap()];
+    let buttons = open_tags(row, "<button");
+    assert_eq!(buttons.len(), 1, "{row}");
+    assert_eq!(attr(buttons[0], "aria-haspopup"), Some("menu"));
+    // Nothing asks until something is changed.
+    assert!(!body.contains("Descartar cambios"), "{body}");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -455,7 +466,7 @@ async fn a_legajo_with_two_accounts_has_its_own_state(pool: sqlx::PgPool) {
             Some(&admin),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let text = body_text(response).await;
         assert!(
             text.contains("Esta persona tiene más de un usuario para ingresar."),

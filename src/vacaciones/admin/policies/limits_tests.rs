@@ -145,7 +145,11 @@ async fn only_an_admin_of_the_company_changes_caps_and_blocked_dates(pool: sqlx:
     ] {
         for (path, body) in &calls {
             let (status, _, text) = post(&app, path, body, session).await;
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}: {text}");
+            assert_eq!(
+                status,
+                crate::refusals::status_of(expected),
+                "{path}: {text}"
+            );
             assert!(text.contains(expected), "{path} as {session:?}: {text}");
         }
     }
@@ -160,7 +164,7 @@ async fn only_an_admin_of_the_company_changes_caps_and_blocked_dates(pool: sqlx:
         if expected.is_empty() {
             assert_eq!(status, StatusCode::OK, "a period of their own: {text}");
         } else {
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}: {text}");
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {text}");
             assert!(text.contains(expected), "{path}: {text}");
         }
     }
@@ -186,7 +190,7 @@ async fn caps_are_checked_and_only_real_changes_are_logged(pool: sqlx::PgPool) {
     };
     for bad in ["0", "-1", "1001", "2.5", "dos"] {
         let (status, _, text) = save(quota_body(ops, bad)).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{bad}");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
         assert!(text.contains(QUOTA_INVALID), "{bad}: {text}");
     }
     let (_, _, text) = save(quota_body(Uuid::new_v4(), "2")).await;
@@ -206,7 +210,7 @@ async fn caps_are_checked_and_only_real_changes_are_logged(pool: sqlx::PgPool) {
             ("quotas[2][max]", caps[1]),
         ]);
         let (status, _, text) = save(body).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{caps:?}");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{caps:?}");
         assert!(text.contains(AREA_REPEATED), "{caps:?}: {text}");
         assert_eq!(rows(&pool, DEMO_ORG_ID).await, before, "{caps:?}");
     }
@@ -282,7 +286,7 @@ async fn blocked_dates_are_checked_and_every_change_is_logged(pool: sqlx::PgPool
         ),
     ] {
         let (status, _, text) = save(body).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{expected}");
+        assert_eq!(status, crate::refusals::status_of(expected), "{expected}");
         assert!(text.contains(expected), "{expected}: {text}");
     }
     assert_eq!(rows(&pool, DEMO_ORG_ID).await, Vec::<String>::new());

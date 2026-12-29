@@ -23,4 +23,4 @@ pub use nav::{
 pub use prefs::ShellPrefs;
 pub use session::{admin_session, panel_session};
 pub use sidebar::{RailToggle, Sidebar};
-pub use topbar::TopBar;
+pub use topbar::{shell_route, TopBar};

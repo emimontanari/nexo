@@ -27,6 +27,7 @@ use super::tests::{
 };
 use super::{Incident, Period, DENIED, RANGE_BACKWARDS, RANGE_TOO_LONG};
 use crate::tenant::DEMO_ORG_ID;
+use crate::test_support::{attr, open_tags};
 
 // ---------------------------------------------------------------------------
 // HTTP and CSV helpers
@@ -722,6 +723,43 @@ async fn the_detailed_csv_marks_leave_holiday_and_rest(pool: sqlx::PgPool) {
 // ---------------------------------------------------------------------------
 // The controls on screen, per profile
 // ---------------------------------------------------------------------------
+
+/// The client router leaves a link to the browser when it carries
+/// `download`; without it, it looks for a page at the CSV's URL and shows
+/// "Página no encontrada.". Each "Generar" carries it, and what it points
+/// at is a file for who sees it and a refusal for anybody else.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_generar_links_download_their_report(pool: sqlx::PgPool) {
+    company(&pool).await;
+    let app = app(pool.clone());
+    let admin = login(&app, "admin@control.test").await;
+    let leader = login(&app, "lidia@control.test").await;
+    let collaborator = login(&app, "ana@control.test").await;
+    let now = instant(&pool, NEXT, "12:00").await;
+    let reports = format!("{}?periodo=diario&fecha={D}", export::REPORTS_HREF);
+
+    for session in [&admin, &leader] {
+        let body = page(&app, &reports, session).await;
+        let links = open_tags(&body, export::EXPORT_PATH);
+        assert_eq!(links.len(), 2, "one per report: {body}");
+        for (link, kind) in links.iter().zip(ReportKind::ALL) {
+            assert!(link.starts_with("<a "), "{link}");
+            assert_eq!(attr(link, "download"), Some(""), "{link}");
+            let href = attr(link, "href").unwrap().replace("&amp;", "&");
+            assert!(href.contains(&format!("tipo={}", kind.slug())), "{href}");
+            let (status, headers, body) = export(&app, &href, session, now).await;
+            assert_eq!(status, StatusCode::OK, "{href}: {body}");
+            let sent_as = headers[CONTENT_DISPOSITION].to_str().unwrap();
+            assert!(sent_as.starts_with("attachment; filename="), "{sent_as}");
+            assert_eq!(headers[CONTENT_TYPE], "text/csv; charset=utf-8");
+
+            let (status, _, body) = export(&app, &href, &collaborator, now).await;
+            assert_eq!((status, body.as_str()), (StatusCode::FORBIDDEN, DENIED));
+            let (status, _, _) = get(&app, &href, None, Some(now)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{href}");
+        }
+    }
+}
 
 #[sqlx::test(migrations = "./migrations")]
 async fn the_controls_show_for_admin_and_leader_and_never_for_a_collaborator(pool: sqlx::PgPool) {

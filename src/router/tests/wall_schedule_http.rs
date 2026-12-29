@@ -221,7 +221,7 @@ async fn refused(
 ) {
     let before = stored(&c.pool).await;
     let (status, text) = ask(&c.app, path, session, now, form).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}: {text}");
+    assert_eq!(status, crate::refusals::status_of(why), "{path}: {text}");
     assert!(text.contains(why), "{path} {form:?}: {why}: {text}");
     assert_eq!(stored(&c.pool).await, before, "{path} {form:?}");
 }
@@ -1193,7 +1193,7 @@ async fn a_reader_and_its_author_go_one_after_the_other(pool: sqlx::PgPool) {
     held.rollback().await.unwrap();
     assert_eq!(bodies(&answer(read).await.1), ["Otra"]);
     let (status, why) = answer(edit).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{why}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{why}");
     assert!(why.to_string().contains(CAME_OUT), "{why}");
     let page = feed(&c.app, &c.beto, DUE, None).await;
     assert_eq!(bodies(&page), ["Otra"]);

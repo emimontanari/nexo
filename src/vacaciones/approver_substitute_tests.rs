@@ -93,7 +93,7 @@ async fn a_substitute_in_force_decides_and_the_approver_does_not(pool: sqlx::PgP
     );
     assert!(row(&app, &otto, id).await.unwrap().can_decide);
     let (status, text) = decide(&app, &pedro, id).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
     assert!(text.contains(DENIED), "{text}");
     let (status, text) = decide(&app, &otto, id).await;
     assert_eq!(status, StatusCode::OK, "{text}");
@@ -151,7 +151,7 @@ async fn a_range_that_ended_changes_nothing(pool: sqlx::PgPool) {
     assert!(row(&app, &pedro, id).await.unwrap().can_decide);
     assert!(row(&app, &otto, id).await.is_none());
     let (status, text) = decide(&app, &otto, id).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
     assert!(text.contains(DENIED), "{text}");
 }
 
@@ -187,7 +187,7 @@ async fn the_substitute_does_not_decide_the_request_they_asked_for(pool: sqlx::P
     let pedro = login(&app, "pedro@nexo.test").await;
 
     let (status, text) = decide(&app, &lidia, id).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert!(
         text.contains("No podés resolver tu propia solicitud."),
         "{text}"
@@ -223,7 +223,7 @@ async fn the_substitute_annuls_what_the_covered_approver_approved(pool: sqlx::Pg
         ("reason", "Error de carga".to_owned()),
     ];
     let (status, text) = send(&app, crate::leaves::annul::AnnulLeave::PATH, &pairs, &pedro).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
     assert!(text.contains(DENIED), "{text}");
     let (status, text) = send(&app, crate::leaves::annul::AnnulLeave::PATH, &pairs, &otto).await;
     assert_eq!(status, StatusCode::OK, "{text}");
@@ -457,7 +457,7 @@ async fn a_role_that_is_not_a_decider_is_refused_everywhere(pool: sqlx::PgPool) 
     let id = pending(&pool, t.team.rita, (2, 3)).await;
     let raul = login(&app, "raul@nexo.test").await;
     let (status, text) = decide(&app, &raul, id).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
     let (status, _, text) = post(
         &app,
         super::detail::LeaveRequestDetail::PATH,
@@ -465,7 +465,7 @@ async fn a_role_that_is_not_a_decider_is_refused_everywhere(pool: sqlx::PgPool) 
         Some(&raul),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
     assert!(text.contains("No encontramos esa solicitud."), "{text}");
 }
 

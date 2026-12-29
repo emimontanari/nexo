@@ -9,14 +9,21 @@ async fn main() {
     // build arg) or "dev".
     let version = nexo::config::release_version(|name| std::env::var_os(name));
 
-    // `nexo version` and `nexo healthcheck` (see `subcommand`).
+    // `nexo setup`, `nexo version` and `nexo healthcheck` (see `setup` and
+    // `subcommand`).
     let arg = std::env::args().nth(1);
     let site_addr = || {
         get_configuration(None)
             .map(|conf| conf.leptos_options.site_addr)
             .map_err(|error| error.to_string())
     };
-    if let Some(exit) = subcommand(arg.as_deref(), &version, site_addr) {
+    let exit = if arg.as_deref() == Some("setup") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        Some(setup(&args, |name| std::env::var_os(name)).await)
+    } else {
+        subcommand(arg.as_deref(), &version, site_addr)
+    };
+    if let Some(exit) = exit {
         if let Some(line) = exit.stdout {
             println!("{line}");
         }
@@ -43,15 +50,9 @@ async fn main() {
     let addr = conf.leptos_options.site_addr;
     let leptos_options = conf.leptos_options;
 
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(config.db_pool_size)
-        .connect(&config.database_url)
+    let pool = migrated_pool(&config)
         .await
-        .expect("failed to connect to PostgreSQL (is `docker compose up -d db` running?)");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("failed to apply database migrations");
+        .unwrap_or_else(|failure| panic!("{failure}"));
 
     // Drop sessions that expired while the server was down.
     nexo::auth::ssr::purge_expired_sessions(&pool)
@@ -138,9 +139,70 @@ fn subcommand(
     }
 }
 
+/// `nexo setup` with the arguments after it, reading the configuration
+/// through `lookup` (see `nexo::setup`).
+#[cfg(feature = "ssr")]
+async fn setup(args: &[String], lookup: impl Fn(&str) -> Option<std::ffi::OsString>) -> Exit {
+    use nexo::setup::{parse, run, Command, HELP};
+
+    let result = async {
+        let command = parse(args)
+            .map_err(|reason| format!("nexo setup: {reason} La ayuda: nexo setup --help"))?;
+        if command == Command::Help {
+            return Ok(HELP.to_owned());
+        }
+        let config =
+            nexo::config::Config::for_startup(lookup).map_err(|failure| failure.message)?;
+        let pool = migrated_pool(&config)
+            .await
+            .map_err(|failure| format!("nexo setup: {failure}"))?;
+        run(
+            &pool,
+            command,
+            config.http.public_url.as_deref(),
+            chrono::Utc::now(),
+        )
+        .await
+        .map_err(|reason| format!("nexo setup: {reason}"))
+    };
+    match result.await {
+        Ok(text) => Exit {
+            code: 0,
+            stdout: Some(text),
+            stderr: None,
+        },
+        Err(reason) => Exit {
+            code: 1,
+            stdout: None,
+            stderr: Some(reason),
+        },
+    }
+}
+
+/// The pool of `config`'s database, with every pending migration applied;
+/// or why not (never the database's URL).
+#[cfg(feature = "ssr")]
+async fn migrated_pool(config: &nexo::config::Config) -> Result<sqlx::PgPool, String> {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(config.db_pool_size)
+        .connect(&config.database_url)
+        .await
+        .map_err(|error| {
+            format!(
+                "failed to connect to PostgreSQL (is `docker compose up -d db` running?): {error:?}"
+            )
+        })?;
+    sqlx::migrate!("./migrations")
+        .run(&pool)
+        .await
+        .map_err(|error| format!("failed to apply database migrations: {error:?}"))?;
+    Ok(pool)
+}
+
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
-    use super::{subcommand, Exit};
+    use super::{setup, subcommand, Exit};
+    use sqlx::ConnectOptions;
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpListener};
 
@@ -232,6 +294,93 @@ mod tests {
                 ),
             })
         );
+    }
+
+    fn args(line: &[&str]) -> Vec<String> {
+        line.iter().map(|arg| arg.to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn setup_help_and_a_wrong_line_read_no_configuration() {
+        let unused = |name: &str| panic!("{name} was read");
+        assert_eq!(
+            setup(&args(&["--help"]), unused).await,
+            Exit {
+                code: 0,
+                stdout: Some(nexo::setup::HELP.to_string()),
+                stderr: None,
+            }
+        );
+        assert_eq!(
+            setup(&args(&["--company"]), unused).await,
+            Exit {
+                code: 1,
+                stdout: None,
+                stderr: Some(
+                    "nexo setup: Falta el valor de --company. La ayuda: nexo setup --help"
+                        .to_string()
+                ),
+            }
+        );
+    }
+
+    /// From an empty database, as an operator runs it in production: it
+    /// applies the migrations, writes no demo data and refuses to run twice.
+    #[sqlx::test(migrations = false)]
+    async fn setup_prepares_an_empty_production_database_once(pool: sqlx::PgPool) {
+        let url = pool.connect_options().to_url_lossy().to_string();
+        let env = |name: &str| match name {
+            "NEXO_ENV" => Some("prod".into()),
+            "DATABASE_URL" => Some(url.clone().into()),
+            "NEXO_PUBLIC_URL" => Some("https://nexo.acme.test/".into()),
+            _ => None,
+        };
+        let line = args(&[
+            "--company",
+            "Acme SA",
+            "--admin-first-name",
+            "Ana",
+            "--admin-last-name",
+            "Ruiz",
+            "--admin-email",
+            "ana@acme.test",
+        ]);
+        let done = setup(&line, env).await;
+        assert_eq!((done.code, done.stderr), (0, None));
+        let output = done.stdout.unwrap();
+        let link = "\nhttps://nexo.acme.test/invitacion/";
+        assert_eq!(output.matches(link).count(), 1, "{output}");
+        assert_eq!(output.matches("/invitacion/").count(), 1, "{output}");
+
+        let again = setup(&line, env).await;
+        let reason = format!("nexo setup: {}", nexo::setup::ALREADY_SET_UP);
+        assert_eq!(
+            (again.code, again.stdout, again.stderr),
+            (1, None, Some(reason))
+        );
+        let names: Vec<(String, String)> = sqlx::query_as(
+            "SELECT o.name, u.email FROM organizations o \
+             LEFT JOIN users u ON u.tenant_id = o.id \
+             LEFT JOIN employees e ON e.tenant_id = o.id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(names, [("Acme SA".into(), "ana@acme.test".into())]);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn setup_says_why_the_database_cannot_be_used(pool: sqlx::PgPool) {
+        let mut url = pool.connect_options().to_url_lossy();
+        url.set_path("/no_existe");
+        let line = args(&["--reissue", "--admin-email", "ana@acme.test"]);
+        let env = |name: &str| (name == "DATABASE_URL").then(|| url.to_string().into());
+        let exit = setup(&line, env).await;
+        assert_eq!((exit.code, exit.stdout), (1, None));
+        let stderr = exit.stderr.unwrap();
+        assert!(stderr.starts_with("nexo setup: "), "{stderr}");
+        assert!(stderr.contains("no_existe"), "{stderr}");
+        assert!(!stderr.contains("postgres://"), "{stderr}");
     }
 
     #[test]

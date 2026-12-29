@@ -326,7 +326,7 @@ async fn a_refused_reply_writes_nothing(pool: sqlx::PgPool) {
                 ("body", body.as_str()),
             ];
             let (status, text) = ask(&app, AddComment::PATH, session.as_deref(), &form).await;
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{why}: {text}");
+            assert_eq!(status, crate::refusals::status_of(&why), "{why}: {text}");
             assert!(text.contains(&why), "{why}: {text}");
             assert_eq!(stored(&pool).await, before, "{why}");
         }
@@ -448,7 +448,7 @@ async fn a_reply_follows_the_rules_of_a_comment(pool: sqlx::PgPool) {
             (DeleteComment::PATH, None, SIGNED_OUT),
         ] {
             let (status, text) = change(path, of_ana, session).await;
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+            assert_eq!(status, crate::refusals::status_of(why), "{text}");
             assert!(text.contains(why), "{why}: {text}");
             assert_eq!(stored(&c.pool).await, before, "{kind}: {why}");
         }
@@ -630,7 +630,7 @@ async fn the_rest_is_only_for_who_reads_the_publication(pool: sqlx::PgPool) {
                 (None, SIGNED_OUT),
             ] {
                 let (status, text) = asked(session, hidden, comment).await;
-                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+                assert_eq!(status, crate::refusals::status_of(why), "{text}");
                 assert!(text.contains(why), "{kind}: {why}: {text}");
                 assert!(!text.contains("pañol"), "{text}");
             }
@@ -664,7 +664,7 @@ async fn the_rest_is_only_for_who_reads_the_publication(pool: sqlx::PgPool) {
         };
         takes(&c.app, &c.admin, &[sees]).await;
         let (status, text) = asked(Some(&c.beto), post, None).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+        assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
         assert!(text.contains(DENIED), "{kind}: {text}");
         // Reading asks for no permission to comment.
         takes(&c.app, &c.admin, &[Permission::WallReact]).await;
@@ -933,7 +933,7 @@ async fn a_reply_that_comes_after_the_deletion_is_refused(pool: sqlx::PgPool) {
     let (status, text) = answer(delete).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let (status, text) = answer(reply).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
     assert!(text.contains(GONE), "{text}");
     assert_eq!(stored(&c.pool).await, Vec::<String>::new());
 }

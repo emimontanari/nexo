@@ -242,7 +242,7 @@ async fn a_revoked_permission_leaves_the_collaborators_screens_until_granted_bac
         let response = form_post(app.clone(), endpoint, call_body, Some(&ana)).await;
         assert_eq!(
             response.status(),
-            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::FORBIDDEN,
             "{key} revoked: {endpoint}"
         );
         let text = body_text(response).await;
