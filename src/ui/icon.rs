@@ -27,7 +27,8 @@
 //! screen's `shield-check`, `lock` and `user-x`, the access links'
 //! `link`, `key` and `circle-check`, and the create-user wizard's
 //! `eye-off`, from the one of
-//! `design/usuarios-roles-ajustes/`, with the same caveat.
+//! `design/usuarios-roles-ajustes/`, and the reactions' `smile-plus` from the
+//! one of `design/muro-interaccion/`, with the same caveat.
 
 use leptos::prelude::*;
 
@@ -179,6 +180,8 @@ lucide_icons! {
     Pin => "pin", r#"<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>"#;
     /// Desfijar una publicación.
     PinOff => "pin-off", r#"<path d="M12 17v5"/><path d="M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89"/><path d="m2 2 20 20"/><path d="M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11"/>"#;
+    /// Elegir una reacción.
+    SmilePlus => "smile-plus", r#"<path d="M22 11v1a10 10 0 1 1-9-10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01"/><path d="M15 9h.01"/><path d="M16 5h6"/><path d="M19 2v6"/>"#;
     /// Tipo de licencia: vacaciones (Lucide `tree-palm`, antes `palmtree`).
     TreePalm => "tree-palm", r#"<path d="M13 8c0-2.76-2.46-5-5.5-5S2 5.24 2 8h2l1-1 1 1h4"/><path d="M13 7.14A5.82 5.82 0 0 1 16.5 6c3.04 0 5.5 2.24 5.5 5h-3l-1-1-1 1h-3"/><path d="M5.89 9.71c-2.15 2.15-2.3 5.47-.35 7.43l4.24-4.25.7-.7.71-.71 2.12-2.12c-1.95-1.96-5.27-1.8-7.42.35"/><path d="M11 15.5c.5 2.5-.17 4.5-1 6.5h4c2-5.5-.5-12-1-14"/>"#;
     /// Tipo de licencia: enfermedad.
@@ -363,7 +366,7 @@ mod tests {
 
     #[test]
     fn every_icon_renders_non_empty_shapes() {
-        assert_eq!(IconName::ALL.len(), 89);
+        assert_eq!(IconName::ALL.len(), 90);
         assert!(IconName::ALL.contains(&IconName::ArrowRight));
         assert_eq!(IconName::ArrowRight.slug(), "arrow-right");
         let mut slugs = std::collections::HashSet::new();

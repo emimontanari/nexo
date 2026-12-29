@@ -183,6 +183,12 @@ async fn the_page_has_the_first_ones_and_the_rest_comes_in_pages(pool: sqlx::PgP
             assert!(!html.contains(" de 25<"), "{path}: {html}");
             assert!(!html.contains("Volver arriba"), "{path}: {html}");
             assert!(!html.contains("No hay más"), "{path}");
+            // Its own room is all there is between it and the last card: the
+            // box of the list and it does not space them.
+            if kind == "news" {
+                let list = html.find(r#"<ul class="space-y-4">"#).expect("the news");
+                assert!(html[..list].ends_with("<div>"), "{path}: {html}");
+            }
             // Nothing else is sent with it.
             for body in &rest[10..] {
                 assert!(!html.contains(body.as_str()), "{path}: {body}");
@@ -275,7 +281,8 @@ async fn the_wall_and_the_news_have_the_same_card(pool: sqlx::PgPool) {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO post_reactions (tenant_id, post_id, employee_id) VALUES ($1, $2, $3)",
+            "INSERT INTO post_reactions (tenant_id, post_id, employee_id, kind) \
+             VALUES ($1, $2, $3, 'like')",
         )
         .bind(DEMO_ORG_ID)
         .bind(id)

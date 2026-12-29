@@ -46,9 +46,20 @@ impl Fixture {
         in_session(&self.pool, token, || delete_comment(id.to_string())).await
     }
 
-    /// The comments of `post`, as `who` reads them.
+    /// The comments of `post`, as `who` reads them: those of the feed and
+    /// the ones after them.
     async fn comments(&self, who: Situation, post: Uuid) -> Vec<CommentView> {
-        self.read(who, post).await.comments
+        let Thread { mut rows, next, .. } = self.read(who, post).await.comments;
+        let (token, mut next) = (&self.w.get(who).token, next);
+        while let Some(after) = next {
+            let more = in_session(&self.pool, token, || {
+                more_comments(post.to_string(), None, after)
+            });
+            let more = more.await.unwrap();
+            rows.extend(more.rows);
+            next = more.next;
+        }
+        rows
     }
 
     /// Every row but the comment `id`, and what an edit leaves of it.
@@ -232,6 +243,40 @@ async fn whoever_moderates_deletes_the_comments_of_others(pool: sqlx::PgPool) {
     }
 }
 
+/// Whoever comments is told the comment as the feed says it to them: the
+/// page shows it when the feed cannot be read again.
+#[sqlx::test]
+async fn a_new_comment_is_answered_as_the_feed_says_it(pool: sqlx::PgPool) {
+    use leptos::serde_json::to_value;
+    let f = Fixture::new(&pool).await;
+    // Whatever the hour, it is not that of the database.
+    sqlx::query("UPDATE organizations SET time_zone = 'Pacific/Kiritimati' WHERE id = $1")
+        .bind(f.w.a)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for kind in ["post", "news"] {
+        let post = f.publication(kind, false).await;
+        for who in [ANA, BETO] {
+            let token = &f.w.get(who).token;
+            let answer = in_session(&pool, token, || {
+                add_comment(post.to_string(), "  Muy\nbien ".into(), None)
+            });
+            let answer = to_value(answer.await.unwrap()).unwrap();
+            let id = &answer["id"];
+            let read = to_value(f.comments(who, post).await).unwrap();
+            let read = read.as_array().unwrap();
+            let same: Vec<_> = read.iter().filter(|one| one["id"] == *id).collect();
+            assert_eq!(same, [&answer], "{kind}: {read:?}");
+            assert_eq!(answer["body"], "Muy\nbien", "{kind}");
+            assert_eq!(
+                (&answer["own"], &answer["editable"]),
+                (&true.into(), &true.into())
+            );
+        }
+    }
+}
+
 /// Editing asks for what commenting asks for today; deleting one's own asks
 /// for nothing.
 #[sqlx::test]
@@ -297,7 +342,9 @@ async fn an_edited_comment_is_required_and_has_a_limit(pool: sqlx::PgPool) {
     let whole = f.stored().await;
     let add = |body: String| {
         let token = &f.w.get(BETO).token;
-        in_session(&f.pool, token, move || add_comment(post.to_string(), body))
+        in_session(&f.pool, token, move || {
+            add_comment(post.to_string(), body, None)
+        })
     };
     for (body, why) in [
         (String::new(), "El comentario no puede estar vacío."),
@@ -356,9 +403,11 @@ async fn the_comments_keep_their_order(pool: sqlx::PgPool) {
     let first = f.comment_of(post).await;
     let author = &f.w.get(BETO).token;
     for body in ["Dos", "Tres", "Cuatro", "Cinco"] {
-        in_session(&pool, author, || add_comment(post.to_string(), body.into()))
-            .await
-            .unwrap();
+        in_session(&pool, author, || {
+            add_comment(post.to_string(), body.into(), None)
+        })
+        .await
+        .unwrap();
     }
     sqlx::query(
         "UPDATE post_comments SET created_at = CASE WHEN id = $1 \

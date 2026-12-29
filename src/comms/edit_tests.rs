@@ -43,7 +43,10 @@ impl Fixture {
     ) -> Result<(), ServerFnError> {
         let token = &self.w.get(who).token;
         let (body, title) = (body.to_owned(), title.map(str::to_owned));
-        in_session(&self.pool, token, || edit_post(id.to_string(), body, title)).await
+        let edit = || edit_post(id.to_string(), body, title, None);
+        let edited = in_session(&self.pool, token, edit).await?;
+        assert_eq!(edited, None, "it has no poll");
+        Ok(())
     }
 
     /// The feed of `kind` as `who` reads it.
@@ -129,7 +132,7 @@ async fn its_author_edits_it_and_nobody_else(pool: sqlx::PgPool, kind: &str) {
         ("signed out", "no-session".into(), SIGNED_OUT),
     ] {
         let answer = in_session(&pool, &token, || {
-            edit_post(id.to_string(), "Otra cosa".into(), None)
+            edit_post(id.to_string(), "Otra cosa".into(), None, None)
         })
         .await;
         assert_eq!(refusal(answer), why, "{who}");
@@ -139,7 +142,7 @@ async fn its_author_edits_it_and_nobody_else(pool: sqlx::PgPool, kind: &str) {
     assert_eq!(refusal(answer), GONE);
     let token = session(Situation::Plain);
     let answer = in_session(&pool, &token, || {
-        edit_post("no-es-un-id".into(), "Chau".into(), None)
+        edit_post("no-es-un-id".into(), "Chau".into(), None, None)
     })
     .await;
     assert_eq!(refusal(answer), "Id inválido.");
@@ -162,7 +165,7 @@ async fn its_author_edits_it_and_nobody_else(pool: sqlx::PgPool, kind: &str) {
         assert_eq!(read.own, who == Situation::Plain, "{who:?}");
         assert_eq!(read.editable, read.own, "{who:?}");
         assert_eq!(read.audience, f.read(who, other).await.audience, "{who:?}");
-        assert_eq!((read.comments.len(), read.reaction_count), (1, 2));
+        assert_eq!((read.comments.rows.len(), read.reaction_count()), (1, 2));
         assert_eq!(read.created_label, before.created_label);
         assert!(!f.read(who, other).await.edited, "only the edited one");
     }
@@ -233,7 +236,13 @@ async fn an_author_who_may_no_longer_publish_does_not_edit(pool: sqlx::PgPool) {
     for id in ids {
         let answer = f.edit(Situation::Plain, id, "Chau", None).await;
         assert_eq!(refusal(answer), SIGNED_OUT);
-        let answer = ssr::edit_post_for(&pool, &ana, &grants, id, "Chau", None).await;
+        let edit = ssr::Edit {
+            body: "Chau",
+            title: None,
+            poll: None,
+            now: chrono::DateTime::UNIX_EPOCH,
+        };
+        let answer = ssr::edit_post_for(&pool, &ana, &grants, id, edit).await;
         assert_eq!(refusal(answer), "Tu legajo no está activo.");
         assert_eq!(f.stored().await, whole);
     }
@@ -437,9 +446,14 @@ fn news_item() -> PostView {
         pinned: false,
         created_label: "04/12 11:05".into(),
         edited: true,
-        reaction_count: 0,
-        reacted_by_me: false,
-        comments: Vec::new(),
+        reactions: Vec::new(),
+        my_reaction: None,
+        comment_count: 0,
+        views: 0,
+        readers: false,
+        unseen: false,
+        poll: None,
+        comments: Thread::default(),
     }
 }
 
@@ -457,17 +471,20 @@ fn news_card(post: PostView, setup: impl FnOnce(EditUi)) -> String {
 #[test]
 fn a_comment_of_a_news_item_is_edited_in_its_place() {
     let mut post = news_item();
-    post.comments = vec![CommentView {
+    post.comments.rows = vec![CommentView {
         id: Uuid::from_u128(70),
+        seq: 1,
+        parent: None,
         author_name: "Ana Ríos".into(),
         body: "Muy bien".into(),
         created_label: "05/12 10:00".into(),
         own: true,
         editable: true,
         edited: false,
+        replies: Thread::default(),
     }];
     let item = Target::Comment {
-        comment: post.comments[0].clone(),
+        comment: post.comments.rows[0].clone(),
         post: post.id,
         pinned: false,
     };

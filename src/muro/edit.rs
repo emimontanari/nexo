@@ -5,10 +5,10 @@
 //! ([`PostEditor`], [`CommentEditor`]) in the place of its text.
 //!
 //! The page holds [`EditUi`], what is being written, outside the feed: a
-//! re-fetch rebuilds the cards and loses none of it. There is one editor at
-//! a time, and one with something not saved stays until it is saved or
-//! cancelled. When the feed cannot be read again after saving, what was saved
-//! goes on screen all the same ([`EditUi::not_read`]). Who may edit what is
+//! re-fetch rebuilds the cards that changed and loses none of it. There is one
+//! editor at a time, and one with something not saved stays until it is saved
+//! or cancelled. When the feed cannot be read again after saving, what was saved
+//! goes on screen all the same ([`EditUi::take_unread`]). Who may edit what is
 //! the server's answer ([`crate::comms::edit_post`] and
 //! [`crate::comms::edit_comment`]).
 
@@ -18,14 +18,20 @@ use leptos::prelude::*;
 use leptos::web_sys;
 use uuid::Uuid;
 
-use super::delete::{focus, DeleteUi};
+use super::delete::DeleteUi;
+use super::focus::focus;
+use super::poll::votes_label;
+use super::poll_form::{PollDraft, PollFields};
+use super::refusal::{refused, why};
 use super::target::Target;
-use crate::attendance::clock::refusal_text;
-use crate::comms::{edit_comment, edit_post, same_text};
+use crate::comms::{edit_comment, edit_post, same_text, PollView, POLL_CLOSED, POLL_VOTED};
 use crate::ui::{Button, ButtonSize, ButtonType, ButtonVariant, TextField};
 
 /// Id of the text of the editor (there is one at a time).
 const TEXT_ID: &str = "publicacion-editar-texto";
+/// Those of its answers.
+const SAVE_ID: &str = "publicacion-editar-guardar";
+const CANCEL_ID: &str = "publicacion-editar-cancelar";
 
 /// The longest text of a publication or a comment, as the composers have it.
 const MAX_BODY: usize = 2000;
@@ -40,9 +46,11 @@ pub(crate) struct EditUi {
     editing: RwSignal<Option<Target>>,
     title: RwSignal<String>,
     body: RwSignal<String>,
+    /// The poll of a publication, while the server lets it be edited.
+    poll: PollDraft,
     busy: RwSignal<bool>,
-    /// Saved: the editor stays until the feed brings the card with the new
-    /// text ([`Self::settled`]), so the old one is not seen again.
+    /// Saved: the editor stays until the feed is on screen with the new text
+    /// ([`Self::settled`]), so the old one is not seen again.
     saved: RwSignal<bool>,
     /// What was saved since the feed was last read, as it says now.
     unread: RwSignal<Vec<Target>>,
@@ -71,6 +79,7 @@ impl EditUi {
             editing: RwSignal::new(None),
             title: RwSignal::new(String::new()),
             body: RwSignal::new(String::new()),
+            poll: PollDraft::of_editor(waiting),
             busy,
             saved,
             unread: RwSignal::new(Vec::new()),
@@ -87,18 +96,10 @@ impl EditUi {
         }
     }
 
-    /// For the card of the publication or the comment `id`, as it is built:
-    /// whether it shows the editor. Not in the arena of the card, which a
-    /// re-fetch clears while the card is still on the page and reads it.
+    /// For the card of the publication or the comment `id`: whether it shows
+    /// the editor. Not in the arena of the card, which a re-fetch clears
+    /// while the card is still on the page and reads it.
     pub fn card(self, id: Uuid) -> ArcMemo<bool> {
-        // It may run with the card of before still on the page: what this
-        // changes, that one reads.
-        Effect::new(move |_| {
-            self.settled(id);
-            if let Some(button) = self.page.back(id) {
-                request_animation_frame(move || focus(&button));
-            }
-        });
         ArcMemo::new(move |_| self.is(id))
     }
 
@@ -134,6 +135,11 @@ impl EditUi {
         let item = item.into();
         self.title.set(item.title().unwrap_or_default().to_owned());
         self.body.set(item.body().to_owned());
+        let poll = item.poll();
+        match poll.and_then(|poll| poll.written().zip(poll.editing.as_ref())) {
+            Some((poll, editing)) => self.poll.load(poll, editing.clock.today),
+            None => self.poll.reset(),
+        }
         self.saved.set(false);
         self.failed.set(None);
         self.editing.set(Some(item));
@@ -180,6 +186,15 @@ impl EditUi {
                 !same_text(&body, item.body())
                     || !same_text(&title, item.title().unwrap_or_default())
             })
+        }) || self.asks_other()
+    }
+
+    /// Whether its poll is not as it was, when it may be edited.
+    fn asks_other(self) -> bool {
+        self.editing.with(|item| {
+            let poll = item.as_ref().and_then(Target::poll);
+            let written = poll.and_then(PollView::written);
+            written.is_some_and(|poll| self.poll.is_other(&poll))
         })
     }
 
@@ -189,9 +204,24 @@ impl EditUi {
         let titled = self
             .editing
             .with(|item| item.as_ref().is_some_and(|item| item.title().is_some()));
-        let blank =
-            self.body.read().trim().is_empty() || (titled && self.title.read().trim().is_empty());
-        !blank && self.changed()
+        let asks = |item: &Option<Target>| item.as_ref().is_some_and(|item| item.poll().is_some());
+        let blank = (self.body.read().trim().is_empty() && !self.editing.with(asks))
+            || (titled && self.title.read().trim().is_empty());
+        !blank && self.poll.missing().is_none() && self.changed()
+    }
+
+    /// Somebody voted, or it closed, since the editor opened: the poll is as
+    /// it was, to read, and the text goes on.
+    fn lock_poll(self) {
+        self.poll.reset();
+        self.editing.update(|item| {
+            if let Some(Target::Post(post)) = item {
+                post.poll = post.poll.take().map(|poll| PollView {
+                    editing: None,
+                    ..poll
+                });
+            }
+        });
     }
 
     fn save(self) {
@@ -203,13 +233,15 @@ impl EditUi {
         };
         let title = item.title().map(|_| self.title.get_untracked());
         let body = self.body.get_untracked();
+        // Only when it changed: a vote does not keep the text from it.
+        let poll = untrack(move || self.asks_other().then(|| self.poll.field()));
         self.busy.set(true);
         self.failed.set(None);
         leptos::task::spawn_local(async move {
             let id = item.id().to_string();
             let result = match item {
-                Target::Post(_) => edit_post(id, body, title).await,
-                Target::Comment { .. } => edit_comment(id, body).await,
+                Target::Post(_) => edit_post(id, body, title, poll).await,
+                Target::Comment { .. } => edit_comment(id, body).await.map(|()| None),
             };
             // The page may be gone when the answer arrives.
             if self.busy.try_set(false).is_some() {
@@ -221,15 +253,16 @@ impl EditUi {
         });
     }
 
-    /// Takes the answer to the edit; the id of what gets the focus, unless
-    /// the card itself does when it is back.
-    fn answered(self, result: Result<(), ServerFnError>) -> Option<&'static str> {
+    /// Takes the answer to the edit, with the poll of a publication that has
+    /// one; the id of what gets the focus, unless the card itself does when it
+    /// is back.
+    fn answered(self, result: Result<Option<PollView>, ServerFnError>) -> Option<&'static str> {
         let item = self.editing.get_untracked()?;
         match result {
-            Ok(()) => {
+            Ok(poll) => {
                 self.saved.set(true);
                 let (title, body) = (self.title.get_untracked(), self.body.get_untracked());
-                let now = item.clone().saying(&title, &body);
+                let now = item.clone().saying(&title, &body, poll);
                 self.unread.update(|unread| unread.push(now));
                 self.page.awaits(&item);
                 self.page.reload();
@@ -241,10 +274,14 @@ impl EditUi {
             }
             Err(err) if item.is_gone(&err) => {
                 self.close();
-                self.page.gone(&item, true)
+                self.page.gone(&item, true);
+                None
             }
             Err(err) => {
-                self.failed.set(Some(refusal_text(&err)));
+                if matches!(refused(&err).as_deref(), Some(POLL_VOTED | POLL_CLOSED)) {
+                    self.lock_poll();
+                }
+                self.failed.set(Some(why(&err)));
                 Some(TEXT_ID)
             }
         }
@@ -255,13 +292,13 @@ impl EditUi {
         self.unread.set(Vec::new());
     }
 
-    /// The feed could not be read again: what was saved since it was, for
-    /// its cards to be built with it, which closes the editor
+    /// The feed could not be read again: takes what was saved since it was,
+    /// once, for its cards to be built with it, which closes the editor
     /// ([`Self::settled`]). A comment is said to be saved here too: the page
     /// also says that it is not up to date.
-    pub(super) fn not_read(self) -> Vec<Target> {
+    pub(super) fn take_unread(self) -> Vec<Target> {
         let saved = self.unread.get_untracked();
-        self.read();
+        self.unread.set(Vec::new());
         if saved
             .iter()
             .any(|item| matches!(item, Target::Comment { .. }))
@@ -271,10 +308,10 @@ impl EditUi {
         saved
     }
 
-    /// Closes the editor when the card of `id`, just built, is the one that
-    /// was saved.
-    fn settled(self, id: Uuid) {
-        if self.saved.get_untracked() && untrack(move || self.is(id)) {
+    /// The feed is on screen as it was read, or as it was saved, since the
+    /// last change: closes the editor of one that was saved.
+    pub(super) fn settled(self) {
+        if self.saved.get_untracked() {
             self.close();
         }
     }
@@ -339,10 +376,68 @@ fn EditorFailure(ui: EditUi) -> impl IntoView {
     }
 }
 
+/// The poll of the publication being edited, in the box of the design: its
+/// fields, while nobody voted.
+#[component]
+fn EditorPoll(ui: EditUi, poll: PollView) -> impl IntoView {
+    let Some(editing) = poll.editing.clone() else {
+        return view! { <LockedPoll poll/> }.into_any();
+    };
+    let draft = ui.poll;
+    view! {
+        <div
+            role="group"
+            aria-label="Encuesta"
+            class="flex flex-col gap-3 rounded-card bg-surface-muted p-4"
+        >
+            <PollFields draft zone=editing.clock.zone/>
+            // Why it cannot be saved yet.
+            <p aria-live="polite" class="text-sm text-ink-muted">
+                {move || draft.missing()}
+            </p>
+        </div>
+    }
+    .into_any()
+}
+
+/// One that stays as it is, and why; when the last attempt found out, that
+/// says it.
+#[component]
+fn LockedPoll(poll: PollView) -> impl IntoView {
+    let why = if poll.total > 0 {
+        let votes = votes_label(poll.total);
+        Some(format!(
+            "Ya hay {votes}: las opciones no se pueden cambiar."
+        ))
+    } else {
+        let closed = "La encuesta ya cerró: las opciones no se pueden cambiar.";
+        poll.closed.then(|| closed.to_owned())
+    };
+    view! {
+        <div class="flex flex-col gap-3 rounded-card bg-surface-muted p-4 [overflow-wrap:anywhere]">
+            <p class="text-sm font-medium text-ink">{poll.question}</p>
+            <ul class="text-sm text-ink-muted">
+                {poll
+                    .options
+                    .into_iter()
+                    .map(|option| view! { <li>{option.text}</li> })
+                    .collect_view()}
+            </ul>
+            {why.map(|why| view! { <p class="text-sm text-ink-muted">{why}</p> })}
+        </div>
+    }
+}
+
 /// The text of the publication being edited, in the place it has in its
-/// card, and the title of a news item that has one. Escape cancels.
+/// card, the title of a news item that has one and the poll of a wall post
+/// that has one. Escape cancels.
 #[component]
 pub(crate) fn PostEditor(ui: EditUi) -> impl IntoView {
+    // Not in the arena of the card, as [`EditUi::card`].
+    let poll = ArcMemo::new(move |_| {
+        let poll = |item: &Option<Target>| item.as_ref().and_then(Target::poll).cloned();
+        ui.editing.with(poll)
+    });
     let titled = ui
         .editing
         .with_untracked(|item| item.as_ref().is_some_and(|item| item.title().is_some()));
@@ -370,6 +465,7 @@ pub(crate) fn PostEditor(ui: EditUi) -> impl IntoView {
                     }}
                 </p>
             </div>
+            {move || poll.get().map(|poll| view! { <EditorPoll ui poll/> })}
             <EditorFailure ui/>
             // The answers, as big as a finger on a phone.
             <div class="flex flex-wrap items-center gap-2">
@@ -380,6 +476,7 @@ pub(crate) fn PostEditor(ui: EditUi) -> impl IntoView {
                     variant=ButtonVariant::Text
                     disabled=ui.waiting
                     class="flex-1 max-sm:h-11 sm:flex-none"
+                    attr:id=CANCEL_ID
                     on:click=move |_| ui.cancel()
                 >
                     "Cancelar"
@@ -388,6 +485,7 @@ pub(crate) fn PostEditor(ui: EditUi) -> impl IntoView {
                     kind=ButtonType::Submit
                     disabled=ui.blocked
                     class="flex-1 max-sm:h-11 sm:flex-none"
+                    attr:id=SAVE_ID
                 >
                     "Guardar cambios"
                 </Button>
@@ -412,6 +510,7 @@ pub(crate) fn CommentEditor(ui: EditUi) -> impl IntoView {
                     size=ButtonSize::Sm
                     disabled=ui.blocked
                     class="flex-1 max-sm:h-11 sm:flex-none"
+                    attr:id=SAVE_ID
                 >
                     "Guardar"
                 </Button>
@@ -420,6 +519,7 @@ pub(crate) fn CommentEditor(ui: EditUi) -> impl IntoView {
                     size=ButtonSize::Sm
                     disabled=ui.waiting
                     class="flex-1 max-sm:h-11 sm:flex-none"
+                    attr:id=CANCEL_ID
                     on:click=move |_| ui.cancel()
                 >
                     "Cancelar"
@@ -432,12 +532,18 @@ pub(crate) fn CommentEditor(ui: EditUi) -> impl IntoView {
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
-    use crate::comms::{CommentView, FeedPage, PostView};
+    use chrono::NaiveDate;
+
+    use crate::comms::{
+        CommentView, FeedPage, NewPoll, PollEditing, PollOption, PostView, Reaction, ReactionCount,
+        Thread,
+    };
     use crate::muro::delete::{DeleteDialog, TITLE_ID};
     use crate::muro::feed::{Feed, FeedUi};
     use crate::muro::pages::FeedStale;
     use crate::muro::target::comments_button_id;
-    use crate::test_support::{has_class, nesting_violations, open_tags};
+    use crate::muro::CompanyClock;
+    use crate::test_support::{attr, has_class, nesting_violations, open_tags};
 
     fn post(kind: &str, title: Option<&str>) -> PostView {
         PostView {
@@ -454,9 +560,14 @@ mod tests {
             pinned: false,
             created_label: "hoy".into(),
             edited: false,
-            reaction_count: 0,
-            reacted_by_me: false,
-            comments: Vec::new(),
+            reactions: Vec::new(),
+            my_reaction: None,
+            comment_count: 0,
+            views: 0,
+            readers: false,
+            unseen: false,
+            poll: None,
+            comments: Thread::default(),
         }
     }
 
@@ -517,6 +628,192 @@ mod tests {
                     "{draft:?}"
                 );
             }
+        });
+    }
+
+    /// A publication with a poll that `total` people voted, `closed` or not,
+    /// and that its author may edit when `editable`.
+    fn asking(total: i64, closed: bool, editable: bool) -> PostView {
+        let option = |n: u128, text: &str| PollOption {
+            id: Uuid::from_u128(n),
+            text: text.into(),
+            votes: None,
+        };
+        let clock = CompanyClock {
+            today: "2026-12-28".parse().unwrap(),
+            zone: "Hora de Buenos Aires (GMT-3)".into(),
+        };
+        let mut item = post("post", None);
+        item.poll = Some(PollView {
+            question: "¿Dónde?".into(),
+            options: vec![option(1, "Terraza"), option(2, "Bar")],
+            closes: Some("29/12 a las 18:00".into()),
+            closed,
+            mine: None,
+            total,
+            editing: editable.then(|| PollEditing {
+                closes: Some("2026-12-29T18:00".into()),
+                clock,
+            }),
+        });
+        item
+    }
+
+    /// With a poll that somebody voted, or closed, the text may be left
+    /// blank, and the question and the options are there to read, with why
+    /// they stay; without one, nothing of that.
+    #[test]
+    fn of_a_poll_that_was_voted_or_closed_only_the_text_is_edited() {
+        for (total, closed, why) in [
+            (
+                0,
+                true,
+                "La encuesta ya cerró: las opciones no se pueden cambiar.",
+            ),
+            (
+                1,
+                false,
+                "Ya hay 1 voto: las opciones no se pueden cambiar.",
+            ),
+            (
+                24,
+                true,
+                "Ya hay 24 votos: las opciones no se pueden cambiar.",
+            ),
+        ] {
+            page(|ui, _| {
+                ui.open(asking(total, closed, false));
+                ui.body.set(String::new());
+                let html = editor(ui);
+                assert!(!disabled(&html, "Guardar cambios"), "{html}");
+                for said in [">¿Dónde?</p>", "<li>Terraza</li>", "<li>Bar</li>", why] {
+                    assert!(html.contains(said), "{said}: {html}");
+                }
+                assert_eq!(open_tags(&html, "<input"), Vec::<&str>::new());
+            });
+        }
+        page(|ui, _| {
+            ui.open(post("post", None));
+            assert!(!editor(ui).contains("no se pueden cambiar"));
+        });
+    }
+
+    /// The values of the fields of the poll, in order.
+    fn values(html: &str) -> Vec<String> {
+        let fields = open_tags(html, r#"id="publicacion-editar-encuesta"#).into_iter();
+        fields
+            .filter_map(|tag| attr(tag, "value").map(str::to_owned))
+            .collect()
+    }
+
+    /// While nobody voted, the question, the options and the closing are
+    /// there to be changed, as the composer has them; what could not be
+    /// published is not saved, and why is said.
+    #[test]
+    fn a_poll_that_nobody_voted_is_edited_with_its_text() {
+        page(|ui, _| {
+            ui.open(asking(0, false, true));
+            let html = editor(ui);
+            let was = ["¿Dónde?", "Terraza", "Bar", "2026-12-29", "18:00"];
+            assert_eq!(values(&html), was);
+            let zone = "Hora de Buenos Aires (GMT-3), la de la empresa.";
+            assert!(html.contains(zone), "{html}");
+            assert!(html.contains("Agregar opción</button>"), "{html}");
+            for no in ["Quitar encuesta", "no se pueden cambiar"] {
+                assert!(!html.contains(no), "{no}: {html}");
+            }
+            assert!(disabled(&html, "Guardar cambios"), "as it was: {html}");
+            assert!(!untrack(move || ui.asks_other()));
+
+            let question = open_tags(&html, r#"value="¿Dónde?""#)[0];
+            assert_eq!(attr(question, "maxlength"), Some("200"), "{question}");
+            let today = open_tags(&html, r#"type="date""#)[0];
+            assert_eq!(attr(today, "min"), Some("2026-12-28"), "{today}");
+            let changed = |question: &str, options: [&str; 2]| NewPoll {
+                question: question.into(),
+                options: options.map(str::to_owned).to_vec(),
+                closes: None,
+            };
+            let day = "2026-12-28".parse().unwrap();
+            for (poll, lacks) in [
+                (changed("¿Y ahora?", ["Terraza", "Bar"]), None),
+                (changed("¿Dónde?", ["Terraza", "Patio"]), None),
+                (changed("¿Dónde?", ["Terraza", "Bar"]), None),
+                (
+                    changed(" ", ["Terraza", "Bar"]),
+                    Some("Falta la pregunta de la encuesta."),
+                ),
+                (
+                    changed("¿Dónde?", ["Bar", "bar"]),
+                    Some("La encuesta tiene opciones repetidas."),
+                ),
+            ] {
+                ui.poll.load(poll, day);
+                let html = editor(ui);
+                assert_eq!(disabled(&html, "Guardar cambios"), lacks.is_some());
+                assert!(lacks.is_none_or(|why| html.contains(why)), "{html}");
+                assert!(untrack(move || ui.asks_other()));
+            }
+            // Nothing of it is lost for another card, nor written while it
+            // is on its way.
+            ui.open(post("news", Some("Otra")));
+            assert!(ui.is(Uuid::from_u128(7)));
+            ui.busy.set(true);
+            let html = editor(ui);
+            for field in open_tags(&html, "<input") {
+                assert!(field.contains(" disabled"), "{field}");
+            }
+            assert!(disabled(&html, "Agregar opción"), "{html}");
+        });
+    }
+
+    /// Somebody voted, or it closed, while it was edited: it is said, the poll
+    /// is as it was, to read, and what was written of the text is saved on
+    /// its own.
+    #[test]
+    fn a_poll_voted_meanwhile_is_not_edited_and_the_text_stays() {
+        for refusal in [
+            "Ya hay votos: la encuesta no se puede cambiar.",
+            "La encuesta ya cerró.",
+        ] {
+            page(|ui, refresh| {
+                ui.open(asking(0, false, true));
+                ui.body.set("Son 418 casos".into());
+                ui.poll.load(NewPoll::default(), NaiveDate::default());
+                let answer = Err(ServerFnError::new(refusal));
+                assert_eq!(ui.answered(answer), Some(TEXT_ID));
+                let html = editor(ui);
+                let alert = html.find(r#"role="alert""#).expect("the refusal");
+                assert!(html[alert..].contains(refusal), "{html}");
+                assert_eq!(values(&html), Vec::<String>::new());
+                for said in [
+                    ">¿Dónde?</p>",
+                    "<li>Terraza</li>",
+                    "Son 418 casos</textarea>",
+                ] {
+                    assert!(html.contains(said), "{said}: {html}");
+                }
+                assert!(!disabled(&html, "Guardar cambios"), "{html}");
+                assert!(!untrack(move || ui.asks_other()), "only the text");
+                assert_eq!(refresh.get_untracked(), 0);
+            });
+        }
+    }
+
+    /// Saved, the poll is on screen as the server answered it, though the feed
+    /// cannot be read again.
+    #[test]
+    fn a_saved_poll_is_on_screen_though_the_feed_cannot_be_read_again() {
+        feed(false, vec![asking(0, false, true)], |ui| {
+            ui.editing.open(asking(0, false, true));
+            let mut now = asking(0, false, true).poll.unwrap();
+            now.question = "¿Y ahora?".into();
+            now.options[0].id = Uuid::from_u128(11);
+            assert_eq!(ui.editing.answered(Ok(Some(now.clone()))), None);
+            not_read_again(ui);
+            let shown = ui.pages.on_screen().expect("with what was saved");
+            assert_eq!(shown.rows[0].poll.as_ref(), Some(&now));
+            assert!(shown.rows[0].edited);
         });
     }
 
@@ -596,7 +893,7 @@ mod tests {
             }
             ui.open(post("post", None));
             ui.body.set("Son 418 casos".into());
-            ui.answered(Ok(()));
+            ui.answered(Ok(None));
             ui.open(other.clone());
             assert!(ui.is(second) && ui.body.get_untracked() == "Son 412\ncasos");
             // The title is a draft too.
@@ -607,24 +904,23 @@ mod tests {
     }
 
     #[test]
-    fn once_saved_it_waits_for_the_card_with_the_new_text() {
+    fn once_saved_it_waits_for_the_feed_with_the_new_text() {
         page(|ui, refresh| {
             let id = Uuid::from_u128(7);
             ui.open(post("post", None));
             ui.body.set("Son 418 casos".into());
-            ui.settled(id);
+            ui.settled();
             assert!(ui.is(id), "not saved yet");
-            assert_eq!(ui.answered(Ok(())), None);
+            assert_eq!(ui.answered(Ok(None)), None);
             assert_eq!(refresh.get_untracked(), 1);
             let html = editor(ui);
             assert!(disabled(&html, "Guardar cambios"), "{html}");
-            ui.settled(Uuid::from_u128(8));
             assert!(ui.is(id), "the text of before is not shown again");
-            ui.settled(id);
+            ui.settled();
             assert!(!ui.is(id));
             let button = Target::from(post("post", None)).menu_button_id();
-            assert_eq!(ui.page.back(id), Some(button));
-            assert_eq!(ui.page.back(id), None, "only once");
+            assert_eq!(ui.page.focused(&[id]), Some(button));
+            assert_eq!(ui.page.focused(&[id]), None, "only once");
             let said = view! { <DeleteDialog ui=ui.page/> }.to_html();
             assert!(said.contains("Cambios guardados."), "{said}");
         });
@@ -636,9 +932,11 @@ mod tests {
             ui.open(post("post", None));
             ui.body.set("Son 418 casos".into());
             let gone = Err(ServerFnError::new("La publicación no existe."));
-            assert_eq!(ui.answered(gone), Some(TITLE_ID));
+            assert_eq!(ui.answered(gone), None);
             assert!(!ui.is(Uuid::from_u128(7)));
             assert_eq!(refresh.get_untracked(), 1);
+            // Its card does not come back.
+            assert_eq!(ui.page.focused(&[]).as_deref(), Some(TITLE_ID));
             let said = view! { <DeleteDialog ui=ui.page/> }.to_html();
             assert!(
                 said.contains("La publicación ya había sido eliminada."),
@@ -648,12 +946,13 @@ mod tests {
     }
 
     /// The feed is read again after saving: the cards of before lose what
-    /// they own while they are still on the page, and the new ones close the
-    /// editor. What the old ones react to must still be there.
+    /// they own while they are still on the page, and the editor closes. What
+    /// the old ones react to must still be there.
     #[test]
     fn a_card_left_by_a_refresh_still_reads_what_closes_its_editor() {
         let texts = [
             Target::from(post("post", None)),
+            asking(0, false, true).into(),
             post("news", Some("Horarios")).into(),
             comment(70, true),
         ];
@@ -671,9 +970,9 @@ mod tests {
                     (ui.card(id), editor)
                 });
                 assert!(open.get());
-                assert_eq!(ui.answered(Ok(())), None);
+                assert_eq!(ui.answered(Ok(None)), None);
                 card.cleanup();
-                ui.settled(id);
+                ui.settled();
                 assert!(!open.get(), "it is closed there too");
                 let html = editor.to_html();
                 assert!(html.contains("Son 418 casos</textarea>"), "{html}");
@@ -702,12 +1001,15 @@ mod tests {
         Target::Comment {
             comment: CommentView {
                 id: Uuid::from_u128(id),
+                seq: id as i64,
+                parent: None,
                 author_name: "Ana Ríos".into(),
                 body: "Muy\nbien".into(),
                 created_label: "hoy".into(),
                 own: true,
                 editable: true,
                 edited: false,
+                replies: Thread::default(),
             },
             post: Uuid::from_u128(7),
             pinned,
@@ -772,11 +1074,21 @@ mod tests {
             assert!(disabled(&html, "Guardar") && disabled(&html, "Cancelar"));
             ui.busy.set(false);
             // Any answer but that it is not there stays here.
-            for why in [
-                "No tenés permisos para esta acción.",
-                "La publicación no existe.",
+            for (answer, why) in [
+                (
+                    ServerFnError::new("No tenés permisos para esta acción."),
+                    "No tenés permisos para esta acción.",
+                ),
+                (
+                    ServerFnError::new("La publicación no existe."),
+                    "La publicación no existe.",
+                ),
+                (
+                    ServerFnError::Request("TypeError: Failed to fetch".into()),
+                    ">No pudimos conectarnos. Revisá tu conexión y volvé a intentar.<",
+                ),
             ] {
-                let answer = Err(ServerFnError::new(why));
+                let answer = Err(answer);
                 assert_eq!(ui.answered(answer), Some(TEXT_ID));
                 let html = render();
                 let alert = html.find(r#"role="alert""#).expect("the failure");
@@ -794,16 +1106,14 @@ mod tests {
             let item = comment(70, false);
             ui.open(item.clone());
             ui.body.set("Excelente".into());
-            assert_eq!(ui.answered(Ok(())), None);
+            assert_eq!(ui.answered(Ok(None)), None);
             assert_eq!(refresh.get_untracked(), 1);
             let post = Uuid::from_u128(7);
-            ui.settled(post);
-            assert!(ui.is(item.id()), "its publication");
-            ui.settled(item.id());
+            assert!(ui.is(item.id()));
+            ui.settled();
             assert!(!ui.is(item.id()));
             // The card is that of its publication.
-            assert_eq!(ui.page.back(item.id()), None);
-            assert_eq!(ui.page.back(post), Some(item.menu_button_id()));
+            assert_eq!(ui.page.focused(&[post]), Some(item.menu_button_id()));
         });
     }
 
@@ -812,7 +1122,7 @@ mod tests {
     fn feed(news: bool, rows: Vec<PostView>, test: impl FnOnce(FeedUi)) {
         Owner::new().with(|| {
             let ui = FeedUi::new(news, RwSignal::new(0));
-            ui.pages.show(on_screen(rows), ui.deleting);
+            ui.pages.show(on_screen(rows));
             test(ui);
         });
     }
@@ -827,7 +1137,7 @@ mod tests {
 
     /// The feed could not be read again after the last change.
     fn not_read_again(ui: FeedUi) {
-        let asked = ui.refresh.get_untracked();
+        let asked = ui.deleting.refresh.get_untracked();
         let refused = Err(ServerFnError::new("Sin conexión"));
         ui.pages.answered(asked, refused);
     }
@@ -852,25 +1162,28 @@ mod tests {
             let news = item.title().is_some();
             let mut edited = post(if news { "news" } else { "post" }, item.title());
             // Newer than when its editor opened.
-            edited.reaction_count = 3;
+            edited.reactions = vec![ReactionCount {
+                kind: Reaction::Like,
+                count: 3,
+            }];
             let Target::Comment { comment: old, .. } = comment(70, false) else {
                 unreachable!()
             };
             let mut other_comment = old.clone();
             other_comment.id = Uuid::from_u128(71);
-            edited.comments = vec![other_comment, old];
+            edited.comments.rows = vec![other_comment, old];
             let mut other = post("post", None);
             other.id = Uuid::from_u128(8);
             feed(news, vec![other, edited], |ui| {
                 ui.editing.open(item.clone());
                 ui.editing.title.set(" Turnos ".into());
                 ui.editing.body.set(" Son 418 casos\n".into());
-                assert_eq!(ui.editing.answered(Ok(())), None);
+                assert_eq!(ui.editing.answered(Ok(None)), None);
                 // Until then, a comment says it only where it is.
                 assert_eq!(said_saved(ui), usize::from(!of_comment));
                 not_read_again(ui);
 
-                let shown = ui.pages.latest().expect("with what was saved");
+                let shown = ui.pages.on_screen().expect("with what was saved");
                 assert_eq!((shown.total, shown.next), (25, Some(4)));
                 let [other, edited] = &shown.rows[..] else {
                     panic!("{:?}", shown.rows);
@@ -880,10 +1193,19 @@ mod tests {
                     (other.body.as_str(), other.edited),
                     ("Son 412\ncasos", false)
                 );
-                assert_eq!((edited.id, edited.reaction_count), (Uuid::from_u128(7), 3));
+                assert_eq!(
+                    (edited.id, edited.reaction_count()),
+                    (Uuid::from_u128(7), 3)
+                );
                 let texts: Vec<(&str, bool)> = [(edited.body.as_str(), edited.edited)]
                     .into_iter()
-                    .chain(edited.comments.iter().map(|c| (c.body.as_str(), c.edited)))
+                    .chain(
+                        edited
+                            .comments
+                            .rows
+                            .iter()
+                            .map(|c| (c.body.as_str(), c.edited)),
+                    )
                     .collect();
                 let new = ("Son 418 casos", true);
                 let expected = if of_comment {
@@ -895,7 +1217,6 @@ mod tests {
                 assert_eq!(edited.title.as_deref(), news.then_some("Turnos"));
 
                 // Its card, built again.
-                ui.editing.settled(item.id());
                 let html = view! { <Feed page=shown ui/> }.to_html();
                 assert_eq!(nesting_violations(&html), Vec::<String>::new());
                 assert!(!html.contains("<textarea"), "{html}");
@@ -907,21 +1228,52 @@ mod tests {
 
                 // Asked again without luck, it stays; read again, it is as
                 // the server says.
-                ui.refresh.set(2);
+                ui.deleting.refresh.set(2);
                 not_read_again(ui);
-                let shown = ui.pages.latest().unwrap();
+                let shown = ui.pages.on_screen().unwrap();
                 assert_eq!(shown.rows.len(), 2);
                 assert_eq!(said_saved(ui), 1);
-                ui.refresh.set(3);
+                ui.deleting.refresh.set(3);
                 ui.pages.answered(3, Ok(on_screen(Vec::new())));
-                assert!(ui.pages.latest().unwrap().rows.is_empty());
+                assert!(ui.pages.on_screen().unwrap().rows.is_empty());
                 assert!(!stale().contains("alert"), "{}", stale());
                 // Nor is it put back over what the server says.
-                ui.refresh.set(4);
+                ui.deleting.refresh.set(4);
                 not_read_again(ui);
-                assert!(ui.pages.latest().unwrap().rows.is_empty());
+                assert!(ui.pages.on_screen().unwrap().rows.is_empty());
             });
         }
+    }
+
+    /// A reply, too: it is under its comment.
+    #[test]
+    fn a_saved_reply_is_on_screen_though_the_feed_cannot_be_read_again() {
+        let of = |item: Target| match item {
+            Target::Comment { comment, .. } => comment,
+            Target::Post(_) => unreachable!(),
+        };
+        let mut reply = of(comment(700, false));
+        reply.parent = Some(Uuid::from_u128(70));
+        let mut first = of(comment(70, false));
+        first.replies.rows = vec![reply.clone()];
+        let mut post = post("post", None);
+        post.comments.rows = vec![first];
+        let item = Target::Comment {
+            comment: reply,
+            post: post.id,
+            pinned: false,
+        };
+        feed(false, vec![post], |ui| {
+            ui.editing.open(item);
+            ui.editing.body.set("Excelente".into());
+            assert_eq!(ui.editing.answered(Ok(None)), None);
+            not_read_again(ui);
+            let shown = ui.pages.on_screen().expect("with what was saved");
+            let first = &shown.rows[0].comments.rows[0];
+            let reply = &first.replies.rows[0];
+            assert_eq!((reply.body.as_str(), reply.edited), ("Excelente", true));
+            assert_eq!((first.body.as_str(), first.edited), ("Muy\nbien", false));
+        });
     }
 
     /// Another one is edited, and saved or not, before the feed could be read
@@ -935,14 +1287,14 @@ mod tests {
             feed(false, rows, |ui| {
                 ui.editing.open(post("post", None));
                 ui.editing.body.set("Son 418 casos".into());
-                ui.editing.answered(Ok(()));
+                ui.editing.answered(Ok(None));
                 ui.editing.open(other.clone());
                 ui.editing.body.set("Hasta mañana".into());
                 if saved {
-                    ui.editing.answered(Ok(()));
+                    ui.editing.answered(Ok(None));
                 }
                 not_read_again(ui);
-                let shown = ui.pages.latest().expect("with what was saved");
+                let shown = ui.pages.on_screen().expect("with what was saved");
                 let texts: Vec<&str> = shown.rows.iter().map(|row| row.body.as_str()).collect();
                 let second = if saved {
                     "Hasta mañana"
@@ -950,7 +1302,6 @@ mod tests {
                     "Son 412\ncasos"
                 };
                 assert_eq!(texts, [second, "Son 418 casos"]);
-                ui.editing.settled(other.id);
                 assert_eq!(ui.editing.is(other.id), !saved);
                 assert_eq!(ui.editing.body.get_untracked(), "Hasta mañana");
             });
@@ -958,18 +1309,19 @@ mod tests {
     }
 
     /// Saved, its card may be below what the feed brings when it is read
-    /// again: the title takes the focus, and the card nothing when it comes.
+    /// again: the title takes the focus without any other, the editor closes,
+    /// and the card takes nothing when it comes.
     #[test]
     fn one_saved_that_is_not_brought_back_leaves_the_focus() {
         for item in [Target::from(post("post", None)), comment(70, false)] {
             page(|ui, _| {
                 ui.open(item.clone());
                 ui.body.set("Otra cosa".into());
-                ui.answered(Ok(()));
-                assert_eq!(ui.page.not_back(&[]), Some(TITLE_ID));
-                ui.settled(item.id());
+                ui.answered(Ok(None));
+                assert_eq!(ui.page.focused(&[]).as_deref(), Some(TITLE_ID));
+                ui.settled();
                 assert!(!ui.is(item.id()));
-                assert_eq!(ui.page.back(Uuid::from_u128(7)), None);
+                assert_eq!(ui.page.focused(&[Uuid::from_u128(7)]), None);
             });
         }
     }
@@ -984,7 +1336,7 @@ mod tests {
             assert!(!ui.is(Uuid::from_u128(70)));
             assert_eq!(refresh.get_untracked(), 1);
             let post = Uuid::from_u128(7);
-            assert_eq!(ui.page.back(post), Some(comments_button_id(post)));
+            assert_eq!(ui.page.focused(&[post]), Some(comments_button_id(post)));
             let said = view! { <DeleteDialog ui=ui.page/> }.to_html();
             assert!(
                 said.contains("El comentario ya había sido eliminado."),

@@ -12,14 +12,16 @@
 //! only what is offered.
 
 use leptos::prelude::*;
-use leptos::wasm_bindgen::JsCast;
-use leptos::web_sys;
 
+use super::comment::reply_button_id;
 use super::edit::EditUi;
-use super::target::{comments_button_id, Target};
-use crate::attendance::clock::refusal_text;
-use crate::comms::{delete_comment, delete_post, pin_post, PostView};
+use super::focus::{next, Awaited, Focus, Held};
+use super::refusal::why;
+use super::target::{card_id, comment_id, comments_button_id, Target};
+use super::thread::{ThreadUi, Under};
+use crate::comms::{delete_comment, delete_post, pin_post, CommentView};
 use crate::permissions::{held, Permission};
+use crate::ui::feedback::ToastLink;
 use crate::ui::{
     Button, ButtonVariant, Dialog, DialogFooter, Icon, IconName, MenuButton, MenuItem, ToastRegion,
     Toasts,
@@ -27,7 +29,7 @@ use crate::ui::{
 use uuid::Uuid;
 
 /// Id of the title of the page (its `<h1>`, with `tabindex="-1"`): it takes
-/// the focus once the card that had it is gone.
+/// the focus when there is no card left to take it.
 pub(crate) const TITLE_ID: &str = "publicaciones-titulo";
 
 /// The publication or the comment being deleted and how it goes, and what
@@ -39,16 +41,28 @@ pub(crate) struct DeleteUi {
     pub busy: RwSignal<bool>,
     /// Why the last attempt did not go through.
     pub failed: RwSignal<Option<String>>,
-    /// Bumped once deleted or pinned: the feed is read again.
-    refresh: RwSignal<i64>,
-    /// A publication, and the id of what takes the focus once its card is
-    /// back ([`Self::back`]): the button of its comments when one of them is
-    /// gone; that of the menu of what was pinned, unpinned or edited
-    /// ([`Self::awaits`]).
-    awaited: RwSignal<Option<(Uuid, String)>>,
+    /// Bumped by every change: the feed is read again.
+    pub(super) refresh: RwSignal<i64>,
+    /// A publication, and what takes the focus in its card once the feed was
+    /// read again ([`Self::settled`]): what is beside a comment that is gone
+    /// ([`Self::beside`]); the button of the menu of what was pinned, unpinned or edited
+    /// ([`Self::awaits`]); that of the picker after reacting; the field after
+    /// commenting.
+    awaited: RwSignal<Option<(Uuid, Awaited)>>,
+    /// The last one awaited since the feed was read again, for «Reintentar»
+    /// ([`Self::awaits_again`]): it may have taken the focus already.
+    acted: RwSignal<Option<(Uuid, Awaited)>>,
+    /// The publications and the comments deleted from here, or that the
+    /// server said are not there, since the feed was read again
+    /// ([`Self::take_gone`]).
+    gone: RwSignal<Vec<Uuid>>,
+    /// What shows of each thread: what is beside a comment that is deleted.
+    pub(super) threads: ThreadUi,
     toasts: Toasts,
     /// Whether the viewer holds «Moderar el muro» (what the shell brought).
     moderates: bool,
+    /// Whether they react and comment: only then there is a «Responder».
+    pub(super) reacts: bool,
 }
 
 impl DeleteUi {
@@ -60,8 +74,12 @@ impl DeleteUi {
             failed: RwSignal::new(None),
             refresh,
             awaited: RwSignal::new(None),
+            acted: RwSignal::new(None),
+            gone: RwSignal::new(Vec::new()),
+            threads: ThreadUi::new(),
             toasts: Toasts::new(),
             moderates: held().has(Permission::WallModerate),
+            reacts: held().has(Permission::WallReact),
         }
     }
 
@@ -93,49 +111,82 @@ impl DeleteUi {
                 Target::Comment { .. } => delete_comment(id).await,
             };
             // The page may be gone when the answer arrives.
-            if self.busy.try_set(false).is_some() {
-                return;
-            }
-            if let Some(id) = self.answered(result) {
-                // After the dialog gave the focus back to the card.
-                request_animation_frame(move || focus(id));
+            if self.busy.try_set(false).is_none() {
+                self.answered(result);
             }
         });
     }
 
-    /// Takes the answer to the deletion; the id of what gets the focus,
-    /// unless the card does when it is back.
-    fn answered(self, result: Result<(), ServerFnError>) -> Option<&'static str> {
-        let item = self.asking.get_untracked()?;
+    /// Takes the answer to the deletion.
+    fn answered(self, result: Result<(), ServerFnError>) {
+        let Some(item) = self.asking.get_untracked() else {
+            return;
+        };
         match result {
-            Err(err) if !item.is_gone(&err) => {
-                self.failed.set(Some(refusal_text(&err)));
-                None
-            }
+            Err(err) if !item.is_gone(&err) => self.failed.set(Some(why(&err))),
             answer => {
                 self.asking.set(None);
-                self.gone(&item, answer.is_err())
+                self.gone(&item, answer.is_err());
             }
         }
     }
 
     /// Reads the feed again without `item` and says that it was deleted, now
-    /// or `before`; the id of what gets the focus, as [`Self::answered`].
-    pub(super) fn gone(self, item: &Target, before: bool) -> Option<&'static str> {
-        let focus = match item {
-            Target::Post(_) => Some(TITLE_ID),
-            Target::Comment { post, .. } => {
-                self.awaited.set(Some((*post, comments_button_id(*post))));
-                None
+    /// or `before`. The focus goes to the card next to that of a publication
+    /// ([`Self::settled`]), or to what is beside a comment
+    /// ([`Self::beside`]): the reader stays where they were.
+    pub(super) fn gone(self, item: &Target, before: bool) {
+        match item {
+            Target::Post(post) => {
+                self.is_gone(post.id);
+                self.awaits(item);
             }
-        };
+            Target::Comment { comment, post, .. } => {
+                self.is_gone(comment.id);
+                let from = Some(item.menu_button_id());
+                self.awaits_in(*post, self.beside(*post, comment), from);
+            }
+        }
         self.reload();
         self.say(match item {
             _ if before => item.already_gone(),
             Target::Post(_) => "Publicación eliminada.",
+            Target::Comment { .. } if item.is_reply() => "Respuesta eliminada.",
             Target::Comment { .. } => "Comentario eliminado.",
         });
-        focus
+    }
+
+    /// Id of what takes the focus of `comment`, of `post`, once it is gone:
+    /// the one beside it in its thread ([`ThreadUi::beside`]); without any,
+    /// the «Responder» of the comment it was a reply to, or that comment when
+    /// there is none; and of the last comment, the counter of the card.
+    fn beside(self, post: Uuid, comment: &CommentView) -> String {
+        let under = Under {
+            post,
+            comment: comment.parent,
+        };
+        match (self.threads.beside(under, comment.id), comment.parent) {
+            (Some(beside), _) => comment_id(beside),
+            (None, Some(_)) if self.reacts => reply_button_id(under),
+            (None, Some(parent)) => comment_id(parent),
+            (None, None) => comments_button_id(post),
+        }
+    }
+
+    /// The publication or the comment `id` was deleted, or the server said
+    /// that it is not there.
+    pub(super) fn is_gone(self, id: Uuid) {
+        self.gone.update(|gone| gone.push(id));
+    }
+
+    /// The feed was read again: takes those known to be gone since the last
+    /// time, and forgets what was acted on. Of any other that it does not
+    /// bring, only its end says that it is not below.
+    pub(super) fn take_gone(self) -> Vec<Uuid> {
+        self.acted.set(None);
+        let gone = self.gone.get_untracked();
+        self.gone.set(Vec::new());
+        gone
     }
 
     /// Pins `item`, a publication, or unpins the one that is.
@@ -144,23 +195,14 @@ impl DeleteUi {
         leptos::task::spawn_local(async move {
             let result = pin_post(item.id().to_string(), pinned).await;
             // The page may be gone when the answer arrives.
-            if self.refresh.try_get_untracked().is_none() {
-                return;
-            }
-            if let Some(id) = self.pin_answered(&item, pinned, result) {
-                request_animation_frame(move || focus(id));
+            if self.refresh.try_get_untracked().is_some() {
+                self.pin_answered(&item, pinned, result);
             }
         });
     }
 
-    /// Takes the answer to pinning `item`, or to unpinning it; the id of what
-    /// gets the focus, unless its card does when it is back, or never lost it.
-    fn pin_answered(
-        self,
-        item: &Target,
-        pinned: bool,
-        result: Result<(), ServerFnError>,
-    ) -> Option<&'static str> {
+    /// Takes the answer to pinning `item`, or to unpinning it.
+    fn pin_answered(self, item: &Target, pinned: bool, result: Result<(), ServerFnError>) {
         match result {
             Ok(()) => {
                 self.awaits(item);
@@ -170,24 +212,80 @@ impl DeleteUi {
                 } else {
                     "La publicación ya no está fijada."
                 });
-                None
             }
             Err(err) if item.is_gone(&err) => self.gone(item, true),
-            Err(err) => {
-                self.say(&refusal_text(&err));
-                None
-            }
+            Err(err) => self.say(&why(&err)),
         }
     }
 
-    /// Once the card of `item` is back, the button of its menu takes the
-    /// focus.
+    /// Once the feed is read again, the button of the menu of `item` takes
+    /// the focus.
     pub(super) fn awaits(self, item: &Target) {
         let post = match item {
             Target::Post(post) => post.id,
             Target::Comment { post, .. } => *post,
         };
-        self.awaited.set(Some((post, item.menu_button_id())));
+        self.awaits_in(post, item.menu_button_id(), None);
+    }
+
+    /// Once the feed is read again, the element `id` of the card of `post`
+    /// takes the focus, which the action took from the control `from`, when
+    /// that is another one.
+    pub(super) fn awaits_in(self, post: Uuid, id: String, from: Option<String>) {
+        let awaited = Some((post, Awaited { id, from }));
+        self.acted.set(awaited.clone());
+        self.awaited.set(awaited);
+    }
+
+    /// The feed is asked for again, from the button `from`, after it could
+    /// not be read: what takes the focus is what would have taken it then, or
+    /// else the card of `seen`.
+    pub(super) fn awaits_again(self, seen: Option<Uuid>, from: &str) {
+        let acted = self.acted.get_untracked().map(|(post, of)| (post, of.id));
+        let awaited = acted.or_else(|| seen.map(|post| (post, card_id(post))));
+        let from = Some(from.to_owned());
+        self.awaited
+            .set(awaited.map(|(post, id)| (post, Awaited { id, from })));
+    }
+
+    /// Asked again from the button `from`, it could not be read either: that
+    /// button stays, with the focus.
+    pub(super) fn awaits_no_more(self, from: &str) {
+        self.awaited.update(|awaited| {
+            awaited.take_if(|(_, of)| of.from.as_deref() == Some(from));
+        });
+    }
+
+    /// The cards on the page, in order, went from `before` to `after` while
+    /// `held` had the focus: who has it since, once ([`next`]). When the card
+    /// of what was awaited is not there any more, the one that was below it
+    /// takes its place, or else the one above it, or else the title.
+    pub(super) fn settled(
+        self,
+        before: &[Uuid],
+        after: &[Uuid],
+        held: Option<Held>,
+    ) -> Option<Focus> {
+        let awaited = self.awaited.get_untracked();
+        self.awaited.set(None);
+        let Some((post, awaited)) = awaited else {
+            return next(None, held);
+        };
+        if after.contains(&post) {
+            return next(Some(awaited), held);
+        }
+        let there = |post: &&Uuid| after.contains(post);
+        let at = before.iter().position(|of| *of == post);
+        let (above, below) = before.split_at(at.unwrap_or_default());
+        let card = below.iter().find(there);
+        let card = card
+            .or_else(|| above.iter().rev().find(there))
+            .or(after.first());
+        let id = card.map_or_else(|| TITLE_ID.to_owned(), |card| card_id(*card));
+        // Whatever had it in that card left with it.
+        let held = held.filter(|held| !held.is_in(&card_id(post)));
+        let from = awaited.from;
+        next(Some(Awaited { id, from }), held)
     }
 
     /// Reads the feed again.
@@ -199,37 +297,9 @@ impl DeleteUi {
         self.toasts.push(message, None);
     }
 
-    /// For the card of `post`, just built: the id of what takes the focus
-    /// in it, once ([`Self::awaited`]).
-    pub(super) fn back(self, post: Uuid) -> Option<String> {
-        let (_, id) = self.awaited.get_untracked().filter(|(of, _)| *of == post)?;
-        self.awaited.set(None);
-        Some(id)
-    }
-
-    /// For a feed just built with `posts`: the id of what takes the focus
-    /// when the card awaited ([`Self::back`]) is not among them. It may be
-    /// below what is loaded: brought later, it takes nothing.
-    pub(crate) fn not_back(self, posts: &[PostView]) -> Option<&'static str> {
-        let away = self.awaited.with_untracked(|awaited| {
-            awaited
-                .as_ref()
-                .is_some_and(|(of, _)| posts.iter().all(|post| post.id != *of))
-        });
-        away.then(|| {
-            self.awaited.set(None);
-            TITLE_ID
-        })
-    }
-}
-
-/// Gives the focus to the element `id`, if it is there.
-pub(super) fn focus(id: &str) {
-    let element = document()
-        .get_element_by_id(id)
-        .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok());
-    if let Some(element) = element {
-        let _ = element.focus();
+    /// Says `message`, with a `link` to see it.
+    pub(super) fn say_with_link(self, message: String, link: ToastLink) {
+        self.toasts.push_with_link(message, link);
     }
 }
 
@@ -274,6 +344,7 @@ pub(crate) fn actions_menu(item: &Target, ui: DeleteUi, editing: EditUi) -> Opti
         let chosen = item.clone();
         let (what, desktop) = match item {
             Target::Post(_) => ("de la publicación", "sm:size-10"),
+            Target::Comment { .. } if item.is_reply() => ("de la respuesta", "sm:size-8"),
             Target::Comment { .. } => ("del comentario", "sm:size-8"),
         };
         view! {
@@ -309,8 +380,14 @@ fn counted(count: i64, one: &str, many: &str) -> Option<String> {
 
 /// What happens to `item`, after naming it.
 fn consequence(item: &Target) -> String {
-    let Target::Post(post) = item else {
-        return " desaparece para todos. No se puede deshacer.".into();
+    let post = match item {
+        Target::Post(post) => post,
+        Target::Comment { comment, .. } => {
+            let replies = comment.replies.rows.len() as i64 + comment.replies.more;
+            let with = counted(replies, "respuesta", "respuestas");
+            let with = with.map_or_else(String::new, |with| format!(", con {with}"));
+            return format!(" desaparece para todos{with}. No se puede deshacer.");
+        }
     };
     let place = if post.kind == "news" {
         "de Noticias"
@@ -318,8 +395,8 @@ fn consequence(item: &Target) -> String {
         "del Muro"
     };
     let with: Vec<String> = [
-        counted(post.comments.len() as i64, "comentario", "comentarios"),
-        counted(post.reaction_count, "reacción", "reacciones"),
+        counted(post.comment_count, "comentario", "comentarios"),
+        counted(post.reaction_count(), "reacción", "reacciones"),
     ]
     .into_iter()
     .flatten()
@@ -332,13 +409,14 @@ fn consequence(item: &Target) -> String {
     format!(" desaparece {place} para todos{with}. No se puede deshacer.")
 }
 
-/// "¿Eliminar la publicación?", with what goes with it, or "¿Eliminar el
-/// comentario?", and the message that says it is done.
+/// "¿Eliminar la publicación?", "¿Eliminar el comentario?" or "¿Eliminar la
+/// respuesta?", with what goes with it, and the message that says it is done.
 #[component]
 pub(crate) fn DeleteDialog(ui: DeleteUi) -> impl IntoView {
     let busy = Signal::derive(move || ui.busy.get());
     let title = Signal::derive(move || {
         ui.asking.with(|item| match item {
+            Some(item) if item.is_reply() => "¿Eliminar la respuesta?".to_owned(),
             Some(Target::Comment { .. }) => "¿Eliminar el comentario?".to_owned(),
             _ => "¿Eliminar la publicación?".to_owned(),
         })
@@ -348,6 +426,9 @@ pub(crate) fn DeleteDialog(ui: DeleteUi) -> impl IntoView {
             {move || ui.asking.get().map(|item| {
                 let (yours, whose) = match item {
                     Target::Post(_) => ("Tu publicación", "La publicación de "),
+                    Target::Comment { .. } if item.is_reply() => {
+                        ("Tu respuesta", "La respuesta de ")
+                    }
                     Target::Comment { .. } => ("Tu comentario", "El comentario de "),
                 };
                 view! {
@@ -371,43 +452,58 @@ pub(crate) fn DeleteDialog(ui: DeleteUi) -> impl IntoView {
         }
     };
     view! {
-        <Dialog
-            open=Signal::derive(move || ui.asking.with(Option::is_some))
-            on_close=move |()| ui.close()
-            title
-            id="publicacion-eliminar"
-            compact=true
-        >
-            {body}
-            // On a phone, equal, as big as a finger and the whole width.
-            <DialogFooter slot>
-                <Button
-                    variant=ButtonVariant::Outline
-                    disabled=busy
-                    class="flex-1 max-sm:h-11 sm:flex-none"
-                    attr:data-autofocus=""
-                    on:click=move |_| ui.close()
-                >
-                    "Cancelar"
-                </Button>
-                <Button
-                    variant=ButtonVariant::Danger
-                    disabled=busy
-                    class="flex-1 max-sm:h-11 sm:flex-none"
-                    on:click=move |_| ui.delete()
-                >
-                    "Eliminar"
-                </Button>
-            </DialogFooter>
-        </Dialog>
+        // On a phone, the sides of the design: the kit has them wider.
+        <div class="contents max-sm:[&_header]:px-4 max-sm:[&_#publicacion-eliminar-body]:px-4 max-sm:[&_footer]:px-4">
+            <Dialog
+                open=Signal::derive(move || ui.asking.with(Option::is_some))
+                on_close=move |()| ui.close()
+                title
+                id="publicacion-eliminar"
+                compact=true
+            >
+                {body}
+                // On a phone, equal, as big as a finger and the whole width.
+                <DialogFooter slot>
+                    <Button
+                        variant=ButtonVariant::Outline
+                        disabled=busy
+                        class="flex-1 max-sm:h-11 sm:flex-none"
+                        attr:data-autofocus=""
+                        on:click=move |_| ui.close()
+                    >
+                        "Cancelar"
+                    </Button>
+                    <Button
+                        variant=ButtonVariant::Danger
+                        disabled=busy
+                        class="flex-1 max-sm:h-11 sm:flex-none"
+                        on:click=move |_| ui.delete()
+                    >
+                        "Eliminar"
+                    </Button>
+                </DialogFooter>
+            </Dialog>
+        </div>
         <ToastRegion toasts=ui.toasts/>
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+impl DeleteUi {
+    /// The id of what takes the focus, which nothing has, once the feed is
+    /// read again with the cards of `posts`.
+    pub(super) fn focused(self, posts: &[Uuid]) -> Option<String> {
+        match self.settled(posts, posts, None)? {
+            Focus::Goes(id) => Some(id),
+            other => panic!("nothing had it: {other:?}"),
+        }
     }
 }
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
-    use crate::comms::CommentView;
+    use crate::comms::{PostView, Reaction, ReactionCount, Thread};
     use crate::test_support::{attr, has_class, nesting_violations, open_tags};
 
     fn post(kind: &str, own: bool, comments: usize, reactions: i64) -> PostView {
@@ -425,19 +521,40 @@ mod tests {
             pinned: false,
             created_label: "hoy".into(),
             edited: false,
-            reaction_count: reactions,
-            reacted_by_me: false,
-            comments: (0..comments)
-                .map(|n| CommentView {
-                    id: Uuid::from_u128(n as u128),
-                    author_name: "Ana".into(),
-                    body: "Bien".into(),
-                    created_label: "hoy".into(),
-                    own: false,
-                    editable: false,
-                    edited: false,
-                })
-                .collect(),
+            reactions: vec![ReactionCount {
+                kind: Reaction::Like,
+                count: reactions,
+            }],
+            my_reaction: None,
+            comment_count: comments as i64,
+            views: 0,
+            readers: false,
+            unseen: false,
+            poll: None,
+            comments: thread(
+                (0..comments)
+                    .map(|n| CommentView {
+                        id: Uuid::from_u128(n as u128),
+                        seq: n as i64,
+                        parent: None,
+                        author_name: "Ana".into(),
+                        body: "Bien".into(),
+                        created_label: "hoy".into(),
+                        own: false,
+                        editable: false,
+                        edited: false,
+                        replies: Thread::default(),
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Those and no more.
+    fn thread(rows: Vec<CommentView>) -> Thread {
+        Thread {
+            rows,
+            ..Thread::default()
         }
     }
 
@@ -453,7 +570,7 @@ mod tests {
 
     /// The comment of [`post`] number `n`, theirs or not.
     fn comment(own: bool) -> Target {
-        let mut comment = post("post", false, 1, 0).comments.remove(0);
+        let mut comment = post("post", false, 1, 0).comments.rows.remove(0);
         comment.own = own;
         comment.editable = own;
         Target::Comment {
@@ -539,6 +656,78 @@ mod tests {
         }
     }
 
+    /// A comment with `replies`, of which one is not on screen; or, with
+    /// none, a reply; theirs or not.
+    fn with_replies(own: bool, replies: Option<i64>) -> Target {
+        let mut item = comment(own);
+        if let Target::Comment { comment, .. } = &mut item {
+            match replies {
+                Some(count) => {
+                    let one = comment.clone();
+                    comment.replies.rows = (1..count).map(|_| one.clone()).collect();
+                    comment.replies.more = 1;
+                }
+                None => comment.parent = Some(Uuid::from_u128(70)),
+            }
+        }
+        item
+    }
+
+    /// Deleting a comment says how many replies go with it; and a reply is
+    /// called what it is.
+    #[test]
+    fn it_says_how_many_replies_go_and_what_a_reply_is() {
+        for (item, title, expected) in [
+            (
+                with_replies(true, Some(1)),
+                "¿Eliminar el comentario?",
+                "Tu comentario desaparece para todos, con 1 respuesta. No se puede deshacer.",
+            ),
+            (
+                with_replies(false, Some(3)),
+                "¿Eliminar el comentario?",
+                "El comentario de Ana desaparece para todos, con 3 respuestas. \
+                 No se puede deshacer.",
+            ),
+            (
+                with_replies(true, None),
+                "¿Eliminar la respuesta?",
+                "Tu respuesta desaparece para todos. No se puede deshacer.",
+            ),
+            (
+                with_replies(false, None),
+                "¿Eliminar la respuesta?",
+                "La respuesta de Ana desaparece para todos. No se puede deshacer.",
+            ),
+        ] {
+            let html = dialog(item, |_| {});
+            let said = text(&html);
+            assert!(said.contains(title), "{title}: {said}");
+            assert!(said.contains(expected), "{expected}: {said}");
+        }
+        for (answer, said) in [
+            (Ok(()), "Respuesta eliminada."),
+            (
+                Err(ServerFnError::new("El comentario no existe.")),
+                "La respuesta ya había sido eliminada.",
+            ),
+        ] {
+            let html = dialog(with_replies(true, None), |ui| {
+                ui.answered(answer);
+                assert_eq!(ui.refresh.get_untracked(), 1);
+                assert_eq!(ui.take_gone(), [Uuid::from_u128(0)], "known to be gone");
+            });
+            assert!(text(&html).contains(said), "{said}: {html}");
+        }
+        let html = Owner::new().with(|| {
+            let ui = DeleteUi::new(RwSignal::new(0));
+            view! { {actions_menu(&with_replies(true, None), ui, EditUi::new(ui))} }.to_html()
+        });
+        let button = open_tags(&html, r#"aria-haspopup="menu""#)[0];
+        let label = attr(button, "aria-label");
+        assert_eq!(label, Some("Más acciones de la respuesta de Ana"));
+    }
+
     /// The menu of a comment, as each viewer finds it.
     #[test]
     fn the_menu_of_a_comment_is_only_for_who_may_do_something() {
@@ -608,6 +797,21 @@ mod tests {
         }
     }
 
+    /// On a phone, 16 px at each side of its three parts, as the design draws
+    /// it; on a desktop, as the kit has them.
+    #[test]
+    fn the_dialog_has_the_sides_of_the_design_on_a_phone() {
+        let html = dialog(post("post", true, 0, 0), |_| {});
+        let sides = open_tags(&html, "max-sm:")[0];
+        for part in ["_header", "_footer", "_#publicacion-eliminar-body"] {
+            let class = format!("max-sm:[&amp;{part}]:px-4");
+            assert!(has_class(sides, &class), "{class}: {sides}");
+        }
+        for part in ["<header", "<footer", r#"id="publicacion-eliminar-body""#] {
+            assert!(html.find(sides) < html.find(part), "{part}: {html}");
+        }
+    }
+
     /// Once a comment is gone, the button of the comments of its
     /// publication takes the focus, when the card is back.
     #[test]
@@ -624,15 +828,21 @@ mod tests {
                 let ui = DeleteUi::new(refresh);
                 let post = Uuid::from_u128(7);
                 ui.ask(comment(false));
-                assert_eq!(ui.back(post), None);
-                assert_eq!(ui.answered(answer), None);
+                assert_eq!(ui.focused(&[post]), None);
+                ui.answered(answer);
                 assert_eq!(refresh.get_untracked(), 1, "{said}");
                 let html = view! { <DeleteDialog ui/> }.to_html();
                 assert!(!html.contains(r#"role="alertdialog""#), "{html}");
                 assert!(text(&html).contains(said), "{said}: {html}");
-                assert_eq!(ui.back(Uuid::from_u128(8)), None);
-                assert_eq!(ui.back(post), Some(comments_button_id(post)));
-                assert_eq!(ui.back(post), None, "only once");
+                // From the button of its menu, which leaves with it.
+                let menu = Held {
+                    id: Some(comment(false).menu_button_id()),
+                    within: vec![card_id(post)],
+                    selected: None,
+                };
+                let focus = ui.settled(&[post], &[post], Some(menu));
+                assert_eq!(focus, Some(Focus::Goes(comments_button_id(post))));
+                assert_eq!(ui.focused(&[post]), None, "only once");
             });
         }
         // Any other answer stays in the dialog, that of a publication too.
@@ -641,7 +851,7 @@ mod tests {
             "La publicación no existe.",
         ] {
             let html = dialog(comment(false), |ui| {
-                assert_eq!(ui.answered(Err(ServerFnError::new(why))), None);
+                ui.answered(Err(ServerFnError::new(why)));
                 assert_eq!(ui.refresh.get_untracked(), 0);
             });
             assert!(html.contains(r#"role="alertdialog""#), "{html}");
@@ -733,38 +943,31 @@ mod tests {
                 let refresh = RwSignal::new(0);
                 let ui = DeleteUi::new(refresh);
                 let item = Target::from(post("post", false, 0, 0));
-                assert_eq!(ui.pin_answered(&item, pinned, Ok(())), None);
+                ui.pin_answered(&item, pinned, Ok(()));
                 assert_eq!(refresh.get_untracked(), 1, "{said}");
                 let html = view! { <DeleteDialog ui/> }.to_html();
                 assert!(text(&html).contains(said), "{said}: {html}");
-                assert_eq!(ui.back(Uuid::from_u128(8)), None, "another card");
-                assert_eq!(ui.back(item.id()), Some(item.menu_button_id()));
-                assert_eq!(ui.back(item.id()), None, "only once");
+                let focused = ui.focused(&[Uuid::from_u128(8), item.id()]);
+                assert_eq!(focused, Some(item.menu_button_id()));
+                assert_eq!(ui.focused(&[item.id()]), None, "only once");
             });
         }
     }
 
-    /// Unpinned, it goes back to its place, which may not be loaded: the
-    /// title takes the focus, and its card nothing when it comes later.
+    /// Unpinned, it goes back to its place, which may not be loaded: the card
+    /// next to it takes the focus, or the title without any, and its own
+    /// nothing when it comes later.
     #[test]
     fn one_that_went_below_what_is_loaded_leaves_the_focus() {
         Owner::new().with(|| {
             let ui = DeleteUi::new(RwSignal::new(0));
-            let mut unpinned = post("post", false, 0, 0);
-            unpinned.pinned = true;
-            let item = Target::from(unpinned.clone());
-            let mut other = post("post", false, 0, 0);
-            other.id = Uuid::from_u128(8);
-            assert_eq!(ui.not_back(&[other.clone()]), None, "nothing awaited");
-            ui.pin_answered(&item, false, Ok(()));
-            // There, its card takes it.
-            assert_eq!(ui.not_back(&[other.clone(), unpinned]), None);
-            assert_eq!(ui.back(item.id()), Some(item.menu_button_id()));
-
-            ui.pin_answered(&item, false, Ok(()));
-            assert_eq!(ui.not_back(&[other]), Some(TITLE_ID));
-            assert_eq!(ui.back(item.id()), None);
-            assert_eq!(ui.not_back(&[]), None);
+            let item = Target::from(post("post", false, 0, 0));
+            let other = Uuid::from_u128(8);
+            for (left, expected) in [(vec![other], card_id(other)), (vec![], TITLE_ID.into())] {
+                ui.pin_answered(&item, false, Ok(()));
+                assert_eq!(ui.focused(&left), Some(expected));
+                assert_eq!(ui.focused(&[item.id()]), None);
+            }
         });
     }
 
@@ -787,10 +990,11 @@ mod tests {
                 let ui = DeleteUi::new(refresh);
                 let item = Target::from(post("post", false, 0, 0));
                 let answer = Err(ServerFnError::new(answer));
-                let focus = ui.pin_answered(&item, true, answer);
-                assert_eq!(focus, goes.then_some(TITLE_ID), "{said}");
+                ui.pin_answered(&item, true, answer);
                 assert_eq!(refresh.get_untracked(), i64::from(goes), "{said}");
-                assert_eq!(ui.back(item.id()), None, "{said}");
+                // Gone, there is no card that takes it.
+                let title = goes.then_some(TITLE_ID);
+                assert_eq!(ui.focused(&[]).as_deref(), title, "{said}");
                 let html = view! { <DeleteDialog ui/> }.to_html();
                 assert!(text(&html).contains(said), "{said}: {html}");
             });
@@ -816,13 +1020,111 @@ mod tests {
                 let refresh = RwSignal::new(0);
                 let ui = DeleteUi::new(refresh);
                 ui.ask(post("post", true, 0, 0));
-                assert_eq!(ui.answered(answer), goes.then_some(TITLE_ID), "{said}");
+                ui.answered(answer);
                 assert_eq!(refresh.get_untracked(), i64::from(goes), "{said}");
+                let title = goes.then_some(TITLE_ID);
+                assert_eq!(ui.focused(&[]).as_deref(), title, "{said}");
                 let html = view! { <DeleteDialog ui/> }.to_html();
                 assert_eq!(html.contains(r#"role="alertdialog""#), !goes, "{html}");
                 assert!(text(&html).contains(said), "{said}: {html}");
             });
         }
+    }
+
+    /// Without a connection, the dialog and the message of a pin say it in
+    /// Spanish.
+    #[test]
+    fn without_a_connection_it_is_said_in_spanish() {
+        let unreached = || ServerFnError::Request("TypeError: Failed to fetch".into());
+        let item = post("post", true, 0, 0);
+        for html in [
+            dialog(item.clone(), |ui| ui.answered(Err(unreached()))),
+            dialog(item.clone(), |ui| {
+                ui.close();
+                ui.pin_answered(&item.clone().into(), true, Err(unreached()));
+            }),
+        ] {
+            let said = text(&html);
+            assert!(
+                said.contains("No pudimos conectarnos. Revisá tu conexión y volvé a intentar."),
+                "{said}"
+            );
+            assert!(!said.contains("fetch"), "{said}");
+        }
+    }
+
+    /// Deleted, the card that was below its own takes the focus, or else the
+    /// one above; with none left, the title. What had it in its card left
+    /// with it; anywhere else, the reader stays there.
+    #[test]
+    fn the_card_next_to_the_one_deleted_takes_the_focus() {
+        let ids = |all: &[u128]| -> Vec<Uuid> { all.iter().map(|n| Uuid::from_u128(*n)).collect() };
+        for (before, after, next) in [
+            (vec![9, 7, 5], vec![9, 5], Some(5)),
+            (vec![9, 7], vec![9], Some(9)),
+            // Others left with it, and others came.
+            (vec![9, 8, 7, 6, 5], vec![10, 9, 5], Some(5)),
+            (vec![9, 8, 7, 6], vec![10, 9], Some(9)),
+            // None of those on screen is left.
+            (vec![7], vec![11, 10], Some(11)),
+            (vec![7], vec![], None),
+        ] {
+            Owner::new().with(|| {
+                let ui = DeleteUi::new(RwSignal::new(0));
+                let next = next.map_or(TITLE_ID.to_owned(), |n| card_id(Uuid::from_u128(n)));
+                let (before, after) = (ids(&before), ids(&after));
+                let held = |post: u128| Held {
+                    id: Some("comentar".into()),
+                    within: vec![card_id(Uuid::from_u128(post))],
+                    selected: None,
+                };
+                for (had, expected) in [
+                    (None, Focus::Goes(next.clone())),
+                    (Some(held(7)), Focus::Goes(next)),
+                    (Some(held(9)), Focus::Stays(held(9))),
+                ] {
+                    ui.ask(post("post", true, 0, 0));
+                    ui.answered(Ok(()));
+                    let focus = ui.settled(&before, &after, had);
+                    assert_eq!(focus, Some(expected), "{before:?} {after:?}");
+                }
+            });
+        }
+    }
+
+    /// «Reintentar»: what was acted on takes the focus, though its card was
+    /// back already; once the feed was read, or with nothing acted on, the
+    /// card in sight.
+    #[test]
+    fn asked_again_the_feed_gives_the_focus_to_what_was_acted_on() {
+        Owner::new().with(|| {
+            let ui = DeleteUi::new(RwSignal::new(0));
+            let (acted, seen) = (Uuid::from_u128(7), Uuid::from_u128(8));
+            let cards = [acted, seen];
+            ui.awaits_in(acted, "boton".into(), None);
+            for _ in 0..2 {
+                assert_eq!(ui.focused(&cards).as_deref(), Some("boton"));
+                ui.awaits_again(Some(seen), "reintentar");
+            }
+            // Without luck, its button stays, with the focus.
+            let button = Held {
+                id: Some("reintentar".into()),
+                within: Vec::new(),
+                selected: None,
+            };
+            ui.awaits_no_more("reintentar");
+            let focus = ui.settled(&cards, &cards, Some(button.clone()));
+            assert_eq!(focus, Some(Focus::Stays(button.clone())));
+            ui.awaits_again(Some(seen), "reintentar");
+            let focus = ui.settled(&cards, &cards, Some(button));
+            assert_eq!(focus, Some(Focus::Goes("boton".into())));
+
+            ui.take_gone();
+            ui.awaits_again(Some(seen), "reintentar");
+            assert_eq!(ui.focused(&cards), Some(card_id(seen)));
+            ui.awaits_again(None, "reintentar");
+            assert_eq!(ui.focused(&cards), None);
+        });
     }
 
     #[test]
