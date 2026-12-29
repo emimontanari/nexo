@@ -13,6 +13,7 @@ use super::comment::{CommentForm, CommentList, CommentUi};
 use super::delete::{actions_menu, DeleteUi};
 use super::edit::{EditUi, PostEditor};
 use super::pages::{FeedEnd, Pages};
+use super::poll::{Poll, PollUi};
 use super::reactions::{ReactUi, Reactions};
 use super::readers::{ReadersUi, SeenBy};
 use super::seen::SeenUi;
@@ -37,7 +38,7 @@ pub(crate) struct FeedUi {
     pub open_comments: RwSignal<HashSet<Uuid>>,
     pub expanded: RwSignal<HashSet<Uuid>>,
     pub show_all_pinned: RwSignal<bool>,
-    /// Whether the viewer reacts and comments
+    /// Whether the viewer reacts, comments and votes
     /// (`comunicacion.reaccionar_y_comentar`, as the shell brought it).
     pub reacts: bool,
     /// The post or the comment being deleted.
@@ -48,6 +49,8 @@ pub(crate) struct FeedUi {
     pub reacting: ReactUi,
     /// The comments written and not sent.
     pub commenting: CommentUi,
+    /// The options chosen and not sent, and the votes being changed.
+    pub voting: PollUi,
     /// What was on screen since the page was opened.
     pub seen: SeenUi,
     /// The open list of who viewed a post.
@@ -62,8 +65,9 @@ impl FeedUi {
         let editing = EditUi::new(deleting);
         let reacting = ReactUi::new(deleting);
         let commenting = CommentUi::new(deleting);
+        let voting = PollUi::new(deleting);
         Self {
-            pages: Pages::new(news, deleting, editing, reacting, commenting),
+            pages: Pages::new(news, deleting, editing, reacting, commenting, voting),
             open_comments: editing.open_comments,
             expanded: RwSignal::new(HashSet::new()),
             show_all_pinned: editing.show_all_pinned,
@@ -72,6 +76,7 @@ impl FeedUi {
             editing,
             reacting,
             commenting,
+            voting,
             seen: SeenUi::new(),
             readers: ReadersUi::new(deleting),
         }
@@ -214,7 +219,7 @@ fn PinnedCard(#[prop(into)] posts: Signal<Vec<PostView>>, ui: FeedUi) -> impl In
 
 /// Whom a post is addressed to, under its author.
 #[component]
-fn PostAudience(text: String) -> impl IntoView {
+pub(super) fn PostAudience(text: String) -> impl IntoView {
     view! {
         <p
             data-audience=""
@@ -230,8 +235,8 @@ fn PostAudience(text: String) -> impl IntoView {
 }
 
 /// One post, of the wall or of Noticias: author, date, audience and its
-/// menu; the body (clamped when long) or its editor; its reactions and how
-/// many viewed it; the collapsible comments with their form. A news item has a
+/// menu; the body (clamped when long) and its poll, or its editor; its
+/// reactions and how many viewed it; the collapsible comments with their form. A news item has a
 /// blue rule and, pinned, says so beside its date: it has no block of its
 /// own.
 #[component]
@@ -299,18 +304,21 @@ pub(crate) fn PostCard(
                     {shown.title.clone().map(|title| view! {
                         <h3 class="px-4 pt-4 text-base font-semibold text-ink">{title}</h3>
                     })}
-                    <p
-                        id=body_id.clone()
-                        class=move || {
-                            if long && !expanded() {
-                                "line-clamp-5 whitespace-pre-line px-4 pt-4 text-base text-ink"
-                            } else {
-                                "whitespace-pre-line px-4 pt-4 text-base text-ink"
+                    // Only one with a poll may have none.
+                    {(!shown.body.is_empty()).then(|| view! {
+                        <p
+                            id=body_id.clone()
+                            class=move || {
+                                if long && !expanded() {
+                                    "line-clamp-5 whitespace-pre-line px-4 pt-4 text-base text-ink"
+                                } else {
+                                    "whitespace-pre-line px-4 pt-4 text-base text-ink"
+                                }
                             }
-                        }
-                    >
-                        {shown.body.clone()}
-                    </p>
+                        >
+                            {shown.body.clone()}
+                        </p>
+                    })}
                     {long.then(|| view! {
                         <div class="flex justify-end px-2 pt-1">
                             <Button
@@ -326,6 +334,9 @@ pub(crate) fn PostCard(
                                 {move || if expanded() { "Ver menos" } else { "Ver más" }}
                             </Button>
                         </div>
+                    })}
+                    {shown.poll.clone().map(|poll| view! {
+                        <Poll post=id poll ui=ui.voting votes=ui.reacts/>
                     })}
                 }
                 .into_any()
@@ -402,6 +413,7 @@ mod tests {
             views: 0,
             readers: false,
             unseen: false,
+            poll: None,
             comments: Thread::default(),
         }
     }

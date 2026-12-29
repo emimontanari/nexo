@@ -189,6 +189,12 @@ impl ThreadUi {
         })
     }
 
+    /// The one beside `gone` in the thread, as its card shows it ([`beside`]).
+    pub fn beside(self, under: Under, gone: Uuid) -> Option<Uuid> {
+        self.shown_of(under)?
+            .with_untracked(|thread| beside(thread, gone))
+    }
+
     /// What the card on the page shows of the thread.
     fn shown_of(self, under: Under) -> Option<ArcRwSignal<Thread>> {
         self.shown.with_value(|all| all.get(&under.id()).cloned())
@@ -239,6 +245,16 @@ impl ThreadUi {
         shown.update(|thread| go_on(thread, page));
         first
     }
+}
+
+/// The one that takes the place of `gone` among those that `thread` shows:
+/// the next one, or else the one before it; none when it is alone, or does
+/// not show.
+fn beside(thread: &Thread, gone: Uuid) -> Option<Uuid> {
+    let rows = &thread.rows;
+    let at = rows.iter().position(|of| of.id == gone)?;
+    let before = at.checked_sub(1).and_then(|at| rows.get(at));
+    rows.get(at + 1).or(before).map(|of| of.id)
 }
 
 /// Puts `page`, the next ones, in `thread`. One published here may already
@@ -526,6 +542,26 @@ mod tests {
             assert!(!html.contains("alert"), "{html}");
             assert_eq!(places(&html), [1, 2, 3, 4, 5]);
         });
+    }
+
+    /// What takes the focus of one that was deleted: the next one of its
+    /// thread, or else the one before it; with neither, none.
+    #[test]
+    fn the_one_beside_it_is_the_next_or_else_the_one_before() {
+        let id = |n: i64| Uuid::from_u128(n as u128);
+        for (rows, gone, expected) in [
+            (vec![1, 2, 3], 1, Some(2)),
+            (vec![1, 2, 3], 2, Some(3)),
+            (vec![1, 2, 3], 3, Some(2)),
+            (vec![1], 1, None),
+            // It does not show: nothing is beside it.
+            (vec![1, 2], 9, None),
+            (vec![], 1, None),
+        ] {
+            let shown = thread(rows.iter().copied(), 0);
+            let found = beside(&shown, id(gone));
+            assert_eq!(found, expected.map(id), "{rows:?}: {gone}");
+        }
     }
 
     /// How far down each thread is open lasts while it is there.

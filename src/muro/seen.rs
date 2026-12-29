@@ -143,71 +143,143 @@ impl SeenUi {
     }
 }
 
-/// A card being followed in the browser, until this is dropped.
-struct Watch {
-    /// The `IntersectionObserver`, which calls `_moved` as more or less of
-    /// the card shows.
-    observer: JsValue,
-    _moved: Closure<dyn FnMut()>,
-    timer: Timer,
+/// What happens to the second a card has to be in sight for.
+#[derive(Debug, PartialEq)]
+enum Second {
+    Starts,
+    /// It is over before it ended: the next one is whole again.
+    Stops,
+    /// It goes on, or there is still none.
+    Stays,
 }
 
-/// What ends the second a card has been in sight for, while it is.
-type Timer = Rc<Cell<Option<TimeoutHandle>>>;
+/// That of a card, which is `counting` or not, when half of it is `in_sight`
+/// or not, in a tab that is `hidden` or not.
+fn second(counting: bool, in_sight: bool, hidden: bool) -> Second {
+    match (counting, in_sight && !hidden) {
+        (false, true) => Second::Starts,
+        (true, false) => Second::Stops,
+        _ => Second::Stays,
+    }
+}
 
-impl Watch {
-    /// Follows `card`, of `post`; `None` where it cannot be.
-    fn new(ui: SeenUi, post: Uuid, card: HtmlElement) -> Option<Self> {
-        let timer = Timer::default();
-        let moved = Closure::<dyn FnMut()>::new({
-            let (card, timer) = (card.clone(), timer.clone());
-            move || {
-                if ui.is_noted(post) || !half_in_sight(&card) {
-                    stop(&timer);
-                } else if timer.get().is_none() {
-                    start(ui, post, &timer);
-                }
+/// A card being followed in the browser, until this is dropped: it is looked
+/// at as more or less of it shows, as the page moves, since the rule of a
+/// tall card may change between two steps of the first, and when the tab
+/// hides or is back.
+struct Watch {
+    /// The `IntersectionObserver`, which calls `_moved`.
+    observer: JsValue,
+    _moved: Closure<dyn FnMut()>,
+    listeners: Vec<WindowListenerHandle>,
+    card: Rc<Card>,
+}
+
+/// The card itself.
+struct Card {
+    ui: SeenUi,
+    post: Uuid,
+    element: HtmlElement,
+    /// What ends its second, while there is one.
+    timer: Cell<Option<TimeoutHandle>>,
+    /// Whether it is looked at in the next frame.
+    awaited: Cell<bool>,
+}
+
+impl Card {
+    /// Starts or stops its second, as it is now.
+    fn look(self: &Rc<Self>) {
+        let in_sight = !self.ui.is_noted(self.post) && half_in_sight(&self.element);
+        let counting = self.timer.get().is_some();
+        match second(counting, in_sight, document().hidden()) {
+            Second::Starts => self.start(),
+            Second::Stops => self.stop(),
+            Second::Stays => {}
+        }
+    }
+
+    /// Looks at it once per frame, however many times it is asked.
+    fn look_soon(self: &Rc<Self>) {
+        if self.awaited.replace(true) {
+            return;
+        }
+        // It may leave before.
+        let card = Rc::downgrade(self);
+        request_animation_frame(move || {
+            if let Some(card) = card.upgrade() {
+                card.awaited.set(false);
+                card.look();
             }
         });
+    }
+
+    /// Counts it as seen in a second, unless it is stopped before.
+    fn start(self: &Rc<Self>) {
+        let card = Rc::downgrade(self);
+        let ends = move || {
+            if let Some(card) = card.upgrade() {
+                card.timer.set(None);
+                card.ui.was_seen(card.post);
+            }
+        };
+        self.timer.set(set_timeout_with_handle(ends, IN_SIGHT).ok());
+    }
+
+    fn stop(&self) {
+        if let Some(handle) = self.timer.take() {
+            handle.clear();
+        }
+    }
+}
+
+impl Watch {
+    /// Follows `element`, the card of `post`; `None` where it cannot be.
+    fn new(ui: SeenUi, post: Uuid, element: HtmlElement) -> Option<Self> {
+        let card = Rc::new(Card {
+            ui,
+            post,
+            element,
+            timer: Cell::new(None),
+            awaited: Cell::new(false),
+        });
+        let moved = Closure::<dyn FnMut()>::new({
+            let card = card.clone();
+            move || card.look()
+        });
+        let observer = observe(&card.element, &moved)?;
+        // Removed, the browser may still keep them for a while: not the card.
+        let on = |name, look: fn(&Rc<Card>)| {
+            let card = Rc::downgrade(&card);
+            window_event_listener_untyped(name, move |_| {
+                if let Some(card) = card.upgrade() {
+                    look(&card);
+                }
+            })
+        };
+        let listeners = vec![
+            on("scroll", Card::look_soon),
+            on("visibilitychange", Card::look),
+        ];
         Some(Self {
-            observer: observe(&card, &moved)?,
+            observer,
             _moved: moved,
-            timer,
+            listeners,
+            card,
         })
     }
 }
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        stop(&self.timer);
+        self.card.stop();
+        for listener in self.listeners.drain(..) {
+            listener.remove();
+        }
         // The second one, so nothing it still had to say calls `_moved`.
         for name in ["disconnect", "takeRecords"] {
             let _ = method(&self.observer, name).map(|end| end.call0(&self.observer));
         }
     }
-}
-
-fn stop(timer: &Timer) {
-    if let Some(handle) = timer.take() {
-        handle.clear();
-    }
-}
-
-/// Counts `post` as seen in a second, unless `timer` is stopped before. In a
-/// tab that nobody looks at, it starts again.
-fn start(ui: SeenUi, post: Uuid, timer: &Timer) {
-    let ends = {
-        let timer = timer.clone();
-        move || {
-            timer.set(None);
-            if document().hidden() {
-                start(ui, post, &timer);
-            } else {
-                ui.was_seen(post);
-            }
-        }
-    };
-    timer.set(set_timeout_with_handle(ends, IN_SIGHT).ok());
 }
 
 /// Calls `moved` now and each time another twentieth of `card` shows or
@@ -247,6 +319,35 @@ mod tests {
     /// Runs `test` with nothing seen yet.
     fn page(test: impl FnOnce(SeenUi)) {
         Owner::new().with(|| test(SeenUi::new()));
+    }
+
+    /// The second is a whole one in sight: it stops when the tab hides, as
+    /// when the card leaves, and another one starts when the tab is back,
+    /// however shortly before the end of the first.
+    #[test]
+    fn the_second_is_a_whole_one_in_a_tab_that_is_seen() {
+        let mut counting = false;
+        for (in_sight, hidden, happens) in [
+            (false, false, Second::Stays),
+            (true, false, Second::Starts),
+            (true, false, Second::Stays),
+            (true, true, Second::Stops),
+            (true, true, Second::Stays),
+            (true, false, Second::Starts),
+            (false, false, Second::Stops),
+            // In sight when nobody looks at the tab, and then they do.
+            (true, true, Second::Stays),
+            (true, false, Second::Starts),
+            (false, true, Second::Stops),
+        ] {
+            let step = second(counting, in_sight, hidden);
+            assert_eq!(step, happens, "{counting} {in_sight} {hidden}");
+            counting = match step {
+                Second::Starts => true,
+                Second::Stops => false,
+                Second::Stays => counting,
+            };
+        }
     }
 
     /// Each is said once, with those seen until then, and the next ones only

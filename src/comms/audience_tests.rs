@@ -125,7 +125,16 @@ macro_rules! publish {
         as_user!(
             $f,
             $who,
-            create_post("post".into(), $body.into(), None, field(&$to), None, None)
+            create_post(
+                "post".into(),
+                $body.into(),
+                None,
+                field(&$to),
+                None,
+                None,
+                None,
+                None
+            )
         )
     };
 }
@@ -137,7 +146,16 @@ async fn each_one_reads_what_is_addressed_to_them_and_what_they_wrote(pool: sqlx
     let everyone = as_user!(
         f,
         Leader,
-        create_post("post".into(), "a todos".into(), None, None, None, None)
+        create_post(
+            "post".into(),
+            "a todos".into(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None
+        )
     );
     everyone.unwrap();
     publish!(f, Leader, "a ventas", [f.ventas]).unwrap();
@@ -220,6 +238,8 @@ async fn news_are_addressed_the_same_way(pool: sqlx::PgPool) {
             audience,
             None,
             None,
+            None,
+            None,
         );
         as_user!(f, Admin, news).unwrap();
     }
@@ -271,6 +291,8 @@ async fn a_refused_audience_writes_nothing(pool: sqlx::PgPool) {
             "x".into(),
             None,
             Some(bad.into()),
+            None,
+            None,
             None,
             None,
         );

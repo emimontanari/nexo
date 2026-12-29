@@ -452,7 +452,7 @@ pub const CATALOGUE: &[Info] = &[
         "Escribe en el muro, para toda la empresa o para un área.").applied(),
     info(P::WallReact, "comunicacion.reaccionar_y_comentar", M::Comunicacion, S::App, R::Own, COLLABORATOR, BY_COLLABORATOR,
         "Reaccionar y comentar",
-        "Reacciona y comenta lo que puede ver.").applied(),
+        "Reacciona, comenta y vota en lo que puede ver.").applied(),
     info(P::NewsPublish, "comunicacion.publicar_noticias", M::Comunicacion, S::App, R::Company, ADMIN, NONE,
         "Publicar noticias",
         "Noticias institucionales, fijadas o no.").applied(),
