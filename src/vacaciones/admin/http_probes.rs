@@ -93,7 +93,7 @@ async fn list(app: &axum::Router, s: &str) -> String {
 
 async fn expect_err(app: &axum::Router, path: &str, body: &str, s: Option<&str>, msg: &str) {
     let (st, _, t) = post(app, path, body, s).await;
-    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{path}: {t}");
+    assert_eq!(st, crate::refusals::status_of(msg), "{path}: {t}");
     assert!(t.contains(msg), "{path}: expected {msg:?}, got {t}");
 }
 

@@ -254,7 +254,7 @@ async fn employees_are_denied_every_gestion_endpoint(pool: sqlx::PgPool) {
     ];
     for (path, body) in calls {
         let (status, _, text) = post(&app, path, &body, Some(&session)).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}: {text}");
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {text}");
         assert!(text.contains(DENIED), "{path}: {text}");
     }
     assert_eq!(status_of(&pool, raul).await, "pending");

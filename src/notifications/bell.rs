@@ -13,12 +13,13 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use leptos_router::hooks::{use_location, use_navigate};
+use leptos_router::hooks::use_navigate;
 
 use super::{
     bell_label, is_local_link, mark_all_notifications_read, mark_notification_read,
     my_notifications, unread_notification_count, Notification,
 };
+use crate::shell::shell_route;
 use crate::ui::drawer::Drawer;
 use crate::ui::{Button, ButtonSize, ButtonVariant, Icon, IconName, Skeleton};
 
@@ -57,7 +58,7 @@ fn bump(acted: RwSignal<u32>) {
 /// The bell and its panel, for the signed-in user.
 #[component]
 pub fn NotificationBell() -> impl IntoView {
-    let pathname = use_location().pathname;
+    let pathname = shell_route();
     // Bumped when the panel opens and after the user acts in it.
     let acted = RwSignal::new(0u32);
     let open = RwSignal::new(false);

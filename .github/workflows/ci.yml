@@ -89,6 +89,22 @@ jobs:
       - name: cargo test --features ssr
         run: cargo test --features ssr
 
+  # The backup scripts (stubs, seconds) and the off-host restore drill, on
+  # the runner's own Docker with public images; nothing is compiled. Apart
+  # from the other jobs: no job waits for it.
+  backups:
+    name: Backup scripts and restore drill
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Backup scripts (stubs)
+        run: bash scripts/test-backup.sh
+
+      - name: Off-host restore drill
+        run: bash scripts/drill-offsite.sh
+
   wasm:
     name: Client compile check (hydrate, wasm32)
     runs-on: ubuntu-latest

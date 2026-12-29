@@ -88,7 +88,7 @@ async fn only_who_may_delete_a_publication_finds_its_menu(pool: sqlx::PgPool) {
             (None, "Necesitás iniciar sesión."),
         ] {
             let answer = form_post(app.clone(), DeletePost::PATH, &form, session).await;
-            assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(answer.status(), crate::refusals::status_of(why));
             let text = body_text(answer).await;
             assert!(text.contains(why), "{path}: {text}");
         }

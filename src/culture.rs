@@ -7,6 +7,7 @@
 //! reliable clock, so "today" comes from the database and labels ride
 //! the views as strings.
 
+use crate::attendance::clock::refusal_text;
 use crate::attendance::EmployeeOption;
 use crate::permissions::Permission;
 use leptos::prelude::*;
@@ -835,7 +836,7 @@ pub fn ReconocimientosPage() -> impl IntoView {
                             .into_any(),
                             Err(err) => view! {
                                 <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                    {err.to_string()}
+                                    {refusal_text(&err)}
                                 </p>
                             }
                             .into_any(),
@@ -915,7 +916,7 @@ pub fn CanjesPage() -> impl IntoView {
                             .into_any(),
                             Err(err) => view! {
                                 <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                    {err.to_string()}
+                                    {refusal_text(&err)}
                                 </p>
                             }
                             .into_any(),
@@ -953,7 +954,7 @@ pub fn CelebracionesPage() -> impl IntoView {
                             }
                             Err(err) => view! {
                                 <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                                    {err.to_string()}
+                                    {refusal_text(&err)}
                                 </p>
                             }
                             .into_any(),
@@ -1087,7 +1088,7 @@ fn RecognitionComposer(
                                 </button>
                                 {move || match create_value.get() {
                                     Some(Err(ref err)) => view! {
-                                        <span class="text-sm text-red-600">{err.to_string()}</span>
+                                        <span class="text-sm text-red-600">{refusal_text(err)}</span>
                                     }
                                     .into_any(),
                                     _ => ().into_any(),
@@ -1201,7 +1202,7 @@ fn RedemptionForm(refresh: RwSignal<i64>) -> impl IntoView {
                         </button>
                         {move || match request_value.get() {
                             Some(Err(ref err)) => view! {
-                                <span class="text-sm text-red-600">{err.to_string()}</span>
+                                <span class="text-sm text-red-600">{refusal_text(err)}</span>
                             }
                             .into_any(),
                             _ => ().into_any(),
@@ -1297,7 +1298,7 @@ fn RedemptionDecisionRow(redemption: RedemptionView, refresh: RwSignal<i64>) -> 
             </ActionForm>
             {move || match decide_value.get() {
                 Some(Err(ref err)) => view! {
-                    <p class="text-sm text-red-600">{err.to_string()}</p>
+                    <p class="text-sm text-red-600">{refusal_text(err)}</p>
                 }
                 .into_any(),
                 _ => ().into_any(),
@@ -1458,7 +1459,7 @@ fn CelebrationRow(celebration: CelebrationView) -> impl IntoView {
                     }
                     .into_any(),
                     Some(Err(ref err)) => view! {
-                        <span class="text-sm text-red-600">{err.to_string()}</span>
+                        <span class="text-sm text-red-600">{refusal_text(err)}</span>
                     }
                     .into_any(),
                     _ => ().into_any(),

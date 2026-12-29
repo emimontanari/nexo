@@ -71,16 +71,78 @@ async fn signed_out_pages_always_redirect_to_the_sign_in(pool: sqlx::PgPool) {
     assert_always_redirected(&app, None, "no cookie").await;
     assert_always_redirected(&app, Some("desconocida"), "unknown session").await;
     assert_always_redirected(&app, Some(&expired), "expired session").await;
+}
 
-    // With a trailing slash it is no route: the fallback renders it, and
-    // the guard inside the page redirects a browser.
-    for path in ["/panel/", "/admin/"] {
-        assert_eq!(
-            head_of(&app, path, Some("text/html"), None).await,
-            (StatusCode::FOUND, Some("/acceso".to_string())),
-            "{path}"
-        );
+/// A page's URL with a slash at the end is that page: whoever asks and
+/// whatever they accept, they are sent to it, and it decides the rest.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_trailing_slash_leads_to_the_page(pool: sqlx::PgPool) {
+    let [admin, ..] = seed_roles(&pool).await;
+    let app = test_router(pool.clone());
+    let admin = login(app.clone(), admin).await;
+    for (path, page) in [
+        ("/panel/", "/panel"),
+        ("/admin/", "/admin"),
+        ("/panel/muro/", "/panel/muro"),
+        (
+            "/panel/muro/?pagina=2&q=%C3%B1",
+            "/panel/muro?pagina=2&q=%C3%B1",
+        ),
+        ("/panel/muro/?", "/panel/muro?"),
+        ("/admin/usuarios/", "/admin/usuarios"),
+        ("/panel/personas/alguien/", "/panel/personas/alguien"),
+        ("/acceso/", "/acceso"),
+        ("/invitacion/abc/", "/invitacion/abc"),
+        ("/restablecer/abc/", "/restablecer/abc"),
+    ] {
+        for session in [None, Some(admin.as_str()), Some("desconocida")] {
+            for accept in [Some("text/html"), Some("*/*"), None] {
+                assert_eq!(
+                    head_of(&app, path, accept, session).await,
+                    (StatusCode::FOUND, Some(page.to_string())),
+                    "{path} accepting {accept:?}, session {session:?}"
+                );
+            }
+        }
     }
+    // Where it leads, the page's own rules.
+    let html = Some("text/html");
+    assert_eq!(
+        head_of(&app, "/admin/usuarios", html, Some(&admin)).await,
+        (StatusCode::OK, None)
+    );
+}
+
+/// Only a page's URL, with one slash: never the root, a server function, a
+/// file nor another site.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_trailing_slash_anywhere_else_leads_nowhere(pool: sqlx::PgPool) {
+    let app = test_router(pool);
+    let api = format!("{}/", CurrentUser::PATH);
+    for path in [
+        "//",
+        "/panel//",
+        "//panel/",
+        "//example.com/",
+        "//example.com/panel/",
+        "/%2Fexample.com/",
+        "/pkg/",
+        "/pkg/nexo.css/",
+        "/api/",
+        "/no-existe/",
+        "/panel/no-existe/",
+        "/admin/usuarios.csv/",
+        api.as_str(),
+    ] {
+        for accept in [Some("text/html"), Some("*/*")] {
+            let (status, location) = head_of(&app, path, accept, None).await;
+            assert_eq!((status, location), (StatusCode::NOT_FOUND, None), "{path}");
+        }
+    }
+    assert_eq!(
+        head_of(&app, "/", Some("text/html"), None).await,
+        (StatusCode::OK, None)
+    );
 }
 
 /// A lookup that fails says nothing about the session: it must not read as

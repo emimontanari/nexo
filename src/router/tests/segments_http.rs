@@ -45,7 +45,7 @@ async fn rrhh_segments_its_people_and_nobody_else_does(pool: sqlx::PgPool) {
 
     // Signed out, a leader and an employee: refused, nothing written.
     let (status, text) = call(app.clone(), CreateAxis::PATH, create.clone(), None).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(text.contains("Necesitás iniciar sesión."), "{text}");
     for email in [leader, employee] {
         let session = login(app.clone(), email).await;
@@ -56,7 +56,7 @@ async fn rrhh_segments_its_people_and_nobody_else_does(pool: sqlx::PgPool) {
             Some(&session),
         )
         .await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{email}");
+        assert_eq!(status, StatusCode::FORBIDDEN, "{email}");
         assert!(text.contains(DENIED), "{email}: {text}");
         let (_, text) = call(app.clone(), ListAxes::PATH, json!({}), Some(&session)).await;
         assert!(text.contains(DENIED), "{email}: {text}");
@@ -83,7 +83,7 @@ async fn rrhh_segments_its_people_and_nobody_else_does(pool: sqlx::PgPool) {
         Some(&theirs),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(text.contains(AXIS_NOT_FOUND), "{text}");
     let (status, text) = call(app.clone(), CreateValue::PATH, new_value, Some(&session)).await;
     assert_eq!(status, StatusCode::OK, "{text}");

@@ -312,6 +312,45 @@ async fn a_new_link_until_the_administrator_signs_in(pool: sqlx::PgPool) {
     assert_eq!(stored(&pool).await, before);
 }
 
+/// A deactivated administrator gets no new link, whether the app
+/// deactivated them (which takes the role too) or only their legajo is
+/// inactive.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_deactivated_administrator_gets_no_new_link(pool: sqlx::PgPool) {
+    let now = at(NOW);
+    run(&pool, Command::Create(acme()), now).await.unwrap();
+    let again = || Command::Reissue(ANA.into());
+    let ana = account(&pool, ANA).await;
+    let legajo = ana.employee_id.unwrap();
+    let deactivated = crate::employees::access::DEACTIVATED;
+
+    set_legajo_status(&pool, legajo, "inactive").await;
+    let before = stored(&pool).await;
+    let refused = run(&pool, again(), now).await;
+    assert_eq!(refused, Err(deactivated.to_owned()));
+    assert_eq!(stored(&pool).await, before);
+    set_legajo_status(&pool, legajo, "active").await;
+
+    // Another administrator deactivates her from the app.
+    let beto = invite_at(&pool, &ana, "Beto", "Soto", "beto@acme.test", now)
+        .await
+        .unwrap();
+    let beto: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE employee_id = $1")
+        .bind(beto.employee_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    add_admin(&pool, &ana, beto).await.unwrap();
+    let beto = account(&pool, "beto@acme.test").await;
+    crate::employees::ssr::deactivate(&pool, &beto, legajo, now.date_naive())
+        .await
+        .unwrap();
+    let before = stored(&pool).await;
+    let refused = run(&pool, again(), now).await;
+    assert_eq!(refused, Err(setup::NOT_AN_ADMIN.to_owned()));
+    assert_eq!(stored(&pool).await, before);
+}
+
 /// The administrator of `email` as the app knows them.
 async fn account(pool: &sqlx::PgPool, email: &str) -> AuthUser {
     let (id, employee): (Uuid, Uuid) =

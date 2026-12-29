@@ -226,7 +226,7 @@ async fn endpoint_keeps_approver_fields_out_of_the_persons_payload(pool: sqlx::P
     // A colleague: the generic error, nothing of the request.
     let raul = login(&app, "raul@nexo.test").await;
     let (status, _, text) = post(&app, LeaveRequestDetail::PATH, &body, Some(&raul)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
     assert!(text.contains(NOT_FOUND), "{text}");
     assert!(
         !text.contains("Viaje familiar") && !text.contains("Rita"),

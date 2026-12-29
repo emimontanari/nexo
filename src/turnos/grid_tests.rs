@@ -1559,11 +1559,7 @@ async fn only_who_writes_the_person_edits_the_schedule_through_the_endpoints(poo
         let session = login(&app, email).await;
         for (path, body) in &bodies(entry, person) {
             let (status, _, said) = post(&app, path, body, Some(&session)).await;
-            assert_eq!(
-                status,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "{email} at {path}: {said}"
-            );
+            assert_eq!(status, StatusCode::FORBIDDEN, "{email} at {path}: {said}");
             assert!(said.contains("No tenés permisos"), "{path}: {said}");
         }
     }
@@ -2048,7 +2044,7 @@ async fn an_edit_saves_the_shift_and_the_rule_together_or_nothing(pool: sqlx::Pg
         let session = login(&app, email).await;
         let body = schedule_edit_fields(monday, Some((manana, "Mañana nueva")), Some(&weekly));
         let (status, _, said) = post(&app, SaveScheduleEdit::PATH, &body, Some(&session)).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{email}: {said}");
+        assert_eq!(status, StatusCode::FORBIDDEN, "{email}: {said}");
         assert!(said.contains("No tenés permisos"), "{said}");
     }
     assert_eq!(shift_name(&pool, manana).await, "Mañana");

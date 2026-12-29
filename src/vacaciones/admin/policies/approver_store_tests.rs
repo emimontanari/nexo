@@ -175,7 +175,11 @@ async fn every_approver_server_fn_refuses_non_admins(pool: sqlx::PgPool) {
             ),
         ] {
             let (status, text) = send(&app, path, &body, session).await;
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}: {text}");
+            assert_eq!(
+                status,
+                crate::refusals::status_of(expected),
+                "{path}: {text}"
+            );
             assert!(text.contains(expected), "{path} as {session:?}: {text}");
         }
     }
@@ -210,7 +214,7 @@ async fn an_admin_of_another_company_writes_nothing(pool: sqlx::PgPool) {
         Some(&outsider),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
     assert!(text.contains(TARGET_UNKNOWN), "{text}");
     assert_eq!(
         snapshot(&pool, DEMO_ORG_ID).await,
@@ -297,7 +301,7 @@ async fn a_second_rule_for_the_same_person_is_refused(pool: sqlx::PgPool) {
         Some(&admin),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert!(text.contains(RULE_EXISTS), "{text}");
     assert_eq!(
         snapshot(&pool, DEMO_ORG_ID).await,
@@ -320,7 +324,7 @@ async fn an_approver_who_could_not_decide_is_refused(pool: sqlx::PgPool) {
             None => rule_body("employee", t.rita, Uuid::new_v4()),
         };
         let (status, text) = send(&app, SaveApproverRule::PATH, &body, Some(&admin)).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
         assert!(text.contains(APPROVER_INVALID), "{text}");
     }
     sqlx::query("UPDATE employees SET status = 'inactive' WHERE id = $1")
@@ -335,7 +339,7 @@ async fn an_approver_who_could_not_decide_is_refused(pool: sqlx::PgPool) {
         Some(&admin),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert!(text.contains(APPROVER_INVALID), "{text}");
     assert_eq!(
         snapshot(&pool, DEMO_ORG_ID).await,
@@ -357,7 +361,7 @@ async fn a_rule_without_a_known_target_is_refused(pool: sqlx::PgPool) {
         Some(&admin),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert!(text.contains(TARGET_REQUIRED), "{text}");
     let (status, text) = send(
         &app,
@@ -366,7 +370,7 @@ async fn a_rule_without_a_known_target_is_refused(pool: sqlx::PgPool) {
         Some(&admin),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
     assert!(text.contains(TARGET_UNKNOWN), "{text}");
     let (status, text) = send(
         &app,
@@ -375,7 +379,7 @@ async fn a_rule_without_a_known_target_is_refused(pool: sqlx::PgPool) {
         Some(&admin),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert!(text.contains(super::types::OPTION_INVALID), "{text}");
     assert_eq!(
         snapshot(&pool, DEMO_ORG_ID).await,
@@ -402,7 +406,7 @@ async fn the_history_keeps_one_row_per_real_change(pool: sqlx::PgPool) {
     );
     // A refused second rule writes no row.
     let (status, _) = send(&app, SaveApproverRule::PATH, &body, Some(&admin)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(log(&pool).await.len(), 1);
     // Deleting it is a change of its own.
     let rules = page(&app, &admin).await.approver_rules;
@@ -438,7 +442,7 @@ async fn an_unknown_rule_is_not_deleted(pool: sqlx::PgPool) {
         Some(&admin),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
     assert!(text.contains(RULE_UNKNOWN), "{text}");
     let (status, text) = send(
         &app,
@@ -447,7 +451,7 @@ async fn an_unknown_rule_is_not_deleted(pool: sqlx::PgPool) {
         Some(&admin),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
     assert!(text.contains(SUBSTITUTE_UNKNOWN), "{text}");
     assert!(log(&pool).await.is_empty(), "nothing logged");
     let _ = t;
@@ -512,7 +516,7 @@ async fn a_substitution_needs_two_different_people_and_two_days(pool: sqlx::PgPo
             Some(&admin),
         )
         .await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
         assert!(text.contains(expected), "{text}");
     }
     let (status, text) = send(
@@ -527,7 +531,7 @@ async fn a_substitution_needs_two_different_people_and_two_days(pool: sqlx::PgPo
         Some(&admin),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert!(text.contains(SUBSTITUTE_DATES), "{text}");
     assert_eq!(
         snapshot(&pool, DEMO_ORG_ID).await,
@@ -552,7 +556,7 @@ async fn a_second_substitution_starting_the_same_day_is_refused(pool: sqlx::PgPo
         Some(&admin),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert!(text.contains("ya tiene una sustitución"), "{text}");
     assert_eq!(
         snapshot(&pool, DEMO_ORG_ID).await,

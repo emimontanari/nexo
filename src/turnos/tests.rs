@@ -653,7 +653,7 @@ async fn overlapping_ranges_are_refused_and_nothing_is_written(pool: sqlx::PgPoo
         &split("Nuevo", "brand", &[("09:00", "13:00"), ("12:00", "15:00")]),
     );
     let (status, _, text) = post(&app, CreateShiftTemplate::PATH, &body, Some(&session)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(text.contains(RANGES_OVERLAP), "{text}");
     assert_eq!(snapshot(&pool).await, before, "the refusal writes nothing");
 
@@ -923,7 +923,7 @@ async fn an_admin_creates_a_night_shift_through_the_endpoint(pool: sqlx::PgPool)
     let before = snapshot(&pool).await;
     let body = create_body("Refuerzo", "brand", "10:00", "10:00");
     let (status, _, text) = post(&app, CreateShiftTemplate::PATH, &body, Some(&session)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(text.contains(SAME_START_END), "{text}");
     assert_eq!(snapshot(&pool).await, before, "the refusal writes nothing");
 
@@ -1072,7 +1072,7 @@ async fn a_non_admin_writes_nothing_and_only_a_leader_reads_the_list(pool: sqlx:
                 assert!(text.contains("Mañana"), "{email} {path}: {text}");
                 continue;
             }
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{email} {path}");
+            assert_eq!(status, StatusCode::FORBIDDEN, "{email} {path}");
             assert!(text.contains(DENIED), "{email} {path}: {text}");
         }
         assert_eq!(snapshot(&pool).await, before, "{email}: nothing written");
@@ -2137,7 +2137,7 @@ async fn an_admin_creates_a_pattern_through_the_endpoint(pool: sqlx::PgPool) {
     let before = pattern_snapshot(&pool).await;
     let body = pattern_json(None, &pattern("Vacía", &[]));
     let (status, _, text) = post(&app, CreateShiftPattern::PATH, &body, Some(&session)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(text.contains(PATTERN_DAYS_REQUIRED), "{text}");
     assert_eq!(
         pattern_snapshot(&pool).await,
@@ -2167,7 +2167,7 @@ async fn an_admin_creates_a_pattern_through_the_endpoint(pool: sqlx::PgPool) {
         Some(&session),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
     assert!(text.contains(PATTERN_NOT_FOUND), "{text}");
 }
 
@@ -2200,7 +2200,7 @@ async fn a_database_failure_reaches_the_user_as_a_sentence(pool: sqlx::PgPool) {
     // A refusal of the module still reads as it is.
     let body = pattern_json(None, &pattern("Vacía", &[]));
     let (status, _, text) = post(&app, CreateShiftPattern::PATH, &body, Some(&session)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert!(text.contains(PATTERN_DAYS_REQUIRED), "{text}");
 }
 
@@ -2247,7 +2247,7 @@ async fn a_non_admin_is_refused_every_pattern_write_and_only_a_leader_reads_them
                 assert!(text.contains("Lunes a viernes"), "{email} {path}: {text}");
                 continue;
             }
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{email} {path}");
+            assert_eq!(status, StatusCode::FORBIDDEN, "{email} {path}");
             assert!(text.contains(DENIED), "{email} {path}: {text}");
         }
         assert_eq!(
@@ -2772,7 +2772,7 @@ async fn pattern_writes_on_another_tenants_pattern_are_refused_over_http(pool: s
         (RestoreShiftPattern::PATH, form_body(&[("id", &foreign)])),
     ] {
         let (status, _, text) = post(&app, path, &body, Some(&session)).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}: {text}");
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {text}");
         assert!(text.contains(PATTERN_NOT_FOUND), "{path}: {text}");
     }
     assert_eq!(pattern_snapshot(&pool).await, before, "nothing written");

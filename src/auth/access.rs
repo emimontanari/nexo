@@ -24,15 +24,18 @@
 //!   [`super::ssr::LEGAJO_ALLOWS_SIGN_IN`]); an invitation, only while the
 //!   account has never signed in (its first sign-in deletes it,
 //!   [`super::ssr::create_session_row`]). Deactivating the legajo deletes
-//!   its links. A link that does not work (unknown, expired, used, replaced,
+//!   its links, and so does changing one's own password
+//!   ([`super::password`]). A link that does not work (unknown, expired, used, replaced,
 //!   or of a deactivated person) always gets the same error card, which
 //!   names neither the person nor the company, and its use the same
 //!   refusal whatever the password; a failed lookup gets a generic
 //!   message instead, never the card.
 //! - The pages and the answer of [`choose_password`] are sent with
 //!   `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
-//! - Cross-site posts: [`choose_password`] is a server function like
-//!   `login`, and needs a live single-use token besides.
+//! - Cross-site posts: refused like any other ([`crate::origin`]);
+//!   [`choose_password`] needs a live single-use token besides.
+//! - Each address has a budget of requests to the links
+//!   ([`ssr::limit_links`], [`super::ssr::MAX_LINK_REQUESTS_PER_IP`]).
 //! - Who issues links is RR.HH.: [`crate::employees::access`].
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
@@ -147,7 +150,8 @@ pub async fn access_link(
 
 /// Sets the password of the account of the link of `purpose` with
 /// `token` ([`ssr::choose_at`]), signs the person in and sends them to the
-/// panel.
+/// panel. A refusal of a form posted without JavaScript goes back to the
+/// page, which says why ([`ssr::back_to_the_page`]).
 #[server]
 pub async fn choose_password(
     purpose: LinkPurpose,
@@ -160,11 +164,15 @@ pub async fn choose_password(
     ssr::keep_private();
     let pool = pool().await?;
     let now = ssr::request_instant().await;
-    let session = crate::leaves::failures::masked(
+    let chosen = crate::leaves::failures::masked(
         "choose_password",
         Uuid::nil(),
         ssr::choose_at(&pool, purpose, &token, &password, &confirmation, now).await,
-    )?;
+    );
+    if let Err(refusal) = &chosen {
+        ssr::back_to_the_page(purpose, &token, refusal).await;
+    }
+    let session = chosen?;
     set_cookie_header(&session, SESSION_TTL_SECONDS);
     leptos_axum::redirect("/panel");
     Ok(())
@@ -176,12 +184,25 @@ pub async fn choose_password(
 
 #[cfg(feature = "ssr")]
 pub mod ssr {
-    use super::{password_refusal, IssuedLink, LinkInfo, LinkPurpose, EXPIRED, MISMATCH};
-    use crate::auth::ssr::{create_session_row, hash_password, hash_token, LEGAJO_ALLOWS_SIGN_IN};
+    use super::{
+        password_refusal, AccessLink, ChoosePassword, IssuedLink, LinkInfo, LinkPurpose, EXPIRED,
+        MISMATCH,
+    };
+    use crate::auth::ssr::{
+        accepts_html, client_ip_of, create_session_row, hash_password, hash_token, refusal,
+        LoginRateLimiter, LEGAJO_ALLOWS_SIGN_IN, TOO_MANY_ATTEMPTS,
+    };
+    use crate::config::TrustedProxies;
     use argon2::password_hash::rand_core::{OsRng, RngCore};
-    use axum::http::HeaderMap;
+    use axum::extract::{Request, State};
+    use axum::http::header::{CACHE_CONTROL, REFERRER_POLICY, RETRY_AFTER};
+    use axum::http::{HeaderMap, HeaderValue, StatusCode};
+    use axum::middleware::Next;
+    use axum::response::Response;
     use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeDelta, Utc};
     use leptos::prelude::ServerFnError;
+    use leptos::server_fn::{error::ServerFnUrlError, ServerFn};
+    use leptos_router::location::Url;
     use sqlx::{PgConnection, PgPool};
     use uuid::Uuid;
 
@@ -244,13 +265,76 @@ pub mod ssr {
     /// `Referer` of anything it links to: the token is in its URL or its
     /// form.
     pub fn keep_private() {
-        use axum::http::header::{CACHE_CONTROL, REFERRER_POLICY};
-        use axum::http::HeaderValue;
-
         if let Some(options) = leptos::prelude::use_context::<leptos_axum::ResponseOptions>() {
             options.insert_header(CACHE_CONTROL, HeaderValue::from_static("no-store"));
             options.insert_header(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
         }
+    }
+
+    /// Whether the server function answers a form posted without
+    /// JavaScript.
+    pub async fn posted_natively() -> bool {
+        accepts_html(&leptos_axum::extract().await.unwrap_or_default())
+    }
+
+    /// Sends a form of the page posted without JavaScript (it accepts HTML)
+    /// and refused back to its page ([`back_to`]).
+    pub async fn back_to_the_page(purpose: LinkPurpose, token: &str, refusal: &ServerFnError) {
+        // The token is whatever was posted: escaped, it stays one segment
+        // of this site's path.
+        let page = path(purpose, &Url::escape(token));
+        back_to(&page, ChoosePassword::PATH, refusal).await;
+    }
+
+    /// Sends a form posted without JavaScript to the server function
+    /// `action` and refused back to `page`, with `refusal` in the query
+    /// where the page's action reads it. The framework goes back to the
+    /// `Referer`, which a `no-referrer` page does not send, so it went to
+    /// the landing page. The client's own calls get the refusal as they did.
+    pub(in crate::auth) async fn back_to(page: &str, action: &str, refusal: &ServerFnError) {
+        if !posted_natively().await {
+            return;
+        }
+        // Only its query is used: the host is never sent.
+        let encoded = ServerFnUrlError::new(action, refusal.clone()).to_url("http://nexo.invalid");
+        if let Some(query) = encoded.as_ref().ok().and_then(|url| url.query()) {
+            leptos_axum::redirect(&format!("{page}?{query}"));
+        }
+    }
+
+    /// Whether `path` answers something about a link: its pages and the two
+    /// server functions they call.
+    fn is_link(path: &str) -> bool {
+        [AccessLink::PATH, ChoosePassword::PATH].contains(&path)
+            || [LinkPurpose::Invitation, LinkPurpose::Reset]
+                .into_iter()
+                .any(|purpose| path.starts_with(&self::path(purpose, "")))
+    }
+
+    /// Middleware of the access links: each request to one spends the
+    /// budget of its address ([`LoginRateLimiter::charge_link_at`]). Over
+    /// it, 429 with `Retry-After` before the token is even read, so the
+    /// answer is the same whatever the link. Without a peer address there
+    /// is nothing to count (in-process tests), as for the logins.
+    pub async fn limit_links(
+        State((limiter, proxies)): State<(LoginRateLimiter, TrustedProxies)>,
+        request: Request,
+        next: Next,
+    ) -> Response {
+        let client = client_ip_of(request.headers(), request.extensions(), &proxies)
+            .filter(|_| is_link(request.uri().path()));
+        let spent = client.map(|ip| limiter.charge_link_at(ip, std::time::Instant::now()));
+        let Some(Err(wait)) = spent else {
+            return next.run(request).await;
+        };
+        let status = StatusCode::TOO_MANY_REQUESTS;
+        let mut response = refusal(request.headers(), status, TOO_MANY_ATTEMPTS);
+        let headers = response.headers_mut();
+        let seconds = wait.as_millis().div_ceil(1_000) as u64;
+        headers.insert(RETRY_AFTER, HeaderValue::from(seconds));
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+        response
     }
 
     /// Issues the link of `purpose` for account `user_id` (of legajo
@@ -464,7 +548,7 @@ fn Brand(name: String) -> impl IntoView {
 /// A refusal that is not about the link or the password fields (an
 /// unexpected failure), in the card.
 #[component]
-fn RefusalNote(text: String) -> impl IntoView {
+pub(super) fn RefusalNote(text: String) -> impl IntoView {
     view! {
         <p class="rounded-control bg-danger-subtle px-3 py-2 text-sm text-danger-fg">{text}</p>
     }
@@ -580,7 +664,7 @@ fn ChooseForm(purpose: LinkPurpose, token: String, info: LinkInfo) -> impl IntoV
 /// "Contraseña nueva": a password input with the button that shows it
 /// (the kit's [`TextField`] has no button inside its control).
 #[component]
-fn NewPassword(value: RwSignal<String>, error: Signal<Option<String>>) -> impl IntoView {
+pub(super) fn NewPassword(value: RwSignal<String>, error: Signal<Option<String>>) -> impl IntoView {
     let id = field_id(None);
     let help_id = format!("{id}-help");
     let error_id = format!("{id}-error");

@@ -116,7 +116,7 @@ async fn the_directory_answers_its_company_with_the_public_data_only(pool: sqlx:
     let app = test_router(pool.clone());
 
     let (status, text) = list(app.clone(), ALL, None).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(text.contains("Necesitás iniciar sesión."), "{text}");
 
     for email in [
@@ -175,7 +175,7 @@ async fn the_directory_answers_its_company_with_the_public_data_only(pool: sqlx:
     let session = login(app.clone(), "colabora@nexo.test").await;
     let body = r#"{"filter":{"search":"","sort_slug":"apellido"},"after":null}"#;
     let (status, text) = list(app.clone(), body, Some(&session)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(text.contains(UNKNOWN_SORT), "{text}");
 
     // Without the permission: the refusal of every guard, nothing listed;
@@ -188,7 +188,7 @@ async fn the_directory_answers_its_company_with_the_public_data_only(pool: sqlx:
     ] {
         let session = login(app.clone(), email).await;
         let (status, text) = list(app.clone(), ALL, Some(&session)).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{email}");
+        assert_eq!(status, StatusCode::FORBIDDEN, "{email}");
         assert!(text.contains(DENIED), "{email}: {text}");
         assert!(!text.contains("Camila"), "{email}: {text}");
     }

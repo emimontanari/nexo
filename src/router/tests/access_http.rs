@@ -79,7 +79,7 @@ fn issued(status: StatusCode, body: &str) -> IssuedLink {
 
 /// Asserts a refusal carrying exactly `message`.
 fn refused(status: StatusCode, body: &str, message: &str) {
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(status, crate::refusals::status_of(message), "{body}");
     assert!(body.contains(message), "expected {message:?}, got: {body}");
 }
 
@@ -960,6 +960,114 @@ async fn a_dead_link_answers_expired_whatever_the_password(pool: sqlx::PgPool) {
         }
     }
     assert_eq!(snapshot(&pool).await, before);
+}
+
+/// Posts the page's form as a browser without JavaScript does (it accepts
+/// HTML and, the page being `no-referrer`, says nothing of where it comes
+/// from), and follows the answer: where it leads, the cookie it sets and
+/// the page there.
+async fn post_natively(
+    app: &axum::Router,
+    form: &[(&str, &str)],
+    now: DateTime<Utc>,
+) -> (String, Option<String>, String) {
+    let mut request = form_request(ChoosePassword::PATH, &form_body(form), None);
+    let headers = request.headers_mut();
+    headers.insert("x-test-now", now.to_rfc3339().parse().unwrap());
+    let accept = "text/html,application/xhtml+xml,*/*;q=0.8";
+    headers.insert(axum::http::header::ACCEPT, accept.parse().unwrap());
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(response.headers()["referrer-policy"], "no-referrer");
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let cookie = set_cookie(&response);
+    let to = response.headers()[LOCATION].to_str().unwrap().to_owned();
+    let (_, page) = page_at(app.clone(), &to, now).await;
+    (to, cookie, page)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_refusal_without_javascript_comes_back_to_the_page(pool: sqlx::PgPool) {
+    let app = test_router(pool.clone());
+    let (admin, ..) = people(&pool, app.clone()).await;
+    let luna = seed_linked_user(&pool, DEMO_ORG_ID, "luna@nexo.test", "employee").await;
+    login(app.clone(), "luna@nexo.test").await;
+    let now = at(NOW);
+    let invitation = invite_ana(app.clone(), &admin, now).await;
+    let id = luna.to_string();
+    let pairs = [("id", id.as_str())];
+    let (status, _, _, body) = call(
+        app.clone(),
+        ResetPasswordLink::PATH,
+        &pairs,
+        Some(&admin),
+        now,
+    )
+    .await;
+    let reset = issued(status, &body);
+
+    for (purpose, link, prefix) in [
+        ("invitation", &invitation, "/invitacion/"),
+        ("reset", &reset, "/restablecer/"),
+    ] {
+        let token = token_of(link, prefix);
+        let form = |password: &'static str, confirmation: &'static str| {
+            [
+                ("purpose", purpose),
+                ("token", token.as_str()),
+                ("password", password),
+                ("confirmation", confirmation),
+            ]
+        };
+        let before = snapshot(&pool).await;
+        for (password, confirmation, message) in [
+            ("nubes-de-marzo", "nubes-de-mazo", MISMATCH),
+            ("1234567", "1234567", TOO_SHORT),
+        ] {
+            let (to, cookie, page) = post_natively(&app, &form(password, confirmation), now).await;
+            assert!(to.starts_with(&format!("{}?", link.path)), "{to}");
+            assert!(!to.contains(password), "{to}");
+            assert_eq!(cookie, None);
+            // The form again, with the sentence under its field.
+            assert!(
+                page.contains(&format!("{message}</p>")),
+                "{message}: {page}"
+            );
+            let field = open_tags(&page, r#"name="token""#);
+            assert_eq!(attr(field[0], "value"), Some(token.as_str()));
+        }
+        // Nothing changed, so the link still works: without JavaScript too
+        // it signs the person in.
+        assert_eq!(snapshot(&pool).await, before);
+
+        // A link that expired meanwhile: its card, on the same page.
+        let late = now + Span::days(7);
+        let (to, cookie, page) = post_natively(&app, &form("12345678", "12345678"), late).await;
+        assert!(to.starts_with(&format!("{}?", link.path)), "{to}");
+        assert_eq!(cookie, None);
+        expired_card(&page);
+        assert_eq!(snapshot(&pool).await, before);
+
+        let (to, cookie, _) = post_natively(&app, &form("12345678", "12345678"), now).await;
+        assert_eq!(to, "/panel");
+        assert!(cookie.is_some());
+    }
+
+    // Whatever is posted as the token, the answer stays in this site.
+    for token in ["../..//example.com", "//example.com", "a?b#c\r\nX: y", ""] {
+        let form = [
+            ("purpose", "invitation"),
+            ("token", token),
+            ("password", "12345678"),
+            ("confirmation", "12345678"),
+        ];
+        let (to, ..) = post_natively(&app, &form, now).await;
+        let rest = to
+            .strip_prefix("/invitacion/")
+            .unwrap_or_else(|| panic!("{to}"));
+        let token = rest.split('?').next().unwrap();
+        assert!(!token.contains(['/', '#']), "{to}");
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]

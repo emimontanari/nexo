@@ -14,9 +14,12 @@
 # failed/empty/interrupted fetch, name validation before any docker call,
 # stdout with DEST '-', the note when stdout is piped without DEST), and restore.sh: plan only (exit 2),
 # a failed restore before/after the swap or with the swap state unknown, and
-# interruptions before/after the swap.
-# The real-database path (pg_restore, swap, healthcheck) is covered by the
-# drill in the README, not here.
+# interruptions before/after the swap. Off-host copies, with age and rclone
+# stubs and a directory as the bucket: configuration errors, upload once,
+# failed upload and failed verification, retention, the loop's retry, and
+# backup.sh --offsite-list/--offsite-sync/--offsite-fetch.
+# The real path (encryption, S3, pg_restore, swap, healthcheck) is covered
+# by scripts/drill-offsite.sh, which needs Docker.
 
 set -u
 
@@ -142,7 +145,76 @@ else
 fi
 EOF
 
-# docker: logs every call. `compose run ... check` prints a description,
+# age -r RECIPIENT -o OUT IN: "encrypts" by prepending a line; fails on a
+# recipient that is not "age1test" like the real one on a malformed key.
+cat >"$stubs/age" <<EOF
+#!/bin/sh
+echo "age \$*" >>"$state/tools.log"
+[ "\$1" = -r ] && [ "\$3" = -o ] || exit 2
+[ "\$2" = age1test ] || { echo "age: error: malformed recipient" >&2; exit 1; }
+{ echo stub-age; cat \${5:+"\$5"}; } >"\$4"
+EOF
+
+# rclone: "offsite:nexo-bucket/pre/fix/X" is \$STUB_REMOTE/X. Logs its
+# arguments (never the credentials). STUB_S3_FAIL=N: the first N copies fail
+# like a refused key (counted in s3.fails); STUB_S3_CORRUPT: \`check\` finds
+# a difference; STUB_RIVAL: another pass puts its own good copy under the
+# final name while this one is at \`check\`; STUB_DELETE_FAIL=PATTERN: deleting
+# a matching object is refused; STUB_S3_DENY=PATTERN: uploads of matching
+# files are always refused; STUB_S3_LATE_FAIL: the upload is stored, but rclone
+# reports a failure (connection lost before the answer).
+cat >"$stubs/rclone" <<EOF
+#!/bin/sh
+echo "rclone \$*" >>"$state/tools.log"
+[ "\$RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY" = test-secret ] || { echo "stub: no secret" >&2; exit 1; }
+path() { case "\$1" in offsite:*) echo "\$STUB_REMOTE\${1#offsite:nexo-bucket/pre/fix}" ;; *) echo "\$1" ;; esac; }
+for last in "\$@"; do
+    case "\$last" in
+        --ignore-existing) keep=1 ;;
+        -*) ;;
+        *) src="\${dst:-}"; dst="\$(path "\$last")" ;;
+    esac
+done
+case "\$1" in
+    lsf) cd "\$STUB_REMOTE" && for f in *; do [ -f "\$f" ] && echo "\$f \$(wc -c <"\$f" | tr -d ' ')"; done; exit 0 ;;
+    copyto)
+        case "\$src" in "\$STUB_REMOTE"/*) [ -n "\${keep:-}" ] && [ -e "\$dst" ] || cp "\$src" "\$dst"; exit ;; esac
+        # shellcheck disable=SC2254 # a pattern on purpose
+        case "\$dst" in \${STUB_S3_DENY:-none}) echo "stub rclone: QuotaExceeded" >&2; exit 1 ;; esac
+        fails="\$(cat "$state/s3.fails" 2>/dev/null || echo 0)"
+        if [ "\$fails" -lt "\${STUB_S3_FAIL:-0}" ]; then
+            echo "\$((fails + 1))" >"$state/s3.fails"
+            echo "stub rclone: 403 Forbidden" >&2
+            exit 1
+        fi
+        cp "\$src" "\$dst"
+        [ -z "\${STUB_S3_LATE_FAIL:-}" ] || { echo "stub rclone: connection reset" >&2; exit 1; }
+        ;;
+    check)
+        for f in "\$src"/*; do
+            f="\${f##*/}"
+            [ -z "\${STUB_RIVAL:-}" ] || echo "rival's good copy" >"\$dst/\${f%%.dump*}.dump.age"
+            [ -z "\${STUB_S3_CORRUPT:-}" ] && cmp -s "\$src/\$f" "\$dst/\$f" || { echo "stub rclone: 1 differences found" >&2; exit 1; }
+        done
+        ;;
+    deletefile)
+        # shellcheck disable=SC2254 # a pattern on purpose
+        case "\$dst" in \${STUB_DELETE_FAIL:-none}) echo "stub rclone: AccessDenied" >&2; exit 1 ;; esac
+        rm "\$dst"
+        ;;
+    delete) case "\$*" in *'--min-age 1d'*'.part '*) find "\$dst" -name '*.part' -mtime +0 -exec rm {} + ;; *) exit 2 ;; esac ;;
+    *) exit 2 ;;
+esac
+EOF
+
+# flock [-n] FD (macOS has none).
+cat >"$stubs/flock" <<'EOF'
+#!/bin/sh
+exec perl -e 'open(my $f, "<&=", $ARGV[-1]) or exit 2; exit(flock($f, $ARGV[0] eq "-n" ? 6 : 2) ? 0 : 1)' -- "$@"
+EOF
+
+# docker: logs every call. `compose run ... check` prints a description
+# (`check -` first wants an archive on stdin),
 # `compose run ... fetch NAME` prints \$STUB_FETCH_STORE/NAME or fails like
 # nexo-backup when there is none (STUB_FETCH_PARTIAL: prints part of an
 # archive, then fails; STUB_FETCH_EMPTY: prints nothing, exit 0;
@@ -184,6 +256,10 @@ case "\$1" in
     run)
         prev=
         for a in "\$@"; do
+            if [ "\$prev" = offsite-fetch ]; then
+                [ "\$(cat)" = "test identity" ] || { echo "stub age: no identity matched any of the recipients" >&2; exit 1; }
+                prev=fetch
+            fi
             if [ "\$prev" = fetch ]; then
                 echo "\$\$" >>"$state/fetch.pid"
                 [ -n "\${STUB_FETCH_EMPTY:-}" ] && exit 0
@@ -203,7 +279,13 @@ case "\$1" in
             fi
             prev="\$a"
             case "\$a" in
-                check) printf 'Archive created at 2026-01-01 00:00:00 UTC\ndbname: nexo\nentries: 1\n'; exit 0 ;;
+                offsite-list) echo "offsite list"; exit 0 ;;
+                offsite-sync) exit "\${STUB_SYNC_EXIT:-0}" ;;
+                check)
+                    case "\$*" in *' check -'*) [ "\$(head -c 5)" = PGDMP ] || { echo "stub: not an archive" >&2; exit 1; } ;; esac
+                    printf 'Archive created at 2026-01-01 00:00:00 UTC\ndbname: nexo\nentries: 1\n'
+                    exit 0
+                    ;;
                 restore)
                     [ -n "\${STUB_RESTORE_FAIL:-}" ] && { echo "stub: pg_restore failed" >&2; exit 1; }
                     echo "\$\$" >"$state/oneoff.pid"
@@ -277,6 +359,19 @@ check "fetch: a file that is not an archive -> exit 1" test "$status" = 1
 check "fetch: error names the file, not the storage path" contains "$work/err" "notes.txt is not a valid pg_dump custom-format archive"
 backup_loop fetch nexo-auto-20260101T000000Z.dump
 check "fetch: valid name -> the file on stdout" cmp -s "$work/out" "$store/nexo-auto-20260101T000000Z.dump"
+
+# check SOURCE NAME: the dump's own creation time (2026-01-01 00:00:00 UTC in
+# the stub) against the one in NAME.
+for pair in 20260101T000430Z:no 20251231T235900Z:no 20260101T000600Z:yes 20260201T000000Z-x:yes; do
+    backup_loop check nexo-auto-20260101T000000Z.dump "nexo-manual-${pair%:*}.dump"
+    if contains "$work/err" "warning: this dump was not made when its name says"; then warned=yes; else warned=no; fi
+    if [ "$status" = 0 ] && [ "$warned" = "${pair#*:}" ] && contains "$work/out" "Archive created at 2026-01-01 00:00:00 UTC" &&
+        grep -q '^Name says 20[0-9-]* [0-9:]* UTC$' "$work/out"; then
+        ok "check SOURCE NAME ${pair%:*}: prints both times, warning: $warned"
+    else
+        ko "check SOURCE NAME ${pair%:*}: prints both times" "status $status, warned $warned" "out: $(tr '\n' '|' <"$work/out")"
+    fi
+done
 
 # --- labels -----------------------------------------------------------------
 
@@ -656,6 +751,328 @@ if [ "$s1" = 2 ] && [ "$status" = 2 ] && [ ! -e "$state/docker.log" ] && [ -z "$
 else
     ko "backup.sh --fetch usage errors: exit 2" "status $s1 / $status" "docker: $(dlog_f)"
 fi
+
+# --- off-host copies: configuration -----------------------------------------
+
+remote=
+# offsite ARGS...: backup-loop.sh on $store with $remote as the bucket.
+offsite_exec() {
+    exec env NEXO_BACKUP_STORAGE="$store" PATH="$stubs:$PATH" NEXO_OFFSITE_ENDPOINT=http://s3.test NEXO_OFFSITE_BUCKET=nexo-bucket NEXO_OFFSITE_PREFIX=/pre/fix/ \
+        NEXO_OFFSITE_ACCESS_KEY_ID=test-id NEXO_OFFSITE_SECRET_ACCESS_KEY=test-secret \
+        NEXO_OFFSITE_RECIPIENT="${recipient:-age1test}" NEXO_OFFSITE_KEEP_DAILY="${daily:-7}" \
+        NEXO_OFFSITE_KEEP_WEEKLY="${weekly:-4}" STUB_REMOTE="$remote" TMPDIR="$work" \
+        sh "$LOOP" "$@" >"$work/out" 2>"$work/err"
+}
+offsite() {
+    (offsite_exec "$@")
+    status=$?
+}
+new_remote() {
+    new_store "offsite-$1"
+    remote="$work/remote-$1"
+    mkdir -p "$remote"
+    reset_state
+}
+put() { for n in "$@"; do printf 'PGDMP %s\n' "$n" >"$store/$n"; done; }
+put_remote() { for n in "$@"; do echo "old copy" >"$remote/$n"; done; }
+in_remote() { ls_dir "$remote" | tr '\n' ' '; }
+
+new_remote unset
+backup_loop once
+check "off-host unset: a local backup works and never calls age or rclone" \
+    test "$status" = 0 -a ! -e "$state/tools.log"
+backup_loop_exec() {
+    backup_loop "$@"
+    return "$status"
+}
+for cmd in offsite-loop offsite-sync offsite-check-fresh offsite-list "offsite-fetch $(listing)"; do
+    # shellcheck disable=SC2086 # command and argument, intentionally split
+    run_bounded 5 backup_loop_exec $cmd
+    if [ "$status" = 1 ] && [ ! -e "$state/tools.log" ] &&
+        contains "$work/err" "off-host copies are not configured; missing: NEXO_OFFSITE_ENDPOINT NEXO_OFFSITE_BUCKET NEXO_OFFSITE_ACCESS_KEY_ID NEXO_OFFSITE_SECRET_ACCESS_KEY"; then
+        ok "off-host unset: ${cmd%% *} exits 1 naming the missing variables"
+    else
+        ko "off-host unset: ${cmd%% *} exits 1 naming the missing variables" "status $status" "err: $(tr '\n' '|' <"$work/err")"
+    fi
+done
+
+new_remote recipient
+put nexo-auto-20260101T000000Z.dump
+recipient=AGE-SECRET-KEY-1TESTTEST offsite offsite-sync
+if [ "$status" = 1 ] && [ ! -e "$state/tools.log" ] && contains "$work/err" "NEXO_OFFSITE_RECIPIENT" &&
+    ! contains "$work/err" TESTTEST; then
+    ok "off-host: a private key as NEXO_OFFSITE_RECIPIENT is refused without printing it"
+else
+    ko "off-host: a private key as NEXO_OFFSITE_RECIPIENT is refused" "status $status" "err: $(tr '\n' '|' <"$work/err")"
+fi
+recipient=age1tset
+for cmd in offsite-loop offsite-sync offsite-check-fresh; do
+    offsite_bounded() { (offsite_exec "$@"); }
+    run_bounded 5 offsite_bounded "$cmd"
+    if [ "$status" = 1 ] && contains "$work/err" "NEXO_OFFSITE_RECIPIENT is not a valid age public key" &&
+        ! grep -q rclone "$state/tools.log"; then
+        ok "$cmd: a mistyped age1... recipient is refused at once (exit 1), before touching the bucket"
+    else
+        ko "$cmd: a mistyped age1... recipient is refused at once" "status $status" "err: $(tr '\n' '|' <"$work/err")"
+    fi
+    reset_state
+done
+recipient=
+daily=0 offsite offsite-sync
+check "off-host: NEXO_OFFSITE_KEEP_DAILY=0 is refused" contains "$work/err" "NEXO_OFFSITE_KEEP_DAILY must be a positive integer"
+
+# --- off-host copies: upload, failures, retention ---------------------------
+
+a1=nexo-auto-20260101T000000Z.dump
+m1=nexo-manual-20260102T000000Z-before-abc1234.dump
+new_remote sync
+put "$a1" "$m1" nexo-notes.dump .nexo-auto-20260103T000000Z.dump.tmp
+offsite offsite-sync
+if [ "$status" = 0 ] && [ "$(in_remote)" = "$a1.age $m1.age " ] && [ "$(head -n 1 "$remote/$a1.age")" = stub-age ] &&
+    contains "$work/err" "ok off-host copy $a1.age"; then
+    ok "offsite-sync: uploads every complete backup, encrypted, as NAME.age; nothing else"
+else
+    ko "offsite-sync: uploads every complete backup, encrypted" "status $status" "remote: $(in_remote)" "err: $(tr '\n' '|' <"$work/err")"
+fi
+no_secret() { ! grep -qF -e test-secret -e test-id "$state/tools.log" "$work/err" "$work/out"; }
+check "offsite-sync: credentials on no command line and in no output" no_secret
+check "offsite-sync: leaves no temp files behind" test ! -e "$work/nexo-offsite"
+reset_state
+offsite offsite-sync
+only_listed() { [ "$status" = 0 ] && [ -s "$state/tools.log" ] && ! grep -qvE '^rclone lsf |^age .* -o /dev/null$' "$state/tools.log"; }
+check "offsite-sync: nothing new -> exit 0, uploads and deletes nothing" only_listed
+
+# sync_fails DESC: $1 as STUB_* setting; nothing local or remote is lost.
+sync_fails() {
+    new_remote "fail-${1%%=*}"
+    put "$a1" nexo-auto-20260105T000000Z.dump
+    put_remote nexo-auto-20250101T000000Z.dump.age nexo-auto-20250102T000000Z.dump.age
+    export "${1?}"
+    daily=1 weekly=1 offsite offsite-sync
+    unset "${1%%=*}"
+    if [ "$status" = 1 ] && [ "$(in_remote)" = "nexo-auto-20250101T000000Z.dump.age nexo-auto-20250102T000000Z.dump.age " ] &&
+        [ "$(listing | wc -l | tr -d ' ')" = 2 ] && contains "$work/err" "FAILED off-host copy nexo-auto-20260105T000000Z.dump.age: $3"; then
+        ok "offsite-sync, $2: exit 1, logs FAILED, local backups intact, prunes nothing"
+    else
+        ko "offsite-sync, $2: exit 1, local intact, prunes nothing" "status $status" "remote: $(in_remote)" \
+            "store: $(listing | tr '\n' ' ')" "err: $(tr '\n' '|' <"$work/err")"
+    fi
+}
+sync_fails STUB_S3_FAIL=1 "upload refused" "stub rclone: 403 Forbidden"
+sync_fails STUB_S3_CORRUPT=1 "copy differs from what was sent (removed again)" "stub rclone: 1 differences found"
+
+# 2026-03-18 is a Wednesday; weeks start on Monday.
+new_remote retention
+put nexo-auto-20260318T120000Z.dump nexo-auto-20260318T000000Z.dump
+put_remote nexo-auto-20260317T000000Z.dump.age nexo-auto-20260316T000000Z.dump.age nexo-auto-20260315T000000Z.dump.age \
+    nexo-auto-20260314T000000Z.dump.age nexo-auto-20260309T000000Z.dump.age nexo-auto-20260308T000000Z.dump.age \
+    nexo-auto-20260301T000000Z.dump.age nexo-manual-20260103T000000Z.dump.age nexo-manual-20260102T000000Z-x.dump.age \
+    nexo-manual-20260101T000000Z.dump.age notes.txt nexo-auto-x.dump.age
+daily=2 weekly=3 offsite offsite-sync
+expected="nexo-auto-20260308T000000Z.dump.age nexo-auto-20260315T000000Z.dump.age nexo-auto-20260317T000000Z.dump.age \
+nexo-auto-20260318T120000Z.dump.age nexo-auto-x.dump.age nexo-manual-20260102T000000Z-x.dump.age nexo-manual-20260103T000000Z.dump.age notes.txt "
+if [ "$status" = 0 ] && [ "$(in_remote)" = "$expected" ]; then
+    ok "offsite-sync: keeps the newest of each of N days and M weeks, the newest N manual, and files that are not ours"
+else
+    ko "offsite-sync: retention" "status $status" "remote:   $(in_remote)" "expected: $expected" "err: $(tr '\n' '|' <"$work/err")"
+fi
+new_remote newyear
+put nexo-auto-20260101T000000Z.dump nexo-auto-20251229T000000Z.dump nexo-auto-20251228T000000Z.dump
+daily=1 weekly=2 offsite offsite-sync
+check "offsite-sync: a week across the new year is one week" \
+    test "$(in_remote)" = "nexo-auto-20251228T000000Z.dump.age nexo-auto-20260101T000000Z.dump.age "
+
+new_remote pruneretry
+put nexo-auto-20260105T000000Z.dump
+put_remote nexo-auto-20250101T000000Z.dump.age nexo-auto-20250102T000000Z.dump.age
+STUB_DELETE_FAIL='*.age' daily=1 weekly=1 offsite offsite-sync
+if [ "$status" = 1 ] && [ -f "$remote/nexo-auto-20260105T000000Z.dump.age" ] && contains "$work/err" "FAILED pruning"; then
+    ok "offsite-sync: a refused deletion while pruning -> exit 1, logged, the new copy stays"
+else
+    ko "offsite-sync: a refused deletion while pruning" "status $status" "remote: $(in_remote)" "err: $(tr '\n' '|' <"$work/err")"
+fi
+reset_state
+daily=1 weekly=1 offsite offsite-sync
+pruned_later() {
+    [ "$status" = 0 ] && [ "$(in_remote)" = "nexo-auto-20260105T000000Z.dump.age " ] && ! grep -q copyto "$state/tools.log"
+}
+check "offsite-sync: the next pass prunes them, with nothing to upload" pruned_later
+
+# another pass (the service and backup.sh --offsite-sync) stores its copy of
+# the same backup while this one is uploading: age's output differs each time.
+rival_kept() {
+    [ "$(in_remote)" = "$a1.age " ] && [ "$(cat "$remote/$a1.age")" = "rival's good copy" ] && [ "$status" = "$1" ]
+}
+new_remote rival
+put "$a1"
+STUB_RIVAL=1 offsite offsite-sync
+check "offsite-sync: another pass stored the same backup meanwhile -> its copy stays, no .part left, exit 0" rival_kept 0
+new_remote rival-corrupt
+put "$a1"
+STUB_RIVAL=1 STUB_S3_CORRUPT=1 offsite offsite-sync
+check "offsite-sync: this pass's upload is bad -> only its own .part is deleted, exit 1" rival_kept 1
+
+new_remote lock
+put "$a1"
+(
+    exec 8<"$store"
+    PATH="$stubs:$PATH" flock 8
+    : >"$state/locked"
+    wait_for 10 test -e "$state/release"
+) &
+holder=$!
+wait_for 5 test -e "$state/locked"
+offsite_exec offsite-sync &
+pid=$!
+if wait_for 5 contains "$work/err" "waiting for another off-host pass" && [ -z "$(in_remote)" ]; then
+    ok "offsite-sync: waits while another pass holds the lock on the backup storage"
+else
+    ko "offsite-sync: waits while another pass holds the lock" "remote: $(in_remote)" "err: $(tr '\n' '|' <"$work/err")"
+fi
+: >"$state/release"
+wait "$holder" "$pid"
+status=$?
+uploaded_after() { [ "$status" = 0 ] && [ "$(in_remote)" = "$a1.age " ]; }
+check "offsite-sync: goes on once the lock is free" uploaded_after
+
+new_remote unverified
+put "$a1"
+STUB_S3_CORRUPT=1 STUB_DELETE_FAIL='*' offsite offsite-sync
+case "$(in_remote)" in "$a1.age."*".part ") named=part ;; *) named="$(in_remote)" ;; esac
+offsite offsite-list
+if [ "$named" = part ] && [ ! -s "$work/out" ]; then
+    ok "offsite-sync: verification and its cleanup both fail -> the object never has the final name, not listed"
+else
+    ko "offsite-sync: verification and its cleanup both fail" "remote: $named" "list: $(cat "$work/out")"
+fi
+touch -t 202601010000 "$remote"/*
+: >"$remote/$a1.age.0123456789abcdef.part"
+offsite offsite-sync
+left="$(in_remote)"
+check "offsite-sync: the next pass uploads it again, and removes .part objects older than a day only" \
+    test "$status:$left" = "0:$a1.age $a1.age.0123456789abcdef.part "
+
+new_remote sweepfirst
+put "$a1"
+put_remote nexo-auto-20251201T000000Z.dump.age.0123456789abcdef.part
+touch -t 202601010000 "$remote"/*
+STUB_S3_DENY='*' offsite offsite-sync
+check "offsite-sync: old .part objects are removed before uploading, even if the upload then fails (bucket full)" \
+    test "$status:$(in_remote)" = "1:"
+new_remote latefail
+put "$a1"
+STUB_S3_LATE_FAIL=1 offsite offsite-sync
+check "offsite-sync: an upload that fails after being stored -> its own .part is deleted, exit 1" \
+    test "$status:$(in_remote)" = "1:"
+
+# Neither the upload nor its cleanup work: no new object on every retry.
+new_remote bounded
+put "$a1"
+for _ in 1 2 3; do STUB_S3_CORRUPT=1 STUB_DELETE_FAIL='*' offsite offsite-sync; done
+if [ "$status" = 1 ] && [ "$(ls_dir "$remote" | wc -l | tr -d ' ')" = 1 ] &&
+    contains "$work/err" "FAILED removing the unfinished upload of an earlier try, not adding another: $a1.age."; then
+    ok "offsite-sync: failing uploads that cannot be removed -> one .part per backup, not one per retry"
+else
+    ko "offsite-sync: failing uploads that cannot be removed -> one .part" "status $status" "remote: $(in_remote)" "err: $(tr '\n' '|' <"$work/err")"
+fi
+put nexo-auto-20260105T000000Z.dump
+STUB_DELETE_FAIL='*' offsite offsite-sync
+check "offsite-sync: that does not hold back a newer backup" test -f "$remote/nexo-auto-20260105T000000Z.dump.age"
+offsite offsite-sync
+check "offsite-sync: once deletions work, it is removed and the backup uploaded" \
+    test "$status:$(ls_dir "$remote" | grep -c "^$a1")" = 0:1
+
+# The service's healthcheck, from the mark the loop leaves on a good pass or
+# a verified upload.
+marker="$work/nexo-offsite-ok"
+offsite offsite-check-fresh
+no_pass() { [ "$status" = 1 ] && contains "$work/out" "no good pass yet" && [ ! -e "$marker" ]; }
+check "offsite-check-fresh: no pass of the loop has succeeded -> exit 1 (one-off passes do not count)" no_pass
+
+new_remote loop
+put "$a1"
+STUB_S3_FAIL=1 NEXO_OFFSITE_POLL=1 offsite_exec offsite-loop &
+pid=$!
+if wait_for 8 test -f "$remote/$a1.age"; then
+    ok "offsite-loop: a failed upload is retried on the next cycle"
+else
+    ko "offsite-loop: a failed upload is retried on the next cycle" "err: $(tr '\n' '|' <"$work/err")"
+fi
+check "offsite-loop: the failure is logged" contains "$work/err" "FAILED off-host copy $a1.age: stub rclone: 403 Forbidden"
+wait_for 5 test -e "$marker"
+offsite offsite-check-fresh
+fresh_kept() { [ "$status" = 0 ] && contains "$work/out" "ok: last good pass" && [ -d "$work/nexo-offsite" ]; }
+check "offsite-check-fresh: a pass just succeeded -> exit 0, and the running loop keeps its work files" fresh_kept
+kill -TERM "$pid" 2>/dev/null
+gone() { ! alive "$1"; }
+if wait_for 3 gone "$pid"; then ok "offsite-loop: SIGTERM ends it"; else ko "offsite-loop: SIGTERM ends it"; kill -KILL "$pid"; fi
+touch -t 202601010000 "$marker"
+offsite offsite-check-fresh
+is_stale() { [ "$status" = 1 ] && contains "$work/out" "stale: last good pass" && contains "$work/out" "limit 1800s"; }
+check "offsite-check-fresh: last good pass older than 6 x 300 s -> exit 1" is_stale
+
+# Catching up: the newest is stored, an older one keeps failing, so no pass
+# ever completes. The upload counts as progress; the failing passes do not.
+new_remote progress
+put "$a1" nexo-auto-20260105T000000Z.dump
+STUB_S3_DENY="*$a1*" NEXO_OFFSITE_POLL=1 offsite_exec offsite-loop &
+pid=$!
+wait_for 8 contains "$work/err" "FAILED off-host copy $a1.age"
+offsite_age() { find "$marker" -mtime -1 | grep -q .; }
+check "offsite-loop: a verified upload renews the mark although the pass does not complete" offsite_age
+touch -t 202601010000 "$marker"
+tries() { [ "$(grep -c "FAILED off-host copy $a1.age" "$work/err")" -ge "$1" ]; }
+wait_for 8 tries 3
+old_mark() { tries 3 && ! offsite_age; }
+check "offsite-loop: passes with no verified upload that do not complete leave the mark old" old_mark
+kill -TERM "$pid" 2>/dev/null
+wait "$pid"
+
+# --- backup.sh --offsite-* ---------------------------------------------------
+
+reset_state
+fetch_dir offsite
+key="$work/test key.txt"
+echo "test identity" >"$key"
+backup_sh "$d" --offsite-list
+ran_offsite_list() {
+    contains "$work/out" "offsite list" && contains "$state/docker.log" "run --rm --no-deps -T offsite offsite-list"
+}
+check "backup.sh --offsite-list: runs offsite-list in the offsite service" ran_offsite_list
+stub_env=STUB_SYNC_EXIT=1
+backup_sh "$d" --offsite-sync
+check "backup.sh --offsite-sync: exits with the sync's status" test "$status" = 1
+stub_env=
+
+reset_state
+backup_sh "$d" --offsite-fetch "$fname.age" "$key"
+if [ "$status" = 0 ] && [ "$(ls_dir "$d")" = "$fname" ] && cmp -s "$d/$fname" "$fetch_store/$fname" && mode_is 600 "$d/$fname" &&
+    contains "$state/docker.log" "-T backup check - $fname" && ! contains "$state/docker.log" "test key" &&
+    contains "$work/err" "scripts/restore.sh"; then
+    ok "backup.sh --offsite-fetch NAME.age KEYFILE: decrypted copy in ./NAME, mode 600, validated, key only on stdin"
+else
+    ko "backup.sh --offsite-fetch NAME.age KEYFILE: decrypted copy in ./NAME" "status $status" "docker: $(dlog_f)" \
+        "dir: $(ls_long "$d")" "err: $(tr '\n' '|' <"$work/err")"
+fi
+
+# offsite_fetch_fails DESC NAME KEYFILE: exit 1 and nothing written.
+offsite_fetch_fails() {
+    reset_state
+    fetch_dir offsite-fail
+    backup_sh "$d" --offsite-fetch "$2" "$3"
+    if [ "$status" = 1 ] && [ -z "$(ls_dir "$d")" ]; then
+        ok "backup.sh --offsite-fetch, $1: exit 1, nothing written"
+    else
+        ko "backup.sh --offsite-fetch, $1: exit 1, nothing written" "status $status" "dir: $(ls_long "$d")" "err: $(tr '\n' '|' <"$work/err")"
+    fi
+}
+echo "another identity" >"$work/wrong.txt"
+offsite_fetch_fails "wrong private key" "$fname" "$work/wrong.txt"
+offsite_fetch_fails "no such key file" "$fname" "$work/missing.txt"
+check "backup.sh --offsite-fetch, no such key file: said before any docker call" test ! -e "$state/docker.log"
+offsite_fetch_fails "invalid name" ../x "$key"
+echo "decrypts but is no dump" >"$fetch_store/nexo-auto-20260107T000000Z.dump"
+offsite_fetch_fails "not a PostgreSQL dump" nexo-auto-20260107T000000Z.dump "$key"
 
 # --- check-fresh (the backup service's healthcheck) -------------------------
 

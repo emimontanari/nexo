@@ -319,6 +319,13 @@ fn outside_key(key: &str, open: bool, inside: bool) -> Option<OutsideKey> {
     }
 }
 
+/// Whether a press may still do `key`: an Escape that something already
+/// `used` (`preventDefault`) does not close too. The press that opened a
+/// dialog reaches the window with the dialog already drawn, and closed it.
+fn still_free(key: &OutsideKey, used: bool) -> bool {
+    !(used && *key == OutsideKey::Close)
+}
+
 /// Keeps Tab and Shift+Tab inside `panel` (also [`super::dialog`]'s).
 pub(super) fn trap_tab(panel: &web_sys::Element, ev: &web_sys::KeyboardEvent) {
     let Some(first) = panel.query_selector(FOCUSABLE).ok().flatten() else {
@@ -370,7 +377,7 @@ fn last_matching(root: &web_sys::Element, selector: &str) -> Option<web_sys::Ele
 /// Whether no other modal is over `panel`: they share one `z-index`, so the
 /// last one of the document is on top (a dialog that asks before an action
 /// of another dialog).
-fn on_top(panel: &web_sys::Element) -> bool {
+pub(crate) fn on_top(panel: &web_sys::Element) -> bool {
     document()
         .body()
         .and_then(|body| last_matching(&body, "[aria-modal='true']"))
@@ -451,7 +458,8 @@ pub(super) fn keys_from_outside(
                 .is_some_and(|node| panel.contains(Some(&node)));
             let pressed = web_sys::KeyboardEvent::key(&ev);
             let key = outside_key(&pressed, open.get_untracked(), inside);
-            match key.filter(|_| on_top(&panel)) {
+            let free = |key: &OutsideKey| still_free(key, ev.default_prevented());
+            match key.filter(|key| free(key) && on_top(&panel)) {
                 Some(OutsideKey::Close) => {
                     ev.prevent_default();
                     on_close.run(());
@@ -462,6 +470,193 @@ pub(super) fn keys_from_outside(
         });
         on_cleanup(move || listener.remove());
     });
+}
+
+/// Whether a key pressed while a full-screen view is on screen closes it:
+/// Escape, when no menu or dialog `used` it and the view is on `top`.
+fn closes_view(key: &str, used: bool, top: bool) -> bool {
+    key == "Escape" && !used && top
+}
+
+/// What Escape does in a full-screen view: the answers registered for it, in
+/// order, of which only the last one runs.
+#[derive(Clone, Copy)]
+pub(crate) struct EscapeLayer(StoredValue<Vec<(usize, Callback<()>)>>);
+
+impl EscapeLayer {
+    /// A view that `on_escape` answers for until its content does.
+    pub(crate) fn new(on_escape: Callback<()>) -> Self {
+        let layer = Self(StoredValue::new(Vec::new()));
+        layer.answers(on_escape);
+        layer
+    }
+
+    /// From now on `on_escape` answers, instead of whoever did, until the
+    /// component that calls this goes.
+    pub(crate) fn answers(self, on_escape: Callback<()>) {
+        let id = self.0.try_update_value(|answers| {
+            let id = answers.last().map_or(0, |(id, _)| id + 1);
+            answers.push((id, on_escape));
+            id
+        });
+        on_cleanup(move || {
+            self.0
+                .try_update_value(|answers| answers.retain(|(of, _)| Some(*of) != id));
+        });
+    }
+
+    /// A key pressed, which something may have `used`, with the view on
+    /// `top` or not: whether the view took it.
+    pub(crate) fn press(self, key: &str, used: bool, top: bool) -> bool {
+        let answer = self
+            .0
+            .try_with_value(|answers| answers.last().map(|(_, answer)| *answer))
+            .flatten()
+            .filter(|_| closes_view(key, used, top));
+        if let Some(answer) = answer {
+            answer.run(());
+        }
+        answer.is_some()
+    }
+}
+
+/// Escape calls `on_escape` for the full-screen view that matches the
+/// selector `view`, wherever the focus is (also on `<body>`): on the window,
+/// after what is inside had the press. Call it once, from the component that
+/// draws the layer.
+///
+/// The rule: one listener per layer, and one press closes one layer. Content
+/// that arrives later and closes in another way (it asks first) does not
+/// listen too: it takes over with [`EscapeLayer::answers`]. The fallback of a
+/// `Suspense` is why: it is drawn even when the content is ready, and stays
+/// alive, hidden, as long as the `Suspense` does, so a listener of its own
+/// would answer before the content's. A press is not the layer's when a modal
+/// is over it, nor when something `used` it (`preventDefault`): what it closed
+/// may be gone by the time the window gets it.
+pub(crate) fn escape_closes(view: &'static str, on_escape: Callback<()>) -> EscapeLayer {
+    let escape = EscapeLayer::new(on_escape);
+    Effect::new(move |_| {
+        let listener = window_event_listener(leptos::ev::keydown, move |ev| {
+            let layer = document().query_selector(view);
+            let top = matches!(layer, Ok(Some(layer)) if on_top(&layer));
+            let pressed = web_sys::KeyboardEvent::key(&ev);
+            if escape.press(&pressed, ev.default_prevented(), top) {
+                ev.prevent_default();
+            }
+        });
+        on_cleanup(move || listener.remove());
+    });
+    escape
+}
+
+/// What takes the focus when a view goes.
+#[derive(Debug, PartialEq, Eq)]
+enum Back {
+    /// What had it when the view came.
+    Opener,
+    /// What the view names instead or, if it is not there, the title of the
+    /// page.
+    Otherwise,
+}
+
+/// Who gets the focus back once a view went: nobody unless it is `lost`
+/// (whatever took it keeps it).
+fn goes_back(lost: bool, opener_there: bool) -> Option<Back> {
+    match (lost, opener_there) {
+        (true, true) => Some(Back::Opener),
+        (true, false) => Some(Back::Otherwise),
+        (false, _) => None,
+    }
+}
+
+/// The element with the focus, if any does (`<body>` is none).
+fn focused() -> Option<web_sys::HtmlElement> {
+    document()
+        .active_element()
+        .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+        .filter(|el| el.tag_name() != "BODY")
+}
+
+/// For a view that is removed while it is open (the URL holds it), which
+/// [`manage_focus_and_scroll`] does not see close: when it goes, the focus
+/// goes back to what had it when the view came or, when that is not there
+/// any more (its list was read again, the page was loaded with the view
+/// open), to the first match of the selector `otherwise`; with none (a row
+/// that is not on this page of its list), to the page's title. Call it from
+/// the component of the view.
+pub(crate) fn give_focus_back(otherwise: String) {
+    Effect::new(move |_| {
+        // A browser handle, made in an effect: never on the server.
+        let opener = StoredValue::new_local(focused());
+        let otherwise = otherwise.clone();
+        on_cleanup(move || {
+            let opener = opener.try_get_value().flatten();
+            // Once the view is out and the page behind it is not inert.
+            request_animation_frame(move || {
+                let opener = opener.filter(|opener| opener.is_connected());
+                match goes_back(focused().is_none(), opener.is_some()) {
+                    Some(Back::Opener) => opener.iter().for_each(|opener| focus(opener)),
+                    Some(Back::Otherwise) => {
+                        match document().query_selector(&otherwise).ok().flatten() {
+                            Some(found) => focus(&found),
+                            None => focus_page_title(),
+                        }
+                    }
+                    None => {}
+                }
+            });
+        });
+    });
+}
+
+/// Gives the focus to the title of the page (the `<h1>` of its `<main>`),
+/// which does not take it until now.
+fn focus_page_title() {
+    if let Ok(Some(title)) = document().query_selector("main h1") {
+        let _ = title.set_attribute("tabindex", "-1");
+        focus(&title);
+    }
+}
+
+/// For the content of a full-screen view, which may arrive after it: gives
+/// the focus to the view's heading `id` (it needs `tabindex="-1"`), unless
+/// the focus is in the view already or another modal is over it. Call it
+/// from the component that draws the heading.
+pub(crate) fn focus_heading(id: &'static str) {
+    Effect::new(move |_| request_animation_frame(move || focus_in_view(id, false)));
+}
+
+/// For a view with steps: when `step` changes, gives the focus to the
+/// heading `id` of the new one (it needs `tabindex="-1"`), wherever in the
+/// view it was. Not when the view arrives, which is [`focus_heading`]'s.
+pub(crate) fn focus_step_heading<T>(id: &'static str, step: Memo<T>)
+where
+    T: Send + Sync + 'static,
+{
+    Effect::new(move |arrived: Option<()>| {
+        // Read, not only tracked: a memo nobody evaluated tells no change.
+        step.with(|_| ());
+        if arrived.is_some() {
+            request_animation_frame(move || focus_in_view(id, true));
+        }
+    });
+}
+
+/// Focuses the heading `id` of the modal view on top; unless `from_inside`,
+/// only when the focus is not in that view.
+fn focus_in_view(id: &str, from_inside: bool) {
+    let heading = document().get_element_by_id(id);
+    let view = heading
+        .as_ref()
+        .and_then(|heading| heading.closest("[aria-modal='true']").ok().flatten());
+    let (Some(heading), Some(view)) = (heading, view) else {
+        return;
+    };
+    let active = document().active_element();
+    let inside = active.is_some_and(|active| view.contains(Some(&active)));
+    if (from_inside || !inside) && on_top(&view) {
+        focus(&heading);
+    }
 }
 
 fn focus_initial(panel: &web_sys::Element) {
@@ -793,6 +988,104 @@ mod tests {
         assert_eq!(outside_key("Escape", false, false), None);
         assert_eq!(outside_key("Tab", false, false), None);
         assert_eq!(outside_key("Enter", true, false), None);
+    }
+
+    #[test]
+    fn the_press_that_opened_a_dialog_does_not_close_it() {
+        // Escape in the wizard: it opened the question and used the press.
+        assert!(!still_free(&OutsideKey::Close, true));
+        // The next one, which nothing used, closes it.
+        assert!(still_free(&OutsideKey::Close, false));
+        // Tab comes back into the dialog as before.
+        assert!(still_free(&OutsideKey::Trap, true));
+        assert!(still_free(&OutsideKey::Trap, false));
+    }
+
+    #[test]
+    fn escape_closes_a_view_unless_something_over_it_took_it() {
+        assert!(closes_view("Escape", false, true));
+        // It closed a menu of the view, or answered a question.
+        assert!(!closes_view("Escape", true, true));
+        // A dialog is over the view: it is the dialog's.
+        assert!(!closes_view("Escape", false, false));
+        for key in ["Tab", "Enter", "e"] {
+            assert!(!closes_view(key, false, true), "{key}");
+        }
+    }
+
+    /// An answer that writes down `name` each time it runs.
+    fn noting(log: RwSignal<Vec<&'static str>>, name: &'static str) -> Callback<()> {
+        Callback::new(move |()| log.update(|log| log.push(name)))
+    }
+
+    #[test]
+    fn only_the_content_answers_escape_once_it_arrives() {
+        let root = Owner::new();
+        root.set();
+        let log = RwSignal::new(Vec::new());
+        let page = root.child();
+        let layer = page.with(|| EscapeLayer::new(noting(log, "loading")));
+        assert!(layer.press("Escape", false, true));
+        assert_eq!(log.get_untracked(), ["loading"]);
+
+        // The content arrives; what was there while it loaded stays alive.
+        let content = page.child();
+        content.with(|| layer.answers(noting(log, "content")));
+        log.set(Vec::new());
+        assert!(layer.press("Escape", false, true));
+        assert_eq!(log.get_untracked(), ["content"]);
+
+        // Replaced by another one: the one that went never answers again,
+        // whichever comes first.
+        let next = page.child();
+        next.with(|| layer.answers(noting(log, "next")));
+        content.cleanup();
+        log.set(Vec::new());
+        assert!(layer.press("Escape", false, true));
+        assert_eq!(log.get_untracked(), ["next"]);
+        next.cleanup();
+        log.set(Vec::new());
+        assert!(layer.press("Escape", false, true));
+        assert_eq!(log.get_untracked(), ["loading"]);
+
+        // The view closed: nobody.
+        page.cleanup();
+        log.set(Vec::new());
+        assert!(!layer.press("Escape", false, true));
+        assert!(log.get_untracked().is_empty());
+    }
+
+    #[test]
+    fn one_escape_closes_only_the_dialog_over_a_view() {
+        let root = Owner::new();
+        root.set();
+        let log = RwSignal::new(Vec::new());
+        let layer = EscapeLayer::new(noting(log, "view"));
+        // The dialog's own listener, with the focus outside it.
+        let dialog = |used: bool| {
+            outside_key("Escape", true, false).is_some_and(|key| still_free(&key, used))
+        };
+        // The view's listener runs first: the dialog is over it.
+        let used = layer.press("Escape", false, false);
+        assert!(!used && dialog(used));
+        // The dialog's runs first: it is gone by then, but used the press.
+        assert!(dialog(false));
+        assert!(!layer.press("Escape", true, true));
+        assert!(log.get_untracked().is_empty());
+        // The next press is the view's, and opens no second answer.
+        assert!(layer.press("Escape", false, true));
+        assert!(!dialog(true));
+        assert_eq!(log.get_untracked(), ["view"]);
+    }
+
+    #[test]
+    fn a_view_that_goes_gives_the_focus_back_to_what_opened_it() {
+        assert_eq!(goes_back(true, true), Some(Back::Opener));
+        // Drawn again meanwhile, or there was none (a full load).
+        assert_eq!(goes_back(true, false), Some(Back::Otherwise));
+        // Something else has the focus by then: it keeps it.
+        assert_eq!(goes_back(false, true), None);
+        assert_eq!(goes_back(false, false), None);
     }
 
     #[test]

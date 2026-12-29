@@ -159,7 +159,7 @@ async fn setup(args: &[String], lookup: impl Fn(&str) -> Option<std::ffi::OsStri
         run(
             &pool,
             command,
-            config.public_url.as_deref(),
+            config.http.public_url.as_deref(),
             chrono::Utc::now(),
         )
         .await

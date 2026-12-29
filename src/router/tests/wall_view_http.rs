@@ -352,7 +352,7 @@ async fn what_one_does_not_read_is_skipped_without_a_word(pool: sqlx::PgPool) {
         saw(&c.app, &no_legajo, &[hidden, post]).await;
         assert_eq!(told(&c.app, &no_legajo, kind, post).await, (1, true, false));
         let (status, text) = sees(&c.app, None, &[post.to_string()]).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{text}");
         assert!(text.contains(SIGNED_OUT), "{text}");
         let (status, _) = sees(&c.app, Some(&caro), &["no-es-un-id".into()]).await;
         assert!(!status.is_success(), "{status}");
@@ -393,7 +393,7 @@ async fn a_request_with_too_many_is_refused_whole(pool: sqlx::PgPool) {
         posts.push(insert(&c.pool, c.ana_id, "post").await.to_string());
     }
     let (status, text) = sees(&c.app, Some(&c.beto), &posts).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert!(text.contains("Son demasiadas publicaciones."), "{text}");
     assert_eq!(stored(&c.pool).await, Vec::<String>::new());
     let (status, text) = sees(&c.app, Some(&c.beto), &posts[1..]).await;
@@ -491,7 +491,7 @@ async fn the_names_are_for_the_author_and_whoever_moderates(pool: sqlx::PgPool) 
             let app = c.app.clone();
             async move {
                 let (status, text) = readers(&app, session.as_deref(), &post, "", None).await;
-                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{why}: {text}");
+                assert_eq!(status, crate::refusals::status_of(why), "{why}: {text}");
                 assert!(text.contains(why), "{why}: {text}");
                 for name in ["Beto", "Caro", "Paula"] {
                     assert!(!text.contains(name), "{text}");

@@ -571,7 +571,8 @@ pub fn RequestSummary(line: RequestLine) -> impl IntoView {
 /// The table and its header row (`columns` cells).
 fn table_frame(header: impl IntoView, body: impl IntoView) -> impl IntoView {
     view! {
-        <div class="mt-4 overflow-x-auto rounded-card border border-line bg-surface shadow-card">
+        // `relative`: as the table of the timesheet ([`super::sheet_page`]).
+        <div class="relative mt-4 overflow-x-auto rounded-card border border-line bg-surface shadow-card">
             <table class="w-full min-w-200 table-fixed border-collapse text-base">
                 {header}
                 <tbody>{body}</tbody>

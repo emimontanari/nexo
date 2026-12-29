@@ -43,8 +43,8 @@ El servidor lee variables de entorno y las valida al arrancar ([`src/config.rs`]
 | `DATABASE_URL`         | dev: `postgres://nexo:nexo@localhost:5433/nexo`; **prod: obligatoria** | URL de PostgreSQL (`postgres://` o `postgresql://`). |
 | `NEXO_DB_POOL_SIZE`    | `8`                                                                | Conexiones máximas del pool (1–1000). |
 | `NEXO_COOKIE_SECURE`   | dev: `false`; prod: `true`                                         | Atributo `Secure` de la cookie de sesión, y la cabecera `Strict-Transport-Security` (`true`/`false`). Activalo si servís dev por HTTPS; en prod solo desactivalo si no hay HTTPS (el servidor lo advierte en el log). |
-| `NEXO_TRUSTED_PROXIES` | vacío (ningún proxy)                                               | IPs/CIDRs separados por coma de los reverse proxies de confianza: idealmente las direcciones exactas (`172.18.0.1, 192.168.1.10`) o un CIDR estrecho que contenga solo proxies (`10.0.1.0/28`). Solo si el peer TCP es uno de ellos, el rate-limit de login toma la IP del cliente de `X-Forwarded-For` (la entrada no confiable más a la derecha; las de la izquierda las escribe el cliente y se ignoran). Sin esta variable `X-Forwarded-For` se ignora siempre. Un rango `/0` (`0.0.0.0/0`, `::/0`) se rechaza; un rango IPv4-mapeado (`::ffff:10.0.1.0/124`) equivale a su rango IPv4. |
-| `NEXO_PUBLIC_URL`      | vacía                                                              | Dirección con la que la gente entra al sitio, sin ruta (`https://nexo.example.com`, `http` o `https`). Solo la usa `nexo setup`, para imprimir el enlace completo (ver [Puesta en marcha de una empresa](#puesta-en-marcha-de-una-empresa)); sin ella imprime solo la ruta. Las pantallas no la necesitan. |
+| `NEXO_TRUSTED_PROXIES` | vacío (ningún proxy)                                               | IPs/CIDRs separados por coma de los reverse proxies de confianza: idealmente las direcciones exactas (`172.18.0.1, 192.168.1.10`) o un CIDR estrecho que contenga solo proxies (`10.0.1.0/28`). Solo si el peer TCP es uno de ellos, el rate-limit de login toma la IP del cliente de `X-Forwarded-For` (la entrada no confiable más a la derecha; las de la izquierda las escribe el cliente y se ignoran). De esos mismos proxies se aceptan también `X-Forwarded-Host` y `X-Forwarded-Proto`, con los que el control de origen sabe a qué dirección entró la persona (si `NEXO_PUBLIC_URL` está vacía). Sin esta variable las tres cabeceras se ignoran siempre. Un rango `/0` (`0.0.0.0/0`, `::/0`) se rechaza; un rango IPv4-mapeado (`::ffff:10.0.1.0/124`) equivale a su rango IPv4. |
+| `NEXO_PUBLIC_URL`      | vacía                                                              | Dirección con la que la gente entra al sitio, sin ruta (`https://nexo.example.com`, `http` o `https`). La usan dos cosas. `nexo setup` imprime con ella el enlace completo (ver [Puesta en marcha de una empresa](#puesta-en-marcha-de-una-empresa)); sin ella, solo la ruta. Y el control de origen: si está puesta, solo se aceptan cambios (ingresar incluido) enviados desde esa dirección, y desde cualquier otra se responde 403; sin ella, se comparan con la dirección a la que llegó el pedido. |
 | `NEXO_DEMO_PASSWORD`   | `nexo-demo123`                                                     | Contraseña de las cuentas demo (solo dev; se usa tal cual, sin recortar espacios). |
 | `NEXO_VERSION`         | `dev`                                                              | Versión (release) que reporta el proceso en el log de arranque y en `nexo version`. La fija la imagen a partir del build arg `GIT_SHA` (ver [Release y rollback](#release-y-rollback)); no hace falta definirla a mano. Es solo informativa: nunca frena el arranque (vacía o no UTF-8 = `dev`). |
 
@@ -78,13 +78,15 @@ La imagen lleva su versión: el build arg `GIT_SHA` (default `dev`) queda como l
 | `NEXO_HTTP_PORT`       | `8080`             | Puerto del host. |
 | `NEXO_COOKIE_SECURE`   | vacío → `true`     | Ver [Configuración](#configuración). Con `true`, el login solo funciona por HTTPS. |
 | `NEXO_TRUSTED_PROXIES` | vacío → ninguno    | Ver [Configuración](#configuración). Si el proxy corre en el host y publica a `127.0.0.1:8080`, la app ve como peer el gateway de la red de compose (por ejemplo `172.18.0.1`): poné esa dirección exacta. |
-| `NEXO_PUBLIC_URL`      | vacío              | Ver [Configuración](#configuración): la dirección pública del sitio, para que `nexo setup` imprima el enlace completo. |
+| `NEXO_PUBLIC_URL`      | vacío              | Ver [Configuración](#configuración): la dirección pública del sitio. `nexo setup` imprime con ella el enlace completo y, si está puesta, solo se aceptan cambios enviados desde ella. |
 | `NEXO_DB_POOL_SIZE`    | vacío → `8`        | Conexiones máximas del pool. |
 | `NEXO_TAG`             | **obligatoria**    | Release a correr: el tag de la imagen (el SHA del commit con el que se construyó). Sin ella compose no arranca (`required variable NEXO_TAG is missing a value`). Nunca un tag flotante como `latest`. |
 | `NEXO_IMAGE`           | `nexo`             | Repositorio de la imagen, sin el tag (por ejemplo `registry.example.com/nexo`); compose usa `${NEXO_IMAGE}:${NEXO_TAG}`. |
 | `NEXO_BACKUP_DIR`      | `nexo_prod_backups` | Dónde quedan los backups: el volumen con nombre `nexo_prod_backups` o una ruta absoluta del host (por ejemplo `/srv/nexo/backups`). Ver [Backups y restore](#backups-y-restore). |
 | `NEXO_BACKUP_INTERVAL` | `86400`            | Segundos entre backups periódicos (un día). |
 | `NEXO_BACKUP_KEEP`     | `7`                | Backups de cada tipo que se conservan (periódicos y manuales por separado); los más viejos se borran después de cada backup exitoso. |
+
+> **Antes de salir en vivo, configurá `NEXO_PUBLIC_URL` y `NEXO_TRUSTED_PROXIES`.** Detrás de un proxy que cambia el `Host` y no figura en `NEXO_TRUSTED_PROXIES`, nadie puede ingresar: Nexo cree que el pedido viene de otro sitio y responde 403. El log de la app lo dice, una vez por minuto como mucho, con el origen que llegó y el que esperaba (`request refused with HTTP 403: …`).
 
 El `build:` del compose sirve para builds locales (`up --build`, que usa `NEXO_TAG` como `GIT_SHA`); para un release construí la imagen con `docker build` desde un checkout limpio de ese commit (ver [Release y rollback](#release-y-rollback)).
 
@@ -165,7 +167,7 @@ El servicio `backup` del compose de producción (imagen oficial `postgres:17-alp
 - **Salud**: el healthcheck del servicio (`nexo-backup check-fresh`, cada 5 minutos) lo marca `unhealthy` cuando el backup periódico más nuevo tiene más de 2 × `NEXO_BACKUP_INTERVAL` (dos días por defecto), es decir, cuando los backups dejaron de salir (base caída, disco lleno, contraseña cambiada), o cuando no hay ninguno y no se está escribiendo el primero pasados 5 minutos del arranque. Los manuales no cuentan. Vigilalo como el de `app`: `docker compose -f docker-compose.prod.yml ps backup` o `docker inspect --format '{{json .State.Health}}' <contenedor>` (la última línea dice la antigüedad del backup).
 - **Al frenarlo** (`docker stop`, redeploy) termina en el acto: corta el dump en curso y borra su temporal. Al arrancar borra los temporales que hayan quedado de un corte brusco (`SIGKILL`, caída del host) de backups periódicos, sin importar su antigüedad (solo los escribe él). Los de backups manuales los borra al arrancar y antes de cada backup periódico, pero solo si tienen más de un día, para no pisar un `scripts/backup.sh` que esté corriendo en ese momento.
 
-> **Un backup en el mismo host no es recuperación ante desastres**: si se pierde el disco o el servidor, se pierden la base y sus backups juntos. Copiá los backups fuera del host (otro servidor, almacenamiento de objetos) con regularidad y siempre el previo a un release. Son datos personales de RR.HH.: guardalos cifrados y con acceso restringido.
+> **Un backup en el mismo host no es recuperación ante desastres**: si se pierde el disco o el servidor, se pierden la base y sus backups juntos. En producción activá las [copias fuera del servidor](#copias-fuera-del-servidor), que son automáticas y cifradas. Si copiás un backup a mano, son datos personales de RR.HH.: guardalo cifrado y con acceso restringido.
 
 Todos los comandos necesitan el mismo entorno que cualquier comando de compose del stack (`POSTGRES_PASSWORD`, `NEXO_TAG`, …) y la base corriendo. `COMPOSE_PROJECT_NAME` cambia el proyecto y `NEXO_COMPOSE_FILE` el archivo de compose.
 
@@ -197,6 +199,81 @@ Si algo sale mal:
 - **No puede saber si el cambio se hizo** (la consulta a la base falla): deja `app` y `backup` frenados e imprime cómo comprobarlo (`… exec db psql -U nexo -l`: si existe `<db>_pre_restore_<UTC>`, se restauró) y cómo levantarlos.
 - **Se interrumpe** (Ctrl-C, `SIGTERM`, sesión SSH caída): frena y borra su contenedor de restore. Si el cambio todavía no se hizo, vuelve a arrancar lo que había frenado sobre la base intacta (puede quedar una `<db>_restore` a medias, que el próximo restore borra); si ya se hizo, no deshace nada y solo informa el estado y el comando para levantar lo que falte (`… up -d --no-deps app backup`).
 
+#### Copias fuera del servidor
+
+El servicio `offsite` del compose de producción cifra cada backup (los periódicos y los manuales) y lo sube a un bucket compatible con S3, de cualquier proveedor. Mira cada 5 minutos si hay backups nuevos, así que la copia sale pocos minutos después del backup. Está apagado por defecto: sin `COMPOSE_PROFILES=offsite` el servicio no existe, no se construye nada y los backups locales funcionan igual.
+
+| Variable | Default | Descripción |
+| --- | --- | --- |
+| `COMPOSE_PROFILES` | vacío (apagado) | `offsite` prende las copias. Con las demás variables puestas pero sin esta, **no se copia nada**. |
+| `NEXO_OFFSITE_ENDPOINT` | **obligatoria** | URL del servicio S3 del proveedor (`https://…`). |
+| `NEXO_OFFSITE_BUCKET` | **obligatoria** | Bucket, privado. Tiene que existir: Nexo no lo crea. |
+| `NEXO_OFFSITE_ACCESS_KEY_ID` | **obligatoria** | Id de la clave de acceso. Usá una solo para este bucket, con permiso de listar, leer, escribir y borrar. |
+| `NEXO_OFFSITE_SECRET_ACCESS_KEY` | **obligatoria** | Secreto de esa clave. |
+| `NEXO_OFFSITE_RECIPIENT` | **obligatoria** | Clave **pública** de cifrado (`age1…`). Si es otra cosa, el servicio no arranca. |
+| `NEXO_OFFSITE_REGION` | `us-east-1` | Región, la que indique el proveedor. |
+| `NEXO_OFFSITE_PREFIX` | `nexo` | Carpeta dentro del bucket. |
+| `NEXO_OFFSITE_KEEP_DAILY` | `7` | Copias diarias que se conservan (y, aparte, cuántas manuales). |
+| `NEXO_OFFSITE_KEEP_WEEKLY` | `4` | Copias semanales que se conservan. |
+
+**1. El par de claves.** Se crea una sola vez, en tu computadora y **no en el servidor**, con [age](https://age-encryption.org) (`brew install age`, `apt install age`):
+
+```bash
+age-keygen -o nexo-backups.key      # imprime "Public key: age1…"
+```
+
+La pública (`age1…`) va en `NEXO_OFFSITE_RECIPIENT`. El archivo `nexo-backups.key` es la privada: guardalo en tu gestor de contraseñas y otra copia en un lugar distinto, nunca en el servidor, en el bucket ni en el repositorio. Con la pública solo se puede cifrar, así que quien entre al servidor o al bucket no puede leer las copias.
+
+> **Si perdés la clave privada, perdés los backups del bucket**: nadie puede descifrarlos. Si cambiás de par, guardá la anterior mientras queden copias hechas con ella.
+
+**2. Prenderlo.** Con las variables en el entorno del stack:
+
+```bash
+export COMPOSE_PROFILES=offsite      # más las NEXO_OFFSITE_*
+docker compose -f docker-compose.prod.yml up -d offsite
+docker compose -f docker-compose.prod.yml logs offsite     # "nexo-backup: ok off-host copy nexo-auto-….dump.age (…)"
+scripts/backup.sh --offsite-list                           # lo que hay en el bucket, del más nuevo al más viejo
+scripts/backup.sh --offsite-sync                           # subir ahora lo que falte, sin esperar (sale con 1 si algo falló)
+```
+
+Si al servicio le falta una variable o tiene una inválida (también una clave pública cortada o mal copiada), termina diciendo cuál en el log y `ps` lo muestra reiniciándose.
+
+**Cómo ver si anda**: `docker compose -f docker-compose.prod.yml ps offsite`. Está `healthy` mientras en los últimos 30 minutos (seis pasadas) haya terminado bien una pasada o haya subido y verificado alguna copia: la primera vez, o al ponerse al día después de un corte, una pasada larga que avanza está sana. Pasa a `unhealthy` si no hubo ninguna de las dos cosas: clave revocada, bucket lleno, proveedor caído o una sola subida que tarda más que eso. Si no hubo ninguna desde que arrancó, lo marca a los 12 minutos. El motivo está en las líneas `FAILED` del log. Vigilalo como a `app` y `backup`: todavía nadie te avisa.
+
+**Qué hace en cada pasada:**
+
+- **Cifrar y subir**: cifra el dump a un archivo temporal con `age`, lo sube con `rclone` con un nombre provisorio (`<nombre>.dump.age.<azar>.part`) y lo compara con lo que mandó (tamaño y, si el proveedor lo da, checksum). Recién entonces lo copia, dentro del bucket, a `<nombre>.dump.age`, salvo que ya exista, y borra el provisorio. Así, todo lo que tiene nombre definitivo está completo y verificado.
+- **Si falla**: deja `nexo-backup: FAILED …` en el log y reintenta a los 5 minutos. El backup local no se toca y los siguientes salen igual: es otro contenedor, que lee los backups en solo lectura y no tiene la contraseña de la base.
+- **Dos pasadas a la vez** (el servicio y un `--offsite-sync`): la segunda espera a la primera. Aunque se pisaran, ninguna borra ni reemplaza una copia definitiva por una falla propia.
+- **Retención**: conserva la copia más nueva de cada uno de los últimos 7 días y de cada una de las últimas 4 semanas (de lunes a domingo) que tengan alguna, y aparte las 7 manuales más nuevas. En cada pasada borra las demás, solo si no quedó nada sin subir, y nunca la más nueva. No toca archivos del bucket que no sean suyos.
+- **Provisorios**: cada subida borra el suyo, también si falló. Los que igual hayan quedado se borran al día siguiente, antes de subir nada, para que no llenen el bucket. Si uno de una subida fallida no se puede borrar, ese backup no se vuelve a subir hasta que se pueda, para no sumar otro en cada intento.
+
+**Proteger el bucket.** La clave de acceso del servidor puede borrar y reemplazar copias, y el servicio necesita esos permisos (sube, lee para verificar y borra las viejas): con una clave de solo escritura no funciona. Para que quien entre al servidor no pueda destruir los backups:
+
+- Activá en el bucket el versionado o el bloqueo de objetos, y no le des a esa clave permiso para borrar versiones ni para cambiar la configuración del bucket. Así, lo borrado o reemplazado se puede recuperar.
+- Con versionado, poné una regla del proveedor que elimine las versiones viejas pasado un tiempo (por ejemplo, 60 días): Nexo no las borra. Si el proveedor lo permite, sumá otra que descarte las subidas en partes que quedaron incompletas.
+- Para restaurar alcanza con otra clave de solo lectura.
+
+**Restaurar desde el bucket.** Hacen falta el repositorio, Docker, las variables del stack (con las `NEXO_OFFSITE_*`, salvo la clave pública) y el archivo de la clave privada. En un servidor nuevo, levantá **solo la base**: con el stack entero, la base vacía empezaría a subirse como si fuera un backup.
+
+```bash
+docker compose -f docker-compose.prod.yml up -d --wait db        # solo si el servidor es nuevo
+scripts/backup.sh --offsite-list                                 # elegir la copia
+scripts/backup.sh --offsite-fetch NOMBRE.dump.age ./nexo-backups.key   # la baja, descifra y valida en ./NOMBRE.dump (600)
+scripts/restore.sh ./NOMBRE.dump                                 # muestra el plan
+scripts/restore.sh --yes ./NOMBRE.dump                           # restaura (ver arriba) y levanta app y backup
+docker compose -f docker-compose.prod.yml up -d                  # el resto, con offsite
+rm ./NOMBRE.dump ./nexo-backups.key                              # el dump está sin cifrar, y la clave no se queda en el servidor
+```
+
+La clave entra al contenedor por stdin: no queda en un argumento, un log ni un archivo suyo. Con otra clave, o si la copia está cortada o alterada, `--offsite-fetch` falla y no escribe nada.
+
+> **Que descifre prueba que la copia está entera, no quién la hizo ni que sea la que dice su nombre.** Quien pueda escribir en el bucket puede poner una copia vieja con un nombre más nuevo, y si además tiene la clave pública puede cifrar un dump propio. Por eso `--offsite-fetch` muestra cuándo se creó el dump (`Archive created at …`) y la hora de su nombre (`Name says …`), las dos en UTC, y avisa con `warning: this dump was not made when its name says` si difieren en más de 5 minutos. Miralas antes de restaurar; si no coinciden, no restaures hasta saber por qué. Esa fecha tampoco es una firma: un dump armado a propósito puede traer la que quiera.
+
+Sin Nexo a mano también se puede: bajá el archivo desde el panel del proveedor y descifralo con `age -d -i nexo-backups.key -o NOMBRE.dump NOMBRE.dump.age`.
+
+**Simulacro.** `bash scripts/drill-offsite.sh` prueba el circuito entero en contenedores descartables: una base con datos, backup, copia cifrada a un S3 local, varias pasadas a la vez, destrucción del stack con sus volúmenes, descarga, descifrado, restore y comparación de las filas y el checksum de cada tabla. Tarda cerca de un minuto y borra todo lo que crea (si lo matan a mitad de camino, lo borra la corrida siguiente). No usa tu bucket ni tu clave: después de configurar los reales, y cada tanto, bajá una copia con `--offsite-fetch` y tu clave privada desde tu computadora.
+
 ### Release y rollback
 
 Cada release es una imagen `nexo:<sha>` (SHA corto o completo del commit) que **no se pisa ni se borra**: conservá al menos los tags de los últimos releases (no corras `docker image prune -a` en el host ni borres tags del registry), porque el rollback es volver a uno de ellos.
@@ -227,6 +304,7 @@ Compose interpola el archivo entero en cualquier comando (también `ps`, `logs` 
 
    ```bash
    DUMP="$(scripts/backup.sh "before-$NEW")"            # nexo-manual-<UTC>-before-<NEW>.dump
+   scripts/backup.sh --offsite-sync                      # con las copias al bucket prendidas, alcanza con esto; si no:
    scripts/backup.sh --fetch "$DUMP"                     # copia local ./$DUMP (600); llevala a otro host
    ```
 
@@ -281,11 +359,11 @@ DATABASE_URL=postgres://nexo:nexo@localhost:5433/nexo cargo test --features ssr
 
 Los tests de integración (`#[sqlx::test]`) crean bases aisladas por test.
 
-Los scripts de backup y restore tienen sus propios chequeos, sin Docker ni PostgreSQL (`pg_dump`, `docker` y compañía son stubs): `bash scripts/test-backup.sh` (sale con 0 si pasan todos).
+Los scripts de backup y restore tienen sus propios chequeos, sin Docker ni PostgreSQL (`pg_dump`, `docker` y compañía son stubs): `bash scripts/test-backup.sh` (sale con 0 si pasan todos). El circuito real de las copias fuera del servidor lo prueba `bash scripts/drill-offsite.sh`, que necesita Docker (ver [Copias fuera del servidor](#copias-fuera-del-servidor)).
 
 ### CI
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) corre en cada push y pull request: `cargo test --features ssr` contra un PostgreSQL 17 como service container, y un chequeo de compilación del cliente WASM (`cargo check --lib --no-default-features --features hydrate --target wasm32-unknown-unknown`). Un job de lint aplica `cargo fmt --all -- --check`, `cargo clippy --features ssr --all-targets -- -D warnings` y `cargo clippy --lib --no-default-features --features hydrate --target wasm32-unknown-unknown -- -D warnings`. El toolchain sale de `rust-toolchain.toml`.
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) corre en cada push y pull request: `cargo test --features ssr` contra un PostgreSQL 17 como service container, y un chequeo de compilación del cliente WASM (`cargo check --lib --no-default-features --features hydrate --target wasm32-unknown-unknown`). Un job de lint aplica `cargo fmt --all -- --check`, `cargo clippy --features ssr --all-targets -- -D warnings` y `cargo clippy --lib --no-default-features --features hydrate --target wasm32-unknown-unknown -- -D warnings`. El toolchain sale de `rust-toolchain.toml`. Otro job, aparte y con su propio límite de 10 minutos, corre los chequeos de los scripts de backup y el simulacro de restauración desde el bucket.
 
 ## Usuarios demo (seed automático la primera vez, solo en `NEXO_ENV=dev`)
 

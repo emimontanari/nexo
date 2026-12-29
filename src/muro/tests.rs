@@ -373,7 +373,7 @@ async fn reach_endpoint_is_scoped_to_the_session_tenant(pool: sqlx::PgPool) {
     // Another tenant's department is refused like one that does not exist.
     for id in [ventas_b, Uuid::new_v4()] {
         let (status, body) = reach(area(id), Some(session.clone())).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(status, StatusCode::NOT_FOUND);
         assert!(body.contains(VALUE_NOT_FOUND), "{body}");
     }
 

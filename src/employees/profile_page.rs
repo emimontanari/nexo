@@ -25,10 +25,18 @@
 //! The URL holds the person, the section and the card being edited
 //! (`?perfil=<id>&seccion=…&editar=…`, beside the list's own filters), so
 //! Back and Forward move between them; nothing secret is in it.
+//!
+//! Escape closes the profile as "Volver a Usuarios" does. With something
+//! changed in the card being edited, both ask first, and so does whatever
+//! else inside the profile leaves that card: its links, the edit button of
+//! another card, a reactivation ([`Leaving`]). Its title has the focus when
+//! it arrives, and the row that opened it gets it back when it goes.
 
 use chrono::{Datelike, NaiveDate};
 use leptos::either::{Either, EitherOf3};
 use leptos::prelude::*;
+use leptos::wasm_bindgen::JsCast;
+use leptos::web_sys;
 use leptos_router::hooks::{use_navigate, use_query_map};
 use leptos_router::params::ParamsMap;
 use leptos_router::NavigateOptions;
@@ -45,10 +53,12 @@ use super::{
 };
 use crate::attendance::clock::refusal_text;
 use crate::leaves::offboarding::{confirmation_text, FutureLeave};
+use crate::permissions::editor::LEAVE_TITLE;
 use crate::permissions::roles::{add_administrator, remove_administrator};
 use crate::permissions::{held, Permission, SystemRole};
 use crate::segments::profile_card::{SegmentsCard, SegmentsUi};
 use crate::segments::{person_axes, PersonAxis};
+use crate::ui::drawer::{escape_closes, focus_heading, give_focus_back};
 use crate::ui::{
     button_class, Avatar, AvatarSize, Button, ButtonSize, ButtonVariant, Dialog, DialogFooter,
     FullScreenLayer, Icon, IconButton, IconName, MenuButton, MenuItem, Skeleton, SkeletonKind,
@@ -328,15 +338,109 @@ impl ProfileData {
     }
 }
 
+/// Leaving the card being edited, for the list, another section or another
+/// card: with something changed in it, it asks first.
+#[derive(Clone, Copy)]
+struct Leaving {
+    /// Something was changed in the card being edited.
+    touched: RwSignal<bool>,
+    /// The question is open: where discarding the changes goes.
+    asking: RwSignal<Option<String>>,
+}
+
+impl Leaving {
+    fn new() -> Self {
+        Self {
+            touched: RwSignal::new(false),
+            asking: RwSignal::new(None),
+        }
+    }
+
+    /// What an effect runs: what was changed in a card is gone once it is
+    /// not the one being edited (`card`) any more.
+    fn follow(self, card: Memo<Option<String>>) -> impl Fn() + Copy {
+        move || {
+            // Read, not only tracked: tracking does not evaluate the memo,
+            // so its first reader (the first change) would run this again.
+            card.with(|_| ());
+            self.touched.set(false);
+        }
+    }
+
+    /// A control changed, with `card` being edited or none.
+    fn changed(self, card: Memo<Option<String>>) {
+        if card.with_untracked(Option::is_some) {
+            self.touched.set(true);
+        }
+    }
+
+    /// Whether to go to `href` now; otherwise the question opens.
+    fn to(self, href: String) -> bool {
+        let ask = self.touched.get_untracked();
+        if ask {
+            self.asking.set(Some(href));
+        }
+        !ask
+    }
+
+    /// The changes are discarded: where to go.
+    fn discard(self) -> Option<String> {
+        self.touched.set(false);
+        self.asking.try_update(Option::take).flatten()
+    }
+}
+
+/// Whether a link to `href` leaves the page on screen (a `mailto:` or a
+/// `tel:` does not).
+fn leads_away(href: &str) -> bool {
+    href.starts_with('/')
+}
+
+/// Where a press on a link of the profile goes in this tab, if it leaves
+/// the page on screen.
+fn link_pressed(ev: &web_sys::MouseEvent) -> Option<String> {
+    // Another tab leaves this one as it is.
+    if ev.ctrl_key() || ev.meta_key() || ev.shift_key() || ev.alt_key() {
+        return None;
+    }
+    let pressed = ev.target()?.dyn_into::<web_sys::Element>().ok()?;
+    let link = pressed.closest("a[href]").ok()??;
+    link.get_attribute("href").filter(|href| leads_away(href))
+}
+
 /// The profile of legajo `id`, over the list.
 #[component]
 pub fn UserProfilePage(id: Uuid, access: AccessUi, data: ProfileData) -> impl IntoView {
+    give_focus_back(format!("[data-row-key='{id}'] button"));
     let query = use_query_map();
+    let navigate = use_navigate();
+    let leaving = Leaving::new();
+    provide_context(leaving);
+    let card = Memo::new(move |_| query.with(|q| q.get_str(EDIT_KEY).map(str::to_owned)));
+    Effect::new(leaving.follow(card));
+    let go = Callback::new(move |href: String| navigate(&href, Default::default()));
+    let close = Callback::new(move |()| {
+        let list = list_href(&query.get_untracked());
+        if leaving.to(list.clone()) {
+            go.run(list);
+        }
+    });
+    escape_closes("[data-usuarios='perfil']", close);
     let refresh = data.refresh;
     let segments_ui = SegmentsUi::new();
     let loading = || view! { <Skeleton kind=SkeletonKind::Card label="Cargando el perfil…"/> };
     view! {
-        <FullScreenLayer labelledby="perfil-titulo" attr:data-usuarios="perfil" class="overflow-y-auto">
+        <FullScreenLayer
+            labelledby="perfil-titulo"
+            attr:data-usuarios="perfil"
+            class="overflow-y-auto"
+            on:input=move |_| leaving.changed(card)
+            on:click=move |ev| {
+                if link_pressed(&ev).is_some_and(|href| !leaving.to(href)) {
+                    ev.prevent_default();
+                }
+            }
+        >
             <Transition fallback=move || view! { <div class="p-6">{loading()}</div> }>
                 {move || Suspend::new(async move {
                     let axes = data.axes.await.filter(|(of, _)| *of == id);
@@ -359,7 +463,7 @@ pub fn UserProfilePage(id: Uuid, access: AccessUi, data: ProfileData) -> impl In
                                     variant=ButtonVariant::Text
                                     href=list_href(&query.get_untracked())
                                 />
-                                <h1 id="perfil-titulo" class="text-xl font-semibold text-ink">"Perfil"</h1>
+                                <ProfileTitle name="Perfil".to_owned()/>
                             </header>
                             <p role="alert" class="m-6 rounded-card bg-danger-subtle px-4 py-3 text-sm text-danger-fg">
                                 {refusal_text(&err)}
@@ -371,7 +475,59 @@ pub fn UserProfilePage(id: Uuid, access: AccessUi, data: ProfileData) -> impl In
             // A save of the segmentation reads the profile again: what it
             // did is announced from here, which stays, and shown in its card.
             <p role="status" aria-live="polite" class="sr-only">{move || segments_ui.saved.get()}</p>
+            <LeaveDialog leaving on_discard=go/>
         </FullScreenLayer>
+    }
+}
+
+/// The heading of the profile, which has the focus when it arrives.
+#[component]
+fn ProfileTitle(name: String) -> impl IntoView {
+    focus_heading("perfil-titulo");
+    view! {
+        <h1 id="perfil-titulo" tabindex="-1" class="text-xl font-semibold text-ink outline-none">
+            {name}
+        </h1>
+    }
+}
+
+/// "Tenés cambios sin guardar": "Seguir editando" (the safe answer) or
+/// "Descartar cambios", as the editor of a role asks.
+#[component]
+fn LeaveDialog(
+    leaving: Leaving,
+    /// Goes to where the changes were being left for.
+    on_discard: Callback<String>,
+) -> impl IntoView {
+    let asking = leaving.asking;
+    view! {
+        <Dialog
+            open=Signal::derive(move || asking.with(Option::is_some))
+            on_close=move |()| asking.set(None)
+            title=LEAVE_TITLE.to_owned()
+            id="perfil-salir"
+        >
+            <p>"Los cambios todavía no se guardaron. Si salís, se pierden."</p>
+            <DialogFooter slot>
+                <Button
+                    variant=ButtonVariant::Text
+                    attr:data-autofocus=""
+                    on:click=move |_| asking.set(None)
+                >
+                    "Seguir editando"
+                </Button>
+                <Button
+                    variant=ButtonVariant::Danger
+                    on:click=move |_| {
+                        if let Some(href) = leaving.discard() {
+                            on_discard.run(href);
+                        }
+                    }
+                >
+                    "Descartar cambios"
+                </Button>
+            </DialogFooter>
+        </Dialog>
     }
 }
 
@@ -385,15 +541,24 @@ pub fn ProfileView(
 ) -> impl IntoView {
     let query = use_query_map();
     let navigate = use_navigate();
+    // None when it is drawn outside its page.
+    let leaving = use_context::<Leaving>();
     let held = held();
     let editor = held.has(Permission::UsersEdit);
     let console = held.has(Permission::Console);
     let id = profile.row.id;
     let section = Memo::new(move |_| query.with(|q| Section::from_slug(q.get_str(SECTION_KEY))));
     let editing = Memo::new(move |_| query.with(editing_of).filter(|_| editor));
+    // Whether to go to `href` now, which leaves the card being edited.
+    let may_go = move |href: String| leaving.is_none_or(|leaving| leaving.to(href));
     let go = Callback::new(move |(to, card): (Section, Option<LegajoCard>)| {
+        let href = profile_href(&query.get_untracked(), id, to, card);
+        // Closing a card is its own "Cancelar", or its save.
+        if card.is_some() && !may_go(href.clone()) {
+            return;
+        }
         navigate(
-            &profile_href(&query.get_untracked(), id, to, card),
+            &href,
             NavigateOptions {
                 scroll: false,
                 ..Default::default()
@@ -407,8 +572,12 @@ pub fn ProfileView(
     });
     let navigate = use_navigate();
     let edit_segments = Callback::new(move |editing: bool| {
+        let href = segments_href(&query.get_untracked(), id, editing);
+        if editing && !may_go(href.clone()) {
+            return;
+        }
         navigate(
-            &segments_href(&query.get_untracked(), id, editing),
+            &href,
             NavigateOptions {
                 scroll: false,
                 ..Default::default()
@@ -469,7 +638,17 @@ pub fn ProfileView(
             }
         });
         view! {
-            <div role="status" class="flex flex-wrap items-start gap-3 rounded-card border border-line bg-neutral-subtle p-4">
+            <div
+                role="status"
+                class="flex flex-wrap items-start gap-3 rounded-card border border-line bg-neutral-subtle p-4"
+                // Reactivating reads the profile again, without the card.
+                on:submit:capture=move |ev| {
+                    let here = section.get_untracked();
+                    if !may_go(profile_href(&query.get_untracked(), id, here, None)) {
+                        ev.prevent_default();
+                    }
+                }
+            >
                 <Icon name=IconName::UserX class="mt-0.5 shrink-0 text-neutral-fg"/>
                 <div class="min-w-0 flex-1">
                     <b class="font-semibold text-ink">
@@ -511,7 +690,7 @@ pub fn ProfileView(
                 variant=ButtonVariant::Text
                 href=list_href(&query.get_untracked())
             />
-            <h1 id="perfil-titulo" class="text-xl font-semibold text-ink">{name.clone()}</h1>
+            <ProfileTitle name=name.clone()/>
             <StatusPill tone=state.tone()>{state.label()}</StatusPill>
             <span class="flex-1"></span>
             {(!actions.is_empty()).then(|| view! {
@@ -1199,5 +1378,84 @@ fn AdminDialog(
                 }}
             </DialogFooter>
         </Dialog>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::users::PAGE_HREF;
+    use super::*;
+
+    #[test]
+    fn leaving_asks_first_only_with_something_changed() {
+        Owner::new().with(|| {
+            let leaving = Leaving::new();
+            assert!(leaving.to(PAGE_HREF.to_owned()));
+            assert_eq!(leaving.asking.get_untracked(), None);
+            leaving.touched.set(true);
+            assert!(!leaving.to(PAGE_HREF.to_owned()));
+            assert_eq!(leaving.asking.get_untracked().as_deref(), Some(PAGE_HREF));
+            // Discarded: it goes where it was going, and nothing is left to
+            // ask about.
+            assert_eq!(leaving.discard().as_deref(), Some(PAGE_HREF));
+            assert_eq!(leaving.asking.get_untracked(), None);
+            assert!(leaving.to(PAGE_HREF.to_owned()));
+        });
+    }
+
+    /// The effect and the input's handler of [`UserProfilePage`], with the
+    /// card of the URL: a full load with a card open, then one input.
+    #[tokio::test]
+    async fn one_change_of_a_card_is_unsaved_until_another_one_opens() {
+        // The executor that a server sets up with its routes.
+        let _ = leptos_axum::generate_route_list(|| ());
+        let owner = Owner::new();
+        owner.set();
+        let url = RwSignal::new(Some("trabajo"));
+        let card = Memo::new(move |_| url.get().map(str::to_owned));
+        let leaving = Leaving::new();
+        Effect::new_isomorphic(leaving.follow(card));
+        settle().await;
+        assert!(!leaving.touched.get_untracked(), "just opened");
+        leaving.changed(card);
+        settle().await;
+        assert!(leaving.touched.get_untracked(), "one change");
+
+        // Closed (saved, or "Cancelar"): nothing is left to ask about, and
+        // what is typed outside a card is not a change of one.
+        url.set(None);
+        settle().await;
+        assert!(!leaving.touched.get_untracked(), "closed");
+        leaving.changed(card);
+        assert!(!leaving.touched.get_untracked(), "no card");
+
+        // Opened again: the first change counts here too.
+        url.set(Some("basica"));
+        settle().await;
+        leaving.changed(card);
+        settle().await;
+        assert!(leaving.touched.get_untracked(), "another card");
+    }
+
+    /// Lets the effects that are due run.
+    async fn settle() {
+        for _ in 0..5 {
+            leptos::task::tick().await;
+        }
+    }
+
+    #[test]
+    fn every_link_to_another_page_leaves_the_card() {
+        let params = ParamsMap::new();
+        for section in Section::ALL {
+            let href = profile_href(&params, Uuid::nil(), section, None);
+            assert!(leads_away(&href), "{href}");
+        }
+        for href in [PAGE_HREF, "/admin/segmentacion", "/admin/roles?ver=lider"] {
+            assert!(leads_away(href), "{href}");
+        }
+        for href in ["mailto:ana@nexo.test", "tel:+5491112345678"] {
+            assert!(!leads_away(href), "{href}");
+        }
     }
 }

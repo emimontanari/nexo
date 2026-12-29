@@ -9,9 +9,9 @@
 //! | `DATABASE_URL`         | dev: `postgres://nexo:nexo@localhost:5433/nexo`; prod: required | PostgreSQL URL |
 //! | `NEXO_DB_POOL_SIZE`    | `8`                                      | max pool connections, 1–1000 |
 //! | `NEXO_COOKIE_SECURE`   | dev: `false`; prod: `true`               | `Secure` attribute of the session cookie, and the `Strict-Transport-Security` header |
-//! | `NEXO_TRUSTED_PROXIES` | empty (trust no proxy)                   | comma-separated IPs/CIDRs whose `X-Forwarded-For` the login limiter trusts; `/0` is rejected |
+//! | `NEXO_TRUSTED_PROXIES` | empty (trust no proxy)                   | comma-separated IPs/CIDRs whose `X-Forwarded-For` the login limiter trusts, and whose `X-Forwarded-Proto`/`-Host` the origin check does; `/0` is rejected |
 //! | `NEXO_DEMO_PASSWORD`   | `nexo-demo123`                           | password of the demo accounts (the seed only runs in `dev`) |
-//! | `NEXO_PUBLIC_URL`      | unset                                    | address of the site (`https://nexo.example.com`), for the whole link `nexo setup` prints |
+//! | `NEXO_PUBLIC_URL`      | unset                                    | address of the site (`https://nexo.example.com`), for the whole link `nexo setup` prints; when set, the only origin whose requests may change anything ([`crate::origin`]) |
 //!
 //! A variable set to an empty (or blank) value counts as unset; a value that
 //! is not valid UTF-8 is an error. Numbers (pool size, CIDR prefixes) are
@@ -100,8 +100,13 @@ pub struct HttpSettings {
     /// Whether the session cookie carries the `Secure` attribute (sent by
     /// the browser over HTTPS only).
     pub cookie_secure: bool,
-    /// Reverse proxies whose `X-Forwarded-For` the login limiter trusts.
+    /// Reverse proxies whose `X-Forwarded-*` headers are trusted.
     pub trusted_proxies: TrustedProxies,
+    /// The address people open the site at, without a trailing slash
+    /// (`https://nexo.example.com`): `nexo setup` prints whole links with
+    /// it, and the origin check compares with it ([`crate::origin`]). Pages
+    /// do not need it: they use the origin they are served from.
+    pub public_url: Option<String>,
 }
 
 /// The validated server configuration.
@@ -116,10 +121,6 @@ pub struct Config {
     /// Password of the demo accounts written by the `dev` seed. Used
     /// verbatim; `Debug` redacts it.
     pub demo_password: String,
-    /// The address people open the site at, without a trailing slash
-    /// (`https://nexo.example.com`): `nexo setup` prints whole links with
-    /// it. Pages do not need it: they use the origin they are served from.
-    pub public_url: Option<String>,
 }
 
 impl fmt::Debug for Config {
@@ -130,7 +131,6 @@ impl fmt::Debug for Config {
             .field("db_pool_size", &self.db_pool_size)
             .field("http", &self.http)
             .field("demo_password", &"<redacted>")
-            .field("public_url", &self.public_url)
             .finish()
     }
 }
@@ -254,9 +254,9 @@ impl Config {
             http: HttpSettings {
                 cookie_secure,
                 trusted_proxies,
+                public_url,
             },
             demo_password,
-            public_url,
         })
     }
 
@@ -556,7 +556,7 @@ mod tests {
     #[test]
     fn public_url_is_the_address_of_the_site() {
         for vars in [&[][..], &[("NEXO_PUBLIC_URL", " ")][..]] {
-            assert_eq!(parse(vars).unwrap().public_url, None);
+            assert_eq!(parse(vars).unwrap().http.public_url, None);
         }
         for (value, expected) in [
             ("https://nexo.acme.test", "https://nexo.acme.test"),
@@ -564,7 +564,8 @@ mod tests {
             ("http://127.0.0.1:3050", "http://127.0.0.1:3050"),
         ] {
             let config = parse(&[("NEXO_PUBLIC_URL", value)]).unwrap();
-            assert_eq!(config.public_url.as_deref(), Some(expected), "{value}");
+            let address = config.http.public_url.as_deref();
+            assert_eq!(address, Some(expected), "{value}");
         }
         for value in [
             "nexo.acme.test",

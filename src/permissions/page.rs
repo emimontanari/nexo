@@ -23,6 +23,7 @@ use super::roles::{
     role_people, role_permissions, roles_overview, Person, RoleGrants, RoleSummary,
 };
 use crate::attendance::clock::refusal_text;
+use crate::ui::drawer::give_focus_back;
 use crate::ui::{
     use_active_tab, Avatar, AvatarSize, Button, ButtonVariant, Column, DataTable, Drawer,
     DrawerFooter, Icon, IconName, MenuItem, PageHeader, RowActions, Skeleton, SkeletonKind,
@@ -548,6 +549,7 @@ pub type GrantsOfRole = Resource<Option<Result<RoleGrants, ServerFnError>>>;
 /// resources ([`RolesList`] creates them).
 #[component]
 pub fn RoleDetail(role: SystemRole, people: PeopleOfRole, grants: GrantsOfRole) -> impl IntoView {
+    give_focus_back(format!("[data-row-key='{}'] a", role_slug(role)));
     let navigate = use_navigate();
     let close = Callback::new(move |()| navigate(PAGE_HREF, Default::default()));
     let active = use_active_tab("tab", &detail_tabs());
