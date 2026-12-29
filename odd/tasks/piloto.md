@@ -21,8 +21,8 @@ S6 — El repositorio, que es público (decisión del usuario, 29/12, verbatim):
 ## Tasks
 
 - T1 | S1–S6 | padre + worker | hecho — Este documento, y poner al día «Hardening de seguridad» en `ROADMAP.md`. Risk: ninguno (solo documentos).
-- T2 | S2 | worker | en curso — Cabeceras de seguridad en todas las respuestas, y la redirección a `/acceso` de quien no inició sesión, antes de dibujar la página. Risk: item 2 y 3.
-- T3 | S2, S5 | worker | en curso — Una forma de crear la empresa y su primer administrador en una base de producción. Risk: item 1 y 2.
+- T2 | S2 | worker | hecho (commit 76a4583) — Cabeceras de seguridad en todas las respuestas, y la redirección a `/acceso` de quien no inició sesión, antes de dibujar la página. Risk: item 2 y 3.
+- T3 | S2, S5 | worker | hecho (commit 760edb3) — Una forma de crear la empresa y su primer administrador en una base de producción. Risk: item 1 y 2.
 - T4 | S3 | padre + usuario | pendiente (espera el dominio y el OK del usuario) — Despliegue en Dokploy con HTTPS, proxy de confianza, rotación de logs y un control de que el sitio responde. Risk: item 2 y 5.
 - T5 | S2 | worker | pendiente — Backups automáticos, cifrados y fuera del servidor, con un simulacro de restauración. Risk: item 1, 2 y 5.
 - T6 | S4 | worker | pendiente (espera el proveedor) — Nexo manda los correos: invitaciones y restablecimientos de contraseña. Risk: item 2, 3 y 5.
@@ -85,3 +85,20 @@ L4 — T3 como quedó (29/12), y lo que pidió el review de T2. Falta el review 
 - Huecos, sin pantalla ni comando:
   - Los valores de los reconocimientos no se pueden cambiar: quedan los cuatro de la migración 0009.
   - Si la única persona con el rol Administrador ya ingresó y pierde su contraseña, nadie puede restablecerla. Por eso el README recomienda que haya al menos dos.
+
+L5 — T2 probada en el navegador, T3 cerrada, y los defectos viejos que aparecieron (29/12). T2 y T3 quedan hechas.
+- T2 en el navegador (Chrome sin ventana, a 1440x900 y 390x844, sobre `76a4583`):
+  - Ninguna violación de la política en 122 páginas cargadas: 41 direcciones como administrador y 17 como colaborador, a los dos tamaños, más las públicas. Se probó que la escucha funciona inyectando contenido prohibido.
+  - Sin sesión, 14.400 pedidos dieron todos `302 /acceso`.
+  - Con la política puesta andan las descargas (salvo los dos reportes de abajo, por otra causa), los botones de copiar, los estilos en línea y los formularios enviados antes de hidratar. El sitio no se deja mostrar en un marco. Las cabeceras son las de L3.
+- T3 (`760edb3`) quedó como dice L4: `nexo setup` le pone nombre a la empresa y da el enlace de su primer administrador.
+- La prueba encontró cuatro defectos anteriores a T2: los dos «Generar» de los reportes no descargaban, una barra al final de la dirección mandaba a `/acceso`, las contraseñas distintas sin JavaScript llevaban a la portada, y la hoja de marcaje se desbordaba en el teléfono.
+- T8, su parte de defectos: esos cuatro, los tres de foco y Escape de L33 de `odd/tasks/muro-interaccion.md`, y el aviso de permisos. Faltan su review y probarlos en el navegador.
+  - Reportes: los dos «Generar» llevan `download`, como el CSV de usuarios. Sin eso, el router del cliente los tomaba por una página. No hay otro enlace de descarga con el mismo problema.
+  - Barra final: la dirección de una página con una barra de más responde 302 a la misma sin ella, con su consulta, haya sesión o no. Son rutas propias, una por página: la portada, `/api`, los archivos y lo que no existe quedan como estaban.
+  - Invitación y restablecimiento sin JavaScript: todo rechazo vuelve a la misma página con su mensaje, y el enlace sigue sirviendo. Esas páginas no mandan `Referer`, que es a donde vuelve el framework.
+  - Hoja de marcaje: la ensanchaba el texto oculto del encabezado de su tabla, que se salía del contenedor con scroll. Las tablas de Control horario y de Aprobaciones tenían lo mismo y se corrigieron igual.
+  - Alta de usuario: la misma tecla Escape que abría la pregunta la cerraba. Un diálogo ya no toma una tecla que otro usó.
+  - Perfil de usuario: Escape lo cierra. Con cambios sin guardar pregunta primero, y ahora también «Volver a Usuarios», que antes los perdía sin avisar.
+  - Foco: el alta y el perfil lo toman en su título al abrirse. Al cerrarse, ellos y el detalle de un rol lo devuelven a lo que los abrió o, si ya no está, a la fila o al botón que corresponde.
+  - Permisos: quien entra a una página de la consola sin poder lee solo «No tenés permisos para esta acción.», sin el texto del error alrededor.

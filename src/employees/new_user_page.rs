@@ -34,6 +34,7 @@ use super::{
 use crate::attendance::clock::refusal_text;
 use crate::auth::access::{min_password_help, TOO_SHORT};
 use crate::settings::catalog::POSITION_NOT_CHOSEN;
+use crate::ui::drawer::{focus_heading, give_focus_back};
 use crate::ui::{
     copy_text, Button, ButtonSize, ButtonVariant, DateField, Dialog, DialogFooter, FullScreenLayer,
     Icon, IconButton, IconName, InputKind, PasswordField, SelectField, SelectOption, Skeleton,
@@ -406,6 +407,8 @@ impl WizardData {
 /// The wizard: the legajo form's options, then the view.
 #[component]
 pub fn NewUserWizard(access: AccessUi, data: WizardData) -> impl IntoView {
+    // To "Nuevo usuario", which opened it.
+    give_focus_back("#usuarios-nuevo-trigger".to_owned());
     let query = use_query_map();
     let navigate = use_navigate();
     let close = Callback::new(move |()| {
@@ -440,12 +443,20 @@ pub fn NewUserWizard(access: AccessUi, data: WizardData) -> impl IntoView {
     }
 }
 
-/// "Alta de usuario" and its close button.
+/// "Alta de usuario", which has the focus when the wizard arrives, and its
+/// close button.
 #[component]
 fn WizardHeader(on_close: Callback<()>) -> impl IntoView {
+    focus_heading("alta-titulo");
     view! {
         <header class="flex shrink-0 items-center justify-between gap-3 border-b border-line bg-surface px-6 py-4">
-            <h1 id="alta-titulo" class="text-xl font-semibold text-ink">"Alta de usuario"</h1>
+            <h1
+                id="alta-titulo"
+                tabindex="-1"
+                class="text-xl font-semibold text-ink outline-none"
+            >
+                "Alta de usuario"
+            </h1>
             <IconButton
                 icon=IconName::X
                 label="Cerrar el alta de usuario"

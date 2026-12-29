@@ -319,6 +319,13 @@ fn outside_key(key: &str, open: bool, inside: bool) -> Option<OutsideKey> {
     }
 }
 
+/// Whether a press may still do `key`: an Escape that something already
+/// `used` (`preventDefault`) does not close too. The press that opened a
+/// dialog reaches the window with the dialog already drawn, and closed it.
+fn still_free(key: &OutsideKey, used: bool) -> bool {
+    !(used && *key == OutsideKey::Close)
+}
+
 /// Keeps Tab and Shift+Tab inside `panel` (also [`super::dialog`]'s).
 pub(super) fn trap_tab(panel: &web_sys::Element, ev: &web_sys::KeyboardEvent) {
     let Some(first) = panel.query_selector(FOCUSABLE).ok().flatten() else {
@@ -370,7 +377,7 @@ fn last_matching(root: &web_sys::Element, selector: &str) -> Option<web_sys::Ele
 /// Whether no other modal is over `panel`: they share one `z-index`, so the
 /// last one of the document is on top (a dialog that asks before an action
 /// of another dialog).
-fn on_top(panel: &web_sys::Element) -> bool {
+pub(crate) fn on_top(panel: &web_sys::Element) -> bool {
     document()
         .body()
         .and_then(|body| last_matching(&body, "[aria-modal='true']"))
@@ -451,7 +458,8 @@ pub(super) fn keys_from_outside(
                 .is_some_and(|node| panel.contains(Some(&node)));
             let pressed = web_sys::KeyboardEvent::key(&ev);
             let key = outside_key(&pressed, open.get_untracked(), inside);
-            match key.filter(|_| on_top(&panel)) {
+            let free = |key: &OutsideKey| still_free(key, ev.default_prevented());
+            match key.filter(|key| free(key) && on_top(&panel)) {
                 Some(OutsideKey::Close) => {
                     ev.prevent_default();
                     on_close.run(());
@@ -461,6 +469,86 @@ pub(super) fn keys_from_outside(
             }
         });
         on_cleanup(move || listener.remove());
+    });
+}
+
+/// What takes the focus when a view goes.
+#[derive(Debug, PartialEq, Eq)]
+enum Back {
+    /// What had it when the view came.
+    Opener,
+    /// What the view names instead.
+    Otherwise,
+}
+
+/// Who gets the focus back once a view went: nobody unless it is `lost`
+/// (whatever took it keeps it).
+fn goes_back(lost: bool, opener_there: bool) -> Option<Back> {
+    match (lost, opener_there) {
+        (true, true) => Some(Back::Opener),
+        (true, false) => Some(Back::Otherwise),
+        (false, _) => None,
+    }
+}
+
+/// The element with the focus, if any does (`<body>` is none).
+fn focused() -> Option<web_sys::HtmlElement> {
+    document()
+        .active_element()
+        .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+        .filter(|el| el.tag_name() != "BODY")
+}
+
+/// For a view that is removed while it is open (the URL holds it), which
+/// [`manage_focus_and_scroll`] does not see close: when it goes, the focus
+/// goes back to what had it when the view came or, when that is not there
+/// any more (its list was read again, the page was loaded with the view
+/// open), to the first match of the selector `otherwise`. Call it from the
+/// component of the view.
+pub(crate) fn give_focus_back(otherwise: String) {
+    Effect::new(move |_| {
+        // A browser handle, made in an effect: never on the server.
+        let opener = StoredValue::new_local(focused());
+        let otherwise = otherwise.clone();
+        on_cleanup(move || {
+            let opener = opener.try_get_value().flatten();
+            // Once the view is out and the page behind it is not inert.
+            request_animation_frame(move || {
+                let opener = opener.filter(|opener| opener.is_connected());
+                match goes_back(focused().is_none(), opener.is_some()) {
+                    Some(Back::Opener) => opener.iter().for_each(|opener| focus(opener)),
+                    Some(Back::Otherwise) => {
+                        if let Ok(Some(found)) = document().query_selector(&otherwise) {
+                            focus(&found);
+                        }
+                    }
+                    None => {}
+                }
+            });
+        });
+    });
+}
+
+/// For the content of a full-screen view, which may arrive after it: gives
+/// the focus to the view's heading `id` (it needs `tabindex="-1"`), unless
+/// the focus is in the view already or another modal is over it. Call it
+/// from the component that draws the heading.
+pub(crate) fn focus_heading(id: &'static str) {
+    Effect::new(move |_| {
+        request_animation_frame(move || {
+            let heading = document().get_element_by_id(id);
+            let view = heading
+                .as_ref()
+                .and_then(|heading| heading.closest("[aria-modal='true']").ok().flatten());
+            let (Some(heading), Some(view)) = (heading, view) else {
+                return;
+            };
+            let active = document().active_element();
+            let inside = active.is_some_and(|active| view.contains(Some(&active)));
+            if !inside && on_top(&view) {
+                focus(&heading);
+            }
+        });
     });
 }
 
@@ -793,6 +881,27 @@ mod tests {
         assert_eq!(outside_key("Escape", false, false), None);
         assert_eq!(outside_key("Tab", false, false), None);
         assert_eq!(outside_key("Enter", true, false), None);
+    }
+
+    #[test]
+    fn the_press_that_opened_a_dialog_does_not_close_it() {
+        // Escape in the wizard: it opened the question and used the press.
+        assert!(!still_free(&OutsideKey::Close, true));
+        // The next one, which nothing used, closes it.
+        assert!(still_free(&OutsideKey::Close, false));
+        // Tab comes back into the dialog as before.
+        assert!(still_free(&OutsideKey::Trap, true));
+        assert!(still_free(&OutsideKey::Trap, false));
+    }
+
+    #[test]
+    fn a_view_that_goes_gives_the_focus_back_to_what_opened_it() {
+        assert_eq!(goes_back(true, true), Some(Back::Opener));
+        // Drawn again meanwhile, or there was none (a full load).
+        assert_eq!(goes_back(true, false), Some(Back::Otherwise));
+        // Something else has the focus by then: it keeps it.
+        assert_eq!(goes_back(false, true), None);
+        assert_eq!(goes_back(false, false), None);
     }
 
     #[test]

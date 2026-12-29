@@ -25,6 +25,11 @@
 //! The URL holds the person, the section and the card being edited
 //! (`?perfil=<id>&seccion=…&editar=…`, beside the list's own filters), so
 //! Back and Forward move between them; nothing secret is in it.
+//!
+//! Escape closes the profile as "Volver a Usuarios" does: with something
+//! changed in the card being edited, both ask first ([`Leaving`]). Its
+//! title has the focus when it arrives, and the row that opened it gets it
+//! back when it goes.
 
 use chrono::{Datelike, NaiveDate};
 use leptos::either::{Either, EitherOf3};
@@ -45,10 +50,12 @@ use super::{
 };
 use crate::attendance::clock::refusal_text;
 use crate::leaves::offboarding::{confirmation_text, FutureLeave};
+use crate::permissions::editor::LEAVE_TITLE;
 use crate::permissions::roles::{add_administrator, remove_administrator};
 use crate::permissions::{held, Permission, SystemRole};
 use crate::segments::profile_card::{SegmentsCard, SegmentsUi};
 use crate::segments::{person_axes, PersonAxis};
+use crate::ui::drawer::{focus_heading, give_focus_back, on_top};
 use crate::ui::{
     button_class, Avatar, AvatarSize, Button, ButtonSize, ButtonVariant, Dialog, DialogFooter,
     FullScreenLayer, Icon, IconButton, IconName, MenuButton, MenuItem, Skeleton, SkeletonKind,
@@ -328,15 +335,71 @@ impl ProfileData {
     }
 }
 
+/// Whether a key pressed while the profile is on screen leaves it: Escape,
+/// when no menu or dialog `used` it and the profile is on `top`.
+fn leaves(key: &str, used: bool, top: bool) -> bool {
+    key == "Escape" && !used && top
+}
+
+/// Leaving the profile, with Escape or "Volver a Usuarios": with something
+/// changed in the card being edited it asks first.
+#[derive(Clone, Copy)]
+struct Leaving {
+    /// Something was changed in the card being edited.
+    touched: RwSignal<bool>,
+    asking: RwSignal<bool>,
+}
+
+impl Leaving {
+    fn new() -> Self {
+        Self {
+            touched: RwSignal::new(false),
+            asking: RwSignal::new(false),
+        }
+    }
+
+    /// Whether to leave now; otherwise the question opens.
+    fn now(self) -> bool {
+        let ask = self.touched.get_untracked();
+        if ask {
+            self.asking.set(true);
+        }
+        !ask
+    }
+}
+
 /// The profile of legajo `id`, over the list.
 #[component]
 pub fn UserProfilePage(id: Uuid, access: AccessUi, data: ProfileData) -> impl IntoView {
+    give_focus_back(format!("[data-row-key='{id}'] button"));
     let query = use_query_map();
+    let navigate = use_navigate();
+    let leaving = Leaving::new();
+    provide_context(leaving);
+    // The card being edited: what was changed in another one is gone.
+    let card = Memo::new(move |_| query.with(|q| q.get_str(EDIT_KEY).map(str::to_owned)));
+    Effect::new(move |_| {
+        card.track();
+        leaving.touched.set(false);
+    });
+    let close = Callback::new(move |()| {
+        navigate(&list_href(&query.get_untracked()), Default::default());
+    });
+    escape_leaves(leaving, close);
     let refresh = data.refresh;
     let segments_ui = SegmentsUi::new();
     let loading = || view! { <Skeleton kind=SkeletonKind::Card label="Cargando el perfil…"/> };
     view! {
-        <FullScreenLayer labelledby="perfil-titulo" attr:data-usuarios="perfil" class="overflow-y-auto">
+        <FullScreenLayer
+            labelledby="perfil-titulo"
+            attr:data-usuarios="perfil"
+            class="overflow-y-auto"
+            on:input=move |_| {
+                if card.with_untracked(Option::is_some) {
+                    leaving.touched.set(true);
+                }
+            }
+        >
             <Transition fallback=move || view! { <div class="p-6">{loading()}</div> }>
                 {move || Suspend::new(async move {
                     let axes = data.axes.await.filter(|(of, _)| *of == id);
@@ -359,7 +422,7 @@ pub fn UserProfilePage(id: Uuid, access: AccessUi, data: ProfileData) -> impl In
                                     variant=ButtonVariant::Text
                                     href=list_href(&query.get_untracked())
                                 />
-                                <h1 id="perfil-titulo" class="text-xl font-semibold text-ink">"Perfil"</h1>
+                                <ProfileTitle name="Perfil".to_owned()/>
                             </header>
                             <p role="alert" class="m-6 rounded-card bg-danger-subtle px-4 py-3 text-sm text-danger-fg">
                                 {refusal_text(&err)}
@@ -371,7 +434,67 @@ pub fn UserProfilePage(id: Uuid, access: AccessUi, data: ProfileData) -> impl In
             // A save of the segmentation reads the profile again: what it
             // did is announced from here, which stays, and shown in its card.
             <p role="status" aria-live="polite" class="sr-only">{move || segments_ui.saved.get()}</p>
+            <LeaveDialog leaving on_discard=close/>
         </FullScreenLayer>
+    }
+}
+
+/// Escape leaves the profile wherever the focus is: on the window, after
+/// what is inside had the press.
+fn escape_leaves(leaving: Leaving, close: Callback<()>) {
+    Effect::new(move |_| {
+        let listener = window_event_listener(leptos::ev::keydown, move |ev| {
+            let layer = document().query_selector("[data-usuarios='perfil']");
+            let top = matches!(layer, Ok(Some(layer)) if on_top(&layer));
+            if !leaves(&ev.key(), ev.default_prevented(), top) {
+                return;
+            }
+            ev.prevent_default();
+            if leaving.now() {
+                close.run(());
+            }
+        });
+        on_cleanup(move || listener.remove());
+    });
+}
+
+/// The heading of the profile, which has the focus when it arrives.
+#[component]
+fn ProfileTitle(name: String) -> impl IntoView {
+    focus_heading("perfil-titulo");
+    view! {
+        <h1 id="perfil-titulo" tabindex="-1" class="text-xl font-semibold text-ink outline-none">
+            {name}
+        </h1>
+    }
+}
+
+/// "Tenés cambios sin guardar": "Seguir editando" (the safe answer) or
+/// "Descartar cambios", as the editor of a role asks.
+#[component]
+fn LeaveDialog(leaving: Leaving, on_discard: Callback<()>) -> impl IntoView {
+    let asking = leaving.asking;
+    view! {
+        <Dialog
+            open=Signal::derive(move || asking.get())
+            on_close=move |()| asking.set(false)
+            title=LEAVE_TITLE.to_owned()
+            id="perfil-salir"
+        >
+            <p>"Los cambios todavía no se guardaron. Si cerrás el perfil, se pierden."</p>
+            <DialogFooter slot>
+                <Button
+                    variant=ButtonVariant::Text
+                    attr:data-autofocus=""
+                    on:click=move |_| asking.set(false)
+                >
+                    "Seguir editando"
+                </Button>
+                <Button variant=ButtonVariant::Danger on:click=move |_| on_discard.run(())>
+                    "Descartar cambios"
+                </Button>
+            </DialogFooter>
+        </Dialog>
     }
 }
 
@@ -385,6 +508,8 @@ pub fn ProfileView(
 ) -> impl IntoView {
     let query = use_query_map();
     let navigate = use_navigate();
+    // None when it is drawn outside its page.
+    let leaving = use_context::<Leaving>();
     let held = held();
     let editor = held.has(Permission::UsersEdit);
     let console = held.has(Permission::Console);
@@ -510,8 +635,15 @@ pub fn ProfileView(
                 label="Volver a Usuarios"
                 variant=ButtonVariant::Text
                 href=list_href(&query.get_untracked())
+                on:click=move |ev: leptos::ev::MouseEvent| {
+                    // Another tab leaves this one as it is.
+                    let here = !(ev.ctrl_key() || ev.meta_key() || ev.shift_key() || ev.alt_key());
+                    if here && leaving.is_some_and(|leaving| !leaving.now()) {
+                        ev.prevent_default();
+                    }
+                }
             />
-            <h1 id="perfil-titulo" class="text-xl font-semibold text-ink">{name.clone()}</h1>
+            <ProfileTitle name=name.clone()/>
             <StatusPill tone=state.tone()>{state.label()}</StatusPill>
             <span class="flex-1"></span>
             {(!actions.is_empty()).then(|| view! {
@@ -1199,5 +1331,34 @@ fn AdminDialog(
                 }}
             </DialogFooter>
         </Dialog>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_leaves_the_profile_unless_something_over_it_took_it() {
+        assert!(leaves("Escape", false, true));
+        // It closed a menu of the profile, or answered a question.
+        assert!(!leaves("Escape", true, true));
+        // A dialog is over the profile: it is the dialog's.
+        assert!(!leaves("Escape", false, false));
+        for key in ["Tab", "Enter", "e"] {
+            assert!(!leaves(key, false, true), "{key}");
+        }
+    }
+
+    #[test]
+    fn leaving_asks_first_only_with_something_changed() {
+        Owner::new().with(|| {
+            let leaving = Leaving::new();
+            assert!(leaving.now());
+            assert!(!leaving.asking.get_untracked());
+            leaving.touched.set(true);
+            assert!(!leaving.now());
+            assert!(leaving.asking.get_untracked());
+        });
     }
 }

@@ -52,7 +52,7 @@ pub fn ComponentsPage() -> impl IntoView {
                 Err(e) => view! {
                     <div class="max-w-6xl mx-auto">
                         <p class="rounded-lg bg-red-50 text-red-700 px-4 py-3 text-sm">
-                            {e.to_string()}
+                            {crate::attendance::clock::refusal_text(e)}
                         </p>
                     </div>
                 }

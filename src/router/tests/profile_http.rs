@@ -340,6 +340,17 @@ async fn the_list_s_ver_perfil_leads_to_the_profile(pool: sqlx::PgPool) {
     let back = open_tags(&body, r#"aria-label="Volver a Usuarios""#);
     assert!(!back.is_empty(), "{body}");
     assert_eq!(attr(back[0], "href"), Some("/admin/usuarios?estado=activo"));
+    // Its title may take the focus, and closing it gives it back to the menu
+    // of the person's row: both are where the page looks for them.
+    let title = open_tags(&body, r#"id="perfil-titulo""#);
+    assert_eq!(attr(title[0], "tabindex"), Some("-1"), "{}", title[0]);
+    let row = body.find(&format!(r#"data-row-key="{leader}""#)).unwrap();
+    let row = &body[row..row + body[row..].find("</tr>").unwrap()];
+    let buttons = open_tags(row, "<button");
+    assert_eq!(buttons.len(), 1, "{row}");
+    assert_eq!(attr(buttons[0], "aria-haspopup"), Some("menu"));
+    // Nothing asks until something is changed.
+    assert!(!body.contains("Descartar cambios"), "{body}");
 }
 
 #[sqlx::test(migrations = "./migrations")]

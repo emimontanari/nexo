@@ -358,6 +358,12 @@ async fn the_wizard_renders_each_step_from_its_url(pool: sqlx::PgPool) {
             assert!(body.contains(text), "{path}: missing {text}: {body}");
         }
         assert_eq!(nesting_violations(&body), Vec::<String>::new(), "{path}");
+        // Its title may take the focus, and closing it gives it back to
+        // "Nuevo usuario": both are where the page looks for them.
+        let title = open_tags(&body, r#"id="alta-titulo""#);
+        assert_eq!(attr(title[0], "tabindex"), Some("-1"), "{path}");
+        let opener = open_tags(&body, r#"id="usuarios-nuevo-trigger""#);
+        assert_eq!(opener.len(), 1, "{path}");
     }
     // The list alone has no wizard.
     let (_, _, body) = page_get(app.clone(), "/admin/usuarios", Some(&admin)).await;

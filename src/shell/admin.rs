@@ -43,6 +43,7 @@ pub async fn check_admin_access() -> Result<AdminAccess, ServerFnError> {
 #[cfg(feature = "ssr")]
 pub(crate) mod ssr {
     use super::AdminAccess;
+    use crate::attendance::clock::refusal_text;
     use crate::permissions::{Held, Permission};
     use leptos::prelude::ServerFnError;
 
@@ -61,7 +62,7 @@ pub(crate) mod ssr {
             Ok(()) => AdminAccess::Admin(user),
             Err(denied) => AdminAccess::Denied {
                 user,
-                notice: denied.to_string(),
+                notice: refusal_text(&denied),
             },
         };
         Ok((access, grants.held()))

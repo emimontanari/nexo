@@ -147,7 +147,8 @@ pub async fn access_link(
 
 /// Sets the password of the account of the link of `purpose` with
 /// `token` ([`ssr::choose_at`]), signs the person in and sends them to the
-/// panel.
+/// panel. A refusal of a form posted without JavaScript goes back to the
+/// page, which says why ([`ssr::back_to_the_page`]).
 #[server]
 pub async fn choose_password(
     purpose: LinkPurpose,
@@ -160,11 +161,15 @@ pub async fn choose_password(
     ssr::keep_private();
     let pool = pool().await?;
     let now = ssr::request_instant().await;
-    let session = crate::leaves::failures::masked(
+    let chosen = crate::leaves::failures::masked(
         "choose_password",
         Uuid::nil(),
         ssr::choose_at(&pool, purpose, &token, &password, &confirmation, now).await,
-    )?;
+    );
+    if let Err(refusal) = &chosen {
+        ssr::back_to_the_page(purpose, &token, refusal).await;
+    }
+    let session = chosen?;
     set_cookie_header(&session, SESSION_TTL_SECONDS);
     leptos_axum::redirect("/panel");
     Ok(())
@@ -176,12 +181,16 @@ pub async fn choose_password(
 
 #[cfg(feature = "ssr")]
 pub mod ssr {
-    use super::{password_refusal, IssuedLink, LinkInfo, LinkPurpose, EXPIRED, MISMATCH};
+    use super::{
+        password_refusal, ChoosePassword, IssuedLink, LinkInfo, LinkPurpose, EXPIRED, MISMATCH,
+    };
     use crate::auth::ssr::{create_session_row, hash_password, hash_token, LEGAJO_ALLOWS_SIGN_IN};
     use argon2::password_hash::rand_core::{OsRng, RngCore};
-    use axum::http::HeaderMap;
+    use axum::http::{header::ACCEPT, HeaderMap};
     use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeDelta, Utc};
     use leptos::prelude::ServerFnError;
+    use leptos::server_fn::{error::ServerFnUrlError, ServerFn};
+    use leptos_router::location::Url;
     use sqlx::{PgConnection, PgPool};
     use uuid::Uuid;
 
@@ -250,6 +259,31 @@ pub mod ssr {
         if let Some(options) = leptos::prelude::use_context::<leptos_axum::ResponseOptions>() {
             options.insert_header(CACHE_CONTROL, HeaderValue::from_static("no-store"));
             options.insert_header(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+        }
+    }
+
+    /// Sends a form of the page posted without JavaScript (it accepts HTML)
+    /// and refused back to its page, with `refusal` in the query where the
+    /// page's action reads it. The framework goes back to the `Referer`,
+    /// which a `no-referrer` page does not send, so it went to the landing
+    /// page. The client's own calls get the refusal as they did.
+    pub async fn back_to_the_page(purpose: LinkPurpose, token: &str, refusal: &ServerFnError) {
+        let headers: HeaderMap = leptos_axum::extract().await.unwrap_or_default();
+        let html = headers
+            .get(ACCEPT)
+            .and_then(|accept| accept.to_str().ok())
+            .is_some_and(|accept| accept.contains("text/html"));
+        if !html {
+            return;
+        }
+        // Only its query is used: the host is never sent.
+        let encoded = ServerFnUrlError::new(ChoosePassword::PATH, refusal.clone())
+            .to_url("http://nexo.invalid");
+        if let Some(query) = encoded.as_ref().ok().and_then(|url| url.query()) {
+            // The token is whatever was posted: escaped, it stays one
+            // segment of this site's path.
+            let page = path(purpose, &Url::escape(token));
+            leptos_axum::redirect(&format!("{page}?{query}"));
         }
     }
 

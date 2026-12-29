@@ -151,6 +151,11 @@ async fn each_state_shows_what_its_artboard_shows(pool: sqlx::PgPool) {
         assert!(body.contains(text), "{text}: {body}");
     }
     assert!(!body.contains(r#"role="dialog""#), "{body}");
+    // Closing the detail of a role looks for its link here.
+    let row = &body[body.find(r#"data-row-key="lider""#).unwrap()..];
+    let link = open_tags(row, "<a ")[0];
+    let href = attr(link, "href").unwrap();
+    assert!(href.starts_with("/admin/roles?ver=lider"), "{link}");
 
     // The drawer of a role, over the list.
     let body = page("/admin/roles?ver=lider&tab=asignacion").await;
