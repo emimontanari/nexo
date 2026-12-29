@@ -240,7 +240,7 @@ async fn probe_s1_overlap_refusals_over_http(pool: sqlx::PgPool) {
             let (status, text, id) = create_own(&app, &rita, code, range.0, range.1, None).await;
             assert_eq!(
                 status,
-                StatusCode::INTERNAL_SERVER_ERROR,
+                StatusCode::UNPROCESSABLE_ENTITY,
                 "{label} ({code}): {text}"
             );
             assert_eq!(id, None, "{label} ({code}): nothing is written");
@@ -256,7 +256,7 @@ async fn probe_s1_overlap_refusals_over_http(pool: sqlx::PgPool) {
     for session in [&lidia, &admin] {
         let (status, text, id) =
             create_for(&app, session, t.rita, "vacaciones", fday(12), fday(13)).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
         assert_eq!(id, None);
         assert!(
             text.contains(&their_refusal(pending.0, pending.1)),
@@ -840,7 +840,7 @@ async fn probe_s2_creation_checks_over_http(pool: sqlx::PgPool) {
         Some(&"ó".repeat(251)),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert_eq!(id, None);
     assert!(
         text.contains("El comentario puede tener hasta 250 caracteres."),
@@ -869,7 +869,7 @@ async fn probe_s2_creation_checks_over_http(pool: sqlx::PgPool) {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert_eq!(id, None);
     assert!(
         text.contains("Una solicitud puede durar hasta 365 días."),
@@ -883,7 +883,7 @@ async fn probe_s2_creation_checks_over_http(pool: sqlx::PgPool) {
     let before = digest(&pool, t.rita).await;
     let (status, text, id) =
         create_own(&app, &rita, "enfermedad", yesterday, yesterday, None).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert_eq!(id, None);
     assert!(
         text.contains("No podés pedir fechas que ya pasaron."),
@@ -891,7 +891,7 @@ async fn probe_s2_creation_checks_over_http(pool: sqlx::PgPool) {
     );
     let (status, text, id) =
         create_for(&app, &lidia, t.rita, "enfermedad", yesterday, yesterday).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert_eq!(id, None);
     assert!(
         text.contains("No podés pedir fechas que ya pasaron."),
@@ -930,7 +930,7 @@ async fn probe_s2_creation_checks_over_http(pool: sqlx::PgPool) {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{text}");
     assert_eq!(id, None);
     // S11 of vacaciones-cierre: an inactive legajo's session is signed out
     // before `ensure_active_user` (covered in create_checks_tests) runs.
@@ -944,7 +944,7 @@ async fn probe_s2_creation_checks_over_http(pool: sqlx::PgPool) {
         today() + Days::new(453),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert_eq!(id, None);
     assert!(
         text.contains("Esa persona tiene el legajo inactivo."),
@@ -965,7 +965,7 @@ async fn probe_s2_creation_checks_over_http(pool: sqlx::PgPool) {
         today() + Days::new(455),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{text}");
     assert_eq!(id, None);
     // S11: the inactive actor's session is signed out.
     assert!(
@@ -1227,7 +1227,7 @@ async fn probe_s6_inactive_people_over_http(pool: sqlx::PgPool) {
         Some(&lidia),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert!(text.contains(INACTIVE_DECIDE), "{text}");
     let (status, _, text) = post(
         &app,

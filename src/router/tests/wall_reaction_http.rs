@@ -310,7 +310,7 @@ async fn what_is_refused_writes_nothing(pool: sqlx::PgPool) {
         let (app, pool, before) = (app.clone(), pool.clone(), before.clone());
         async move {
             let (status, text) = react(&app, session.as_deref(), &post, kind).await;
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{kind}: {text}");
+            assert_eq!(status, crate::refusals::status_of(why), "{kind}: {text}");
             assert!(text.contains(why), "{kind}: {text}");
             assert_eq!(stored(&pool).await, before, "{kind}: {why}");
         }

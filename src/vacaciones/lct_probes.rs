@@ -881,7 +881,7 @@ async fn probe_period_endpoint_authorization(pool: sqlx::PgPool) {
         let (st, body) = bal_raw(&app, None, who, &ps).await;
         assert_eq!(
             (st, body.as_str()),
-            (StatusCode::INTERNAL_SERVER_ERROR, login_required),
+            (StatusCode::UNAUTHORIZED, login_required),
             "signed-out / {who:?}"
         );
     }
@@ -898,7 +898,7 @@ async fn probe_period_endpoint_authorization(pool: sqlx::PgPool) {
             let (st, body) = bal_raw(&app, Some(&s), who, &ps).await;
             assert_eq!(
                 (st, body.as_str()),
-                (StatusCode::INTERNAL_SERVER_ERROR, denied),
+                (StatusCode::FORBIDDEN, denied),
                 "{k} / {label}"
             );
         }
@@ -914,7 +914,7 @@ async fn probe_period_endpoint_authorization(pool: sqlx::PgPool) {
         let (st, body) = bal_raw(&app, Some(&s), &ghost, &ps).await;
         assert_eq!(
             (st, body.as_str()),
-            (StatusCode::INTERNAL_SERVER_ERROR, denied),
+            (StatusCode::FORBIDDEN, denied),
             "{k} / unknown id"
         );
     }
@@ -938,7 +938,7 @@ async fn probe_period_endpoint_authorization(pool: sqlx::PgPool) {
         let (st, body) = bal_raw(&app, Some(&r), "", q).await;
         assert_eq!(
             (st, body.as_str()),
-            (StatusCode::INTERNAL_SERVER_ERROR, invalid),
+            (StatusCode::UNPROCESSABLE_ENTITY, invalid),
             "period {q:?}"
         );
     }

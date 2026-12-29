@@ -80,12 +80,12 @@ async fn the_list_answers_rrhh_of_its_company_only(pool: sqlx::PgPool) {
     let app = test_router(pool.clone());
 
     let (status, text) = list(app.clone(), ALL, None).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(text.contains("Necesitás iniciar sesión."), "{text}");
     for email in [leader, employee] {
         let session = login(app.clone(), email).await;
         let (status, text) = list(app.clone(), ALL, Some(&session)).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{email}");
+        assert_eq!(status, StatusCode::FORBIDDEN, "{email}");
         assert!(text.contains(DENIED), "{email}: {text}");
         assert!(!text.contains("Alba"), "{email}: {text}");
     }
@@ -108,7 +108,7 @@ async fn the_list_answers_rrhh_of_its_company_only(pool: sqlx::PgPool) {
     );
     let session = login(app.clone(), admin).await;
     let (status, text) = list(app.clone(), &long, Some(&session)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(
         text.contains(crate::employees::users::SEARCH_TOO_LONG),
         "{text}"

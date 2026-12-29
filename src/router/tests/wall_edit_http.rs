@@ -55,7 +55,7 @@ async fn an_edited_publication_says_so_to_whoever_reads_it(pool: sqlx::PgPool) {
             let (status, text) = (answer.status(), body_text(answer).await);
             match why {
                 Some(why) => {
-                    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}");
+                    assert_eq!(status, crate::refusals::status_of(why), "{path}");
                     assert!(text.contains(why), "{path}: {text}");
                 }
                 None => assert_eq!(status, StatusCode::OK, "{path}: {text}"),

@@ -97,7 +97,7 @@ async fn t6p_item1_inactive_right_password(pool: sqlx::PgPool) {
     let st = r.status();
     let h = headers_of(&r);
     let body = body_text(r).await;
-    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert!(h.iter().all(|(k, _)| k != "set-cookie"), "{h:?}");
     assert!(body.contains(DEACT), "{body}");
     assert_eq!(session_count(&pool).await, 0);
@@ -105,7 +105,7 @@ async fn t6p_item1_inactive_right_password(pool: sqlx::PgPool) {
     // The email is matched like any other: case and surrounding spaces make
     // no difference, and the answer is the same.
     let (st2, tok2, b2) = try_login(app.clone(), "  BAJA@Nexo.test ", PASSWORD).await;
-    assert_eq!(st2, StatusCode::INTERNAL_SERVER_ERROR, "{b2}");
+    assert_eq!(st2, StatusCode::UNPROCESSABLE_ENTITY, "{b2}");
     assert_eq!(tok2, None);
     assert!(b2.contains(DEACT), "{b2}");
 
@@ -230,7 +230,7 @@ async fn t6p_item3_limiter(pool: sqlx::PgPool) {
                 .as_u16(),
         );
     }
-    assert_eq!(g, [500; 20]);
+    assert_eq!(g, [422; 20]);
     let r = login_from(app.clone(), peer(6), "valida@nexo.test", PASSWORD, None).await;
     assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
     assert!(body_text(r).await.contains(TOO_MANY_ATTEMPTS));
@@ -354,7 +354,7 @@ async fn t6p_item6_own_legajo_nothing_written(pool: sqlx::PgPool) {
     // The confirmation count and the deactivation both refuse it.
     for ep in [FutureLeaveToCancel::PATH, DeactivateEmployee::PATH] {
         let (status, body) = about(app.clone(), ep, own, &tok).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{ep}: {body}");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{ep}: {body}");
         assert!(body.contains(OWN), "{ep}: {body}");
     }
     assert_eq!(before, snapshot(&pool).await, "nothing written");
@@ -445,8 +445,8 @@ enum Outcome {
 fn outcome(r: &(StatusCode, String)) -> Outcome {
     match (r.0, short(&r.1)) {
         (StatusCode::OK, _) if r.1 == "0" => Outcome::Done,
-        (StatusCode::INTERNAL_SERVER_ERROR, "LAST") => Outcome::Last,
-        (StatusCode::INTERNAL_SERVER_ERROR, "SIGNIN") => Outcome::SignIn,
+        (StatusCode::UNPROCESSABLE_ENTITY, "LAST") => Outcome::Last,
+        (StatusCode::UNAUTHORIZED, "SIGNIN") => Outcome::SignIn,
         _ => panic!("not a known outcome: {r:?}"),
     }
 }
@@ -706,7 +706,7 @@ async fn t6p_item8_bypasses(pool: sqlx::PgPool) {
     // Deactivating another legajo with the stale cookie is refused.
     let other = linked(&pool, DEMO_ORG_ID, "otro@nexo.test", "employee", "active").await;
     let (st, body) = about(app.clone(), DeactivateEmployee::PATH, other, &tok).await;
-    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
     assert_eq!(short(&body), "SIGNIN", "{body}");
     let status: String = sqlx::query_scalar("SELECT status FROM employees WHERE id=$1")
         .bind(other)

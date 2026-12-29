@@ -24,6 +24,8 @@ pub mod orgchart;
 pub mod origin;
 pub mod people;
 pub mod permissions;
+#[cfg(feature = "ssr")]
+pub mod refusals;
 pub mod segments;
 pub mod settings;
 pub mod shell;

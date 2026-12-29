@@ -28,8 +28,8 @@ S6 — El repositorio, que es público (decisión del usuario, 29/12, verbatim):
 - T6 | S4 | worker | pendiente (espera el proveedor) — Nexo manda los correos: invitaciones y restablecimientos de contraseña. Risk: item 2, 3 y 5.
 - T7 | S5 | worker | pendiente (espera el archivo) — Importar a la gente desde la planilla de la empresa del piloto: vista previa, todo o nada, y los managers por correo. Risk: item 1, 2 y 3.
 - T8 | S2 | padre + worker | en curso (los defectos, hechos en el commit be5b209; los teléfonos reales esperan el sitio desplegado) — Teléfonos reales (iPhone y Android) sobre el sitio desplegado, y los tres defectos de foco y de Escape de `/admin/usuarios` y `/admin/roles` (`odd/tasks/muro-interaccion.md`, L33). Risk: item 6.
-- T9 | S2 | worker | hecho (commit 81d78c3) — Control de `Origin` en las funciones de servidor, límite de intentos en los enlaces de acceso, y cambiar la propia contraseña. Risk: item 2 y 3.
-- T10 | S2 | worker | pendiente — Los rechazos responden 4xx y no 500. Risk: item 3.
+- T9 | S2 | worker | hecho (commits 81d78c3, 88f7dd8) — Control de `Origin` en las funciones de servidor, límite de intentos en los enlaces de acceso, y cambiar la propia contraseña. Risk: item 2 y 3.
+- T10 | S2 | worker | en curso — Los rechazos responden 4xx y no 500. Risk: item 3.
 - T11 | S1, S2, S5 | padre + usuario | pendiente — Ensayo general con el archivo real del piloto, y después la salida en vivo. Risk: item 1 y 5.
 
 Ítems de `Risk:` 1 datos, 2 seguridad, 3 contratos, 4 concurrencia, 5 entrega, 6 sin cobertura de tests.
@@ -161,3 +161,22 @@ L8 — Review de T9 y cierre de lo que quedó suelto (29/12). Faltan el review d
 - `NEXO_PUBLIC_URL` se guarda en un solo lugar de la configuración (`HttpSettings`); lo leen `nexo setup` y el control de origen.
 - El README y `docker-compose.prod.yml` dicen que el control de origen usa `NEXO_PUBLIC_URL` y las cabeceras de los proxies de confianza, y avisan que hay que configurarlos antes de salir en vivo.
 - La nota de los backups pasó a L7.
+
+L9 — Review de lo que cerró L8 (29/12): `88f7dd8`, `review-d0a1cb5822c2b0c6`, aprobado, 2 lentes, sin observaciones. Su prueba en el navegador está en curso.
+
+L10 — T10 como quedó (29/12): los rechazos responden 4xx. T10 sigue en curso: faltan su review y probarla en el navegador.
+- Cómo (`src/refusals.rs`): un solo middleware alrededor de las páginas y las funciones de servidor. Cuando una función responde el 500 del framework, lee la frase y decide el estado. No cambia el cuerpo, ningún mensaje, ni qué se rechaza. No toca los estados puestos a propósito (el 429 del ingreso) ni la redirección de un formulario enviado sin JavaScript.
+- Qué es un rechazo lo sigue diciendo `is_refusal`: una frase para la persona, que empieza con mayúscula. El estado sale de la frase:
+  - 401: «Necesitás iniciar sesión.» y «Credenciales inválidas.».
+  - 403: «No tenés permisos para esta acción.».
+  - 404: lo que «no existe» (o «ya no existe») y «No encontramos…». Con dos puntos en la frase, no: es la corrección de un campo.
+  - 422: todo lo demás.
+  - 500: las fallas. También «No pudimos completar la acción…», que se lee como un rechazo pero tapa una falla.
+- Qué no se distingue, porque cada función tendría que decir de qué tipo es su rechazo:
+  - Un conflicto o algo ya resuelto responde 422, no 409. También lo que no se puede por ser uno mismo («No podés resolver tu propia solicitud.») y una cuenta desactivada que ingresa con su contraseña.
+  - Lo elegido en un formulario que ya no existe («El puesto seleccionado no existe.») responde 404, no 422.
+  - Un pedido con los datos mal formados, que el framework rechaza antes de que corra la función, sigue en 500: no es una frase nuestra. La app no manda pedidos así.
+  - Dos frases que tapan un dato roto en la base («Política guardada inválida…» y «Saldo no disponible.») responden 422, como cualquier frase. Las restricciones de la base no dejan llegar a la primera.
+  - Un mensaje nuevo de permisos o de sesión con otras palabras respondería 422: hay que usar las constantes.
+- Tests: cambió solo el estado esperado en 188 comprobaciones de 60 archivos: 23 a 401, 40 a 403, 22 a 404, 71 a 422, y 32 que esperan el de la frase que comprueban, porque prueban rechazos de varios tipos. Cinco siguen en 500: cuatro fallas de la base y un pedido mal formado.
+- Solo un navegador puede probar que la app ya hidratada muestra cada rechazo como antes. El cliente del framework lee igual cualquier estado de 400 a 599.

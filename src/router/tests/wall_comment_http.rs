@@ -95,7 +95,7 @@ async fn a_comment_is_edited_and_deleted_on_the_page_of_whoever_reads_it(pool: s
         ] {
             let session = session.map(String::as_str);
             let answer = form_post(app.clone(), function, form, session).await;
-            assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(answer.status(), crate::refusals::status_of(why));
             let text = body_text(answer).await;
             assert!(text.contains(why), "{function}: {text}");
         }

@@ -59,7 +59,11 @@ async fn every_policy_server_fn_refuses_non_admins(pool: sqlx::PgPool) {
     ] {
         for (path, body) in every_call() {
             let (status, _, text) = post(&app, path, &body, session).await;
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}: {text}");
+            assert_eq!(
+                status,
+                crate::refusals::status_of(expected),
+                "{path}: {text}"
+            );
             assert!(text.contains(expected), "{path} as {session:?}: {text}");
             assert!(!text.contains("Buenos_Aires"), "{path}: leaks the policy");
         }
@@ -93,7 +97,7 @@ async fn an_admin_saves_every_section_through_the_endpoints(pool: sqlx::PgPool) 
     // A wrong value is refused with its message.
     let body = form_body(&[("time_zone", "UTC")]);
     let (status, _, text) = post(&app, SaveTimeZone::PATH, &body, Some(&admin)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(text.contains(super::types::ZONE_INVALID), "{text}");
 }
 

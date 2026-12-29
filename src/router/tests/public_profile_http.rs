@@ -153,7 +153,7 @@ async fn the_server_function_answers_the_projection_and_hides_alike(pool: sqlx::
     let app = test_router(pool.clone());
 
     let (status, text) = profile(app.clone(), &camila.to_string(), None).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(text.contains("Necesitás iniciar sesión."), "{text}");
 
     for email in [
@@ -221,7 +221,7 @@ async fn the_server_function_answers_the_projection_and_hides_alike(pool: sqlx::
     ] {
         let session = login(app.clone(), email).await;
         let (status, text) = profile(app.clone(), &lucas.to_string(), Some(&session)).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{email}");
+        assert_eq!(status, StatusCode::FORBIDDEN, "{email}");
         assert!(text.contains(DENIED), "{email}: {text}");
         assert!(!text.contains("Lucas"), "{email}: {text}");
     }

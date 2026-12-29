@@ -79,7 +79,7 @@ fn issued(status: StatusCode, body: &str) -> IssuedLink {
 
 /// Asserts a refusal carrying exactly `message`.
 fn refused(status: StatusCode, body: &str, message: &str) {
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(status, crate::refusals::status_of(message), "{body}");
     assert!(body.contains(message), "expected {message:?}, got: {body}");
 }
 

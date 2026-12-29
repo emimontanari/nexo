@@ -279,7 +279,7 @@ async fn only_admins_change_cards_and_only_their_own(pool: sqlx::PgPool) {
             ),
         ] {
             let (status, _, text) = post(&app, path, &body, Some(&session)).await;
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}: {text}");
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {text}");
             assert!(
                 text.contains("No tenés permisos para esta acción."),
                 "{text}"
