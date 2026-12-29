@@ -1,6 +1,7 @@
 //! Legajo digital: employee records — CRUD for admins (no physical deletes),
 //! self-view for every collaborator, and a manager-cycle guard.
 
+use crate::auth::password::PasswordCard;
 use chrono::NaiveDate;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -1688,7 +1689,8 @@ pub(crate) fn ReactivateLegajo(
     }
 }
 
-/// Self-service view of the signed-in collaborator's own record.
+/// Self-service view of the signed-in collaborator's own record, and the
+/// password of their account ([`PasswordCard`], which needs no legajo).
 #[component]
 pub fn MiLegajoPage() -> impl IntoView {
     view! {
@@ -1743,6 +1745,7 @@ pub fn MiLegajoPage() -> impl IntoView {
                     .into_any(),
                 }}
             </Await>
+            <PasswordCard/>
         </div>
     }
 }

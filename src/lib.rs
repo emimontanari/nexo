@@ -20,6 +20,8 @@ pub mod leaves;
 pub mod muro;
 pub mod notifications;
 pub mod orgchart;
+#[cfg(feature = "ssr")]
+pub mod origin;
 pub mod people;
 pub mod permissions;
 pub mod segments;

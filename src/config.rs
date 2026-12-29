@@ -9,9 +9,9 @@
 //! | `DATABASE_URL`         | dev: `postgres://nexo:nexo@localhost:5433/nexo`; prod: required | PostgreSQL URL |
 //! | `NEXO_DB_POOL_SIZE`    | `8`                                      | max pool connections, 1–1000 |
 //! | `NEXO_COOKIE_SECURE`   | dev: `false`; prod: `true`               | `Secure` attribute of the session cookie, and the `Strict-Transport-Security` header |
-//! | `NEXO_TRUSTED_PROXIES` | empty (trust no proxy)                   | comma-separated IPs/CIDRs whose `X-Forwarded-For` the login limiter trusts; `/0` is rejected |
+//! | `NEXO_TRUSTED_PROXIES` | empty (trust no proxy)                   | comma-separated IPs/CIDRs whose `X-Forwarded-For` the login limiter trusts, and whose `X-Forwarded-Proto`/`-Host` the origin check does; `/0` is rejected |
 //! | `NEXO_DEMO_PASSWORD`   | `nexo-demo123`                           | password of the demo accounts (the seed only runs in `dev`) |
-//! | `NEXO_PUBLIC_URL`      | unset                                    | address of the site (`https://nexo.example.com`), for the whole link `nexo setup` prints |
+//! | `NEXO_PUBLIC_URL`      | unset                                    | address of the site (`https://nexo.example.com`), for the whole link `nexo setup` prints; when set, the only origin whose requests may change anything ([`crate::origin`]) |
 //!
 //! A variable set to an empty (or blank) value counts as unset; a value that
 //! is not valid UTF-8 is an error. Numbers (pool size, CIDR prefixes) are
@@ -100,8 +100,10 @@ pub struct HttpSettings {
     /// Whether the session cookie carries the `Secure` attribute (sent by
     /// the browser over HTTPS only).
     pub cookie_secure: bool,
-    /// Reverse proxies whose `X-Forwarded-For` the login limiter trusts.
+    /// Reverse proxies whose `X-Forwarded-*` headers are trusted.
     pub trusted_proxies: TrustedProxies,
+    /// [`Config::public_url`], for the origin check ([`crate::origin`]).
+    pub public_url: Option<String>,
 }
 
 /// The validated server configuration.
@@ -118,7 +120,8 @@ pub struct Config {
     pub demo_password: String,
     /// The address people open the site at, without a trailing slash
     /// (`https://nexo.example.com`): `nexo setup` prints whole links with
-    /// it. Pages do not need it: they use the origin they are served from.
+    /// it, and the origin check compares with it. Pages do not need it:
+    /// they use the origin they are served from.
     pub public_url: Option<String>,
 }
 
@@ -254,6 +257,7 @@ impl Config {
             http: HttpSettings {
                 cookie_secure,
                 trusted_proxies,
+                public_url: public_url.clone(),
             },
             demo_password,
             public_url,
@@ -565,6 +569,7 @@ mod tests {
         ] {
             let config = parse(&[("NEXO_PUBLIC_URL", value)]).unwrap();
             assert_eq!(config.public_url.as_deref(), Some(expected), "{value}");
+            assert_eq!(config.http.public_url, config.public_url, "{value}");
         }
         for value in [
             "nexo.acme.test",

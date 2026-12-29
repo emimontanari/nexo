@@ -15,9 +15,11 @@ use leptos::prelude::*;
 use leptos_axum::{generate_route_list, LeptosRoutes};
 
 use crate::app::{shell, App};
+use crate::auth::access::ssr::limit_links;
 use crate::auth::ssr::{prepare_dummy_password_hash, require_page_session, LoginRateLimiter};
 use crate::config::HttpSettings;
 use crate::health::{healthz, HEALTH_PATH};
+use crate::origin::require_same_origin;
 use crate::security_headers;
 
 /// Builds the application router with the default (`dev`) HTTP settings:
@@ -43,9 +45,11 @@ pub fn build_router_with_limiter(
 /// providing the shared `PgPool`, the login rate limiter and the HTTP
 /// settings — `Secure` cookie, trusted proxies — in context), plus the
 /// static-file fallback. The `/panel` and `/admin` pages need a session
-/// before they render ([`require_page_session`]), a page's URL with a slash
-/// at the end leads to it ([`without_slash`]), and every response
-/// carries the security headers ([`security_headers`]). Serve it with
+/// before they render ([`require_page_session`]), the access links have a
+/// budget per address ([`limit_links`]), a page's URL with a slash
+/// at the end leads to it ([`without_slash`]), nothing is changed from
+/// another site ([`require_same_origin`]), and every response carries the
+/// security headers ([`security_headers`]). Serve it with
 /// `into_make_service_with_connect_info::<SocketAddr>()` so the limiter sees
 /// the peer IP.
 pub fn build_router_with(
@@ -59,6 +63,8 @@ pub fn build_router_with(
     let routes = route_list();
     let slashed = slashed_paths(&routes);
     let headers: Arc<[_]> = security_headers::headers(http.cookie_secure).into();
+    let same_origin = from_fn_with_state(http.clone(), require_same_origin);
+    let links = (login_limiter.clone(), http.trusted_proxies.clone());
 
     let health_pool = pool.clone();
     let export_pool = pool.clone();
@@ -96,7 +102,8 @@ pub fn build_router_with(
         // Only around the routes above. An unknown URL of either tree stays
         // a 404, and the downloads below, which are in them, check the
         // session themselves and answer a signed-out request 401.
-        .route_layer(from_fn_with_state(pool, require_page_session));
+        .route_layer(from_fn_with_state(pool, require_page_session))
+        .route_layer(from_fn_with_state(links, limit_links));
     slashed
         .iter()
         .fold(pages, |pages, path| {
@@ -115,6 +122,7 @@ pub fn build_router_with(
             crate::employees::users::EXPORT_PATH,
             axum::routing::get(users_export),
         )
+        .layer(same_origin)
         .layer(from_fn_with_state(headers, security_headers::set_headers))
         .with_state(leptos_options)
 }
@@ -244,6 +252,12 @@ mod tests {
     mod session_guard_http;
     // `nexo setup`, up to the sign-in with its link (T3 of the same).
     mod setup_http;
+    // The origin check of what may change something (T9 of the same).
+    mod origin_http;
+    // The budget of the access links per address (T9 of the same).
+    mod link_limit_http;
+    // Changing one's own password (T9 of the same).
+    mod password_http;
 
     use super::{build_router, build_router_with, build_router_with_limiter};
     use crate::auth::ssr::{hash_password, LoginRateLimiter, MAX_LOGIN_EMAIL_LEN};

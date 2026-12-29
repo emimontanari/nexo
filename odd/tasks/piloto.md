@@ -27,8 +27,8 @@ S6 — El repositorio, que es público (decisión del usuario, 29/12, verbatim):
 - T5 | S2 | worker | pendiente — Backups automáticos, cifrados y fuera del servidor, con un simulacro de restauración. Risk: item 1, 2 y 5.
 - T6 | S4 | worker | pendiente (espera el proveedor) — Nexo manda los correos: invitaciones y restablecimientos de contraseña. Risk: item 2, 3 y 5.
 - T7 | S5 | worker | pendiente (espera el archivo) — Importar a la gente desde la planilla de la empresa del piloto: vista previa, todo o nada, y los managers por correo. Risk: item 1, 2 y 3.
-- T8 | S2 | padre + worker | pendiente — Teléfonos reales (iPhone y Android) sobre el sitio desplegado, y los tres defectos de foco y de Escape de `/admin/usuarios` y `/admin/roles` (`odd/tasks/muro-interaccion.md`, L33). Risk: item 6.
-- T9 | S2 | worker | pendiente — Control de `Origin` en las funciones de servidor, límite de intentos en los enlaces de acceso, y cambiar la propia contraseña. Risk: item 2 y 3.
+- T8 | S2 | padre + worker | en curso (los defectos, hechos en el commit be5b209; los teléfonos reales esperan el sitio desplegado) — Teléfonos reales (iPhone y Android) sobre el sitio desplegado, y los tres defectos de foco y de Escape de `/admin/usuarios` y `/admin/roles` (`odd/tasks/muro-interaccion.md`, L33). Risk: item 6.
+- T9 | S2 | worker | en curso — Control de `Origin` en las funciones de servidor, límite de intentos en los enlaces de acceso, y cambiar la propia contraseña. Risk: item 2 y 3.
 - T10 | S2 | worker | pendiente — Los rechazos responden 4xx y no 500. Risk: item 3.
 - T11 | S1, S2, S5 | padre + usuario | pendiente — Ensayo general con el archivo real del piloto, y después la salida en vivo. Risk: item 1 y 5.
 
@@ -102,3 +102,23 @@ L5 — T2 probada en el navegador, T3 cerrada, y los defectos viejos que apareci
   - Perfil de usuario: Escape lo cierra. Con cambios sin guardar pregunta primero, y ahora también «Volver a Usuarios», que antes los perdía sin avisar.
   - Foco: el alta y el perfil lo toman en su título al abrirse. Al cerrarse, ellos y el detalle de un rol lo devuelven a lo que los abrió o, si ya no está, a la fila o al botón que corresponde.
   - Permisos: quien entra a una página de la consola sin poder lee solo «No tenés permisos para esta acción.», sin el texto del error alrededor.
+
+L6 — Review de T3, los defectos de T8 cerrados, y T9 como quedó (29/12). T9 sigue en curso: faltan su review y probarla en el navegador.
+- Review de T3 (`760edb3`, `review-5656b0400f6d5df3`, aprobado, 3 lentes), dos observaciones:
+  - No había un test de que `--reissue` se niega con un administrador desactivado. Ahora lo hay: se niega y no escribe nada, lo haya desactivado la app o solo esté inactivo su legajo. No hizo falta cambiar el comando.
+  - Un `NEXO_PUBLIC_URL` mal escrito impide arrancar todo el servidor, aunque solo lo usaba `nexo setup`. Queda así a propósito, porque los correos de T6 lo van a necesitar bien; se revisa ahí. Desde T9 también lo usa el control de origen.
+- T8, su parte de defectos (`be5b209`): quedó como dice L5.
+- Control de origen (`src/origin.rs`): todo pedido que no sea de solo lectura, en cualquier ruta, tiene que venir del propio sitio. Si no, 403 con una frase en español, antes de que corra nada. Hasta ahora solo protegía el `SameSite=Lax` de la cookie, que sigue.
+  - Con `Origin`, tienen que coincidir el esquema, el host y el puerto con los de `NEXO_PUBLIC_URL`, si está puesta. Si no, con el `Host` del pedido, o con `X-Forwarded-Host` y `X-Forwarded-Proto` cuando los manda un proxy de confianza. Sin proxy declarado, el sitio es HTTPS si la cookie es `Secure`, y HTTP si no.
+  - Sin `Origin`, decide `Sec-Fetch-Site`: pasan `same-origin` y `none`. `Origin: null` cuenta como si no estuviera, porque es lo que mandan los formularios de invitación y restablecimiento antes de hidratar (su página es `no-referrer`).
+  - Sin ninguna de las dos cabeceras, pasa: no es un navegador, o es uno viejo, y ahí queda solo `SameSite`. Es el costo de no dejar afuera a nadie. La excepción es `null` sin `Sec-Fetch-Site`, que se rechaza: en un Safari anterior al 16.4, un enlace de acceso enviado antes de hidratar da 403, y al reintentar ya hidratado anda.
+  - Para el despliegue (T4): si el proxy no se declara en `NEXO_TRUSTED_PROXIES` y cambia el `Host`, nadie puede ingresar. Con `NEXO_PUBLIC_URL` puesta eso no pasa, pero entonces solo sirve esa dirección. En desarrollo no cambia nada: la recarga usa otro puerto, pero no manda pedidos.
+- Límite de los enlaces de acceso (`limit_links` en `src/auth/access.rs`): 300 pedidos cada 15 minutos por dirección, contados aparte de los ingresos y con la misma maquinaria. Cuentan las dos páginas y las dos funciones de servidor que usan.
+  - Son 300 y no 20 porque elegir la contraseña lleva dos pedidos, y el día del alta una empresa de 100 personas entra desde una sola dirección. El token tiene 256 bits: el límite no lo protege de que lo adivinen, acota el trabajo que puede pedir una dirección.
+  - Pasado el límite: 429 en español con `Retry-After`, sin leer el token, así que la respuesta es la misma con un enlace vivo o uno inventado, y el vivo sigue sirviendo.
+- Cambiar la propia contraseña (`src/auth/password.rs`): una tarjeta en «Mi legajo», también para quien no tiene legajo, con la actual y la nueva dos veces. Anda con JavaScript y sin él.
+  - La nueva sigue la regla de siempre (8 caracteres) y no puede ser la actual.
+  - La actual se verifica como un intento de ingreso: mismo costo, misma demora por email y mismo límite por dirección. Una sesión abierta no sirve para adivinarla.
+  - En una sola transacción cambia la contraseña y cierra las otras sesiones de la persona; la que usó queda. Todo rechazo no escribe nada. Si mientras tanto un restablecimiento o una baja cerró esa sesión, gana lo otro.
+  - Una cuenta que nunca eligió contraseña no puede tener una sesión. Si la tuviera, leería «La contraseña actual no es correcta.», porque la suya no la conoce nadie.
+  - Un enlace de restablecimiento pendiente sigue sirviendo hasta que vence: no se pidió anularlo.
