@@ -445,6 +445,12 @@ async fn muro_renders_two_columns_and_an_idle_composer(pool: sqlx::PgPool) {
         let reach = region(composer, r#"id="muro-alcance""#);
         assert!(reach.contains("Alcance: 2 personas"), "{path}: {reach}");
         assert!(!reach.starts_with("<button"), "{path}: {reach}");
+        // On a phone both are as big as a finger, and the reach, which goes
+        // under the name, starts where it does.
+        assert!(has_class(choose, "max-sm:min-h-11"), "{choose}");
+        for class in ["_#muro-alcance]:min-h-11", "_#muro-alcance]:ml-12"] {
+            assert_eq!(open_tags(composer, class).len(), 1, "{path}: {class}");
+        }
         assert!(!body.contains("¿A quién le llega?"), "{path}");
         let textarea = open_tags(composer, r#"name="body""#)[0];
         assert!(textarea.starts_with("<textarea"), "{textarea}");
@@ -465,10 +471,20 @@ async fn muro_renders_two_columns_and_an_idle_composer(pool: sqlx::PgPool) {
         assert!(has_class(publish[0], "h-11.5!"), "{}", publish[0]);
         let after = &composer[composer.find(publish[0]).unwrap()..];
         assert!(after.contains("Publicar"), "{path}");
-        // No dead controls (S5): attachments, GIF, poll, schedule.
-        for dead in ["Agregar foto", "GIF", "encuesta", "Programar"] {
+        // No dead controls (S5): attachments, GIF.
+        for dead in ["Agregar foto", "GIF"] {
             assert!(!composer.contains(dead), "{path}: {dead}");
         }
+        // A poll (T10 of `muro-interaccion`) is only offered: nothing of it
+        // is there, nor sent, until it is asked for.
+        let start = open_tags(composer, r#"id="muro-encuesta""#)[0];
+        assert!(start.starts_with("<button"), "{start}");
+        assert_eq!(attr(start, "type"), Some("button"), "{start}");
+        assert!(composer.contains("Encuesta</button>"), "{composer}");
+        assert!(!composer.contains("Pregunta"), "{composer}");
+        let sent = open_tags(composer, r#"name="poll""#)[0];
+        assert_eq!(attr(sent, "type"), Some("hidden"), "{sent}");
+        assert_eq!(attr(sent, "value").unwrap_or_default(), "", "{sent}");
 
         // Nothing pinned: neither the banner nor the pinned card.
         assert!(!body.contains("Comunicados importantes"), "{path}");
@@ -588,13 +604,16 @@ async fn posts_render_reactions_comments_and_ver_mas(pool: sqlx::PgPool) {
     let short = insert_post(&pool, author, "post", None, "post-corto", false).await;
     let long_body = format!("post-largo {}", "palabra ".repeat(80));
     insert_post(&pool, author, "post", None, long_body.trim(), false).await;
-    sqlx::query("INSERT INTO post_reactions (tenant_id, post_id, employee_id) VALUES ($1, $2, $3)")
-        .bind(DEMO_ORG_ID)
-        .bind(short)
-        .bind(author)
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO post_reactions (tenant_id, post_id, employee_id, kind) \
+         VALUES ($1, $2, $3, 'like')",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(short)
+    .bind(author)
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query(
         "INSERT INTO post_comments (tenant_id, post_id, author_id, body) \
          VALUES ($1, $2, $3, 'comentario-uno')",
@@ -616,22 +635,19 @@ async fn posts_render_reactions_comments_and_ver_mas(pool: sqlx::PgPool) {
     let audience = region(short_card, "data-audience");
     assert!(audience.contains("Audiencia. "), "{audience}");
     assert!(audience.contains("Toda la empresa"), "{audience}");
-    // The reaction toggle: pressed (the viewer reacted), with its count.
+    // The counter of 👍: pressed (the viewer reacted), with its count.
     let reaction = open_tags(short_card, "aria-pressed")[0];
     assert!(reaction.starts_with("<button"), "{reaction}");
     assert_eq!(attr(reaction, "aria-pressed"), Some("true"));
-    assert_eq!(attr(reaction, "type"), Some("submit"));
+    assert_eq!(attr(reaction, "type"), Some("button"));
     assert_eq!(
         attr(reaction, "aria-label"),
-        Some("Me gusta, 1. Reaccionaste"),
+        Some("Me gusta, 1. Es tu reacción: tocá para quitarla"),
         "{reaction}"
     );
-    // A chip with the thumbs-up icon and the count, as in the artboard.
+    // A pill with the emoji and the count, as in the artboard.
     let reaction_html = region(short_card, "aria-pressed");
-    assert!(
-        reaction_html.contains(r#"data-icon="thumbs-up""#),
-        "{reaction_html}"
-    );
+    assert!(reaction_html.contains(">👍</span>"), "{reaction_html}");
     assert!(reaction_html.contains(">1</span>"), "{reaction_html}");
     assert!(!reaction_html.contains(">Me gusta<"), "{reaction_html}");
     // Comments: a collapsed list with its count, and the comment form.
@@ -869,6 +885,32 @@ fn the_audience_dialog_says_why_it_cannot_segment() {
     assert!(!html.contains(AXES_UNAVAILABLE), "{html}");
     let segment = open_tags(&html, r#"value="segmentar""#)[0];
     assert!(!segment.contains(" disabled"), "{segment}");
+}
+
+/// «Programadas», loaded whole, sends what it renders, and once: the browser
+/// finds the same page.
+#[sqlx::test(migrations = "./migrations")]
+async fn programadas_streams_the_data_it_renders(pool: sqlx::PgPool) {
+    let author = user_with_legajo(&pool, "paula@nexo.test", "Paula", Role::Admin, None).await;
+    // Far enough for any day the tests run.
+    sqlx::query(
+        "INSERT INTO posts (tenant_id, author_id, kind, body, publish_at, seq) \
+         VALUES ($1, $2, 'post', 'pendiente-stream', '2999-01-01T12:00:00Z', NULL)",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(author)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = app(pool.clone());
+    let session = login(&app, "paula@nexo.test").await;
+    let (status, body) = page(&app, "/panel/muro/programadas", &session).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(">pendiente-stream</p>"), "{body}");
+    let resources = resolved_resources(&body);
+    let of = |data: &&&str| data.contains("pendiente-stream");
+    assert_eq!(resources.iter().filter(of).count(), 1, "{resources:?}");
+    assert_eq!(nesting_violations(&body), Vec::<String>::new());
 }
 
 #[sqlx::test(migrations = "./migrations")]

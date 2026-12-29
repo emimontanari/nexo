@@ -7,11 +7,12 @@ use uuid::Uuid;
 
 use super::delete_tests::Fixture;
 use super::*;
-use crate::muro::delete::DeleteUi;
+use crate::muro::edit::EditUi;
+use crate::muro::target::Target;
 use crate::permissions::roles::DENIED;
 use crate::permissions::tests::{account, in_session, refusal, Situation};
 use crate::permissions::{Permission, SystemRole};
-use crate::test_support::{nesting_violations, open_tags};
+use crate::test_support::{attr, nesting_violations, open_tags};
 
 const GONE: &str = "La publicación no existe.";
 const SIGNED_OUT: &str = "Necesitás iniciar sesión.";
@@ -42,18 +43,21 @@ impl Fixture {
     ) -> Result<(), ServerFnError> {
         let token = &self.w.get(who).token;
         let (body, title) = (body.to_owned(), title.map(str::to_owned));
-        in_session(&self.pool, token, || edit_post(id.to_string(), body, title)).await
+        let edit = || edit_post(id.to_string(), body, title, None);
+        let edited = in_session(&self.pool, token, edit).await?;
+        assert_eq!(edited, None, "it has no poll");
+        Ok(())
     }
 
     /// The feed of `kind` as `who` reads it.
     pub(super) async fn feed(&self, who: Situation, kind: &str) -> Vec<PostView> {
         let token = &self.w.get(who).token;
         let feed = if kind == "news" {
-            in_session(&self.pool, token, news_feed).await
+            in_session(&self.pool, token, || news_feed(None)).await
         } else {
-            in_session(&self.pool, token, wall_feed).await
+            in_session(&self.pool, token, || wall_feed(None)).await
         };
-        feed.unwrap()
+        feed.unwrap().rows
     }
 
     /// The publication `id`, as `who` reads it.
@@ -128,7 +132,7 @@ async fn its_author_edits_it_and_nobody_else(pool: sqlx::PgPool, kind: &str) {
         ("signed out", "no-session".into(), SIGNED_OUT),
     ] {
         let answer = in_session(&pool, &token, || {
-            edit_post(id.to_string(), "Otra cosa".into(), None)
+            edit_post(id.to_string(), "Otra cosa".into(), None, None)
         })
         .await;
         assert_eq!(refusal(answer), why, "{who}");
@@ -138,7 +142,7 @@ async fn its_author_edits_it_and_nobody_else(pool: sqlx::PgPool, kind: &str) {
     assert_eq!(refusal(answer), GONE);
     let token = session(Situation::Plain);
     let answer = in_session(&pool, &token, || {
-        edit_post("no-es-un-id".into(), "Chau".into(), None)
+        edit_post("no-es-un-id".into(), "Chau".into(), None, None)
     })
     .await;
     assert_eq!(refusal(answer), "Id inválido.");
@@ -161,7 +165,7 @@ async fn its_author_edits_it_and_nobody_else(pool: sqlx::PgPool, kind: &str) {
         assert_eq!(read.own, who == Situation::Plain, "{who:?}");
         assert_eq!(read.editable, read.own, "{who:?}");
         assert_eq!(read.audience, f.read(who, other).await.audience, "{who:?}");
-        assert_eq!((read.comments.len(), read.reaction_count), (1, 2));
+        assert_eq!((read.comments.rows.len(), read.reaction_count()), (1, 2));
         assert_eq!(read.created_label, before.created_label);
         assert!(!f.read(who, other).await.edited, "only the edited one");
     }
@@ -232,7 +236,13 @@ async fn an_author_who_may_no_longer_publish_does_not_edit(pool: sqlx::PgPool) {
     for id in ids {
         let answer = f.edit(Situation::Plain, id, "Chau", None).await;
         assert_eq!(refusal(answer), SIGNED_OUT);
-        let answer = ssr::edit_post_for(&pool, &ana, &grants, id, "Chau", None).await;
+        let edit = ssr::Edit {
+            body: "Chau",
+            title: None,
+            poll: None,
+            now: chrono::DateTime::UNIX_EPOCH,
+        };
+        let answer = ssr::edit_post_for(&pool, &ana, &grants, id, edit).await;
         assert_eq!(refusal(answer), "Tu legajo no está activo.");
         assert_eq!(f.stored().await, whole);
     }
@@ -390,6 +400,7 @@ async fn an_edited_publication_keeps_its_place(pool: sqlx::PgPool) {
     for kind in ["post", "news"] {
         f.ana_publishes(kind).await;
         let mut ids = Vec::new();
+        // Their dates go the other way: they say nothing of their place.
         for (pinned, day) in [(true, "02"), (false, "04"), (false, "03"), (false, "01")] {
             let id = f.publication(kind, day == "03").await;
             f.sql(
@@ -409,7 +420,7 @@ async fn an_edited_publication_keeps_its_place(pool: sqlx::PgPool) {
                 .map(|post| (post.id, post.pinned))
                 .collect()
         };
-        let expected: Vec<(Uuid, bool)> = ids.iter().map(|&id| (id, id == ids[0])).collect();
+        let expected = [0, 3, 2, 1].map(|n| (ids[n], n == 0)).to_vec();
         assert_eq!(order(f.feed(Situation::Admin, kind).await), expected);
         for &id in ids.iter().rev() {
             f.edit(Situation::Plain, id, "Chau", None).await.unwrap();
@@ -435,20 +446,23 @@ fn news_item() -> PostView {
         pinned: false,
         created_label: "04/12 11:05".into(),
         edited: true,
-        reaction_count: 0,
-        reacted_by_me: false,
-        comments: Vec::new(),
+        reactions: Vec::new(),
+        my_reaction: None,
+        comment_count: 0,
+        views: 0,
+        readers: false,
+        unseen: false,
+        poll: None,
+        comments: Thread::default(),
     }
 }
 
 /// The card of `post` in Noticias, after `setup`.
 fn news_card(post: PostView, setup: impl FnOnce(EditUi)) -> String {
     Owner::new().with(|| {
-        let refresh = RwSignal::new(0);
-        let deleting = DeleteUi::new(refresh);
-        let editing = EditUi::new(deleting);
-        setup(editing);
-        view! { <PostCard post refresh deleting editing news=true/> }.to_html()
+        let ui = FeedUi::new(true, RwSignal::new(0));
+        setup(ui.editing);
+        view! { <PostCard post ui/> }.to_html()
     })
 }
 
@@ -457,17 +471,20 @@ fn news_card(post: PostView, setup: impl FnOnce(EditUi)) -> String {
 #[test]
 fn a_comment_of_a_news_item_is_edited_in_its_place() {
     let mut post = news_item();
-    post.comments = vec![CommentView {
+    post.comments.rows = vec![CommentView {
         id: Uuid::from_u128(70),
+        seq: 1,
+        parent: None,
         author_name: "Ana Ríos".into(),
         body: "Muy bien".into(),
         created_label: "05/12 10:00".into(),
         own: true,
         editable: true,
         edited: false,
+        replies: Thread::default(),
     }];
     let item = Target::Comment {
-        comment: post.comments[0].clone(),
+        comment: post.comments.rows[0].clone(),
         post: post.id,
         pinned: false,
     };
@@ -484,8 +501,12 @@ fn a_comment_of_a_news_item_is_edited_in_its_place() {
         assert_eq!(html.contains(">Muy bien</p>"), !open, "{html}");
         assert_eq!(html.contains("Muy bien</textarea>"), open, "{html}");
         assert!(html.contains(">Hola a todos</p>"), "{html}");
-        let details = open_tags(&html, "<details")[0];
-        assert_eq!(details.contains(" open"), open, "{details}");
+        let comments = format!(r#"id="post-{}-comentarios""#, post.id);
+        let comments = open_tags(&html, &comments)[0];
+        assert_eq!(comments.contains(" hidden"), !open, "{comments}");
+        let button = open_tags(&html, r#"data-muro="comentarios""#)[0];
+        let expanded = if open { "true" } else { "false" };
+        assert_eq!(attr(button, "aria-expanded"), Some(expanded), "{button}");
         // The menu of the publication, and that of the comment.
         let menus = open_tags(&html, r#"aria-haspopup="menu""#).len();
         assert_eq!(menus, if open { 1 } else { 2 }, "{html}");

@@ -45,21 +45,14 @@ async fn a_comment_is_edited_and_deleted_on_the_page_of_whoever_reads_it(pool: s
     const DATED: &str = ">04/12 11:05<";
     const EDITED: &str = ">04/12 11:05 · editado<";
 
-    for (kind, path, one, none) in [
-        ("post", "/panel/muro", ">1 comentario<", ">0 comentarios<"),
-        (
-            "news",
-            "/panel/noticias",
-            ">1 comentarios<",
-            ">0 comentarios<",
-        ),
-    ] {
+    let (one, none) = (">1 comentario<", ">0 comentarios<");
+    for (kind, path) in [("post", "/panel/muro"), ("news", "/panel/noticias")] {
         // A comment of beto on what ana published.
         let id: Uuid = sqlx::query_scalar(
             "WITH p AS (INSERT INTO posts (tenant_id, author_id, kind, body) \
                         VALUES ($1, $2, $3, 'De Ana') RETURNING id) \
              INSERT INTO post_comments (tenant_id, post_id, author_id, body, created_at) \
-             SELECT $1, p.id, $4, 'De Beto', '2026-12-04 11:05' FROM p RETURNING id",
+             SELECT $1, p.id, $4, 'De Beto', '2026-12-04 11:05-03' FROM p RETURNING id",
         )
         .bind(DEMO_ORG_ID)
         .bind(ana)

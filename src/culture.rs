@@ -300,6 +300,7 @@ pub mod ssr {
     };
     use crate::attendance::EmployeeOption;
     use crate::auth::AuthUser;
+    use crate::leaves::clock::time_zone;
     use crate::leaves::ssr::lock_balance;
     use crate::permissions::{ssr::AdminOnly, Permission};
     use chrono::{Datelike, Days, NaiveDate};
@@ -312,26 +313,27 @@ pub mod ssr {
 
     /// The shared recognition SELECT: a recognition joined with both
     /// employees and its value, all of the recognition's own tenant.
-    /// Timestamps render server-side.
+    /// Timestamps render server-side, in the zone `$1`: the company's.
     const RECOGNITION_SELECT: &str = "\
         SELECT r.id, \
                (f.first_name || ' ' || f.last_name) AS from_name, \
                (t.first_name || ' ' || t.last_name) AS to_name, \
                v.emoji AS value_emoji, v.name AS value_name, \
                r.message, r.points::bigint AS points, \
-               to_char(r.created_at, 'DD/MM HH24:MI') AS created_label \
+               to_char(r.created_at AT TIME ZONE $1, 'DD/MM HH24:MI') AS created_label \
         FROM recognitions r \
         JOIN employees f ON f.id = r.from_employee_id AND f.tenant_id = r.tenant_id \
         JOIN employees t ON t.id = r.to_employee_id AND t.tenant_id = r.tenant_id \
         JOIN company_values v ON v.id = r.value_id AND v.tenant_id = r.tenant_id";
 
     /// The shared redemption SELECT, joined with the requesting employee
-    /// of the redemption's own tenant.
+    /// of the redemption's own tenant; its dates as those of
+    /// [`RECOGNITION_SELECT`].
     const REDEMPTION_SELECT: &str = "\
         SELECT r.id, (e.first_name || ' ' || e.last_name) AS employee_name, \
                r.points::bigint AS points, r.description, r.status, \
-               to_char(r.created_at, 'DD/MM HH24:MI') AS created_label, \
-               to_char(r.decided_at, 'DD/MM HH24:MI') AS decided_label \
+               to_char(r.created_at AT TIME ZONE $1, 'DD/MM HH24:MI') AS created_label, \
+               to_char(r.decided_at AT TIME ZONE $1, 'DD/MM HH24:MI') AS decided_label \
         FROM redemptions r \
         JOIN employees e ON e.id = r.employee_id AND e.tenant_id = r.tenant_id";
 
@@ -355,8 +357,9 @@ pub mod ssr {
         tenant_id: Uuid,
     ) -> Result<Vec<RecognitionView>, ServerFnError> {
         let rows = sqlx::query_as::<_, RecognitionView>(&format!(
-            "{RECOGNITION_SELECT} WHERE r.tenant_id = $1 ORDER BY r.created_at DESC"
+            "{RECOGNITION_SELECT} WHERE r.tenant_id = $2 ORDER BY r.created_at DESC"
         ))
+        .bind(time_zone(pool, tenant_id).await?)
         .bind(tenant_id)
         .fetch_all(pool)
         .await?;
@@ -544,9 +547,10 @@ pub mod ssr {
         employee_id: Uuid,
     ) -> Result<Vec<RedemptionView>, ServerFnError> {
         let rows = sqlx::query_as::<_, RedemptionView>(&format!(
-            "{REDEMPTION_SELECT} WHERE r.employee_id = $1 AND r.tenant_id = $2 \
+            "{REDEMPTION_SELECT} WHERE r.employee_id = $2 AND r.tenant_id = $3 \
              ORDER BY r.created_at DESC"
         ))
+        .bind(time_zone(pool, tenant_id).await?)
         .bind(employee_id)
         .bind(tenant_id)
         .fetch_all(pool)
@@ -560,9 +564,10 @@ pub mod ssr {
         tenant_id: Uuid,
     ) -> Result<Vec<RedemptionView>, ServerFnError> {
         let rows = sqlx::query_as::<_, RedemptionView>(&format!(
-            "{REDEMPTION_SELECT} WHERE r.status = 'pending' AND r.tenant_id = $1 \
+            "{REDEMPTION_SELECT} WHERE r.status = 'pending' AND r.tenant_id = $2 \
              ORDER BY r.created_at DESC"
         ))
+        .bind(time_zone(pool, tenant_id).await?)
         .bind(tenant_id)
         .fetch_all(pool)
         .await?;
@@ -1546,6 +1551,76 @@ mod tests {
                 .await
                 .unwrap();
         id
+    }
+
+    /// A recognition and a redemption are dated in the zone of the company,
+    /// which may be another day than in UTC.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_dates_are_those_of_the_company(pool: sqlx::PgPool) {
+        let mut people = Vec::new();
+        for (name, email) in [("Ana", "ana@nexo.dev"), ("Beto", "beto@nexo.dev")] {
+            let input = employee_input(name, "Ríos", email);
+            let id = legajo::save(&pool, DEMO_ORG_ID, None, &input).await;
+            people.push(id.unwrap());
+        }
+        sqlx::query(
+            "INSERT INTO recognitions (tenant_id, from_employee_id, to_employee_id, value_id, \
+                                       message, points, created_at) \
+             VALUES ($1, $2, $3, $4, 'Gracias', 10, '2026-03-05T01:30:00Z')",
+        )
+        .bind(DEMO_ORG_ID)
+        .bind(people[0])
+        .bind(people[1])
+        .bind(value_id(&pool, "Excelencia").await)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO redemptions (tenant_id, employee_id, points, description, status, \
+                                      created_at, decided_at) \
+             VALUES ($1, $2, 10, 'Decidido', 'rejected', \
+                     '2026-03-05T01:30:00Z', '2026-03-05T02:45:00Z'), \
+                    ($1, $2, 10, 'Pendiente', 'pending', '2026-03-04T02:45:00Z', NULL)",
+        )
+        .bind(DEMO_ORG_ID)
+        .bind(people[0])
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (zone, [made, decided, asked]) in [
+            (
+                "America/Argentina/Buenos_Aires",
+                ["04/03 22:30", "04/03 23:45", "03/03 23:45"],
+            ),
+            (
+                "Europe/Madrid",
+                ["05/03 02:30", "05/03 03:45", "04/03 03:45"],
+            ),
+        ] {
+            sqlx::query("UPDATE organizations SET time_zone = $2 WHERE id = $1")
+                .bind(DEMO_ORG_ID)
+                .bind(zone)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let feed = ssr::feed(&pool, DEMO_ORG_ID).await.unwrap();
+            assert_eq!(feed.len(), 1, "{zone}");
+            assert_eq!(feed[0].created_label, made, "{zone}");
+            let own = ssr::list_own_redemptions(&pool, DEMO_ORG_ID, people[0]).await;
+            let own: Vec<_> = own
+                .unwrap()
+                .into_iter()
+                .map(|row| (row.created_label, row.decided_label))
+                .collect();
+            let expected = [
+                (made.to_owned(), Some(decided.to_owned())),
+                (asked.to_owned(), None),
+            ];
+            assert_eq!(own, expected, "{zone}");
+            let pending = ssr::pending_queue(&pool, DEMO_ORG_ID).await.unwrap();
+            assert_eq!(pending.len(), 1, "{zone}");
+            assert_eq!(pending[0].created_label, asked, "{zone}");
+        }
     }
 
     #[sqlx::test(migrations = "./migrations")]

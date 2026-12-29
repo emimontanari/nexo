@@ -106,10 +106,12 @@ impl Fixture {
     async fn feed(&self, who: Situation, kind: &str) -> Vec<PostView> {
         let token = &self.w.get(who).token;
         if kind == "news" {
-            in_session(&self.pool, token, news_feed).await.unwrap()
+            in_session(&self.pool, token, || news_feed(None)).await
         } else {
-            in_session(&self.pool, token, wall_feed).await.unwrap()
+            in_session(&self.pool, token, || wall_feed(None)).await
         }
+        .unwrap()
+        .rows
     }
 }
 
@@ -123,7 +125,16 @@ macro_rules! publish {
         as_user!(
             $f,
             $who,
-            create_post("post".into(), $body.into(), None, field(&$to), None, None)
+            create_post(
+                "post".into(),
+                $body.into(),
+                None,
+                field(&$to),
+                None,
+                None,
+                None,
+                None
+            )
         )
     };
 }
@@ -135,7 +146,16 @@ async fn each_one_reads_what_is_addressed_to_them_and_what_they_wrote(pool: sqlx
     let everyone = as_user!(
         f,
         Leader,
-        create_post("post".into(), "a todos".into(), None, None, None, None)
+        create_post(
+            "post".into(),
+            "a todos".into(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None
+        )
     );
     everyone.unwrap();
     publish!(f, Leader, "a ventas", [f.ventas]).unwrap();
@@ -167,8 +187,8 @@ async fn each_one_reads_what_is_addressed_to_them_and_what_they_wrote(pool: sqlx
     // An account without a legajo reads what is for everybody.
     let (_, token) =
         crate::permissions::tests::account(&pool, f.w.a, "sin@a.dev", "employee", None).await;
-    let feed = in_session(&pool, &token, wall_feed).await.unwrap();
-    let bodies: Vec<&str> = feed.iter().map(|post| post.body.as_str()).collect();
+    let feed = in_session(&pool, &token, || wall_feed(None)).await.unwrap();
+    let bodies: Vec<&str> = feed.rows.iter().map(|post| post.body.as_str()).collect();
     assert_eq!(bodies, ["a todos"]);
 
     // It follows the person: out of Norte, they stop reading it.
@@ -188,17 +208,22 @@ async fn each_one_reads_what_is_addressed_to_them_and_what_they_wrote(pool: sqlx
     };
     let hidden = id("a norte").await;
     for answer in [
-        as_user!(f, EmployeeWithReports, toggle_reaction(hidden.clone())),
         as_user!(
             f,
             EmployeeWithReports,
-            add_comment(hidden.clone(), "Hola".into())
+            toggle_reaction(hidden.clone(), "like".into())
         ),
+        as_user!(
+            f,
+            EmployeeWithReports,
+            add_comment(hidden.clone(), "Hola".into(), None)
+        )
+        .map(drop),
     ] {
         assert_eq!(refusal(answer), "La publicación no existe.");
     }
-    as_user!(f, Leader, toggle_reaction(hidden.clone())).unwrap();
-    as_user!(f, Leader, add_comment(hidden, "Mía".into())).unwrap();
+    as_user!(f, Leader, toggle_reaction(hidden.clone(), "like".into())).unwrap();
+    as_user!(f, Leader, add_comment(hidden, "Mía".into(), None)).unwrap();
 }
 
 #[sqlx::test]
@@ -211,6 +236,8 @@ async fn news_are_addressed_the_same_way(pool: sqlx::PgPool) {
             body.into(),
             Some("Título".into()),
             audience,
+            None,
+            None,
             None,
             None,
         );
@@ -264,6 +291,8 @@ async fn a_refused_audience_writes_nothing(pool: sqlx::PgPool) {
             "x".into(),
             None,
             Some(bad.into()),
+            None,
+            None,
             None,
             None,
         );

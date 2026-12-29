@@ -98,7 +98,16 @@ async fn whoever_moderates_pins_and_unpins_any_publication(pool: sqlx::PgPool) {
     for kind in ["post", "news"] {
         let token = &f.w.get(Situation::Admin).token;
         let own = in_session(&pool, token, || {
-            create_post(kind.into(), "De Paula".into(), None, None, None, None)
+            create_post(
+                kind.into(),
+                "De Paula".into(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
         })
         .await
         .unwrap();
@@ -205,7 +214,8 @@ async fn a_role_given_the_permission_pins_what_it_reads(pool: sqlx::PgPool) {
 }
 
 /// The last one pinned goes first, whatever the date of each; unpinned, it
-/// goes back to its place, and pinned again, it is the last one.
+/// goes back to the place it was published in, and pinned again, it is the
+/// last one.
 #[sqlx::test]
 async fn the_last_one_pinned_goes_first(pool: sqlx::PgPool) {
     let f = Fixture::new(&pool).await;
@@ -213,7 +223,8 @@ async fn the_last_one_pinned_goes_first(pool: sqlx::PgPool) {
         let mut ids = Vec::new();
         for day in 1..=4 {
             let id = f.publication(kind, false).await;
-            f.dated(id, day).await;
+            // Their dates go the other way.
+            f.dated(id, 9 - day).await;
             ids.push(id);
         }
         let [one, two, three, four] = ids[..] else {
@@ -291,13 +302,22 @@ async fn pinned_twice_at_once_it_takes_one_place(pool: sqlx::PgPool) {
             .unwrap();
         ssr::pin_post_for(&other, &admin, &grants, id, true).await
     });
+    one_waits(&pool).await;
+    first.commit().await.unwrap();
+    second.await.unwrap().unwrap();
+    assert_eq!(f.version(id).await, version);
+    assert_eq!(f.split(ANA, "post").await.0, [id]);
+}
+
+/// Goes on once somebody waits for a lock.
+async fn one_waits(pool: &sqlx::PgPool) {
     let mut waiting = 0;
     for _ in 0..1_500 {
         waiting = sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM pg_stat_activity \
              WHERE datname = current_database() AND wait_event_type = 'Lock'",
         )
-        .fetch_one(&pool)
+        .fetch_one(pool)
         .await
         .unwrap();
         if waiting > 0 {
@@ -306,10 +326,73 @@ async fn pinned_twice_at_once_it_takes_one_place(pool: sqlx::PgPool) {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert_eq!(waiting, 1, "the second waits");
-    first.commit().await.unwrap();
-    second.await.unwrap().unwrap();
-    assert_eq!(f.version(id).await, version);
-    assert_eq!(f.split(ANA, "post").await.0, [id]);
+}
+
+/// Pinned or unpinned by somebody else while the feed is being read again,
+/// it is all as it was when the reading started: nothing is missing nor
+/// twice, and the total counts what is there.
+#[sqlx::test]
+async fn read_again_it_is_all_of_one_moment(pool: sqlx::PgPool) {
+    let f = Fixture::new(&pool).await;
+    // More than a page, the first one published is the one that moves.
+    let id = f.publication("post", false).await;
+    for _ in 0..11 {
+        f.publication("post", false).await;
+    }
+    let admin = f.w.get(Situation::Admin).user.clone();
+    for pinned in [true, false] {
+        let mut writer = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE posts IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        let (other, reader) = (pool.clone(), admin.clone());
+        let read = tokio::spawn(async move {
+            ssr::feed_again_for(&other, &reader, "post", i64::MIN, &[]).await
+        });
+        one_waits(&pool).await;
+        sqlx::query(
+            "UPDATE posts SET pinned = $2, \
+                 pin_seq = CASE WHEN $2 THEN nextval('posts_pin_seq') END WHERE id = $1",
+        )
+        .bind(id)
+        .bind(pinned)
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+        writer.commit().await.unwrap();
+
+        let meanwhile = read.await.unwrap().unwrap();
+        let after = ssr::feed_again_for(&pool, &admin, "post", i64::MIN, &[]).await;
+        for (page, pinned) in [(meanwhile, !pinned), (after.unwrap(), pinned)] {
+            assert_eq!((page.rows.len(), page.total), (12, 12), "{pinned}");
+            let places: Vec<usize> = (0..12).filter(|n| page.rows[*n].id == id).collect();
+            assert_eq!(places, [if pinned { 0 } else { 11 }], "{pinned}");
+            assert_eq!(page.rows[places[0]].pinned, pinned);
+        }
+    }
+}
+
+/// Read again, a feed asks for what reading it asks for, each its own.
+#[sqlx::test]
+async fn read_again_it_is_for_who_reads_it(pool: sqlx::PgPool) {
+    let f = Fixture::new(&pool).await;
+    let token = &f.w.get(ANA).token;
+    for (news, key) in [
+        (false, "comunicacion.ver_muro"),
+        (true, "comunicacion.ver_noticias"),
+    ] {
+        f.grant(SystemRole::Collaborator, key, false).await;
+        let answer = in_session(&pool, token, || feed_again(news, i64::MIN, Vec::new())).await;
+        assert_eq!(refusal(answer.map(|_| ())), DENIED, "{key}");
+        let other = in_session(&pool, token, || feed_again(!news, i64::MIN, Vec::new())).await;
+        assert!(other.is_ok(), "{key}");
+        let answer = in_session(&pool, "no-session", || {
+            feed_again(news, i64::MIN, Vec::new())
+        })
+        .await;
+        assert_eq!(refusal(answer.map(|_| ())), "Necesitás iniciar sesión.");
+    }
 }
 
 /// Pinned or not, a publication is for its audience.
@@ -344,7 +427,16 @@ async fn a_news_item_is_published_pinned_and_takes_its_place(pool: sqlx::PgPool)
         let token = &f.w.get(Situation::Admin).token;
         let pinned = pinned.map(str::to_owned);
         in_session(&f.pool, token, move || {
-            create_post(kind.into(), "Hola".into(), None, None, pinned, None)
+            create_post(
+                kind.into(),
+                "Hola".into(),
+                None,
+                None,
+                pinned,
+                None,
+                None,
+                None,
+            )
         })
     };
     let before = publish("news", None).await.unwrap();
@@ -353,7 +445,8 @@ async fn a_news_item_is_published_pinned_and_takes_its_place(pool: sqlx::PgPool)
     f.dated(before, 3).await;
     f.dated(created, 2).await;
     f.dated(plain, 1).await;
-    let expected = (vec![created], vec![before, plain]);
+    // Their dates go the other way.
+    let expected = (vec![created], vec![plain, before]);
     assert_eq!(f.split(ANA, "news").await, expected);
 
     f.pin(Situation::Admin, plain, true).await.unwrap();
@@ -361,7 +454,7 @@ async fn a_news_item_is_published_pinned_and_takes_its_place(pool: sqlx::PgPool)
     let expected = (vec![another, plain, created], vec![before]);
     assert_eq!(f.split(ANA, "news").await, expected);
     f.pin(Situation::Admin, created, false).await.unwrap();
-    let expected = (vec![another, plain], vec![before, created]);
+    let expected = (vec![another, plain], vec![created, before]);
     assert_eq!(f.split(ANA, "news").await, expected);
 
     let wall = publish("post", Some("true")).await.unwrap();

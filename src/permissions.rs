@@ -141,11 +141,11 @@
 //! | `segments/audience.rs` (T5 of `odd/tasks/segmentacion.md`) | `audience_options` (before, `community_departments`) | require_user | company; an axis not everybody sees, Administrador | `comunicacion.publicar` · **migrated** |
 //! | `segments/audience.rs` (T5 of `odd/tasks/segmentacion.md`) | `audience_reach` | require_user | company; an axis not everybody sees, Administrador | `comunicacion.publicar` · **migrated** |
 //! | `segments/audience.rs` (T5 of `odd/tasks/segmentacion.md`) | `reached_people` | — (new) | company | `usuarios.segmentacion` · **migrated** |
-//! | `comms.rs:96` | `create_post` (post) | require_user + active legajo | self | `comunicacion.publicar` · **migrated** |
+//! | `comms.rs:96` | `create_post` (post), `edit_scheduled` (one's own; `scheduled_posts`, `scheduled_count` and `cancel_scheduled`, one's own too, need no permission) | require_user + active legajo | self | `comunicacion.publicar` · **migrated** |
 //! | `comms.rs:335` | `create_post` (news) | Admin | company | `comunicacion.publicar_noticias` · **migrated** |
 //! | `comms.rs:537` | news composer (UI) | Admin | — | `comunicacion.publicar_noticias` · **migrated** |
-//! | `comms.rs:125`, `:140` + `:490` | `toggle_reaction`, `add_comment`, `edit_comment` (one's own) | require_user + active legajo; Admin every área's post | self | `comunicacion.reaccionar_y_comentar` · **migrated** |
-//! | `comms.rs` (T2 of `odd/tasks/muro-interaccion.md`) | `delete_post`, `delete_comment` (somebody else's; one's own needs no permission), `pin_post` (anybody's, one's own too) and its menu | — (new) | company, what the holder reads | `comunicacion.moderar` · **migrated** |
+//! | `comms.rs:125`, `:140` + `:490` | `toggle_reaction`, `add_comment`, `edit_comment` (one's own), `vote_poll` | require_user + active legajo; Admin every área's post | self | `comunicacion.reaccionar_y_comentar` · **migrated** |
+//! | `comms.rs` (T2 of `odd/tasks/muro-interaccion.md`) | `delete_post`, `delete_comment` (somebody else's; one's own needs no permission), `pin_post` (anybody's, one's own too) and its menu, `post_readers` (who viewed somebody else's; one's own needs no permission) | — (new) | company, what the holder reads | `comunicacion.moderar` · **migrated** |
 //! | `culture.rs:78`, `:90` | `company_values`, `recognitions_feed` | require_user | company | `reconocimientos.ver` · **migrated** |
 //! | `culture.rs:101`, `:118` | `recognizable_employees`, `create_recognition` | require_user + legajo | self | `reconocimientos.reconocer` · **migrated** |
 //! | `culture.rs:139`, `:154`, `:169` | `my_points`, `request_redemption`, `my_redemptions` | require_user + legajo | self | `reconocimientos.canjear` · **migrated** |
