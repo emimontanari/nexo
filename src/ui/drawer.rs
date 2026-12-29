@@ -478,22 +478,75 @@ fn closes_view(key: &str, used: bool, top: bool) -> bool {
     key == "Escape" && !used && top
 }
 
+/// What Escape does in a full-screen view: the answers registered for it, in
+/// order, of which only the last one runs.
+#[derive(Clone, Copy)]
+pub(crate) struct EscapeLayer(StoredValue<Vec<(usize, Callback<()>)>>);
+
+impl EscapeLayer {
+    /// A view that `on_escape` answers for until its content does.
+    pub(crate) fn new(on_escape: Callback<()>) -> Self {
+        let layer = Self(StoredValue::new(Vec::new()));
+        layer.answers(on_escape);
+        layer
+    }
+
+    /// From now on `on_escape` answers, instead of whoever did, until the
+    /// component that calls this goes.
+    pub(crate) fn answers(self, on_escape: Callback<()>) {
+        let id = self.0.try_update_value(|answers| {
+            let id = answers.last().map_or(0, |(id, _)| id + 1);
+            answers.push((id, on_escape));
+            id
+        });
+        on_cleanup(move || {
+            self.0
+                .try_update_value(|answers| answers.retain(|(of, _)| Some(*of) != id));
+        });
+    }
+
+    /// A key pressed, which something may have `used`, with the view on
+    /// `top` or not: whether the view took it.
+    pub(crate) fn press(self, key: &str, used: bool, top: bool) -> bool {
+        let answer = self
+            .0
+            .try_with_value(|answers| answers.last().map(|(_, answer)| *answer))
+            .flatten()
+            .filter(|_| closes_view(key, used, top));
+        if let Some(answer) = answer {
+            answer.run(());
+        }
+        answer.is_some()
+    }
+}
+
 /// Escape calls `on_escape` for the full-screen view that matches the
 /// selector `view`, wherever the focus is (also on `<body>`): on the window,
-/// after what is inside had the press. Call it from a component of the view.
-pub(crate) fn escape_closes(view: &'static str, on_escape: Callback<()>) {
+/// after what is inside had the press. Call it once, from the component that
+/// draws the layer.
+///
+/// The rule: one listener per layer, and one press closes one layer. Content
+/// that arrives later and closes in another way (it asks first) does not
+/// listen too: it takes over with [`EscapeLayer::answers`]. The fallback of a
+/// `Suspense` is why: it is drawn even when the content is ready, and stays
+/// alive, hidden, as long as the `Suspense` does, so a listener of its own
+/// would answer before the content's. A press is not the layer's when a modal
+/// is over it, nor when something `used` it (`preventDefault`): what it closed
+/// may be gone by the time the window gets it.
+pub(crate) fn escape_closes(view: &'static str, on_escape: Callback<()>) -> EscapeLayer {
+    let escape = EscapeLayer::new(on_escape);
     Effect::new(move |_| {
         let listener = window_event_listener(leptos::ev::keydown, move |ev| {
             let layer = document().query_selector(view);
             let top = matches!(layer, Ok(Some(layer)) if on_top(&layer));
             let pressed = web_sys::KeyboardEvent::key(&ev);
-            if closes_view(&pressed, ev.default_prevented(), top) {
+            if escape.press(&pressed, ev.default_prevented(), top) {
                 ev.prevent_default();
-                on_escape.run(());
             }
         });
         on_cleanup(move || listener.remove());
     });
+    escape
 }
 
 /// What takes the focus when a view goes.
@@ -958,6 +1011,71 @@ mod tests {
         for key in ["Tab", "Enter", "e"] {
             assert!(!closes_view(key, false, true), "{key}");
         }
+    }
+
+    /// An answer that writes down `name` each time it runs.
+    fn noting(log: RwSignal<Vec<&'static str>>, name: &'static str) -> Callback<()> {
+        Callback::new(move |()| log.update(|log| log.push(name)))
+    }
+
+    #[test]
+    fn only_the_content_answers_escape_once_it_arrives() {
+        let root = Owner::new();
+        root.set();
+        let log = RwSignal::new(Vec::new());
+        let page = root.child();
+        let layer = page.with(|| EscapeLayer::new(noting(log, "loading")));
+        assert!(layer.press("Escape", false, true));
+        assert_eq!(log.get_untracked(), ["loading"]);
+
+        // The content arrives; what was there while it loaded stays alive.
+        let content = page.child();
+        content.with(|| layer.answers(noting(log, "content")));
+        log.set(Vec::new());
+        assert!(layer.press("Escape", false, true));
+        assert_eq!(log.get_untracked(), ["content"]);
+
+        // Replaced by another one: the one that went never answers again,
+        // whichever comes first.
+        let next = page.child();
+        next.with(|| layer.answers(noting(log, "next")));
+        content.cleanup();
+        log.set(Vec::new());
+        assert!(layer.press("Escape", false, true));
+        assert_eq!(log.get_untracked(), ["next"]);
+        next.cleanup();
+        log.set(Vec::new());
+        assert!(layer.press("Escape", false, true));
+        assert_eq!(log.get_untracked(), ["loading"]);
+
+        // The view closed: nobody.
+        page.cleanup();
+        log.set(Vec::new());
+        assert!(!layer.press("Escape", false, true));
+        assert!(log.get_untracked().is_empty());
+    }
+
+    #[test]
+    fn one_escape_closes_only_the_dialog_over_a_view() {
+        let root = Owner::new();
+        root.set();
+        let log = RwSignal::new(Vec::new());
+        let layer = EscapeLayer::new(noting(log, "view"));
+        // The dialog's own listener, with the focus outside it.
+        let dialog = |used: bool| {
+            outside_key("Escape", true, false).is_some_and(|key| still_free(&key, used))
+        };
+        // The view's listener runs first: the dialog is over it.
+        let used = layer.press("Escape", false, false);
+        assert!(!used && dialog(used));
+        // The dialog's runs first: it is gone by then, but used the press.
+        assert!(dialog(false));
+        assert!(!layer.press("Escape", true, true));
+        assert!(log.get_untracked().is_empty());
+        // The next press is the view's, and opens no second answer.
+        assert!(layer.press("Escape", false, true));
+        assert!(!dialog(true));
+        assert_eq!(log.get_untracked(), ["view"]);
     }
 
     #[test]

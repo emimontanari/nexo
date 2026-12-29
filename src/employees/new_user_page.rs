@@ -34,7 +34,9 @@ use super::{
 use crate::attendance::clock::refusal_text;
 use crate::auth::access::{min_password_help, TOO_SHORT};
 use crate::settings::catalog::POSITION_NOT_CHOSEN;
-use crate::ui::drawer::{escape_closes, focus_heading, focus_step_heading, give_focus_back};
+use crate::ui::drawer::{
+    escape_closes, focus_heading, focus_step_heading, give_focus_back, EscapeLayer,
+};
 use crate::ui::{
     copy_text, Button, ButtonSize, ButtonVariant, DateField, Dialog, DialogFooter, FullScreenLayer,
     Icon, IconButton, IconName, InputKind, PasswordField, SelectField, SelectOption, Skeleton,
@@ -414,6 +416,8 @@ pub fn NewUserWizard(access: AccessUi, data: WizardData) -> impl IntoView {
     let close = Callback::new(move |()| {
         navigate(&list_href(&query.get_untracked()), Default::default());
     });
+    // Until the steps are there, nothing is typed: Escape just closes.
+    let escape = escape_closes("[data-usuarios='alta']", close);
     let loading = move || {
         view! {
             <WizardHeader on_close=close/>
@@ -427,7 +431,10 @@ pub fn NewUserWizard(access: AccessUi, data: WizardData) -> impl IntoView {
             <Suspense fallback=loading>
                 {move || Suspend::new(async move {
                     match data.0.await {
-                        Some(Ok(data)) => EitherOf3::A(view! { <WizardView data access/> }),
+                        Some(Ok(data)) => {
+                            let draft = Draft::new(data.today);
+                            EitherOf3::A(view! { <WizardView data draft access escape/> })
+                        }
                         // Still the answer from before it opened.
                         None => EitherOf3::C(loading()),
                         Some(Err(err)) => EitherOf3::B(view! {
@@ -444,11 +451,10 @@ pub fn NewUserWizard(access: AccessUi, data: WizardData) -> impl IntoView {
 }
 
 /// "Alta de usuario", which has the focus when the wizard arrives, and its
-/// close button, which Escape does too.
+/// close button.
 #[component]
 fn WizardHeader(on_close: Callback<()>) -> impl IntoView {
     focus_heading("alta-titulo");
-    escape_closes("[data-usuarios='alta']", on_close);
     view! {
         <header class="flex shrink-0 items-center justify-between gap-3 border-b border-line bg-surface px-6 py-4">
             <h1
@@ -470,12 +476,17 @@ fn WizardHeader(on_close: Callback<()>) -> impl IntoView {
 
 /// The steps over what is typed.
 #[component]
-fn WizardView(data: EmployeeFormData, access: AccessUi) -> impl IntoView {
+fn WizardView(
+    data: EmployeeFormData,
+    draft: Draft,
+    access: AccessUi,
+    /// Escape in the wizard, which asks first from here on.
+    escape: EscapeLayer,
+) -> impl IntoView {
     let query = use_query_map();
     let navigate = use_navigate();
     let step = Memo::new(move |_| query.with(|q| WizardStep::from_slug(q.get_str(STEP_KEY))));
     focus_step_heading(STEP_HEADING, step);
-    let draft = Draft::new(data.today);
     let options = StoredValue::new(WorkOptions::of(&data));
     let flow = CreateFlow::new();
     let (refusal, busy) = (flow.refusal, flow.busy);
@@ -502,6 +513,7 @@ fn WizardView(data: EmployeeFormData, access: AccessUi) -> impl IntoView {
             close.run(());
         }
     });
+    escape.answers(leave);
     let create = Callback::new(move |()| {
         let Some(user) = flow.begin(draft) else {
             return;
@@ -1138,5 +1150,46 @@ where
                 })
             }}
         </section>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use leptos_router::components::Router;
+    use leptos_router::location::RequestUrl;
+
+    /// The steps over the layer of [`NewUserWizard`], whose own answer to
+    /// Escape (closing) is still registered: with something typed, Escape
+    /// asks and drops nothing.
+    #[test]
+    fn escape_asks_before_losing_what_was_typed() {
+        let root = Owner::new();
+        root.set();
+        provide_context(RequestUrl::new("/admin/usuarios?alta=usuario"));
+        let closed = RwSignal::new(false);
+        let escape = EscapeLayer::new(Callback::new(move |()| closed.set(true)));
+        let today = NaiveDate::from_ymd_opt(2026, 12, 29).unwrap();
+        let draft = Draft::new(today);
+        let data = EmployeeFormData {
+            departments: Vec::new(),
+            managers: Vec::new(),
+            positions: Vec::new(),
+            locations: Vec::new(),
+            employee: None,
+            today,
+            opening_leave_days: 0,
+        };
+        let steps = move || {
+            let access = AccessUi::new();
+            let steps = view! { <WizardView data draft access escape/> };
+            draft.first.set("Rocío".to_owned());
+            assert!(escape.press("Escape", false, true));
+            steps
+        };
+        let html = view! { <Router>{steps()}</Router> }.to_html();
+        assert!(!closed.get_untracked(), "closed without asking");
+        assert!(html.contains("¿Salir sin crear el usuario?"), "{html}");
+        assert!(html.contains(&leave_text("Rocío", "")), "{html}");
     }
 }

@@ -27,7 +27,7 @@ S6 — El repositorio, que es público (decisión del usuario, 29/12, verbatim):
 - T5 | S2 | worker | hecho (commits 043c509, afdd661, b784aa2) — Backups automáticos, cifrados y fuera del servidor, con un simulacro de restauración. Risk: item 1, 2 y 5.
 - T6 | S4 | worker | pendiente (espera el proveedor) — Nexo manda los correos: invitaciones y restablecimientos de contraseña. Risk: item 2, 3 y 5.
 - T7 | S5 | worker | pendiente (espera el archivo) — Importar a la gente desde la planilla de la empresa del piloto: vista previa, todo o nada, y los managers por correo. Risk: item 1, 2 y 3.
-- T8 | S2 | padre + worker | en curso (los defectos, hechos en el commit be5b209; lo que encontró su prueba en el navegador, corregido en L11, sin commit todavía; los teléfonos reales esperan el sitio desplegado) — Teléfonos reales (iPhone y Android) sobre el sitio desplegado, y los tres defectos de foco y de Escape de `/admin/usuarios` y `/admin/roles` (`odd/tasks/muro-interaccion.md`, L33). Risk: item 6.
+- T8 | S2 | padre + worker | en curso (los defectos, hechos en el commit be5b209; lo que encontró su prueba en el navegador, corregido en L11, commit 92fb1d8; la regresión de ese commit, corregida en L12, sin commit todavía; los teléfonos reales esperan el sitio desplegado) — Teléfonos reales (iPhone y Android) sobre el sitio desplegado, y los tres defectos de foco y de Escape de `/admin/usuarios` y `/admin/roles` (`odd/tasks/muro-interaccion.md`, L33). Risk: item 6.
 - T9 | S2 | worker | hecho (commits 81d78c3, 88f7dd8) — Control de `Origin` en las funciones de servidor, límite de intentos en los enlaces de acceso, y cambiar la propia contraseña. Risk: item 2 y 3.
 - T10 | S2 | worker | hecho (commit 0b775a6) — Los rechazos responden 4xx y no 500. Risk: item 3.
 - T11 | S1, S2, S5 | padre + usuario | pendiente — Ensayo general con el archivo real del piloto, y después la salida en vivo. Risk: item 1 y 5.
@@ -199,3 +199,15 @@ L11 — Prueba en el navegador de `88f7dd8`, review de T10, y lo que se corrigi�
   - Que los tests calculen el estado esperado con `status_of` queda así: esas comprobaciones prueban rechazos de varios tipos por la frase, y qué estado le toca a cada frase lo fijan, con el número escrito, los tests de `src/refusals.rs` y de `refusal_status_http.rs`.
 - Queda: desactivar a la persona desde el menú, con una tarjeta a medio editar, vuelve a leer el perfil y pierde esos cambios sin preguntar.
 - Solo un navegador puede probar que los eventos llegan (Escape, los enlaces, el foco) y que la consola queda limpia al salir de la sesión. Para el perfil hay un test de Playwright, `end2end/tests/profile-unsaved.spec.ts`, que no se corrió.
+
+L12 — Una regresión de L11, encontrada en el navegador (29/12): en el alta de usuario, con datos cargados, Escape cerraba y los perdía sin preguntar. Está corregida; faltan su review y volver a probarla en el navegador.
+- La prueba de `92fb1d8` (Chrome sin ventana, a 1440x900 y 390x844): los 12 controles del perfil de usuario (control A) pasaron a los dos tamaños. El resto de la prueba seguía en curso al escribir esto.
+- El defecto: pasaba al abrir el alta por su dirección o desde el menú. «Cancelar» sí preguntaba. Antes de `92fb1d8`, Escape también.
+- La causa: el encabezado del alta registraba su propia escucha de Escape en la ventana, y se dibuja dos veces, mientras carga y con los pasos. `Suspense` crea lo que muestra mientras carga aunque los datos ya estén, y lo conserva vivo y oculto hasta que él mismo se va. Así quedaban dos escuchas, y la primera, la de la carga, cerraba sin preguntar. La baja de la escucha (`on_cleanup`) estaba bien puesta, pero no corría mientras el alta seguía abierta.
+- La regla, en `escape_closes` (`src/ui/drawer.rs`):
+  - Una sola escucha por capa. La registra el componente que dibuja la capa, nunca lo que va adentro de un `Suspense`.
+  - El contenido que llega después y cierra de otra manera no escucha: toma la respuesta (`EscapeLayer::answers`). Contesta solo el último que la tomó, y la deja al irse.
+  - Una tecla cierra una sola capa. La de abajo no contesta si tiene otra ventana modal encima, ni si algo ya usó la tecla (`preventDefault`): un menú, una búsqueda, o un diálogo que ya se cerró cuando la tecla llega a la ventana.
+- Alta: mientras carga, o si la carga falla, Escape cierra. Con los pasos en pantalla, pregunta si hay algo cargado.
+- Perfil: no tenía el problema. Registra una sola escucha, en la página y fuera de lo que carga, y es la misma antes y después de cargar.
+- Solo un navegador puede probar que la tecla llega a la ventana, que hay una sola escucha puesta, y el orden real entre la capa y un diálogo o un menú abierto encima.
