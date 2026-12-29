@@ -348,6 +348,20 @@ fn console_rows() -> Vec<Row> {
         row("comms.rs:335 create_post (news)", P::NewsPublish, A, call!(|c| verdict(
             crate::comms::ssr::create_post_for(&c.pool, &c.user, "news", "Hola", Some("Título".into()), None, false).await))),
         row("comms.rs:537 news composer (role == Admin)", P::NewsPublish, A, call!(|c| offered(c.held.has(P::NewsPublish)))),
+        // Somebody else's, which everybody of the company reads.
+        row("comms.rs delete_post (somebody else's)", P::WallModerate, A, call!(|c| {
+            let post: Uuid = sqlx::query_scalar(
+                "INSERT INTO posts (tenant_id, author_id, body) \
+                 SELECT tenant_id, id, 'Hola' FROM employees \
+                 WHERE tenant_id = $1 AND id IS DISTINCT FROM $2 LIMIT 1 RETURNING id",
+            )
+            .bind(c.user.tenant_id)
+            .bind(c.user.employee_id)
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+            strict(crate::comms::delete_post(post.to_string()).await)
+        })),
         row("shell/nav.rs ADMIN_NAV Segmentación", P::Segmentation, A, call!(|c| offered(
             ShellKind::Admin.items_for(c.user.role, &c.held).iter().any(|item| item.label == "Segmentación")))),
         // Consola and navigation
@@ -612,22 +626,22 @@ pub(super) fn collaborator_rows(posts: &Posts) -> Vec<Row> {
             week
         })),
         // Comunicación
-        row("comms.rs:54 wall_feed", P::WallView, C(Pass), call!(|c| verdict(wall_feed().await))),
+        row("comms.rs:54 wall_feed", P::WallView, C(Pass), call!(|c| verdict(wall_feed(None).await))),
         row("comms.rs:216 wall_feed beyond one's área", P::WallView, A, Box::new(move |c: Ctx| {
             let beyond = beyond.clone();
             Box::pin(async move {
-                match wall_feed().await {
-                    Ok(seen) => beyond(&c, "post", &seen),
+                match wall_feed(None).await {
+                    Ok(seen) => beyond(&c, "post", &seen.rows),
                     Err(_) => Verdict::Denied,
                 }
             }) as Pin<Box<dyn Future<Output = Verdict>>>
         })),
-        row("comms.rs:66 news_feed", P::NewsView, C(Pass), call!(|c| verdict(news_feed().await))),
+        row("comms.rs:66 news_feed", P::NewsView, C(Pass), call!(|c| verdict(news_feed(None).await))),
         row("comms.rs:216 news_feed beyond one's área", P::NewsView, A, Box::new(move |c: Ctx| {
             let beyond = beyond_news.clone();
             Box::pin(async move {
-                match news_feed().await {
-                    Ok(seen) => beyond(&c, "news", &seen),
+                match news_feed(None).await {
+                    Ok(seen) => beyond(&c, "news", &seen.rows),
                     Err(_) => Verdict::Denied,
                 }
             }) as Pin<Box<dyn Future<Output = Verdict>>>
@@ -637,15 +651,15 @@ pub(super) fn collaborator_rows(posts: &Posts) -> Vec<Row> {
         row("segments/audience.rs audience_reach", P::WallPost, C(Pass), call!(|c| verdict(
             crate::segments::audience::audience_reach(Default::default()).await))),
         row("comms.rs:96 create_post (post)", P::WallPost, C(NoL), call!(|c| verdict(
-            create_post("post".into(), String::new(), None, None, None, None).await))),
-        row("comms.rs:125 toggle_reaction", P::WallReact, C(NoL), call!(|c| verdict(toggle_reaction(nobody()).await))),
-        row("comms.rs:140 add_comment", P::WallReact, C(NoL), call!(|c| verdict(add_comment(nobody(), String::new()).await))),
+            create_post("post".into(), String::new(), None, None, None, None, None, None).await))),
+        row("comms.rs:125 toggle_reaction", P::WallReact, C(NoL), call!(|c| verdict(toggle_reaction(nobody(), "like".into()).await))),
+        row("comms.rs:140 add_comment", P::WallReact, C(NoL), call!(|c| verdict(add_comment(nobody(), String::new(), None).await))),
         row("comms.rs:490 reacting beyond one's área", P::WallReact, A, Box::new(move |c: Ctx| {
             let (post, _) = of2[&c.user.tenant_id];
             Box::pin(async move {
-                let reacted = toggle_reaction(post.to_string()).await.is_ok();
+                let reacted = toggle_reaction(post.to_string(), "like".into()).await.is_ok();
                 if reacted {
-                    toggle_reaction(post.to_string()).await.unwrap();
+                    toggle_reaction(post.to_string(), "like".into()).await.unwrap();
                 }
                 offered(reacted)
             }) as Pin<Box<dyn Future<Output = Verdict>>>
@@ -1550,8 +1564,8 @@ fn every_inventory_row_is_characterized_or_excluded() {
     let sites: BTreeSet<&str> = rows.iter().map(|row| row.site).collect();
     assert_eq!(sites.len(), rows.len(), "a row is characterized twice");
     assert_eq!(rows.len(), CHARACTERIZED, "the reconciliation changed");
-    assert_eq!(CHARACTERIZED, 115 + 56 + 2 + 16);
-    assert_eq!(CHARACTERIZED, 189);
+    assert_eq!(CHARACTERIZED, 115 + 56 + 2 + 16 + 1);
+    assert_eq!(CHARACTERIZED, 190);
     let pinned: BTreeSet<P> = rows.iter().map(|row| row.permission).collect();
     let missing: Vec<P> = P::all().filter(|p| !pinned.contains(p)).collect();
     assert!(missing.is_empty(), "permissions without a row: {missing:?}");
@@ -1599,5 +1613,6 @@ fn every_inventory_row_is_characterized_or_excluded() {
 /// (T3, T4 and T5 of `odd/tasks/segmentacion.md`: its 14 server functions,
 /// its entry of the navigation and the people an audience reaches; what the
 /// composers ask, `audience_options` and `audience_reach`, takes the place
-/// of the two rows of step 2 that chose an área).
-const CHARACTERIZED: usize = 189;
+/// of the two rows of step 2 that chose an área), and 1 of «Moderar el
+/// muro» (T2 of `odd/tasks/muro-interaccion.md`).
+const CHARACTERIZED: usize = 190;

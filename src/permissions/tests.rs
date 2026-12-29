@@ -386,6 +386,22 @@ fn the_catalogue_is_one_entry_per_permission_with_consistent_holders() {
     }
 }
 
+/// «Moderar el muro» (S8 of `odd/tasks/muro-interaccion.md`): only
+/// Administrador holds it by default, and RR.HH. may give it to either
+/// editable role, over the whole company.
+#[test]
+fn moderating_the_wall_is_administradors_until_it_is_given() {
+    let moderate = Permission::from_key("comunicacion.moderar").expect("in the catalogue");
+    let info = moderate.info();
+    assert_eq!(info.label, "Moderar el muro");
+    assert_eq!(info.reach, Reach::Company);
+    for role in SystemRole::ALL {
+        assert!(moderate.may_be_held_by(role), "{role:?}");
+        assert!(!moderate.default_for(role), "{role:?}");
+    }
+    assert!(!info.general && info.locked.is_none());
+}
+
 /// T9 migrated every guard of the inventory: every permission is applied,
 /// so `ENFORCED` holds and every role's screen saves what the app applies
 /// (the notice of a role whose permissions are not applied keeps its own

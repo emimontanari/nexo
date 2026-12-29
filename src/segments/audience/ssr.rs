@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 use leptos::prelude::ServerFnError;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use uuid::Uuid;
 
 use super::*;
@@ -426,6 +426,27 @@ pub async fn publish_to(
     Ok(Some(id))
 }
 
+/// Deletes audience `id` of `tenant_id` with its values, in the caller's
+/// transaction, once nothing is addressed to it any more: the values only
+/// it named are no longer in use.
+pub async fn discard(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    id: Uuid,
+) -> Result<(), ServerFnError> {
+    for delete in [
+        "DELETE FROM audience_values WHERE tenant_id = $1 AND audience_id = $2",
+        "DELETE FROM audiences WHERE tenant_id = $1 AND id = $2",
+    ] {
+        sqlx::query(delete)
+            .bind(tenant_id)
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // What it says
 // ---------------------------------------------------------------------------
@@ -443,7 +464,7 @@ struct LabelRow {
 /// everybody sees and the reader is not RR.HH. (L6). One without values is
 /// not in the answer.
 pub async fn labels(
-    pool: &PgPool,
+    db: impl PgExecutor<'_>,
     reader: &AuthUser,
     ids: &[Uuid],
 ) -> Result<HashMap<Uuid, AudienceLabel>, ServerFnError> {
@@ -473,7 +494,7 @@ pub async fn labels(
     .bind(area)
     .bind(position)
     .bind(location)
-    .fetch_all(pool)
+    .fetch_all(db)
     .await?;
     let every = every_axis(reader);
     for row in rows {

@@ -222,6 +222,16 @@ pub struct Toast {
     pub title: String,
     /// One help line under the title ("Tu marcaje se registró.").
     pub help: Option<String>,
+    /// Where to see what it says; most have none.
+    pub link: Option<ToastLink>,
+}
+
+/// The link of a [`Toast`] ("Ver programadas"): followed, it also hides the
+/// message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToastLink {
+    pub label: String,
+    pub href: String,
 }
 
 /// How long a message stays on screen before it hides itself.
@@ -255,12 +265,22 @@ impl Toasts {
     /// Shows a new message: `title` with an optional `help` line. Only the
     /// last one is kept on screen, since it is the one that just happened.
     pub fn push(self, title: impl Into<String>, help: Option<String>) {
+        self.show(title.into(), help, None);
+    }
+
+    /// Shows a new message, `title`, with a `link`.
+    pub fn push_with_link(self, title: impl Into<String>, link: ToastLink) {
+        self.show(title.into(), None, Some(link));
+    }
+
+    fn show(self, title: String, help: Option<String>, link: Option<ToastLink>) {
         let id = self.next_id.get_untracked();
         self.next_id.set(id + 1);
         self.list.set(vec![Toast {
             id,
-            title: title.into(),
+            title,
             help,
+            link,
         }]);
     }
 
@@ -317,6 +337,7 @@ fn ToastItem(toasts: Toasts, toast: Toast) -> impl IntoView {
     let id = toast.id;
     let help = toast.help.clone().filter(|help| !help.trim().is_empty());
     let title = toast.title.clone();
+    let link = toast.link.clone();
     Effect::new(move |_| {
         let Ok(handle) = set_timeout_with_handle(
             move || toasts.dismiss(id),
@@ -340,6 +361,15 @@ fn ToastItem(toasts: Toasts, toast: Toast) -> impl IntoView {
             <div class="min-w-0 flex-1">
                 <p class="text-sm font-semibold text-surface">{title}</p>
                 {help.map(|help| view! { <p class="text-sm text-line-strong">{help}</p> })}
+                {link.map(|link| view! {
+                    <a
+                        href=link.href
+                        class="mt-1 inline-flex min-h-8 items-center rounded-control text-sm font-semibold text-surface underline max-sm:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-surface"
+                        on:click=move |_| toasts.dismiss(id)
+                    >
+                        {link.label}
+                    </a>
+                })}
             </div>
             <button
                 type="button"
@@ -506,6 +536,46 @@ mod tests {
 
         assert!(!html.contains("Detuviste el reloj"), "{html}");
         assert!(html.contains(r#"data-toasts="region""#), "{html}");
+    }
+
+    /// What a message without a link has always been, tag by tag.
+    #[test]
+    fn a_message_without_a_link_is_as_it_was() {
+        let html = render(|| {
+            let toasts = Toasts::new();
+            toasts.push("Detuviste el reloj", Some("Quedó guardado.".to_owned()));
+            view! { <ToastRegion toasts/> }
+        });
+        let start = html.find("<li").expect("the message");
+        let message = &html[start..html.find("</li>").expect("it closes")];
+        let text = r#"<div class="min-w-0 flex-1"><p class="text-sm font-semibold text-surface">Detuviste el reloj</p><p class="text-sm text-line-strong">Quedó guardado.</p>"#;
+        assert!(message.replace("<!>", "").contains(text), "{message}");
+        assert!(!message.contains("<a"), "{message}");
+        assert_eq!(tags_with(message, "<button").len(), 1, "{message}");
+    }
+
+    #[test]
+    fn a_message_may_have_a_link() {
+        let html = render(|| {
+            let toasts = Toasts::new();
+            let link = ToastLink {
+                label: "Ver programadas".to_owned(),
+                href: "?ver=programadas".to_owned(),
+            };
+            toasts.push_with_link("Programada para el martes.", link);
+            view! { <ToastRegion toasts/> }
+        });
+        assert!(html.contains(">Programada para el martes.</p>"), "{html}");
+        let links = tags_with(&html, "<a");
+        assert_eq!(links.len(), 1, "{html}");
+        assert_eq!(attr(links[0], "href"), Some("?ver=programadas"));
+        // As big as a finger on a phone.
+        assert_has_classes(
+            attr(links[0], "class").unwrap(),
+            "underline max-sm:min-h-11",
+        );
+        assert!(html.contains(">Ver programadas</a>"), "{html}");
+        assert_eq!(tags_with(&html, "<button").len(), 1, "{html}");
     }
 
     #[test]
